@@ -48,7 +48,7 @@ import type { Telephony } from "../platform/index.vibe"
 import { syncRemindersNow } from "../reminders/reminders.vibe"
 import { WorkflowsApi } from "../workflows/api.vibe"
 import { Rows as WorkflowRows, syncWorkflowsNow } from "../workflows/list.vibe"
-import { Agent, type ActiveForegroundContext, type NativeScreenOffer, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, getNativeScreen, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
+import { Agent, type ActiveForegroundContext, type NativeScreenOffer, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, getNativeScreen, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext, patience } from "../platform/index.vibe"
 import { AgentNoticeTaps, Device, native } from "../platform/index.vibe"
 import { Location, type NetworkLocation, roughPosition } from "../platform/index.vibe"
 import { type PageInFront, SafariExtension, type TabHost, isSensitiveSafariUrl, pageInFront } from "../platform/index.vibe"
@@ -2194,12 +2194,12 @@ const reached = started(effect {
   const reported = Stream.catch(life.changes, () => Stream.empty)
   const seen = Stream.merge(Stream.as(refresh, undefined), reported)
   const status = Stream.switchMap(seen, (said) => Stream.unwrap(effect {
-    const current = said === undefined ? (life.status() catch () => undefined) : said
-    const immediate = current?.available === true && current.state === "running" ? try attachmentAuthority() : undefined
+    const current = said === undefined ? (timeout(life.status(), patience) catch () => undefined) : said
+    const immediate = current?.available === true && current.state === "running" ? (timeout(attachmentAuthority(), patience) catch () => undefined) : undefined
     const settled = immediate !== undefined || current?.available !== true || current.state === "stopped"
     const first = Stream.succeed({ next: immediate, settled })
     if (settled) return first
-    return Stream.concat(first, Stream.map(Stream.fromEffect(waitForAuthority), (next) => ({ next, settled: true })))
+    return Stream.concat(first, Stream.map(Stream.fromEffect(timeout(waitForAuthority, patience) catch () => undefined), (next) => ({ next, settled: true })))
   }))
   const reach = (ready: boolean) => contained(conversation.send({ type: "reach", ready }, (state) => Conversation.enabled(state, { type: "reach", ready })), "telling Ask Alpha whether the agent is ready")
   try Stream.runForEach(status, effect ({ next, settled }) => {
