@@ -1596,7 +1596,8 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
       keyMap: { [source]: "platform" },
     };
     const rejected = await run("sign", "--request", write(directory, "request.json", request), "--dry-run");
-    expect(rejected).toMatchObject({ ok: false, tag: "UsageError", said: expect.stringContaining("must use its enrolled adservices_api identity") });
+    expect(rejected).toMatchObject({ ok: false, tag: "UsageError" });
+    expect(!rejected.ok && rejected.said).toContain("must use its enrolled adservices_api identity");
   });
 
   it("builds the verified-boot metadata Alpha committed from its key", () => {
