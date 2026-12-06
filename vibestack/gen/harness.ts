@@ -126,12 +126,16 @@ export function harness(
   /** An action body: the given conditions and assignments, with every other variable left as it is. */
   const frame = (conditions: string[], set: Record<string, string>) =>
     `all { ${[...conditions, ...vars.map((v) => `${v}' = ${set[v] ?? v}`)].join(", ")} }`;
+  const heavyAfter = (after: readonly Param[]) => after.length >= 4 || after.some((p) => {
+    const kind = resolve(p.type).kind;
+    return kind === "set" || kind === "list";
+  });
   const guarded = (params: Param[], name: string, guard: string | undefined, guardParams: readonly string[], set: Record<string, string>, conditions: string[] = []) => {
     if (guard && params.length) {
       const needed = new Set(guardParams);
       const before = params.filter((p) => needed.has(p.name));
       const after = params.filter((p) => !needed.has(p.name));
-      if (after.length) {
+      if (after.length && (!before.length || heavyAfter(after))) {
         const check = `all { ${guard}, ${braces(after, name, frame(conditions, set))} }`;
         return before.length ? braces(before, name, check) : check;
       }
