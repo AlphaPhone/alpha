@@ -614,8 +614,8 @@ effect function stageEdit<R = never>(thread: number, event: DraftEdit, change: P
   })
 }
 
-export effect function writeMessageDraft(thread: number, body: string): boolean!!(Drafts | Composer.Machine) {
-  return try stageEdit(thread, { type: "typeText", empty: body === "" }, { body })
+export effect function writeMessageDraft<R = never>(thread: number, body: string, current: boolean!!R = succeed(true)): boolean!!(Drafts | Composer.Machine | R) {
+  return try stageEdit(thread, { type: "typeText", empty: body === "" }, { body }, current)
 }
 
 export effect function offerMessageDraft<R = never>(thread: number, body: string, current: boolean!!R = succeed(true)): boolean!!(Drafts | Composer.Machine | R) {

@@ -146,6 +146,7 @@ function ownerDraftConsequence(view: string, layer: string, { role, label }: Scr
     if (role === "button" && label === "Back to notes") return "destructive";
   }
   if (view === "maps" && layer === "maps-place-name" && role === "field" && label === "Place name") return "destructive";
+  if (view === "messages" && layer === "messages-conversation" && role === "field" && label === "Message") return "destructive";
   return undefined;
 }
 
@@ -289,10 +290,15 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return "refused";
         const owned = prepareOwnedScreenFill(live.element, value);
         if (owned === null || (hasLineFeedOrTab && owned !== undefined)) return "refused";
+        if (wireView === "messages" && target.ownerReview && !owned?.retainedField) return "refused";
         const fieldIsCurrent = (latest: Displayed) => sameVisit(latest, capture)
           && latest.controls.some(({ element }) => element === live.element);
         if (owned !== undefined) {
           flushSync(owned.apply);
+          if (owned.retainedField) {
+            return confirmReadback(id, (latest) => latest.anchor.contains(live.element)
+              && !isScreenTargetProtected(live.element) && owned.confirmed(), 4_000, capture.displayed);
+          }
           return confirmReadback(id, (latest) => fieldIsCurrent(latest) && owned.confirmed());
         }
         const filled = flushSync(() => fillNamedChoice(live.element, value) ?? fillElement(live.element, value));

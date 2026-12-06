@@ -153,6 +153,14 @@ pure def closeDraft(c: Composer): Composer =
 The draft cannot change while it is being sent, while its send's outcome
 is unknown, or while the phone is still clearing the confirmed revision.
 
+In a settled ordinary standalone conversation with one recipient and an
+empty reply, Ask Alpha can offer the mounted Message field. The owner
+reviews the proposed single-line text before the existing draft writer runs.
+Messages confirms the write when the exact next draft revision is kept and
+the same mounted field shows the reviewed text. Changing the conversation or
+the draft retires its earlier offer. The recipient, conversation contents and
+draft text stay out of the screen offer. Send remains an owner action.
+
 ```quint
 pure def bound(c: Composer): bool =
   c.newSend.revision == 0 and c.outgoing.thread == c.thread

@@ -286,6 +286,7 @@ final class AlphaNativeScreen {
             String text = value.isEmpty() ? "Clear the field." : value;
             if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";
             if ("maps".equals(app)) return text + "\n\nMaps\n\nThis replaces the place name draft on the open card.";
+            if ("messages".equals(app)) return text + "\n\nMessages\n\nThis saves an unsent draft in the current conversation.";
             String label = "slack".equals(app) ? "Slack" : "Telegram";
             return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
         }

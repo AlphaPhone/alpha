@@ -218,7 +218,9 @@ function labelled(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEl
 }
 
 function labelOf(element: Element, role: Role, surface: VisibleSurface): string {
-  const publicLabel = element instanceof HTMLButtonElement ? plain(element.dataset.screenLabel ?? "") : "";
+  const labelledPublicly = element instanceof HTMLButtonElement
+    || (element instanceof HTMLTextAreaElement && element.hasAttribute("data-screen-value-withheld"));
+  const publicLabel = labelledPublicly ? plain(element.dataset.screenLabel ?? "") : "";
   const stated = publicLabel || surface.referenced(element) || plain(element.getAttribute("aria-label") ?? "");
   if (stated !== "") return cut(stated, labelUnits);
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) {
@@ -482,6 +484,7 @@ function sameWords(one: string, other: string): boolean {
 interface OwnedScreenFill {
   readonly apply: () => void;
   readonly confirmed: () => boolean;
+  readonly retainedField?: true;
 }
 
 type PrepareScreenFill = (value: string) => OwnedScreenFill | undefined;

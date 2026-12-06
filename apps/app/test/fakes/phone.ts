@@ -276,7 +276,7 @@ export function elizaCloud(cloud: Answering, signedIn: () => boolean, lease: Mai
  * `SecureStorePlugin.kt`, the `ElizaSecureStore` plugin: every call resolves, and says in `ok`, `error` and `outcome`
  * how it went. The fake grants the slots the host's policy opens to the page.
  */
-export function elizaSecureStore(secrets: Map<string, string>, permits: (key: string) => boolean): Faked {
+export function elizaSecureStore(secrets: Map<string, string>, permits: (key: string) => boolean, wait?: (key: string) => Promise<void> | undefined): Faked {
   const denied: ElizaSecureStoreResult = { ok: false, error: "denied", outcome: "Refused" };
   return plugin<ElizaSecureStorePlugin>(() => ({
     get: ({ key }) => Promise.resolve(!permits(key) ? { ok: false, error: "denied" } : secrets.has(key) ? { ok: true, value: secrets.get(key)! } : { ok: false, error: "not_found" }),
@@ -290,12 +290,14 @@ export function elizaSecureStore(secrets: Map<string, string>, permits: (key: st
       secrets.delete(key);
       return Promise.resolve({ ok: true, outcome: "Removed" });
     },
-    compareAndExchange({ key, expected, value }) {
-      if (!permits(key)) return Promise.resolve(denied);
-      if ((secrets.get(key) ?? null) !== expected) return Promise.resolve({ ok: false, error: "conflict", outcome: "Conflict" });
+    async compareAndExchange({ key, expected, value }) {
+      if (!permits(key)) return denied;
+      const held = wait?.(key);
+      if (held) await held;
+      if ((secrets.get(key) ?? null) !== expected) return { ok: false, error: "conflict", outcome: "Conflict" };
       if (value === null) secrets.delete(key);
       else secrets.set(key, value);
-      return Promise.resolve({ ok: true, outcome: value === null ? "Removed" : "Written" });
+      return { ok: true, outcome: value === null ? "Removed" : "Written" };
     },
     status: () => Promise.resolve({ ok: true, available: true, backend: "android_keystore", accessibility: "credential_encrypted_device_only", synchronized: false, accessGroup: "app_only" }),
   }));

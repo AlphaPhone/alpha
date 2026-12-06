@@ -2209,6 +2209,7 @@ describe("Browser hit-test", () => {
   });
 
   // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
+  // spec/app/messages/composer.md, "Story: Keep my draft"
   it('Drives thin Phone and Messages drafts (spec/app/messages/index.md, "Story: Start a new message")', async () => {
     await page.viewport(390, 844);
     const phone = { ...scene(), phone: true, image: true };
@@ -2363,17 +2364,72 @@ describe("Browser hit-test", () => {
     const reply = page.getByRole("textbox", { name: "Text Maya", exact: true });
     await expect.element(reply).toHaveValue("");
     expect(legacyDraftProbes.at(-1)).toEqual({ threadId: `thread:${sourceText.thread}` });
-    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back"]);
+    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back", "Message"]);
     expect(thinOffer()?.layer).toBe("messages-conversation");
+    const replyId = () => thinOffer()?.controls.find(({ label, role }) => label === "Message" && role === "field")?.id ?? "";
+    expect(thinOffer()?.controls.find(({ label }) => label === "Message")).toMatchObject({ consequence: "destructive" });
     const fromEmpty = thinOffer()?.controls[0]?.id ?? "";
     expect(fromEmpty).not.toBe("");
     for (const privateWord of ["Maya", "See you at five", "Text Maya", "Send"]) {
       expect(JSON.stringify(thinOffer())).not.toContain(privateWord);
     }
+    const ownerEditRetires = replyId();
+    expect(ownerEditRetires).not.toBe("");
     await reply.fill("Synthetic reply draft");
     await expect.element(reply).toHaveValue("Synthetic reply draft");
+    expect(thinBridge()?.perform(ownerEditRetires, "Unexpected replacement", true)).toBe("refused");
     expect(thinBridge()?.perform(fromEmpty)).toBe("refused");
     await expect.poll(() => thinOffer()?.controls).toEqual([]);
+    await reply.fill("");
+    await expect.element(reply).toHaveValue("");
+    await expect.poll(replyId).not.toBe("");
+    const staleVisit = replyId();
+    const ownerBack = page.getByRole("button", { name: "Back", exact: true });
+    await ownerBack.click();
+    await expect.element(maya).toBeVisible();
+    await maya.click();
+    await expect.element(reply).toHaveValue("");
+    expect(thinBridge()?.perform(staleVisit, "Unexpected reply after reopening", true)).toBe("refused");
+    await expect.poll(replyId).not.toBe("");
+
+    const written = "Keep this reply on my phone";
+    const replySlot = `sms-draft:v2:thread:${sourceText.thread}`;
+    const rawBefore = messages.secrets.get(replySlot);
+    if (rawBefore === undefined) throw new Error("The owner-cleared reply must already have a saved revision");
+    const before: unknown = JSON.parse(JSON.parse(rawBefore));
+    if (typeof before !== "object" || before === null || !("revision" in before) || typeof before.revision !== "number") {
+      throw new Error("The earlier reply lacks its stored revision");
+    }
+    const releaseSave = Promise.withResolvers<void>();
+    let saves = 0;
+    messages.platform.secureExchange = (slot) => {
+      if (slot !== replySlot) return undefined;
+      saves += 1;
+      return releaseSave.promise;
+    };
+    const reviewedReply = replyId();
+    try {
+      expect(thinBridge()?.perform(reviewedReply, written)).toBe("refused");
+      expect(thinBridge()?.perform(reviewedReply, written, true)).toBe("pending");
+      await expect.poll(() => saves).toBe(1);
+      expect([messages.secrets.get(replySlot), thinBridge()?.status(reviewedReply)]).toEqual([rawBefore, "pending"]);
+    } finally {
+      delete messages.platform.secureExchange;
+      releaseSave.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(reviewedReply)).toBe("applied");
+    await expect.element(reply).toHaveValue(written);
+    const rawAfter = messages.secrets.get(replySlot);
+    if (rawAfter === undefined) throw new Error("The reviewed reply was not saved");
+    expect(JSON.parse(JSON.parse(rawAfter))).toMatchObject({ revision: before.revision + 1, body: written, author: "OwnerWrote", pictures: [],
+      source: { kind: "thread", thread: `thread:${sourceText.thread}` } });
+    expect(thinOffer()?.controls).toEqual([]);
+    expect(JSON.stringify(thinOffer())).not.toContain(written);
+    expect(thinBridge()?.perform(reviewedReply, written, true)).toBe("refused");
+    await ownerBack.click();
+    await expect.element(maya).toBeVisible();
+    await maya.click();
+    await expect.element(reply).toHaveValue(written);
     await reply.fill("");
     await expect.element(reply).toHaveValue("");
     await actThin("Back");

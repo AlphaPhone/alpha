@@ -7,6 +7,7 @@ import { ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Circ
 import { memo, use, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent, type RefCallback } from "react";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { type Shell, enabled } from "../../gen/app__shell.ts";
+import { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import { type Messages as MessagesState, addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, removing, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
 import { Machine as MessagesMachine, canSearch, canSearchAsked } from "../../gen/app__messages.effect.vibe";
@@ -583,18 +584,22 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const witnessedReply = (candidate: ComposerState) => reply !== undefined && settledEmptyReply(candidate, state.thread)
     && candidate.slot.draft.base === reply.slot.draft.base && candidate.slot.draft.edits === reply.slot.draft.edits;
   const thinBack = showsOrdinary && reply !== undefined && witnessedReply(reply) && can({ type: "back" });
+  const currentConversation = () => {
+    const live = currentMessages(runtime);
+    const inbox = runtime.runSync(Effect.flatMap(Inbox, (owner) => owner.get()));
+    return showsOrdinary && conversationIsReady(live, state.thread, state.page.ticket)
+      && inbox.messagesThread === state.thread && inbox.messages.length > 0 && !inbox.messages.some(privatePhoneMessage)
+      && inbox.chosen === "" && inbox.copyRequest === undefined && inbox.deleteTarget === undefined ? live : undefined;
+  };
   const bindBack: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || !thinBack || !reply) return;
     return thinScreenDestination(button, () => {
       const root = button.closest("[data-alpha-messages]");
       const field = root?.querySelector<HTMLTextAreaElement>(replyField);
-      const live = currentMessages(runtime);
+      const live = currentConversation();
       const draft = runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
-      const inbox = runtime.runSync(Effect.flatMap(Inbox, (owner) => owner.get()));
       if (!root || !field || field.value !== "" || root.querySelector("[data-alpha-bar-recorder]") !== null
-        || !witnessedReply(draft) || !conversationIsReady(live, state.thread, state.page.ticket)
-        || inbox.messagesThread !== state.thread || inbox.messages.length === 0 || inbox.messages.some(privatePhoneMessage)
-        || inbox.chosen !== "" || inbox.copyRequest !== undefined || inbox.deleteTarget !== undefined) return undefined;
+        || !witnessedReply(draft) || !live) return undefined;
       return (anchor) => {
         const after = currentMessages(runtime);
         return !button.isConnected && !field.isConnected && anchor.closest("[data-alpha-messages]") === root
@@ -639,13 +644,13 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     } : undefined,
   } : undefined;
   return (
-    <>
-      <header className={cn(header, "pb-2", messagesTop)} data-alpha-navigation-header data-alpha-stage-header
-        data-alpha-thin-layer={showsOrdinary ? messagesConversationLayer : undefined} data-alpha-thin-describe={showsOrdinary ? "" : undefined}>
+    <div data-alpha-messages-conversation="" className="flex min-h-0 flex-1 flex-col"
+      data-alpha-thin-layer={showsOrdinary ? messagesConversationLayer : undefined} data-alpha-thin-describe={showsOrdinary ? "" : undefined}>
+      <header className={cn(header, "pb-2", messagesTop)} data-alpha-navigation-header data-alpha-stage-header>
         {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back"
           ref={thinBack ? bindBack : undefined} data-alpha-thin-control={thinBack ? messagesListLayer : undefined}
           onClick={() => { clearChoice(runtime); void send({ type: "back" }); }}><ChevronLeft /></Button>}
-        <h1 className="flex min-w-0 flex-1 text-lg font-bold">
+        <h1 data-screen-withheld={standalone ? "" : undefined} className="flex min-w-0 flex-1 text-lg font-bold">
           <button type="button" disabled={!openTitle} onClick={openTitle || undefined}
             aria-description={!openTitle ? undefined : several ? "Shows the people in it" : unnamed ? "Adds the number to contacts" : "Opens the contact"}
             className={cn(focusRing, "flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-tile pr-2 text-left disabled:opacity-100")}>
@@ -655,7 +660,8 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
             {openTitle && <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
           </button>
         </h1>
-        {addresses.length === 1 && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label={`Call ${title}`} onClick={() => void send({ type: "call" })}><Call /></Button>}
+        {addresses.length === 1 && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" data-screen-withheld={standalone ? "" : undefined}
+          aria-label={`Call ${title}`} onClick={() => void send({ type: "call" })}><Call /></Button>}
       </header>
       {unnamed && contactsOffered && !shortCode(addresses[0] ?? "") && can(person(0)) && (
         <div className="flex shrink-0 px-4 pb-2 pl-14">
@@ -724,13 +730,17 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
           void send(confirm);
         }}
         onCloseAutoFocus={focusAfterCancel} />
-      <Compose runtime={runtime} title={title} labels={labels} addresses={addresses} thread={state.thread} />
-    </>
+      <Compose runtime={runtime} title={title} labels={labels} addresses={addresses} thread={state.thread}
+        currentReply={showsOrdinary ? () => currentConversation() !== undefined : undefined} />
+    </div>
   );
 }
 
 /** The thread's one person-target input, or its complete draft while the Alpha sheet is up. */
-function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & { title: string; labels: ReadonlyArray<string>; addresses: ReadonlyArray<string>; thread: number }) {
+function Compose({ runtime, title, labels, addresses, thread, currentReply }: MessagesProps & {
+  title: string; labels: ReadonlyArray<string>; addresses: ReadonlyArray<string>; thread: number; currentReply?: (() => boolean) | undefined;
+}) {
+  const standalone = use(StandaloneView) === "Messages";
   const composer = useComposer(runtime, wholeComposer, besideTheEdits);
   const phone = usePhone(runtime, phoneLook, shallow).state;
   const dock = useCommsDock(runtime);
@@ -797,6 +807,42 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
   const handoff = { type: "handOff", supported: sendNow.supported } as const;
   const recorder = voice.state?.recorder;
   const recording = recorder?.field === "MessagesBar" && recorder.stage !== "Closed";
+  const thinReply = currentReply !== undefined && phone.clear && !phone.live && !dock.open && !recording && editable && text === "" && settledEmptyReply(state, thread);
+  const bindReply: RefCallback<HTMLTextAreaElement> = (element) => {
+    fieldRef.current = element;
+    if (!element) return;
+    if (focusRef.current) { focusRef.current = false; element.focus(); }
+    if (!thinReply) return;
+    const base = state.slot.draft.base;
+    const edits = state.slot.draft.edits;
+    const detach = bindScreenFill(element, (value) => {
+      const conversation = element.closest("[data-alpha-messages-conversation]");
+      const liveDraft = () => runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
+      const body = () => runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread)));
+      const here = () => conversation?.contains(element) === true && element.isConnected
+        && fieldRef.current === element && currentReply?.() === true;
+      const ready = () => {
+        if (!here() || !element.hasAttribute("data-alpha-thin-control") || element.readOnly || element.value !== "" || body() !== "") return false;
+        const live = liveDraft();
+        return settledEmptyReply(live, thread) && live.slot.draft.base === base && live.slot.draft.edits === edits
+          && runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get())).telecom === "NoCall";
+      };
+      if (value.trim() === "" || value.length > element.maxLength || !ready()) return undefined;
+      let staged = false;
+      return {
+        retainedField: true,
+        apply: () => { void runtime.runPromise(writeMessageDraft(thread, value, Effect.sync(ready))).then((result) => { staged = result; }, () => undefined); },
+        confirmed: () => {
+          if (!staged || !here() || element.value !== value || body() !== value) return false;
+          const live = liveDraft();
+          return live.thread === thread && live.slot.author === "OwnerWrote" && live.slot.draft.sync === "Kept" && !live.saveFailed
+            && live.slot.draft.base === base + 1 && live.slot.draft.edits === edits + 1 && live.pictures === 0 && live.savedPictures === 0
+            && live.pendingClear.id === 0 && !heldReply(live);
+        },
+      };
+    });
+    return () => { detach(); if (fieldRef.current === element) fieldRef.current = null; };
+  };
   const { retry, discard, stop } = recorderEvents;
   const messageForm = recording ? (
     <div data-alpha-composer data-alpha-bar-recorder="" aria-label="Message dictation" role="group" className="flex min-w-0 flex-1 items-center gap-2">
@@ -809,10 +855,9 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
     <div data-alpha-composer data-alpha-messages-composer className="flex min-w-0 flex-1 items-center gap-1">
       <MessageAttachmentsMenu media={canPicture ? media : undefined} />
       <Textarea className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 leading-field shadow-none focus-visible:outline-none" aria-label={writingTo(labels)} placeholder={writingTo(labels)} rows={1} value={text} maxLength={MMS_MAX_BODY} readOnly={!editable}
-        ref={(element) => {
-          fieldRef.current = element;
-          if (element && focusRef.current) { focusRef.current = false; element.focus(); }
-        }}
+        data-screen-label={standalone ? "Message" : undefined} data-screen-value-withheld={standalone ? "" : undefined}
+        data-alpha-thin-control={thinReply ? "" : undefined}
+        data-alpha-draft-revision={thinReply ? `${state.slot.draft.base}:${state.slot.draft.edits}` : undefined} ref={bindReply}
         onChange={(event) => type(event.target.value)} />
       {([["Attach a picture", picturesInputRef, false], ["Take a picture", cameraInputRef, true]] as const).map(([label, input, camera]) => (
         <Input key={label} ref={input} hidden className="hidden" type="file" aria-label={label} multiple={!camera} capture={camera ? "environment" : undefined} accept={MMS_ATTACHMENT_TYPES.join(",")} disabled={!canPicture} onChange={(event) => {
@@ -828,7 +873,8 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
   return (
     <>
       {draft && (
-        <div data-alpha-draft-bubble={alpha ? "alpha" : "owner"} role="group" aria-label={alpha ? `Message draft to ${addressed}` : "Your draft, not sent"}
+        <div data-alpha-draft-bubble={alpha ? "alpha" : "owner"} data-screen-withheld={standalone ? "" : undefined}
+          role="group" aria-label={alpha ? `Message draft to ${addressed}` : "Your draft, not sent"}
           className={`mx-3 my-2 flex max-h-[55%] max-w-[84%] min-h-0 shrink flex-col gap-2 self-end overflow-y-auto rounded-xl rounded-br-box border-[1.5px] border-dashed px-3.5 py-2.5 wrap-anywhere text-foreground ${alpha ? "border-alpha bg-background" : "border-muted-foreground bg-secondary"}`}>
           <span aria-hidden className="flex items-center gap-1.5 text-xs text-muted-foreground">
             {alpha && <span className="inline-flex size-4.5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-alpha text-alpha-foreground"><Mark aria-hidden className="size-[118%]" /></span>}

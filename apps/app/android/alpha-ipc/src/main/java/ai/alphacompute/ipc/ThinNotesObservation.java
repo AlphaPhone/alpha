@@ -161,7 +161,7 @@ public final class ThinNotesObservation {
             boolean newMessage = "messages-new".equals(layer);
             if (newMessage && (!messages || controls.length() > 2)) return null;
             boolean messageConversation = "messages-conversation".equals(layer);
-            if (messageConversation && (!messages || controls.length() > 1)) return null;
+            if (messageConversation && (!messages || controls.length() > 2)) return null;
             boolean telegramApp = "telegram".equals(profile.app().id());
             boolean telegram = telegramApp && APP_ACTION.equals(profile.carrier());
             boolean telegramChat = "telegram-chat".equals(layer);
@@ -352,7 +352,8 @@ public final class ThinNotesObservation {
                     || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)
                         || "field".equals(role) && "To".equals(label))))
                     || ("New message".equals(label) && messages && (!"messages-list".equals(layer) || !"button".equals(role) || id == null))
-                    || (messageConversation && (id == null || !"button".equals(role) || !"Back".equals(label)))
+                    || (messageConversation && (id == null || !("button".equals(role) && "Back".equals(label)
+                        || messageReplyField(profile, layer, role, label))))
                     || (telegramChat && !chatTools)
                     || (telegramMenu && (id == null || !"button".equals(role) || !"Search in chat".equals(label)))
                     || (telegramSearch && (id == null || !("button".equals(role) && "Close chat search".equals(label)
@@ -392,6 +393,7 @@ public final class ThinNotesObservation {
     }
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (messageReplyField(profile, layer, role, label)) return "destructive";
         if (maps(profile) && "maps-place-name".equals(layer) && "field".equals(role) && "Place name".equals(label)) {
             return "destructive";
         }
@@ -412,6 +414,11 @@ public final class ThinNotesObservation {
         String view = profile.app().id();
         return ("slack".equals(view) && "slack-composer".equals(layer))
             || ("telegram".equals(view) && "telegram-composer".equals(layer));
+    }
+
+    private static boolean messageReplyField(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "messages".equals(profile.app().id())
+            && "messages-conversation".equals(layer) && "field".equals(role) && "Message".equals(label);
     }
 
     private static boolean maps(Profile profile) {
@@ -449,6 +456,7 @@ public final class ThinNotesObservation {
         int limit = albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300
             : recipientQuery ? 230 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
         return value.length() <= limit && (!recipientQuery || (value.indexOf(',') < 0 && value.indexOf(';') < 0))
+            && (!messageReplyField(profile, layer, role, label) || !value.isBlank())
             && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !(lines && (code == '\t' || code == '\n')))
                 || code == 0x2028 || code == 0x2029);
     }
@@ -470,6 +478,7 @@ public final class ThinNotesObservation {
 
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
         if (profile == null) return false;
+        if (messageReplyField(profile, layer, role, label)) return true;
         if (phoneVoicemailPlayback(profile, layer)) return "button".equals(role) && "Play".equals(label);
         if ("telegram".equals(profile.app().id())) {
             return APP_ACTION.equals(profile.carrier()) && "button".equals(role) && (telegramChatTools(layer, label)

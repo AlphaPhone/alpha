@@ -53,7 +53,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, chooser.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"", "")));
     }
 
-    @Test public void admitsOnlyBackOnTheSignedMessagesConversation() {
+    @Test public void admitsOnlyBackAndAReviewedDraftOnTheSignedMessagesConversation() {
         var policy = AlphaSuitePolicy.defaults();
         var rule = policy.ruleForView("Messages");
         var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);
@@ -65,10 +65,22 @@ public final class AlphaSuitePolicyTest {
         String layout = """
             {"protocol":"ai.alphacompute.screen.v1","view":"messages","layer":"messages-conversation","revision":8,"controls":[%s]}
             """;
+        String field = """
+            {"role":"field","label":"Message","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}
+            """.strip();
         var offered = ThinNotesObservation.offer(messages, layout.formatted(control));
         assertNotNull(offered);
         assertEquals("Conversation", offered.publicTitle());
         assertEquals(List.of("Back"), offered.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        var ordinary = ThinNotesObservation.offer(messages, layout.formatted(control + "," + field));
+        assertNotNull(ordinary);
+        assertEquals(List.of("Back", "Message"), ordinary.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(messages, ordinary.layer(), "field", "Message"));
+        assertTrue(ThinNotesObservation.needsActionFocus(messages, ordinary.layer(), "field", "Message"));
+        assertFalse(ThinNotesObservation.needsActionFocus(wrongCarrier, ordinary.layer(), "field", "Message"));
+        assertTrue(ThinNotesObservation.acceptsInput(messages, ordinary.layer(), "field", "Message", "Keep this reply"));
+        assertFalse(ThinNotesObservation.acceptsInput(messages, ordinary.layer(), "field", "Message", " "));
+        assertFalse(ThinNotesObservation.acceptsInput(messages, ordinary.layer(), "field", "Message", "First\nSecond"));
         var observation = ThinNotesObservation.offer(messages, layout.formatted(""));
         assertNotNull(observation);
         assertTrue(observation.controls().isEmpty());
@@ -76,6 +88,9 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(slack, layout.formatted(control).replace("\"messages\"", "\"slack\"")));
         assertNull(ThinNotesObservation.offer(messages, layout.formatted(control.replace("Back", "Send"))));
         assertNull(ThinNotesObservation.offer(messages, layout.formatted(control.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(messages, layout.formatted(field.replace("\"consequence\":\"destructive\",", ""))));
+        assertNull(ThinNotesObservation.offer(messages, layout.formatted(field.replace("\"role\":\"field\"", "\"role\":\"field\",\"value\":\"Private reply\""))));
+        assertNull(ThinNotesObservation.offer(messages, layout.formatted(field.replace("Message", "Text to someone"))));
     }
 
     @Test public void admitsOnlyUncommittedToAndBackOnTheSignedNewMessageDraft() {
