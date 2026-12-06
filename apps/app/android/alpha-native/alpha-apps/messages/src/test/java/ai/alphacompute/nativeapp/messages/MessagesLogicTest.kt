@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -264,5 +266,71 @@ class MessagesLogicTest {
         store.openThread("msg-maya")
         store.openThread("msg-sam")
         assertNull(MessagesOrganizer.buildGroupedNotificationSummary(store.uiState.value.threads))
+    }
+
+    @Test
+    fun contextBuilderRedactsOtpThreadsAndAgentOpenNeverAutoSends() {
+        val otpThread = MessageThread(
+            id = "msg-otp",
+            senderName = "Bank Alert",
+            phoneNumber = "33221",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_709_999L,
+            timeLabel = "Now",
+            unreadCount = 1,
+            isVerificationOtp = true,
+            messages = listOf(
+                MessageBubble("otp-1", false, "Your 2FA verification code is 847291.", "Now"),
+            ),
+        )
+        val unsavedThread = MessageThread(
+            id = "msg-unsaved",
+            senderName = "+1 (415) 555-7788",
+            phoneNumber = "+14155557788",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_709_998L,
+            timeLabel = "Now",
+            unreadCount = 0,
+            messages = listOf(
+                MessageBubble("u-1", false, "See you outside", "Now"),
+            ),
+        )
+        val store = MessagesStore(initialThreads = fixtureThreads() + otpThread + unsavedThread)
+        store.openThread("msg-otp")
+        val otpSnapshot = MessagesContextBuilder.fromState(store.uiState.value)
+        val otpWire = otpSnapshot.toBoundedSnapshotJson()
+        assertEquals("messages", otpSnapshot.view)
+        assertEquals("/messages/thread/redacted", otpSnapshot.route)
+        assertTrue(otpSnapshot.sensitive)
+        assertNull(otpSnapshot.focusedEntityId)
+        assertEquals("Verification thread (redacted)", otpSnapshot.summary)
+        assertFalse(otpWire.contains("847291"))
+
+        store.openThread("msg-unsaved")
+        val unsavedSnapshot = MessagesContextBuilder.fromState(store.uiState.value)
+        val unsavedWire = unsavedSnapshot.toBoundedSnapshotJson()
+        assertEquals("Conversation", unsavedSnapshot.summary)
+        assertFalse(unsavedWire.contains("7788"))
+
+        store.openThread("msg-maya")
+        val clearSnapshot = MessagesContextBuilder.fromState(store.uiState.value)
+        val clearWire = clearSnapshot.toBoundedSnapshotJson()
+        assertFalse(clearSnapshot.sensitive)
+        assertEquals("msg-maya", clearSnapshot.focusedEntityId)
+        assertFalse(clearWire.contains(store.uiState.value.activeThread!!.latestBody))
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val composeOpen = VerifiedAgentOpen(
+            uri = "alpha://messages/compose?to=4155550199&name=Alex&body=On+my+way",
+            claimId = "m-1",
+            ticket = 1,
+            nonce = "nm-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(MessagesAgentOpenHandler.apply(store, composeOpen))
+        assertEquals("On my way", store.uiState.value.composerText)
+        assertTrue(store.uiState.value.activeThread!!.messages.isEmpty())
+        assertEquals(true to null, replies.last())
     }
 }

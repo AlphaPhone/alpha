@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AntiSlopGuard
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
@@ -8,6 +9,7 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -177,5 +179,44 @@ class AssistantStateTest {
         assertEquals(2, active.turns.size)
         assertEquals(TurnAuthor.USER, active.turns[0].author)
         assertFalse(AntiSlopGuard.containsCannedAck(active.turns[1].text))
+    }
+
+    @Test
+    fun contextBuilderOmitsRawTurnBodiesAndAgentOpenHandlesNewAndPromptDraft() = runTest {
+        val store = createStore()
+        store.submitPrompt(explicitPrompt = "Private prompt secret-body-9921")
+        val state = store.uiState.value
+        val snapshot = AssistantContextBuilder.fromState(state)
+        val wireJson = snapshot.toBoundedSnapshotJson()
+        assertEquals("assistant", snapshot.view)
+        assertEquals("chat", snapshot.screen)
+        assertEquals(state.activeThreadId, snapshot.focusedEntityId)
+        assertFalse(wireJson.contains("secret-body-9921"))
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val openPrompt = VerifiedAgentOpen(
+            uri = "alpha://assistant/new?prompt=Summarize+today",
+            claimId = "c-1",
+            ticket = 1,
+            nonce = "n-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(AssistantAgentOpenHandler.apply(store, openPrompt))
+        assertEquals("Summarize today", store.uiState.value.composerText)
+        assertEquals(2, store.uiState.value.threads.size)
+        assertTrue(store.uiState.value.activeThread!!.turns.isEmpty())
+        assertEquals(listOf(true to null), replies)
+
+        val wrongHost = VerifiedAgentOpen(
+            uri = "alpha://notes/new",
+            claimId = "c-2",
+            ticket = 2,
+            nonce = "n-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertFalse(AssistantAgentOpenHandler.apply(store, wrongHost))
+        assertEquals(false to "RouteRefused", replies.last())
     }
 }

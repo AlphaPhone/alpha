@@ -1,10 +1,12 @@
 package ai.alphacompute.nativeapp.notes
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.AntiSlopGuard
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -253,5 +255,85 @@ class NotesLogicTest {
         assertNull(store.uiState.value.alphaAnalysis)
         val updated = store.uiState.value.notes.first { it.id == "note-packing" }
         assertTrue(updated.body.contains("3 flight items left"))
+    }
+
+    @Test
+    fun contextBuilderOmitsRawBodyAndAgentOpenNavigatesCreatesAndReportsMissing() {
+        val store = createStore(initialSeedNotes = fixtureNotes())
+        val created = store.createNote(
+            initialTitle = "Budget",
+            initialBody = "Confidential account number 998877",
+            openInEditor = true,
+        )
+        val snapshot = NotesContextBuilder.fromState(store.uiState.value)
+        val wireJson = snapshot.toBoundedSnapshotJson()
+        assertEquals("notes", snapshot.view)
+        assertEquals("editor", snapshot.screen)
+        assertEquals(created, snapshot.focusedEntityId)
+        assertEquals("Budget", snapshot.summary)
+        assertFalse(wireJson.contains("998877"))
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val openExisting = VerifiedAgentOpen(
+            uri = "alpha://notes/note/note-packing",
+            claimId = "n-1",
+            ticket = 1,
+            nonce = "x-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, openExisting))
+        assertEquals("note-packing", store.uiState.value.editingNoteId)
+        assertEquals(true to null, replies.last())
+
+        val countBeforeTitleParam = store.uiState.value.notes.size
+        val openExistingWithTitleParam = VerifiedAgentOpen(
+            uri = "alpha://notes/note/note-packing?title=Ignored",
+            claimId = "n-1b",
+            ticket = 1,
+            nonce = "x-1b",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, openExistingWithTitleParam))
+        assertEquals("note-packing", store.uiState.value.editingNoteId)
+        assertEquals(countBeforeTitleParam, store.uiState.value.notes.size)
+        assertEquals(true to null, replies.last())
+
+        val openListWithTitleParam = VerifiedAgentOpen(
+            uri = "alpha://notes/list?title=Ignored",
+            claimId = "n-1c",
+            ticket = 1,
+            nonce = "x-1c",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, openListWithTitleParam))
+        assertNull(store.uiState.value.editingNoteId)
+        assertEquals(countBeforeTitleParam, store.uiState.value.notes.size)
+        assertEquals(true to null, replies.last())
+
+        val openNew = VerifiedAgentOpen(
+            uri = "alpha://native_notes/new?title=Grocery+List",
+            claimId = "n-2",
+            ticket = 2,
+            nonce = "x-2",
+            payload = """{"body":"Oat milk"}""",
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, openNew))
+        assertEquals("Grocery List", store.uiState.value.editingNote?.title)
+        assertEquals("Oat milk", store.uiState.value.editingNote?.body)
+
+        val openMissing = VerifiedAgentOpen(
+            uri = "alpha://notes/note/does-not-exist",
+            claimId = "n-3",
+            ticket = 3,
+            nonce = "x-3",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertFalse(NotesAgentOpenHandler.apply(store, openMissing))
+        assertEquals(false to "NotFound", replies.last())
     }
 }
