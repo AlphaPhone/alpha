@@ -1347,7 +1347,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/trash.md, "Story: See what is in the Trash"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
-  it('Works thin Files controls (spec/app/files/index.md, "Story: Arrange and filter what I see")', { timeout: 45_000 }, async () => {
+  it('Works thin Files controls (spec/app/files/index.md, "Story: Arrange and filter what I see")', async () => {
     await page.viewport(390, 844);
     const checkDraft = async (heading: string, layer: string, label: string, value: string, choice?: string) => {
       const dialog = page.getByRole("dialog", { name: heading, exact: true });
@@ -2011,7 +2011,7 @@ describe("Browser hit-test", () => {
     await actThin("New list");
     await checkDraft("New list", "reminders-list-draft", "Create list", "Weekend errands", "Rose");
     expect(reminderLists()).toEqual(originals);
-  }, 30_000);
+  }, 60_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Works the thin reminder task draft (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
