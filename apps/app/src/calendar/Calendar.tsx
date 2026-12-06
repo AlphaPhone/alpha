@@ -1630,7 +1630,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
           <CalendarFormCard className="h-14 flex-row items-center gap-3.5 pr-3 pl-4">
             <Video aria-hidden className="size-5.5 shrink-0 text-muted-foreground" />
             <span className="grow text-body leading-plain">Video link</span>
-            <CalendarSwitch aria-label="Video link" checked={fields.video === true} disabled={!canEdit} onCheckedChange={(video) => (video ? picked : withExtras)({ ...fields, video })} />
+            <CalendarSwitch aria-label="Video link" data-alpha-thin-control={thinNew && thinDraft && destination === "Phone" && !otherAccount ? "" : undefined}
+              checked={fields.video === true} disabled={!canEdit} onCheckedChange={(video) => (video ? picked : withExtras)({ ...fields, video })} />
           </CalendarFormCard>
         ) : null}
         <FormPeopleCard people={people} picking={picking} canEdit={canEdit} typedEmail={typedEmail} addable={addable} thin={peopleScope}

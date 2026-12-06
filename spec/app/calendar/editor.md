@@ -372,6 +372,10 @@ its own: while the agent's calendar is chosen, these rows offer only what
 that calendar holds (once, no alert, no video link), so Save stays in
 reach. Choosing the agent's calendar sets them back to that.
 
+In the standalone new-event editor, Ask Alpha can press Video link when
+This phone's calendar is selected. The switch confirms the checked state
+of the same draft. The owner chooses whether to finish in Android Calendar.
+
 ### People, a video call or alerts make the form one for Android Calendar
 
 ```quint
