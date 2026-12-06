@@ -513,6 +513,13 @@ pure def sometimesAnItemIsComingBack(s: Trash): bool = busy(s) and s.job.kind ==
 
 ### The owner is shown what will be erased, one item, the marked items or everything listed, and a change to the list voids the confirmation
 
+From the ordinary Trash list, an open review of one item or of emptying
+the Trash offers its public title and Cancel to Ask Alpha in Launcher and
+standalone Files. Cancel applies to the exact current review and returns
+to the same mounted Trash listing. A changed list or reopened review
+retires the earlier offer. The owner can still cancel a stale review.
+The affected items and the permanent action stay in the owner's view.
+
 ```quint
 pure def canAskToErase(s: Trash, entry: Entry, by: Actor): bool =
   by == Owner and fresh(s) and s.entries.includes(entry) and not(s.erasing.showing)

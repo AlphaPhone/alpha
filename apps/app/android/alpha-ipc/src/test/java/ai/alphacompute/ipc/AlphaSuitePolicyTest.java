@@ -1024,6 +1024,26 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, trashItem.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), trashItem));
 
+        String emptyReview = trashItem.replace("files-trash-item", "files-trash-empty-review");
+        var emptying = ThinNotesObservation.offer(files, emptyReview);
+        assertNotNull(emptying);
+        assertEquals("Empty Trash", emptying.publicTitle());
+        assertEquals(handle, emptying.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, emptyReview.replace("Cancel", "Empty")));
+        assertNull(ThinNotesObservation.offer(files, emptyReview.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(files, emptyReview.replace(",\"id\":\"" + handle + "\"", "")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), emptyReview));
+
+        String deleteReview = emptyReview.replace("files-trash-empty-review", "files-trash-delete-review");
+        var deleting = ThinNotesObservation.offer(files, deleteReview);
+        assertNotNull(deleting);
+        assertEquals("Delete permanently", deleting.publicTitle());
+        assertEquals(handle, deleting.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, deleteReview.replace("Cancel", "Delete")));
+        assertNull(ThinNotesObservation.offer(files, deleteReview.replace("}]",
+            "},{\"role\":\"button\",\"label\":\"Cancel\",\"id\":\"b6f02767-5af6-4c56-8c31-4c483cec5859\"}]")));
+        assertNull(ThinNotesObservation.offer(notes, deleteReview.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+
         String nestedDraft = offered.replace("files-preview-options", "files-destination-folder-draft").replace("[]",
             "[{\"role\":\"field\",\"label\":\"Name\",\"id\":\"" + handle + "\"},"
                 + "{\"role\":\"button\",\"label\":\"Cancel\",\"id\":\"b6f02767-5af6-4c56-8c31-4c483cec5859\"}]");

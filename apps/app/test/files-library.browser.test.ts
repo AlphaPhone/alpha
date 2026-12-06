@@ -379,6 +379,63 @@ it('Cancels a Trash item card from its Ask Alpha dock (spec/app/files/trash.md, 
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it.each(["Empty", "Delete"] as const)('Cancels the %s Trash confirmation in Launcher (spec/app/files/trash.md, "Story: Erase for good")', async (mode) => {
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const name = "Old disposal.txt";
+  const item = { id: "93", was: { volume: "primary", path: `Documents/${name}`, directory: false, mimeType: "text/plain", size: 720, modified: 4 }, deletedAt: world.now };
+  world.files.trash.push(item);
+  const operation = `cancel-trash-review-${mode.toLowerCase()}`;
+  const review = textReview(world.notes.owner, operation, { type: "screen_press", label: "Cancel" });
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
+  try {
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
+    await page.getByRole("button", { name: "Trash", exact: true }).click();
+    const trash = page.getByRole("group", { name: "In the Trash", exact: true });
+    const row = trash.getByRole("button", { name, exact: true });
+    await expect.element(row).toBeVisible();
+    const list = trash.element();
+    const kept = row.element();
+    const providerCalls = world.files.calls.length;
+    if (mode === "Empty") await page.getByRole("button", { name: "Empty", exact: true }).click();
+    else {
+      await row.click();
+      await page.getByRole("dialog", { name, exact: true }).getByRole("button", { name: "Delete now", exact: true }).click();
+    }
+
+    const title = mode === "Empty" ? "Empty Trash" : "Delete permanently";
+    const confirmation = page.getByRole("dialog", { name: `${title}?`, exact: true });
+    await expect.element(confirmation.getByRole("button", { name: mode, exact: true })).toBeEnabled();
+    const portal = confirmation.element();
+    const dock = confirmation.getByRole("region", { name: "Ask Alpha", exact: true });
+    await expect.element(dock).toBeVisible();
+    await dock.getByRole("button", { name: "Open conversation" }).click();
+    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Cancel");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Closing the confirmation."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
+    await expect.element(confirmation).not.toBeInTheDocument();
+    await expect.element(row).toBeVisible();
+    expect([portal.isConnected, trash.element() === list, row.element() === kept, world.files.trash, world.files.calls.slice(providerCalls)])
+      .toEqual([false, true, true, [item], []]);
+    const metadata = world.ask.metadata.at(-1);
+    expect(metadata).toMatchObject({ screen: { view: "files", layer: title, controls: [
+      expect.objectContaining({ label: "Cancel", role: "button" }),
+    ] } });
+    expect(JSON.stringify(metadata)).not.toMatch(/Old disposal|Documents|1 item|"label":"(?:Empty|Delete)"|Message Alpha/u);
+  } finally {
+    await closeAll();
+  }
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Fill a folder draft and review Create from its dialog (spec/app/files/index.md, "Story: Change my files")', async () => {
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, image: true };
