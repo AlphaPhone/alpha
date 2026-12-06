@@ -23,6 +23,7 @@ type Destination = {
   readonly capture: DestinationReadback;
   readonly source?: string | object;
   readonly settlement?: "local-draft" | "read";
+  readonly alternateLayer?: string;
 };
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
@@ -54,8 +55,9 @@ const destinations = new WeakMap<Element, Destination>();
 /** Binds the mounted destination to the control. An exact source keeps the binding current through an equivalent redraw. */
 export function thinScreenDestination(
   element: HTMLElement, capture: DestinationReadback, source?: Destination["source"], settlement?: Destination["settlement"],
+  alternateLayer?: Destination["alternateLayer"],
 ): () => void {
-  const binding = { capture, source, settlement };
+  const binding = { capture, source, settlement, alternateLayer };
   destinations.set(element, binding);
   return () => { if (destinations.get(element) === binding) destinations.delete(element); };
 }
@@ -123,7 +125,7 @@ function sameAction(one: Action, other: Action): boolean {
     if (other.kind !== one.kind || other.layer !== one.layer || other.witness !== one.witness) return false;
     const previous = one.destination;
     const current = other.destination;
-    if (previous?.settlement !== current?.settlement) return false;
+    if (previous?.settlement !== current?.settlement || previous?.alternateLayer !== current?.alternateLayer) return false;
     return previous?.source !== undefined || current?.source !== undefined
       ? previous?.source === current?.source
       : previous?.capture === current?.capture;
@@ -134,7 +136,7 @@ function sameAction(one: Action, other: Action): boolean {
 
 function pressedOn(screen: Displayed, press: Press, from: Displayed): boolean {
   if (press.kind === "navigation") {
-    return screen.layer === press.layer && (press.witness === null
+    return (screen.layer === press.layer || screen.layer === press.destination?.alternateLayer) && (press.witness === null
       || (screen.anchor === from.anchor && screen.anchor.getAttribute(readinessMarker) === press.witness));
   }
   const current = screen.controls.find(({ element }) => element === press.element);

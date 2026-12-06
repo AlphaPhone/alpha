@@ -429,6 +429,20 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
     await expect.poll(() => host.alphaThinScreen?.status(playId)).toBe("applied");
   };
   await start();
+  const retainedPlayback = world.notes.playing;
+  await openVoiceShare();
+  const playingShare = read()?.offer;
+  expect(playingShare).toMatchObject({ layer: "notes-share", controls: [
+    { id: expect.any(String), role: "button", label: "Close share" },
+  ] });
+  await pressNamed("Close share");
+  await expect.element(voiceShare).not.toBeInTheDocument();
+  await expect.element(stop).toBeEnabled();
+  expect(voiceDetail.element()).toBe(voicePane);
+  expect(voiceMore.element()).toBe(moreButton);
+  expect(world.notes.playing).toBe(retainedPlayback);
+  expect(mutations).toEqual([]);
+
   const late = world.notes.tellPlaybackStarted;
   expect(late).toBeDefined();
   expect(host.alphaThinScreen?.perform(beforePlaying)).toBe("refused");
@@ -440,13 +454,48 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   const stopHandle = () => stopOffer()?.controls[0]?.id ?? "";
   const player = stop.element();
   const earlierClip = stopHandle();
+  await openVoiceShare();
+  const earlierShare = read()?.offer?.controls[0]?.id ?? "";
+  expect(earlierShare).not.toBe("");
   world.notes.endPlaying?.();
+  await expect.poll(() => voicePane.querySelector('button[aria-label="Play recording"]:not([disabled])') !== null).toBe(true);
+  expect(host.alphaThinScreen?.perform(earlierShare)).toBe("refused");
+  await pressNamed("Close share");
+  await expect.element(voiceShare).not.toBeInTheDocument();
   await expect.element(play).toBeEnabled();
   await start(late);
   await expect.element(stop).toBeEnabled();
   expect(stop.element()).toBe(player);
   expect(host.alphaThinScreen?.perform(earlierClip)).toBe("refused");
   expect(world.notes.playing?.noteId).toBe(noteId);
+
+  await openVoiceShare();
+  const closingDialog = voiceShare.element();
+  const exitMotion = closingDialog.ownerDocument.createElement("style");
+  exitMotion.textContent = `@keyframes held-share-exit { from { opacity: 1; } to { opacity: 0; } }
+    [data-test-share-exit][data-state="closed"] { animation: held-share-exit 1s paused !important; }`;
+  closingDialog.setAttribute("data-test-share-exit", "");
+  closingDialog.ownerDocument.head.append(exitMotion);
+  try {
+    const closingShare = read()?.offer?.controls[0]?.id ?? "";
+    expect(closingShare).not.toBe("");
+    expect(host.alphaThinScreen?.perform(closingShare)).toBe("pending");
+    expect(closingDialog.isConnected).toBe(true);
+    world.notes.endPlaying?.();
+    await expect.poll(() => voicePane.querySelector('button[aria-label="Play recording"]:not([disabled])') !== null).toBe(true);
+    const [animation] = closingDialog.getAnimations();
+    expect(animation).toBeDefined();
+    animation?.finish();
+    await expect.element(voiceShare).not.toBeInTheDocument();
+    await expect.element(play).toBeEnabled();
+    await expect.poll(() => host.alphaThinScreen?.status(closingShare)).toBe("applied");
+  } finally {
+    exitMotion.remove();
+  }
+  expect(voiceDetail.element()).toBe(voicePane);
+  expect(voiceMore.element()).toBe(moreButton);
+  expect(mutations).toEqual([]);
+  await start();
 
   world.notes.haltRefused = true;
   const refusedStop = stopHandle();

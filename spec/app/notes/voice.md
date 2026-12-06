@@ -341,8 +341,10 @@ The phone reads that saved revision again before it offers the text to the
 system, clipboard, file chooser or email composer. A closed chooser gives
 no consent to a second destination.
 In standalone Notes, Ask Alpha can press Close share after the owner opens it
-on an idle saved voice note. The same voice note and its More control return,
-and all share destinations stay with the owner.
+on a saved voice note, including during playback. Closing returns to the same
+voice note and its More control. Playback continues on the same request or
+returns to Play recording if that request finishes on its own while Share is
+closing. The share destinations stay with the owner.
 
 ```quint
 pure def canOpenShare(v: VoiceNote, by: Actor): bool =

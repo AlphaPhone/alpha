@@ -686,14 +686,18 @@ function VoiceNote(props: NoteDetailProps) {
   })) : undefined;
   const player = device.canPlay && audio;
   const canPlay = player && current && voice.can(play, "Owner");
+  const canStop = player && voice.can(stop, "Owner");
   const starting = props.captureNotesReturn !== undefined && quiet && canPlay;
-  const stopping = props.captureNotesReturn !== undefined && quiet && player && voice.can(stop, "Owner");
+  const stopping = props.captureNotesReturn !== undefined && quiet && canStop;
   const sameClip = (live: VoiceNoteState) => live.showing && live.owner === state.owner && live.note === state.note
     && live.opened === state.opened && live.revision === state.revision
     && runtime.runSync(NoteContent).snapshot().collection === collection;
-  const offerCloseShare = props.captureNotesReturn !== undefined && ordinary && state.play.status === "Idle" && voice.can(closeShare, "Owner");
+  const restingLayer = canPlay || (close && state.play.status === "Idle") ? voiceNoteLayer : undefined;
+  const shareReturnLayer = props.captureNotesReturn !== undefined && ordinary && !state.unconfirmed && voice.can(closeShare, "Owner")
+    ? (canStop ? voicePlaybackLayer : restingLayer) : undefined;
   const bindCloseVoiceShare = (button: HTMLButtonElement | null) => {
-    if (!button || !offerCloseShare) return;
+    if (!button || !shareReturnLayer) return;
+    const playing = shareReturnLayer === voicePlaybackLayer;
     return thinScreenDestination(button, () => {
       const dialog = button.closest(`[role="dialog"][data-alpha-thin-layer="${shareLayer}"]`);
       const trigger = moreRef.current;
@@ -703,11 +707,14 @@ function VoiceNote(props: NoteDetailProps) {
         || trigger.getAttribute("aria-expanded") !== "false" || before !== state || !sameClip(before)) return undefined;
       return (anchor) => {
         const after = readVoice();
+        const finished = playing && after.play.ticket === before.play.ticket && after.play.status === "Loaded";
         return !dialog.isConnected && anchor === pane && moreRef.current === trigger && pane.contains(trigger)
+          && pane.getAttribute("data-alpha-thin-layer") === (finished ? voiceNoteLayer : shareReturnLayer)
           && !trigger.disabled && trigger.getAttribute("aria-expanded") === "false"
-          && sameClip(after) && !after.sharing && after.play === before.play && quietVoice(after);
+          && sameClip(after) && !after.sharing && !after.halting && !after.unconfirmed && quietVoice(after)
+          && (after.play === before.play || finished);
       };
-    }, state);
+    }, state, undefined, playing ? voiceNoteLayer : undefined);
   };
   const bindPlay = (button: HTMLButtonElement | null) => {
     if (!button || !starting) return;
@@ -783,7 +790,7 @@ function VoiceNote(props: NoteDetailProps) {
       <NoteSharePanel open={state.sharing && current}
         close={() => { if (voice.can(closeShare, "Owner")) void voice.send(closeShare, From.owner); }}
         choose={chooseDestination} canSave={!native() || runtime.runSync(NoteDocuments).available}
-        screenClose={offerCloseShare ? { layer: shareLayer, returnLayer: voiceNoteLayer, bind: bindCloseVoiceShare } : undefined}
+        screenClose={shareReturnLayer ? { layer: shareLayer, returnLayer: shareReturnLayer, bind: bindCloseVoiceShare } : undefined}
         restore={() => moreRef.current?.focus({ preventScroll: true })} />
       {canTranscribe && <Button className="mt-4" variant="secondary" onClick={() => generate()}>Generate transcript</Button>}
       {state.listen.status === "Loading" && <div className="mt-4 flex items-center gap-2">
