@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { pixelBundleInputs } from "../src/commands/pixel-bundle.ts";
-import { publishStable, stablePublicationReceipts, type PixelPublication } from "../src/commands/pixel-stable.ts";
+import { isVersionedPixelTag, publishStable, stablePublicationReceipts, type PixelPublication } from "../src/commands/pixel-stable.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-release.ts";
 
 const shaOf = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -93,23 +93,45 @@ function bundleFixture(manifestUrl: string) {
 }
 
 describe("pixel-bundle OS channel tag validation", () => {
-  it("accepts dedicated os-* production tags as well as os-pilot", () => {
+  it("accepts own versioned release tags, dedicated os-* production tags and os-pilot", () => {
+    const versioned = pixelBundleInputs(
+      bundleFixture("https://github.com/AlphaPhone/alpha/releases/download/alpha-v1400/alpha-os-901-1.zip"),
+    );
+    expect(versioned.ota.tag).toBe("alpha-v1400");
+    expect(versioned.ota.assetName).toBe("alpha-os-901-1.zip");
+    expect(versioned.ota.hostedOnVersioned).toBe(true);
+
+    const osBuild = pixelBundleInputs(
+      bundleFixture("https://github.com/AlphaPhone/alpha/releases/download/alpha-os-alpha.901.1/alpha-os-901-1.zip"),
+    );
+    expect(osBuild.ota.tag).toBe("alpha-os-alpha.901.1");
+    expect(osBuild.ota.hostedOnVersioned).toBe(true);
+
     const stable = pixelBundleInputs(
       bundleFixture("https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-901-1.zip"),
     );
     expect(stable.ota.tag).toBe("os-stable");
+    expect(stable.ota.hostedOnVersioned).toBe(false);
     expect(stable.ota.url).toBe("https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-901-1.zip");
 
     const pilot = pixelBundleInputs(
       bundleFixture("https://github.com/AlphaPhone/alpha/releases/download/os-pilot/alpha-os-901-1.zip"),
     );
     expect(pilot.ota.tag).toBe("os-pilot");
+    expect(pilot.ota.hostedOnVersioned).toBe(false);
+
+    expect(isVersionedPixelTag("alpha-v1400")).toBe(true);
+    expect(isVersionedPixelTag("alpha-os-alpha.901.1")).toBe(true);
+    expect(isVersionedPixelTag("os-stable")).toBe(false);
+    expect(isVersionedPixelTag("alpha-v0")).toBe(false);
   });
 
-  it("rejects non-OS channel tags and malformed download URLs", () => {
+  it("rejects mismatched versioned tags, non-OS channel tags, fastboot asset collisions and malformed URLs", () => {
     const badUrls = [
       "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-os-901-1.zip",
-      "https://github.com/AlphaPhone/alpha/releases/download/alpha-v1400/alpha-os-901-1.zip",
+      "https://github.com/AlphaPhone/alpha/releases/download/alpha-v1401/alpha-os-901-1.zip",
+      "https://github.com/AlphaPhone/alpha/releases/download/alpha-os-alpha.902.1/alpha-os-901-1.zip",
+      "https://github.com/AlphaPhone/alpha/releases/download/alpha-v1400/alpha-pixel10a-alpha.901.1-fastboot.zip",
       "https://github.com/AlphaPhone/alpha/releases/download/os-/alpha-os-901-1.zip",
       "https://github.com/AlphaPhone/alpha/releases/download/os-stable/nested/alpha-os-901-1.zip",
       "https://example.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-901-1.zip",
@@ -222,6 +244,20 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
       expect(published).toHaveLength(5);
       await publishStable(candidate(7), port);
       expect(published.at(-1)).toBe(7);
+
+      const preparedUrls: string[] = [];
+      const resolved = await publishStable(candidate(8), {
+        ...port,
+        prepare: (incoming, prior) => {
+          expect(prior?.manifest.buildTimestamp).toBe(7);
+          const url = "https://github.com/AlphaPhone/alpha/releases/download/alpha-v1408/alpha-os-8-1.zip";
+          preparedUrls.push(url);
+          return Promise.resolve({ ...incoming, manifest: { ...incoming.manifest, url } });
+        },
+      });
+      expect(resolved.sha256).toBe(candidate(8).manifest.sha256);
+      expect(preparedUrls).toEqual(["https://github.com/AlphaPhone/alpha/releases/download/alpha-v1408/alpha-os-8-1.zip"]);
+      expect(live?.manifest.url).toBe(preparedUrls[0]);
     } finally { storage.mockRestore(); }
   });
 });

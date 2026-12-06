@@ -67,6 +67,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun selectNavPolicyMode(mode: NavPolicyMode) = client.selectNavPolicyMode(mode)
 
+    fun launchLinuxTerminal() = client.launchLinuxTerminal()
+
     override fun onCleared() {
         client.close()
         super.onCleared()

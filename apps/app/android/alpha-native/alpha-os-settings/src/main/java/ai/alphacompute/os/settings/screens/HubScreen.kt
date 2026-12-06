@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SettingsSuggest
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.dp
 fun HubScreen(
     state: AlphaOsUiState,
     onNavigate: (String) -> Unit,
+    onLaunchLinuxTerminal: () -> Unit = {},
 ) {
     val phoneUseSummary = buildString {
         val activeProfile = state.phoneUse.activeProfile
@@ -163,6 +165,28 @@ fun HubScreen(
                             StatusPill(
                                 label = if (state.agent.meetsLocalRamGuardrail) "Local ready" else "Hybrid",
                                 tone = if (state.agent.meetsLocalRamGuardrail) StatusTone.Ok else StatusTone.Active,
+                            )
+                        },
+                    )
+                }
+                item {
+                    val avfTone = when (state.avfTerminal.availability) {
+                        "ready" -> StatusTone.Ok
+                        "needs_enable" -> StatusTone.Active
+                        else -> StatusTone.Neutral
+                    }
+                    val avfClickable = state.avfTerminal.availability == "ready" ||
+                        state.avfTerminal.availability == "needs_enable"
+                    SettingsActionRow(
+                        title = "Linux Terminal (AVF)",
+                        summary = state.avfTerminal.lastLaunchMessage ?: state.avfTerminal.summaryLine,
+                        leadingIcon = Icons.Rounded.Terminal,
+                        showChevron = avfClickable,
+                        onClick = if (avfClickable) onLaunchLinuxTerminal else null,
+                        trailingContent = {
+                            StatusPill(
+                                label = state.avfTerminal.statusLabel,
+                                tone = avfTone,
                             )
                         },
                     )

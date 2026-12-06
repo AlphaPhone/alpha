@@ -5,9 +5,9 @@ run-name: Publish OS update ${{ inputs.asset_name || format('Pixel {0}.{1}', inp
 # soon as a production Pixel signing succeeds; it can also be dispatched with the private GCS
 # coordinates of a signed OS OTA archive. The workflow downloads the signed archive at its exact
 # generation, verifies its SHA-256 and enrolled releasekey signature, generates alpha-os-update.json,
-# uploads the immutable archive to its enrolled channel, verifies anonymous download within UpdateChannel's
-# 3-redirect limit, advances alpha-os-update.json, checks live channel health, and finalizes the
-# versioned alpha-v<version> downloads.
+# publishes the durable whole OTA archive on its versioned release (or its enrolled pilot channel),
+# verifies anonymous download within UpdateChannel's 3-redirect limit, advances alpha-os-update.json
+# on os-stable, and checks live channel health.
 on:
   workflow_dispatch:
     inputs:
@@ -195,18 +195,14 @@ jobs:
           work="$OS_PUBLISH_WORK"
           if [[ -n "$PIXEL_RUN" ]]; then
             [[ -z "$CHANNEL_TAG" || "$CHANNEL_TAG" == os-stable ]]
-            OS_CHANNEL_TAG=os-stable
-          else
-            OS_CHANNEL_TAG=${CHANNEL_TAG:-os-pilot}
-            [[ "$OS_CHANNEL_TAG" != os-stable ]]
-          fi
-          [[ "$OS_CHANNEL_TAG" =~ ^os-[A-Za-z0-9][A-Za-z0-9._-]{0,124}$ ]] || { echo "Invalid channel_tag: $OS_CHANNEL_TAG" >&2; exit 1; }
-          pnpm -s release os-manifest --ota "$work/ota.zip" --asset "$OS_ASSET_NAME" --tag "$OS_CHANNEL_TAG" --out "$work/alpha-os-update.json"
-          if [[ -n "$PIXEL_RUN" ]]; then
             node ../../packages/cli/src/main.ts pixel-bundle --json --receipts "$RUNNER_TEMP/pixel-bundle-receipts" \
-              --manifest "$work/alpha-os-update.json" --stable-ota "$work/ota.zip" | tee "$work/versioned-release.json"
+              --manifest "$work/alpha-os-update.json" --stable-ota "$work/ota.zip" --ota-asset "$OS_ASSET_NAME" | tee "$work/versioned-release.json"
             exit 0
           fi
+          OS_CHANNEL_TAG=${CHANNEL_TAG:-os-pilot}
+          [[ "$OS_CHANNEL_TAG" != os-stable ]]
+          [[ "$OS_CHANNEL_TAG" =~ ^os-[A-Za-z0-9][A-Za-z0-9._-]{0,124}$ ]] || { echo "Invalid channel_tag: $OS_CHANNEL_TAG" >&2; exit 1; }
+          pnpm -s release os-manifest --ota "$work/ota.zip" --asset "$OS_ASSET_NAME" --tag "$OS_CHANNEL_TAG" --out "$work/alpha-os-update.json"
           live="https://github.com/AlphaPhone/alpha/releases/download/$OS_CHANNEL_TAG/alpha-os-update.json"
           if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 --max-filesize 65536 "$live" -o "$work/live.json" ||
             ! cmp -s "$work/live.json" "$work/alpha-os-update.json"; then

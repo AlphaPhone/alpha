@@ -1,5 +1,6 @@
 package ai.alphacompute.localllm;
 
+import ai.alphacompute.control.AvfTerminalBridge;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
@@ -123,6 +124,16 @@ public final class AlphaLocalLlmPlugin extends Plugin {
         dispatch(call, "setMode", call.getData());
     }
 
+    /** Probes AVF, {@code pvmfw}, Linux Terminal package state, and 8 GB RAM coexistence status. */
+    @PluginMethod public void avfStatus(PluginCall call) {
+        dispatch(call, "avfStatus", call.getData());
+    }
+
+    /** Evicts local LLM weights when RAM guardrails require it and launches {@code com.android.virtualization.terminal}. */
+    @PluginMethod public void launchLinuxTerminal(PluginCall call) {
+        dispatch(call, "launchLinuxTerminal", call.getData());
+    }
+
     /**
      * Headless dispatch entry point allowing {@code AlphaCorePluginDispatch} to serve
      * {@code AlphaLocalLlm} calls from standalone thin apps without a WebView bridge.
@@ -240,6 +251,10 @@ public final class AlphaLocalLlmPlugin extends Plugin {
                 syncSharedLlmPreferences(context, manager.mode(), manager.activeModelId());
                 yield updated;
             }
+            case "avfStatus" -> AvfTerminalBridge.forAndroid(context).probe().toJson();
+            case "launchLinuxTerminal" -> AvfTerminalBridge.forAndroid(context)
+                .prepareAndLaunch(() -> manager.evictForWorkload("avf_terminal_launch"))
+                .toJson();
             default -> throw new AlphaLocalModelManager.ModelRefusedException("UNSUPPORTED_METHOD", "Unsupported AlphaLocalLlm method: " + method);
         };
     }

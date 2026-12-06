@@ -528,8 +528,12 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    locations.
 4. **release-downloads** queues the OS publication with the Pixel run, admission
    attempt and signing attempt. It verifies the signed OTA's digest and release
-   key, publishes it to `os-stable`, reads the public manifest and ZIP back, and
-   finalizes `alpha-v<version>` with the signed release record. The production
+   key, publishes the durable whole OTA archive on its versioned release
+   (`alpha-v<version>`, or `alpha-os-<buildNumber>` for a subsequent OS build of
+   an already-published launcher) alongside the signed APK, fastboot image, AVB
+   public key, signed release record and `alpha-release-bundle.json`, advances
+   the small `alpha-os-update.json` pointer on `os-stable`, and reads both the
+   public manifest and whole OTA ZIP back. The production
    publisher compares each candidate's security patch level and rollback
    locations to the preceding protected signed record. On first publication it
    checks the enrolled trust profile and verifies that no predecessor exists. No recovery drill holds
@@ -617,7 +621,7 @@ the complete image. Each file is checked against its indexed size and SHA-256.
     check_file "$joined" "$bytes" "$digest"
     mv "$joined" "./$image"
   fi
-  ota_url=$(jq -er '.ota.url | select(test("^https://github[.]com/AlphaPhone/alpha/releases/download/os-stable/[A-Za-z0-9][A-Za-z0-9._-]{0,127}[.]zip$"))' "$index")
+  ota_url=$(jq -er '.ota.url | select(test("^https://github[.]com/AlphaPhone/alpha/releases/download/(os-stable|alpha-v[1-9][0-9]*|alpha-os-alpha[.][1-9][0-9]*[.][1-9][0-9]*)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}[.]zip$"))' "$index")
   ota=${ota_url##*/}
   bytes=$(jq -er .ota.bytes "$index")
   digest=$(jq -er .ota.sha256 "$index")
@@ -632,7 +636,7 @@ the complete image. Each file is checked against its indexed size and SHA-256.
 )
 ```
 
-A production Pixel with the updater enabled fetches this whole archive from the `os-stable` manifest.
+A production Pixel with the updater enabled discovers this durable whole archive from `os-stable/alpha-os-update.json`.
 [GitHub Releases](https://github.com/AlphaPhone/alpha/releases)
 
 A Pixel build for an existing launcher publication can be dispatched with

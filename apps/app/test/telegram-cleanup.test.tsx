@@ -144,6 +144,7 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
         meAbout: undefined,
         pinnedByChat: {},
         openedFrom: undefined,
+        botCommands: [],
       };
     };
     const shelf = createShelf<TelegramShown>(baseShown("AllChats", 0));
@@ -175,6 +176,9 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
       forward: () => Effect.succeed({ outcome: "not-delivered" as const, messages: [] }),
       pin: (input) => Effect.succeed({ outcome: "not-delivered" as const, chat: input.chat, message: input.message, pinned: false }),
       sendMedia: () => Effect.succeed({ outcome: "not-delivered" as const }),
+      loadBotCommands: () => Effect.void,
+      botCallback: () => Effect.succeed({ ok: false as const, message: "stub" }),
+      requestWebApp: () => Effect.succeed({ ok: false as const, message: "stub" }),
       approve: () => Effect.void,
       decline: () => Effect.void,
       look: () => Effect.void,

@@ -29,8 +29,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -726,6 +732,355 @@ public final class AlphaLocalLlmTest {
         } finally {
             host.stop();
         }
+    }
+
+    @Test public void inferenceHostServesStatusAndIdempotentLoadWithoutBlockingDuringGeneration() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-llm-lock-");
+        Path modelsDir = tempDir.resolve("models");
+        Path socketPath = tempDir.resolve("ipc/local-llm.sock");
+        AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            modelsDir.toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 7326L; }
+                @Override public long freeDiskMb() { return 100_000L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+        Path modelFile = manager.modelFile(gemma).toPath();
+        Files.createDirectories(modelFile.getParent());
+        createSparseFile(modelFile, gemma.sizeBytes());
+
+        CountDownLatch inDecode = new CountDownLatch(1);
+        CountDownLatch releaseDecode = new CountDownLatch(1);
+        AtomicInteger openContexts = new AtomicInteger(0);
+        AlphaLocalInferenceHost.NativeLlmEngine slowEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            private int step;
+            @Override public boolean isAvailable() { return true; }
+            @Override public long openContext(String bundleDir) {
+                openContexts.incrementAndGet();
+                return 301L;
+            }
+            @Override public void closeContext(long contextHandle) {}
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return new int[] { 1, 2, 3 }; }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                step = 0;
+                return 401L;
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) { step = 0; }
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                if (step++ == 0) {
+                    inDecode.countDown();
+                    try {
+                        assertTrue(releaseDecode.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return "{\"text\":\"1517<end_of_turn>\",\"done\":true,\"nout\":2}";
+                }
+                return "{\"text\":\"\",\"done\":true,\"nout\":0}";
+            }
+            @Override public void resetStream(long streamHandle) {}
+            @Override public void closeStream(long streamHandle) {}
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, slowEngine, hostUnixSocketServerFactory());
+        host.start();
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        try {
+            Future<JSONObject> generateFuture = exec.submit(() -> {
+                try (SocketChannel client = openHostUnixClient(socketPath)) {
+                    BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(client), StandardCharsets.UTF_8));
+                    BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(client), StandardCharsets.UTF_8));
+                    out.write(new JSONObject()
+                        .put("id", "gen-1")
+                        .put("op", "generate_stream")
+                        .put("modelId", gemma.id())
+                        .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "37 * 41")))
+                        .toString());
+                    out.write('\n');
+                    out.flush();
+                    String line;
+                    while ((line = in.readLine()) != null) {
+                        JSONObject frame = new JSONObject(line);
+                        if ("done".equals(frame.optString("event"))) {
+                            return frame;
+                        }
+                    }
+                    return null;
+                }
+            });
+
+            assertTrue(inDecode.await(5, TimeUnit.SECONDS));
+            assertTrue(host.isGenerating());
+
+            try (SocketChannel probe = openHostUnixClient(socketPath)) {
+                BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(probe), StandardCharsets.UTF_8));
+                BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(probe), StandardCharsets.UTF_8));
+
+                out.write(new JSONObject().put("id", "status-mid").put("op", "status").toString());
+                out.write('\n');
+                out.flush();
+                JSONObject statusMid = new JSONObject(in.readLine());
+                assertTrue(statusMid.getBoolean("ok"));
+                assertTrue(statusMid.getBoolean("generating"));
+                assertEquals(gemma.id(), statusMid.getString("loadedModelId"));
+
+                out.write(new JSONObject().put("id", "load-mid").put("op", "load").put("modelId", gemma.id()).toString());
+                out.write('\n');
+                out.flush();
+                JSONObject loadMid = new JSONObject(in.readLine());
+                assertTrue(loadMid.getBoolean("ok"));
+                assertTrue(loadMid.getBoolean("loaded"));
+                assertEquals(gemma.id(), loadMid.getString("modelId"));
+                assertEquals(1, openContexts.get());
+            }
+
+            releaseDecode.countDown();
+            JSONObject done = generateFuture.get(5, TimeUnit.SECONDS);
+            assertNotNull(done);
+            assertTrue(done.getBoolean("ok"));
+            assertEquals("1517", done.getString("text"));
+            assertFalse(host.isGenerating());
+
+            try (SocketChannel probeAfter = openHostUnixClient(socketPath)) {
+                BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(probeAfter), StandardCharsets.UTF_8));
+                BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(probeAfter), StandardCharsets.UTF_8));
+                out.write(new JSONObject().put("id", "status-after").put("op", "status").toString());
+                out.write('\n');
+                out.flush();
+                JSONObject statusAfter = new JSONObject(in.readLine());
+                assertTrue(statusAfter.getBoolean("ok"));
+                assertFalse(statusAfter.getBoolean("generating"));
+            }
+        } finally {
+            releaseDecode.countDown();
+            exec.shutdownNow();
+            host.stop();
+        }
+    }
+
+    @Test public void queuedGenerateDoesNotClobberCancelAndAbortsWaitingTurnPromptly() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-local-llm-cancel-queue-");
+        Path socketPath = tempDir.resolve("ipc/local-llm.sock");
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            tempDir.resolve("models").toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 7326L; }
+                @Override public long freeDiskMb() { return 100_000L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+
+        CountDownLatch turnAEntered = new CountDownLatch(1);
+        CountDownLatch releaseTurnA = new CountDownLatch(1);
+        CountDownLatch turnCEntered = new CountDownLatch(1);
+        CountDownLatch releaseTurnC = new CountDownLatch(1);
+        AtomicInteger turnASteps = new AtomicInteger(0);
+        AtomicInteger turnCSteps = new AtomicInteger(0);
+        AtomicInteger activeTurnIndex = new AtomicInteger(0);
+
+        AlphaLocalInferenceHost.NativeLlmEngine engine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            private int stepInTurn;
+            @Override public boolean isAvailable() { return true; }
+            @Override public long openContext(String bundleDir) { return 701L; }
+            @Override public void closeContext(long contextHandle) {}
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return new int[] { 1, 2 }; }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                return 801L;
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) {
+                activeTurnIndex.incrementAndGet();
+                stepInTurn = 0;
+            }
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                int turn = activeTurnIndex.get();
+                int step = stepInTurn++;
+                if (turn == 1) {
+                    turnASteps.incrementAndGet();
+                    if (step == 0) {
+                        turnAEntered.countDown();
+                        try {
+                            assertTrue(releaseTurnA.await(5, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return "{\"text\":\"PartA \",\"done\":false,\"nout\":1}";
+                    }
+                    return "{\"text\":\"UnwantedA<end_of_turn>\",\"done\":true,\"nout\":1}";
+                }
+                if (turn == 2) {
+                    return "{\"text\":\"TurnB ok<end_of_turn>\",\"done\":true,\"nout\":2}";
+                }
+                turnCSteps.incrementAndGet();
+                if (step == 0) {
+                    turnCEntered.countDown();
+                    try {
+                        assertTrue(releaseTurnC.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return "{\"text\":\"PartC \",\"done\":false,\"nout\":1}";
+                }
+                return "{\"text\":\"UnwantedC<end_of_turn>\",\"done\":true,\"nout\":1}";
+            }
+            @Override public void resetStream(long streamHandle) {}
+            @Override public void closeStream(long streamHandle) {}
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, engine, hostUnixSocketServerFactory());
+        ExecutorService exec = Executors.newFixedThreadPool(3);
+        try {
+            String modelId = AlphaLocalLlmCatalog.DEFAULT_MODEL_ID;
+            Future<AlphaLocalChatTemplate.ParsedCompletion> turnAFuture = exec.submit(() -> host.generate(
+                modelId,
+                List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Turn A")),
+                List.of(),
+                32,
+                0.0f,
+                null
+            ));
+            assertTrue(turnAEntered.await(5, TimeUnit.SECONDS));
+
+            host.cancel();
+
+            AtomicReference<Thread> turnBThread = new AtomicReference<>();
+            Future<AlphaLocalChatTemplate.ParsedCompletion> turnBFuture = exec.submit(() -> {
+                turnBThread.set(Thread.currentThread());
+                return host.generate(
+                    modelId,
+                    List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Turn B")),
+                    List.of(),
+                    32,
+                    0.0f,
+                    null
+                );
+            });
+            awaitThreadWaiting(turnBThread);
+
+            releaseTurnA.countDown();
+            AlphaLocalChatTemplate.ParsedCompletion turnAResult = turnAFuture.get(5, TimeUnit.SECONDS);
+            AlphaLocalChatTemplate.ParsedCompletion turnBResult = turnBFuture.get(5, TimeUnit.SECONDS);
+            assertEquals(1, turnASteps.get());
+            assertEquals("PartA", turnAResult.text());
+            assertEquals("TurnB ok", turnBResult.text());
+
+            Future<AlphaLocalChatTemplate.ParsedCompletion> turnCFuture = exec.submit(() -> host.generate(
+                modelId,
+                List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Turn C")),
+                List.of(),
+                32,
+                0.0f,
+                null
+            ));
+            assertTrue(turnCEntered.await(5, TimeUnit.SECONDS));
+
+            AtomicReference<Thread> turnDThread = new AtomicReference<>();
+            Future<AlphaLocalChatTemplate.ParsedCompletion> turnDFuture = exec.submit(() -> {
+                turnDThread.set(Thread.currentThread());
+                return host.generate(
+                    modelId,
+                    List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Turn D")),
+                    List.of(),
+                    32,
+                    0.0f,
+                    null
+                );
+            });
+            awaitThreadWaiting(turnDThread);
+
+            host.cancel();
+            AlphaLocalChatTemplate.ParsedCompletion turnDResult = turnDFuture.get(2, TimeUnit.SECONDS);
+            assertEquals("", turnDResult.text());
+            assertEquals(0, turnDResult.usage().completionTokens());
+            assertFalse(turnCFuture.isDone());
+
+            releaseTurnC.countDown();
+            AlphaLocalChatTemplate.ParsedCompletion turnCResult = turnCFuture.get(5, TimeUnit.SECONDS);
+            assertEquals(1, turnCSteps.get());
+            assertEquals("PartC", turnCResult.text());
+            assertEquals(3, activeTurnIndex.get());
+        } finally {
+            releaseTurnA.countDown();
+            releaseTurnC.countDown();
+            exec.shutdownNow();
+            host.stop();
+        }
+    }
+
+    @Test public void trimMemoryEnforcesEightGigabyteUiHiddenAndWorkloadEvictionGuard() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-local-llm-ram-guard-");
+        java.util.concurrent.atomic.AtomicLong totalRam = new java.util.concurrent.atomic.AtomicLong(8_192L);
+        java.util.concurrent.atomic.AtomicLong availRam = new java.util.concurrent.atomic.AtomicLong(2_414L);
+        AtomicBoolean lowMem = new AtomicBoolean(false);
+        AtomicInteger releases = new AtomicInteger(0);
+
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            tempDir.resolve("models").toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return totalRam.get(); }
+                @Override public long freeDiskMb() { return 50_000L; }
+                @Override public long availableRamMb() { return availRam.get(); }
+                @Override public boolean isLowMemory() { return lowMem.get(); }
+            },
+            (url, resumeFrom) -> { throw new IOException("No network in RAM guard test"); }
+        );
+        manager.setMemoryReleaseHook(releases::incrementAndGet);
+
+        assertTrue(manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
+        assertEquals(1, releases.get());
+        assertEquals("trim_ui_hidden_constrained_ram", manager.lastEvictionReason());
+        assertTrue(manager.lastEvictionAtMs() > 0L);
+
+        totalRam.set(12_288L);
+        availRam.set(6_144L);
+        assertFalse(manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
+        assertEquals(1, releases.get());
+
+        availRam.set(2_000L);
+        assertTrue(manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
+        assertEquals(2, releases.get());
+        assertEquals("trim_ui_hidden_low_headroom", manager.lastEvictionReason());
+
+        availRam.set(5_000L);
+        assertFalse(manager.onTrimMemory(5));
+        assertEquals(2, releases.get());
+
+        lowMem.set(true);
+        assertTrue(manager.onTrimMemory(5));
+        assertEquals(3, releases.get());
+        assertEquals("trim_running_moderate_low_ram", manager.lastEvictionReason());
+
+        lowMem.set(false);
+        assertTrue(manager.evictForWorkload("avf_terminal_launch"));
+        assertEquals(4, releases.get());
+        assertEquals("avf_terminal_launch", manager.lastEvictionReason());
+
+        JSONObject status = manager.statusJson(true, "/tmp/local-llm.sock");
+        assertEquals(12_288L, status.getLong("deviceRamMb"));
+        assertEquals(5_000L, status.getLong("availableRamMb"));
+        assertFalse(status.getBoolean("lowMemory"));
+        assertFalse(status.getBoolean("constrainedRamDevice"));
+        assertEquals("avf_terminal_launch", status.getString("lastEvictionReason"));
+        assertTrue(status.getLong("lastEvictionAtMs") > 0L);
+
+        totalRam.set(8_192L);
+        assertTrue(manager.statusJson(true, "/tmp/local-llm.sock").getBoolean("constrainedRamDevice"));
+    }
+
+    private static void awaitThreadWaiting(AtomicReference<Thread> ref) throws InterruptedException {
+        long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadlineNs) {
+            Thread thread = ref.get();
+            if (thread != null && thread.getState() == Thread.State.WAITING) {
+                return;
+            }
+            Thread.sleep(5L);
+        }
+        fail("Timed out waiting for queued generation thread to enter WAITING state");
     }
 
     private static void createSparseFile(Path path, long sizeBytes) throws IOException {
