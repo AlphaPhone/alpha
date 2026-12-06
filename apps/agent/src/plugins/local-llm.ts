@@ -696,6 +696,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["notes", new Map([
     ["notes-options", "Notes options"],
+    ["notes-editor-actions", "Note actions"],
     ["notes-selection-empty", "Select notes"],
     ["notes-selection", "Select notes"],
     ["notes-folder-rename", "Rename folder"],
@@ -753,7 +754,8 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
   const panel = title === screen.text ? title : undefined;
   const fileMenu = screen.view === "files" && screen.layer === "files-preview-options" ? "File actions" : undefined;
   if (askingMenu) {
-    const menu = panel === "Browser menu" || panel === "Photos tools" || panel === "Chat options" || panel === "Notes options" ? panel : fileMenu;
+    const menu = panel === "Browser menu" || panel === "Photos tools" || panel === "Chat options"
+      || panel === "Notes options" || panel === "Note actions" ? panel : fileMenu;
     return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   }
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";

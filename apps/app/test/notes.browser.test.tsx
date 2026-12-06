@@ -418,6 +418,7 @@ it('Opens and returns from Recently deleted with Ask Alpha (spec/app/notes/trash
   await close();
 });
 
+// spec/app/notes/actions.md, "The owner opens the menu over the note the editor shows saved, with nothing else of Notes over it"
 it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
@@ -474,5 +475,36 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await page.getByRole("button", { name: "Open Screen draft title", exact: true }).click();
   await expect.element(note).toHaveValue(body);
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words/u);
+  const more = page.getByRole("button", { name: "More", exact: true });
+  const actions = page.getByRole("menu", { name: "Note actions", exact: true });
+  await expect.element(more).toBeVisible();
+  const savedMore = offered("More");
+  expect(savedMore).toMatchObject({ role: "button", label: "More", id: expect.any(String) });
+  const trigger = more.element();
+  const editor = trigger.closest('[data-alpha-subview="notes-editor"]');
+  const bodyField = note.element();
+  const saved = world.notes.notes.find((row) => row.title === "Screen draft title");
+  const revision = world.notes.revision;
+  await more.click();
+  await expect.element(actions).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(actions).not.toBeInTheDocument();
+  expect(host.alphaThinScreen?.perform(savedMore?.id ?? "")).toBe("refused");
+
+  const freshMore = offered("More");
+  expect(freshMore?.id).toBeDefined();
+  await press(freshMore?.id ?? "");
+  await expect.element(actions).toBeVisible();
+  expect(actions.element().id).toBe(trigger.getAttribute("aria-controls"));
+  await expect.element(page.getByRole("menuitem", { name: "Share note", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
+  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) });
+  await userEvent.keyboard("{Escape}");
+  await expect.element(actions).not.toBeInTheDocument();
+  expect(bodyField).toBe(note.element());
+  expect(more.element()).toBe(trigger);
+  expect(trigger.closest('[data-alpha-subview="notes-editor"]')).toBe(editor);
+  await expect.element(note).toHaveValue(body);
+  expect([world.notes.revision, world.notes.notes.find((row) => row.title === "Screen draft title")]).toEqual([revision, saved]);
   await close();
 });

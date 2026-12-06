@@ -6,6 +6,8 @@ import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, typ
 import * as Notes from "../../gen/app__notes.ts";
 import { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
 import * as Editor from "../../gen/app__notes__editor.ts";
+import { Machine as EditorMachine } from "../../gen/app__notes__editor.effect.vibe";
+import { Machine as ActionsMachine, canOpenMenu } from "../../gen/app__notes__actions.effect.vibe";
 import * as Trash from "../../gen/app__notes__trash.ts";
 import { Machine as TrashMachine } from "../../gen/app__notes__trash.effect.vibe";
 import { Machine as LinkMachine } from "../../gen/app__notes__linkNote.effect.vibe";
@@ -53,6 +55,7 @@ type RenameFolder = { readonly op: "RenameFolder"; readonly folder: Notes.Folder
 type Form = { readonly op: "AddFolder" } | RenameFolder;
 const renameFolderLayer = "notes-folder-rename";
 const emptySelectionLayer = "notes-selection-empty";
+const editorActionsLayer = "notes-editor-actions";
 const noteRowNumbers = new WeakMap<HTMLButtonElement, number>();
 
 function sameRenameFolder(current: Notes.Notes, draft: RenameFolder): boolean {
@@ -191,6 +194,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   const [pending] = useState((): Pending => externalStore(""));
   const [unboundMenu, setUnboundMenu] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
   const shareRef = useRef<HTMLDivElement>(null);
   const edit = useCallback((mutate: (draft: DraftWords) => DraftWords) => {
     const updated = content.updateDraft(mutate);
@@ -227,6 +231,38 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   const reviewed = menuBound && actionsState.sharing;
   const thinDraft = kind === "Text" && current.link.tie === "NoLink" && !current.gone && !current.deleting
     && current.draft.sync !== "Conflicted" && !reviewed && !(menuBound ? actionsState.open : unboundMenu);
+  const ordinarySavedText = (state: Editor.Editor) => state.showing && state.owner > 0 && state.note > 0 && !state.fresh
+    && state.link.tie === "NoLink" && !state.gone && !state.deleting && !state.failed && state.draft.sync === "Kept";
+  const savedText = kind === "Text" && ordinarySavedText(current);
+  const offerMore = savedText && thinDraft && actions.can(sharing, "Owner");
+  const describeActions = savedText && menuBound && actionsState.open && !reviewed;
+  const bindMore = (trigger: HTMLButtonElement | null) => {
+    moreRef.current = trigger;
+    const draft = content.snapshot().draft;
+    if (!trigger || !offerMore || draft?.creation !== creation || draft.kind !== "Text" || draft.id === "") return;
+    const exactEditor = () => {
+      const latest = runtime.runSync(EditorMachine.use((machine) => machine.get()));
+      return ordinarySavedText(latest) && latest.owner === current.owner && latest.note === current.note
+        && latest.draft.base === current.draft.base && content.snapshot().draft === draft;
+    };
+    const readActions = () => runtime.runSync(ActionsMachine.use((machine) => machine.get()));
+    const cleanup = thinScreenDestination(trigger, () => {
+      const editor = trigger.closest('[data-alpha-subview="notes-editor"]');
+      if (!editor || !exactEditor() || trigger.getAttribute("aria-expanded") !== "false" || actionsRef.current !== null
+        || !canOpenMenu(readActions(), sharing.note, sharing.revision, sharing.link, sharing.saved, "Owner")) return undefined;
+      return (anchor) => {
+        const opened = readActions();
+        return exactEditor() && editor.contains(trigger) && anchor === actionsRef.current && anchor.id !== ""
+          && anchor.getAttribute("aria-label") === "Note actions" && trigger.getAttribute("aria-controls") === anchor.id
+          && trigger.getAttribute("aria-expanded") === "true" && opened.open && !opened.sharing
+          && opened.owner === current.owner && opened.note === current.note && opened.revision === current.draft.base;
+      };
+    }, draft);
+    return () => {
+      cleanup();
+      if (moreRef.current === trigger) moreRef.current = null;
+    };
+  };
   const reviewShare = { type: "reviewShare" } as const;
   const closeShare = { type: "closeShare" } as const;
   const chooseDestination = (destination: Destination) => {
@@ -261,8 +297,11 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
       } else setUnboundMenu(open);
       if (!open && actions.can({ type: "closeMenu" }, "Owner")) void actions.send({ type: "closeMenu" }, From.owner);
     }}>
-      <MenuTrigger ref={moreRef} aria-label="More" className={cn(focusRing, "flex h-13 w-11 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
-      <MenuContent aria-label="Note actions" aria-labelledby={undefined} align="end" alignOffset={-61} sideOffset={4} className={noteMenuPanel}>
+      <MenuTrigger ref={bindMore} aria-label="More" data-alpha-thin-control={offerMore ? editorActionsLayer : undefined}
+        className={cn(focusRing, "flex h-13 w-11 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
+      <MenuContent ref={actionsRef} data-alpha-thin-layer={describeActions ? editorActionsLayer : undefined}
+        data-alpha-thin-describe={describeActions ? "" : undefined} aria-label="Note actions" aria-labelledby={undefined}
+        align="end" alignOffset={-61} sideOffset={4} className={noteMenuPanel}>
         {current.link.tie === "NoLink" && <MenuItem ref={shareRef} aria-label="Share note" className={noteMenuItem} disabled={shareChoice === undefined} onSelect={shareChoice}><Share2 /> Share</MenuItem>}
         <MenuItem className={noteMenuItem} disabled={pinChoice === undefined} onSelect={pinChoice}><Pin /> {pinned ? "Unpin" : "Pin"}</MenuItem>
         <div role="separator" className="my-1 border-t border-border" />

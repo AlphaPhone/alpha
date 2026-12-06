@@ -499,6 +499,7 @@
     {"id":"notes.standalone-previous-back","area":"notes","kind":"flow","what":"Describe owner-opened Previous notes and go Back from an old note and the list","cases":[],"journeys":["notes.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"notes.standalone-trash-back","area":"notes","kind":"flow","what":"Open Recently deleted from Notes options, describe it, and press Back to notes","cases":[],"journeys":["notes.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"notes.standalone-detail-back","area":"notes","kind":"flow","what":"Press Back to notes from an owner-opened link note or idle voice note","cases":[],"journeys":["notes.browser.test.tsx","local-llm.eliza.test.tsx"]},
+    {"id":"notes.standalone-editor-more","area":"notes","kind":"flow","what":"Open and describe the actions menu of a saved plain-text note","cases":[],"journeys":["notes.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"notes.options-stale","area":"notes","kind":"safety","what":"Refuse a delayed press after the Notes options menu closes and reopens","cases":[],"journeys":["assistant.test.tsx"]},
     {"id":"notes.native-search","area":"notes","kind":"field","what":"Fill Search your notes in the foreground standalone Compose Notes list","cases":[],"journeys":["assistant.test.tsx"]},
     {"id":"notes.native-layout","area":"notes","kind":"button","what":"Press the foreground standalone Compose Notes layout control","cases":[],"journeys":["assistant.test.tsx"]},

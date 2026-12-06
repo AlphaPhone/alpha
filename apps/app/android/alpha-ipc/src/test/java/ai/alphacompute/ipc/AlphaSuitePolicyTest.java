@@ -1613,6 +1613,32 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-draft", "field", "Folder name", "a".repeat(41)));
     }
 
+    @Test public void admitsTheSignedNotesEditorMoreAndOnlyTheActionsTitle() {
+        var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
+        String id = "b54c40df-7eb4-4cfe-ad11-6095294b63c4";
+        String more = "{\"role\":\"button\",\"label\":\"More\",\"id\":\"" + id + "\"}";
+        String shape = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"%s","revision":8,"controls":[%s]}
+            """;
+        String editor = shape.formatted("notes-editor", more);
+        var opener = ThinNotesObservation.offer(notes, editor);
+        assertNotNull(opener);
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "More", null, false)), opener.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, editor));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted("notes-list", more)));
+        assertNull(ThinNotesObservation.offer(notes, editor.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(notes, editor.replace("\"label\":\"More\"", "\"label\":\"More\",\"disabled\":true")));
+        var menu = ThinNotesObservation.offer(notes, shape.formatted("notes-editor-actions", ""));
+        assertNotNull(menu);
+        assertEquals("Note actions", menu.publicTitle());
+        assertEquals(List.of(), menu.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted("notes-editor-actions", "")));
+        for (String label : List.of("More", "Share note", "Pin", "Delete", "Move to private folder", "Screen draft title")) {
+            assertNull(ThinNotesObservation.offer(notes, shape.formatted("notes-editor-actions", more.replace("More", label))));
+        }
+    }
+
     @Test public void admitsClearFilterOnlyInTheSignedNotesList() {
         var policy = AlphaSuitePolicy.defaults();
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);

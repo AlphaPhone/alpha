@@ -555,6 +555,9 @@ one current control and the exact requested value. A fill receipt confirms
 the draft was filled. The Notes editor still owns save and its result.
 Note titles, contents, privately entered values, recording, linked
 editors, deletion, and review surfaces stay on the phone.
+In the current saved plain-text editor, Ask Alpha can press More and
+describe the fixed Note actions title. The menu's actions remain with
+the owner.
 An owner-opened link note or idle voice note can offer only Back to notes.
 It returns to the same loaded list without opening a link or using playback.
 The packaged WebView Clock app can offer Add city from World Clock and

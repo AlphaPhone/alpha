@@ -489,6 +489,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Back to notes" },
       },
       {
+        text: "Press More", view: "notes", layer: "notes-editor",
+        controls: [
+          { role: "button", label: "Back to notes", consequence: "destructive" },
+          { role: "button", label: "More" },
+          { role: "field", label: "Title", consequence: "outward" },
+          { role: "field", label: "Note", consequence: "outward" },
+        ],
+        operation: { type: "screen_press", label: "More" },
+      },
+      {
         text: "Press Select", view: "notes", layer: "notes-options",
         controls: [{ role: "button", label: "Select" }, { role: "button", label: "Recently deleted" }, { role: "button", label: "New folder" }],
         operation: { type: "screen_press", label: "Select" },
@@ -812,6 +822,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "In Notes, I can see Back to notes." },
         { view: "notes", layer: "notes-options", title: "Notes options", button: "Rename folder", question: "What menu is open?",
           reply: "Notes options is open." },
+        { view: "notes", layer: "notes-editor-actions", title: "Note actions", question: "What menu is open?",
+          reply: "Note actions is open." },
+        { view: "notes", layer: "notes-editor-actions", title: "Private note title", question: "What menu is open?",
+          reply: "The current view is Notes. The menu title is unavailable." },
         { view: "notes", layer: "notes-options", title: "Notes options", button: "Select",
           reply: "Notes options is open in Notes. I can see Select." },
         { view: "notes", layer: "notes-selection-empty", title: "Select notes", button: "Done",
