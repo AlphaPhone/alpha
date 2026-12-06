@@ -150,6 +150,10 @@ The Launcher and 18 companion debug APKs built from `5588e9303b` also passed
 signature and artifact checksum verification. Signed Core and Files were built
 and verified again at `0ceb4843df`. All 44 selected Chromium journeys passed
 at `0ceb4843df`, including Reminders Quick Add and the six Files sort orders.
+Core, Launcher and all 18 companion debug APKs built again at `594cd87c87`.
+The downloaded artifacts matched their manifests and passed signature
+verification. The app and site browser exploration and the automated
+repository checks passed before owner review at that revision.
 
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
@@ -194,6 +198,12 @@ confirmed both actions. With the same Core and Clock from `1faa737179`,
 Ask Alpha opened **Add city**, filled **Search cities** with `Tokyo`,
 and pressed **Clear**. Core confirmed each step. Clearing restored the
 full catalog in the same picker.
+With Core and Photos from `d7b506`, Ask Alpha opened **Albums** and
+then described the owner-opened **Photos tools** menu, naming **New album**.
+**Press New album** opened a blank draft and **Fill Album name with Alpha
+Album Fixture** put that exact synthetic value in the field. Core confirmed
+both actions and no album was saved. An earlier fill received its proposal
+after the original screen offer expired and left the draft blank.
 
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core. With signed Core
