@@ -164,8 +164,10 @@ type LibraryMove = Extract<FilesEvent, { type: "openCategory" | "openVolume" | "
 type BindLibraryMove = (move: LibraryMove) => RefCallback<HTMLButtonElement>;
 type TrashNavigation = { readonly kind: "open" } | { readonly kind: "return"; readonly ticket: number };
 const closeTrashEvent = { type: "closeTrash" } as const;
-type FolderDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
-type Sort = Pick<FolderDisplay, "order" | "reversed">;
+type ListingDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
+type Sort = Pick<ListingDisplay, "order" | "reversed">;
+type ListingChange = { readonly kind: "layout"; readonly layout: ListingDisplay["layout"]; readonly rows: number }
+  | { readonly kind: "sort"; readonly sort: Sort; readonly rows: readonly Item[] };
 
 function libraryPlaceKey(state: FilesState): string {
   return state.inCategory ? `cat:${state.category}` : state.trail.join(",");
@@ -264,40 +266,52 @@ function sortSetting({ order, reversed }: Sort): string {
   return `${order}:${reversed}`;
 }
 
-function displaysFolder(listing: Element, display: FolderDisplay): boolean {
+function displaysListing(listing: Element, display: ListingDisplay): boolean {
   return listing.getAttribute("data-alpha-files-layout") === display.layout
-    && listing.getAttribute("data-alpha-files-sort") === sortSetting(display);
+    && listing.getAttribute("data-alpha-files-sort") === sortSetting(display)
+    && listing.ownerDocument.defaultView?.getComputedStyle(listing).display === (display.layout === "Grid" ? "grid" : "block");
+}
+
+function listingDisplayVisit(state: FilesState): string | undefined {
+  return !state.trash && browse(state) === "Showing" && !state.sheet.open && state.picked.length === 0
+    ? JSON.stringify([libraryVisit(state), state.layout, state.order, state.reversed]) : undefined;
 }
 
 function folderListingVisit(state: FilesState): string | undefined {
-  return !state.inCategory && !state.trash && browse(state) === "Showing" && !state.sheet.open
-    && state.picked.length === 0 && state.items.length > 0
-    ? JSON.stringify([state.trail, state.listing.ticket, state.layout, state.order, state.reversed]) : undefined;
+  return !state.inCategory && state.items.length > 0 ? listingDisplayVisit(state) : undefined;
 }
 
-function bindFolderDisplay({ element, runtime, currentLibrary, source, target }: {
+function bindListingDisplay({ element, runtime, currentLibrary, source, change }: {
   element: HTMLDivElement;
   runtime: FilesProps["runtime"];
   currentLibrary: () => HTMLDivElement | null;
-  source: { state: FilesState; sorted: readonly Item[]; visit: string; filterVisit: string };
-  target: FolderDisplay;
+  source: { state: FilesState; visit: string; filterVisit: string };
+  change: ListingChange;
 }) {
-  const expectedVisit = folderListingVisit({ ...source.state, ...target });
+  const visitFor = change.kind === "layout" ? listingDisplayVisit : folderListingVisit;
+  const target = { ...source.state, ...(change.kind === "layout" ? { layout: change.layout } : change.sort) };
+  const rowCount = change.kind === "layout" ? change.rows : change.rows.length;
+  const expectedVisit = visitFor(target);
   if (expectedVisit === undefined) return undefined;
   return thinScreenDestination(element, () => {
     const library = currentLibrary();
-    const listing = library?.querySelector("[data-alpha-files-layout]");
+    const listing = library?.querySelector(grouped(source.state)
+      ? '[aria-label="Folders"][data-alpha-files-layout]' : '[aria-label="Listed"][data-alpha-files-layout]');
     const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
-    if (!library || !listing || library.dataset.alphaThinReady !== source.filterVisit || folderListingVisit(before) !== source.visit
-      || finding(before.search) !== "NoFilter" || before.items !== source.state.items || !displaysFolder(listing, before)
-      || listing.children.length !== source.sorted.length) return undefined;
-    const rows = new Map(source.sorted.map(({ id }, index) => [id, listing.children[index]]));
-    const expected = orderItems(before.items, target).map(({ id }) => rows.get(id));
+    if (!library || !listing || library.dataset.alphaThinReady !== source.filterVisit || visitFor(before) !== source.visit
+      || finding(before.search) !== "NoFilter" || before.items !== source.state.items || !displaysListing(listing, before)
+      || listing.children.length !== rowCount) return undefined;
+    const beforeRows = Array.from(listing.children);
+    let expected: readonly (Element | undefined)[] = beforeRows;
+    if (change.kind === "sort") {
+      const rows = new Map(change.rows.map(({ id }, index) => [id, beforeRows[index]]));
+      expected = orderItems(before.items, target).map(({ id }) => rows.get(id));
+    }
     return (anchor) => {
       if (anchor !== library || currentLibrary() !== library || library.dataset.alphaThinReady !== source.filterVisit || !library.contains(listing)) return false;
       const after = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
-      return after.items === before.items && folderListingVisit(after) === expectedVisit && finding(after.search) === "NoFilter"
-        && displaysFolder(listing, target) && listing.children.length === expected.length
+      return after.items === before.items && visitFor(after) === expectedVisit && finding(after.search) === "NoFilter"
+        && displaysListing(listing, target) && listing.children.length === expected.length
         && expected.every((row, index) => row === listing.children[index]);
     };
   }, JSON.stringify([source.visit, expectedVisit]));
@@ -491,8 +505,11 @@ export function Files({ runtime, alpha }: FilesProps) {
   const parent = backThroughLibrary(state);
   const back = <AppBack alpha={alpha} thinDestination={parent !== undefined && navigationVisit !== undefined ? "files-library" : undefined}
     ref={parent === undefined ? undefined : navigationRef?.(parent)} />;
-  const listingVisit = previewing || selecting || filtering || activeNaming !== undefined ? undefined : folderListingVisit(state);
-  const displayVisit = looked === "NoFilter" ? listingVisit : undefined;
+  const listingCovered = previewing || selecting || filtering || activeNaming !== undefined;
+  const listingVisit = listingCovered ? undefined : folderListingVisit(state);
+  const listingRows = groupedCategory ? folderGroups.length : sorted.length;
+  const layoutVisit = !listingCovered && looked === "NoFilter" && listingRows > 0 ? listingDisplayVisit(state) : undefined;
+  const sortVisit = looked === "NoFilter" ? listingVisit : undefined;
   const clearFilter = { type: "clearFilter" } as const;
   const filterTicket = appliedFilterTicket(state);
   const clearButton: ComponentProps<typeof Chip>["clearButtonProps"] = listingVisit !== undefined && filterTicket !== undefined && owner(clearFilter)
@@ -501,11 +518,8 @@ export function Files({ runtime, alpha }: FilesProps) {
       "data-consequence": "none",
       ref: (element) => element === null ? undefined : bindClearFilter({ element, runtime, currentLibrary: () => libraryRef.current, listingVisit, filterVisit, filterTicket }),
     } : undefined;
-  const bindDisplayDestination = (element: HTMLDivElement | null, target: FolderDisplay) => {
-    if (!element || displayVisit === undefined) return undefined;
-    return bindFolderDisplay({ element, runtime, currentLibrary: () => libraryRef.current,
-      source: { state, sorted, visit: displayVisit, filterVisit }, target });
-  };
+  const bindDisplayDestination = (element: HTMLDivElement | null, visit: string | undefined, change: ListingChange) => !element || visit === undefined ? undefined
+    : bindListingDisplay({ element, runtime, currentLibrary: () => libraryRef.current, source: { state, visit, filterVisit }, change });
   const filterDestination = (element: HTMLElement | null, target: "form" | "library") => element === null ? undefined
     : bindFilterDestination({ element, libraryRef, filterVisit, target, nextDraft: draft.from + 1 });
   const refresh = owner({ type: "refresh" });
@@ -550,18 +564,18 @@ export function Files({ runtime, alpha }: FilesProps) {
                 {makeFolder && <MenuItem className={atTop ? topRow : optionRow} data-alpha-thin-control="files-new-folder" onSelect={newFolder}>{!atTop && <Plus />}New folder</MenuItem>}
                 {!atTop && owner(changeLayout) && (
                   <MenuItem className={optionRow} onSelect={() => tell(changeLayout)}
-                    ref={displayVisit === undefined ? undefined : (element) => bindDisplayDestination(element, { layout: changeLayout.layout, order: state.order, reversed: state.reversed })}
-                    data-alpha-thin-control={displayVisit === undefined ? undefined : "files-library"}>
+                    ref={layoutVisit === undefined ? undefined : (element) => bindDisplayDestination(element, layoutVisit, { kind: "layout", layout: changeLayout.layout, rows: listingRows })}
+                    data-alpha-thin-control={layoutVisit === undefined ? undefined : "files-library"}>
                     {grid ? <Rows /> : <LayoutGrid />}{grid ? "List view" : "Grid view"}
                   </MenuItem>
                 )}
                 {!atTop && sorts.map(([order, reversed, name, Icon]) => {
                   if (!owner({ type: "sortBy", order })) return null;
                   const selected = state.order === order && state.reversed === reversed;
-                  const canOffer = displayVisit !== undefined && !selected;
+                  const canOffer = sortVisit !== undefined && !selected;
                   return (
                     <MenuItem key={name} aria-checked={selected} className={sortRow} onSelect={() => sortTo(order, reversed)}
-                      ref={canOffer ? (element) => bindDisplayDestination(element, { layout: state.layout, order, reversed }) : undefined}
+                      ref={canOffer ? (element) => bindDisplayDestination(element, sortVisit, { kind: "sort", sort: { order, reversed }, rows: sorted }) : undefined}
                       data-alpha-thin-control={canOffer ? "files-library" : undefined}>
                       <Icon className="size-5" />{reversed ? <ArrowUp className="-ml-2.25 size-3" /> : <ArrowDown className="-ml-2.25 size-3" />}
                       <span className="min-w-0 flex-1">{name}</span>
@@ -632,7 +646,7 @@ export function Files({ runtime, alpha }: FilesProps) {
               {empty(state) && folderGroups.length === 0 && <EmptyState icon={state.inCategory ? <CategoryIcon className="size-11" /> : <Folder className="size-11" />} title={state.inCategory ? `No ${category?.toLowerCase() ?? "files"}` : "Empty folder"} className={filesEmpty} />}
               {shown === "Showing" && state.partial && <Alert variant="info">Partial listing</Alert>}
               {groupedCategory && folderGroups.length > 0 && (
-                <div role="group" aria-label="Folders" className={grid ? "grid grid-cols-3 gap-2" : undefined}>
+                <div role="group" aria-label="Folders" data-alpha-files-layout={state.layout} data-alpha-files-sort={sortSetting(state)} className={grid ? "grid grid-cols-3 gap-2" : undefined}>
                   {folderGroups.map((group) => {
                     const open = { type: "openCategoryGroup", groupTrail: [...group.trail], ticket: state.listing.ticket } satisfies FilesEvent;
                     return <FilesRow key={group.folder} layout={grid ? "tile" : "row"} name={group.name} detail={group.folder || "Internal storage"} count={String(group.count)} icon={<CategoryIcon />} aria-label={`Open ${group.name}`} disabled={!owner(open)} onClick={() => tell(open)} />;

@@ -1187,6 +1187,34 @@ describe("Browser hit-test", () => {
       await actThin(category);
       await expect.element(page.getByRole("heading", { name: category, exact: true })).toBeVisible();
       if (category === "Downloads") await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+      if (category === "Downloads" || category === "Images") {
+        const listed = category === "Downloads" ? browseRows : page.getByRole("group", { name: "Folders", exact: true });
+        await expect.element(listed).toBeVisible();
+        const originalListing = listed.element();
+        const rows = Array.from(originalListing.children);
+        const callsBeforeLayout = library.files.calls.length;
+        const sameRows = () => {
+          const current = listed.element();
+          return current === originalListing && current.children.length === rows.length && rows.every((row, index) => current.children[index] === row);
+        };
+        await actThin("Files options");
+        await expect.element(page.getByRole("menuitem", { name: "Grid view", exact: true })).toBeEnabled();
+        const gridOffer = thinOffer();
+        expect(gridOffer?.controls.find(({ label }) => label === "Grid view")).toMatchObject({ role: "button", id: expect.any(String) });
+        expect(JSON.stringify(gridOffer)).not.toMatch(/lease\.pdf|beach\.jpg|Unindexed download|Open Download/u);
+        expect(gridOffer?.controls.some(({ label }) => label === "Largest first")).toBe(false);
+        await actThin("Grid view");
+        expect([sameRows(), getComputedStyle(originalListing).display]).toEqual([true, "grid"]);
+        await actThin("Files options");
+        const listHandle = () => thinOffer()?.controls.find(({ label }) => label === "List view")?.id;
+        await expect.poll(listHandle, { timeout: 4_000 }).toBeDefined();
+        const oldList = listHandle();
+        await userEvent.keyboard("{Escape}");
+        expect(thinBridge()?.perform(oldList ?? "")).toBe("refused");
+        await actThin("Files options");
+        await actThin("List view");
+        expect([sameRows(), getComputedStyle(originalListing).display, library.files.calls.slice(callsBeforeLayout)]).toEqual([true, "block", []]);
+      }
       await actThin("Back");
       await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeVisible();
     }
