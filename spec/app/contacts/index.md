@@ -143,6 +143,11 @@ pure def leave(s: Contacts): Contacts =
 
 ### A refresh reads the list again and keeps the rows shown until it answers
 
+In the standalone Contacts list with address-book access already granted,
+Ask Alpha can press the visible Retry after an ordinary unfiltered read
+fails. The same list must show the next read or its empty result before the
+press is confirmed. The screen offer carries no contacts or details.
+
 ```quint
 pure def readable(s: Contacts): bool = s.front and P::allows(s.access)
 

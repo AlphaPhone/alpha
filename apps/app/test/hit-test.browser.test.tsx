@@ -3237,6 +3237,62 @@ describe("Browser hit-test", () => {
     expect([unreadable.telephony.sms, unreadable.telephony.contacts, unreadable.telephony.sent]).toEqual(["denied", false, []]);
   }, 30_000);
 
+  // spec/app/contacts/index.md, "A refresh reads the list again and keeps the rows shown until it answers"
+  it('Retries a failed standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    world.telephony.contacts = true;
+    world.telephony.contactsListFails = true;
+    const requests: { query: string; cursor: string | undefined }[] = [];
+    world.telephony.readContacts = async (query, cursor) => { requests.push({ query, cursor }); };
+    const originalPeople = structuredClone(world.telephony.people);
+    await openOver(fakeWorld(world), only("view:Contacts", "notice"), { world, surface: { mode: "app", view: "Contacts" } });
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    const error = page.getByText("Couldn’t load contacts", { exact: true });
+    await expect.element(error).toBeVisible();
+    await expect.element(retry).toBeEnabled();
+    const retained = retry.element().closest("[data-alpha-thin-layer='contacts-list']");
+    expect(retained).not.toBeNull();
+    const offer = thinOffer();
+    expect(offer).toMatchObject({ view: "contacts", layer: "contacts-list" });
+    const stale = offer?.controls.find(({ label }) => label === "Retry");
+    expect(stale).toMatchObject({ role: "button", label: "Retry", id: expect.any(String) });
+    expect(JSON.stringify(offer)).not.toContain("Maya Chen");
+    const started = requests.length;
+
+    await retry.click();
+    await expect.poll(() => requests.length).toBe(started + 1);
+    await expect.element(error).toBeVisible();
+    expect(thinBridge()?.perform(stale?.id ?? "")).toBe("refused");
+    expect(requests).toHaveLength(started + 1);
+    const retryId = () => thinOffer()?.controls.find(({ label }) => label === "Retry")?.id;
+    await expect.poll(retryId).toBeDefined();
+    const failsAgain = retryId() ?? "";
+    expect(thinBridge()?.perform(failsAgain)).toBe("pending");
+    await expect.poll(() => thinBridge()?.status(failsAgain), { timeout: 6_000 }).toBe("uncertain");
+    await expect.element(error).toBeVisible();
+    expect(requests).toHaveLength(started + 2);
+
+    world.telephony.contactsListFails = false;
+    await actThin("Retry");
+    await expect.element(error).not.toBeInTheDocument();
+    const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+    await expect.element(maya).toBeVisible();
+    expect(maya.element().closest("[data-alpha-thin-layer='contacts-list']")).toBe(retained);
+    expect(retryId()).toBeUndefined();
+    expect(JSON.stringify(thinOffer())).not.toContain("Maya Chen");
+    expect(requests.slice(started)).toEqual(Array.from({ length: 3 }, () => ({ query: "", cursor: undefined })));
+    expect({
+      people: world.telephony.people,
+      permissionRequests: world.telephony.contactPermissionRequests,
+      placed: world.telephony.placed,
+      dialed: world.telephony.dialed,
+      sent: world.telephony.sent,
+      editors: world.telephony.editors,
+      staged: world.telephony.staged,
+    }).toEqual({ people: originalPeople, permissionRequests: 0, placed: [], dialed: [], sent: [], editors: [], staged: [] });
+  }, 30_000);
+
   // spec/app/contacts/index.md, "Closing the contact returns to the list"
   it('Reviews a thin contact save (spec/app/contacts/index.md, "Story: Know what happened to my change")', async () => {
     await page.viewport(390, 844);

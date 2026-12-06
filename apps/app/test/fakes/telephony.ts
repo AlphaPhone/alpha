@@ -76,6 +76,7 @@ export interface TelephonyScene {
   sent: { operationId: string; recipients: string[]; body: string }[];
   journal: Map<string, Record<string, unknown>>;
   contacts: boolean;
+  contactPermissionRequests: number;
   contactSaveGate?: Promise<void>;
   /** Whether the phone lets Alpha write contacts, beside reading them. */
   editable: boolean;
@@ -169,6 +170,7 @@ export function telephonyScene(): TelephonyScene {
     sent: [],
     journal: new Map(),
     contacts: true,
+    contactPermissionRequests: 0,
     editable: true,
     editors: [],
     people: [
@@ -493,6 +495,7 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
     return {
       status: () => Promise.resolve(status()),
       requestPermissions: () => {
+        world.contactPermissionRequests += 1;
         world.contacts = true;
         return Promise.resolve(status());
       },

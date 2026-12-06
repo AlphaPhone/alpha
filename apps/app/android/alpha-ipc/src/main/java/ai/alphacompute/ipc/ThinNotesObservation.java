@@ -139,6 +139,11 @@ public final class ThinNotesObservation {
             && "calendar-day".equals(layer) && "button".equals(role) && "Retry".equals(label);
     }
 
+    public static boolean retriesContactsList(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "contacts".equals(profile.app().id())
+            && "contacts-list".equals(layer) && "button".equals(role) && "Retry".equals(label);
+    }
+
     public static boolean stepsBrowserFind(Profile profile, String layer, String role, String label) {
         return profile != null && "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "browser-find".equals(layer) && "button".equals(role) && label != null && BROWSER_FIND_STEPS.contains(label);
@@ -450,6 +455,8 @@ public final class ThinNotesObservation {
                     || (browserLibrary && "Retry".equals(label) && id == null)
                     || ("calendar".equals(profile.app().id()) && "Retry".equals(label)
                         && (id == null || disabled || consequence != null || !retriesCalendarDay(profile, layer, role, label)))
+                    || ("contacts".equals(profile.app().id()) && "Retry".equals(label)
+                        && (id == null || disabled || consequence != null || !retriesContactsList(profile, layer, role, label)))
                     || (mapsSearch && "Clear search".equals(label) && id == null)
                     || ("This phone's calendar".equals(label) && (!calendarNewEvent || id == null))
                     || ("calendar".equals(profile.app().id()) && CALENDAR_EVENT_ALERTS.contains(label)

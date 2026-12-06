@@ -5,7 +5,7 @@ import { CONTACT_MAX_ADDRESS, CONTACT_MAX_NAME, CONTACT_MAX_NOTES, CONTACT_MAX_N
 import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Trash2, Users, X, createLucideIcon } from "lucide-react";
 import { memo, use, useCallback, useMemo, useRef } from "react";
 import { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe";
-import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, clearFilter, listFailed, listedEmpty, maxEach, noMatches, pending, readable, refused, shown, uncertain } from "../../gen/app__contacts.ts";
+import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, clearFilter, listFailed, listedEmpty, maxEach, noMatches, pending, readable, refresh, refused, shown, uncertain } from "../../gen/app__contacts.ts";
 import { useMachine as useContacts } from "../../gen/app__contacts.react.ts";
 import type { Machine as PhoneMachine, Tab } from "../../gen/app__phone.effect.vibe";
 import { clear } from "../../gen/app__phone.ts";
@@ -45,8 +45,11 @@ const rowsOf = (book: Book) => book.rows;
 const soughtOf = (book: Book) => book.sought;
 const cardOf = (book: Book) => book.card;
 const visitOfList = (state: ContactsState) => JSON.stringify([state.list.ticket, state.chip, state.sought]);
-const ordinaryList = (state: ContactsState) => readable(state) && state.list.status === "Loaded" && state.form === "Shut"
+const idleList = (state: ContactsState) => readable(state) && state.form === "Shut"
   && !state.opened && !state.brought && !state.confirming && !pending(state) && !uncertain(state);
+const ordinaryList = (state: ContactsState) => idleList(state) && state.list.status === "Loaded";
+const retryingList = (state: ContactsState) => idleList(state) && listFailed(state) && state.access.grant === "Granted"
+  && !state.sought && state.chip === "Everyone";
 
 /** What Contacts counts, as the screens read it: told of each change. */
 function useBook(runtime: ContactsProps["runtime"]) {
@@ -108,6 +111,41 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const contactVisit = state.editable && (standalone || opened?.notes !== undefined) ? cardVisit : undefined;
   const listVisit = visitOfList(state);
   const listLoaded = ordinaryList(state) && listed.length === state.rows ? listVisit : undefined;
+  const listBodyVisit = standalone && !fromPhone ? listLoaded : undefined;
+  const refreshEvent = { type: "refresh" } as const;
+  const retryVisit = standalone && !fromPhone && retryingList(state) ? listVisit : undefined;
+  let retryGuard: ((latest: ContactsState) => boolean) | undefined;
+  const retryList = () => {
+    const current = retryGuard;
+    retryGuard = undefined;
+    void runtime.runPromiseExit(ContactsMachine.use((machine) => machine.send(refreshEvent, current)));
+  };
+  const retryListRef = (button: HTMLButtonElement | null) => {
+    if (!button || retryVisit === undefined) return undefined;
+    return thinScreenDestination(button, () => {
+      const list = button.closest("[data-alpha-thin-layer='contacts-list']");
+      const notice = button.closest("[role='note']");
+      if (!list || !notice) return undefined;
+      const read = () => runtime.runSync(ContactsMachine.use((machine) => machine.get()));
+      const before = read();
+      const held = book.snapshot();
+      const current = (latest: ContactsState) => {
+        const visible = book.snapshot();
+        return retryingList(latest) && visitOfList(latest) === retryVisit && shallow(latest.access, before.access)
+          && visible.sought === held.sought && visible.rows === held.rows && list.contains(button);
+      };
+      if (!current(before)) return undefined;
+      const expected = visitOfList(refresh(before).state);
+      retryGuard = current;
+      return (drawn) => {
+        const after = read();
+        const visible = book.snapshot();
+        return drawn === list && !notice.isConnected && ordinaryList(after) && visitOfList(after) === expected
+          && shallow(after.access, before.access) && visible.sought === held.sought && visible.rows !== held.rows && visible.rows.length === after.rows
+          && drawn.querySelector("[data-alpha-contacts-list-body]")?.getAttribute("data-alpha-contacts-list-body") === expected;
+      };
+    }, retryVisit, "read");
+  };
   const clearEvent = { type: "clearFilter" } as const;
   const canClear = can(clearEvent);
   const clearVisit = standalone && !fromPhone && listLoaded !== undefined && query !== "" && canClear
@@ -194,10 +232,14 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
           )}
           {can({ type: "loadMore" }) && <div className="flex shrink-0 justify-center"><Button variant="secondary" size="icon" aria-label="More contacts" onClick={() => void send({ type: "loadMore" })}><ChevronDown className="size-5" /></Button></div>}
           {state.list.status === "Loading" && state.rows === 0 && <div className="flex justify-center py-8"><Spinner label="Reading contacts" /></div>}
-          {listFailed(state) && <Banner variant="destructive" action={can({ type: "refresh" }) && <Button size="sm" variant="outline" onClick={() => void send({ type: "refresh" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
-          {(listedEmpty(state) || noMatches(state)) && <EmptyState icon={<Users />} title={noMatches(state) ? "No matches" : "No contacts"} />}
+          {listFailed(state) && <Banner variant="destructive" action={can(refreshEvent) && (
+            <Button size="sm" variant="outline" data-alpha-thin-control={retryVisit === undefined ? undefined : "contacts-list"}
+              ref={retryVisit === undefined ? undefined : retryListRef} onClick={retryList}>Retry</Button>
+          )}>Couldn’t load contacts</Banner>}
+          {(listedEmpty(state) || noMatches(state)) && <EmptyState icon={<Users />} title={noMatches(state) ? "No matches" : "No contacts"}
+            data-alpha-contacts-list-body={listBodyVisit} />}
           {state.rows > 0 && (
-            <ListGroup aria-label="Contacts" surface="plain">
+            <ListGroup aria-label="Contacts" surface="plain" data-alpha-contacts-list-body={listBodyVisit}>
               {groups.map(([letter, rows]) => (
                 <div key={letter}>
                   {state.rows >= 20 && <h2 className="px-6 pt-3 pb-0.5 text-caption font-semibold text-muted-foreground">{letter}</h2>}
