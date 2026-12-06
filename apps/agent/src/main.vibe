@@ -18,7 +18,7 @@ module node {
   import path from "node:path"
   import type { buildAgentBundle } from "@elizaos/agent-host"
   import type * as WorkerArtifact from "@elizaos/plugin-workflow-worker"
-  import { packWorkerDir, workerBuilderEntry, workerSourceIdentity } from "@repo/eliza-harness"
+  import { publishWorkflowWorker, workerBuilderEntry, workerSourceIdentity } from "@repo/eliza-harness"
   import { pathToFileURL } from "node:url"
   import { isDeepStrictEqual } from "node:util"
 
@@ -66,7 +66,10 @@ module node {
     })
     const identity = await Effect.runPromise(observeIdentity())
     const provenance = await Effect.runPromise(builder.workerProvenance())
-    await Effect.runPromise(provenance.build({ packageDir: workflow, outputDir: packWorkerDir, identity, observeIdentity }))
+    await publishWorkflowWorker(
+      (outputDir) => Effect.runPromise(provenance.build({ packageDir: workflow, outputDir, identity, observeIdentity })),
+      (directory) => Effect.runPromise(builder.verifyWorkerArtifact(directory, identity)),
+    )
   }
 }
 import { builderOf, buildWorker, built, isCli, root, sameRules, words } from node

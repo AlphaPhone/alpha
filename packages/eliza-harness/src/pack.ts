@@ -23,7 +23,8 @@ const always = ["@elizaos/core", "@elizaos/core-node", "@elizaos/cloud", "@eliza
 const workflowPlugin = "@elizaos/plugin-workflow";
 const workerBuilder = "@elizaos/plugin-workflow-worker";
 export const workerBuilderEntry = "packages/plugin-workflow-worker/dist/src/index.js";
-const worktreeKey = createHash("sha256").update(repository).digest("hex").slice(0, 12);
+const sha256Of = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+const worktreeKey = sha256Of(repository).slice(0, 12);
 
 /** Where the pack's clone for `commit` lives, shared across worktrees like `.eliza`, outside `node_modules` and outside the repo. @throws {never} */
 export function packRoot(commit = checkout().commit): string {
@@ -144,7 +145,7 @@ export function isAlphaPackManifest(name: string, digest: string, productPlugin?
     : productPlugin !== undefined && name === productPlugin
       ? productManifest(productPlugin)
       : undefined;
-  return expected !== undefined && createHash("sha256").update(expected).digest("hex") === digest;
+  return expected !== undefined && sha256Of(expected) === digest;
 }
 
 /**
@@ -201,14 +202,13 @@ export function stagePackEntry(pack: Pack, source: string, product?: ProductPack
 
 /** The pack `pnpm --filter @repo/agent build` wrote: its bundle, and the policy its launch carries. */
 export const packDist = path.join(repository, "apps/agent/dist");
-export const packWorkerDir = path.join(packDist, "workflow-worker");
 
 /** The same pinned source and lock are checked before and after building the worker artifact. */
 export function workerSourceIdentity({ root, commit }: { readonly root: string; readonly commit: string }) {
   if (headCommit(root) !== commit) throw new Error("the workflow worker source changed from the pinned commit");
   return {
-    sourceStampSha256: createHash("sha256").update(commit).digest("hex"),
-    lockSha256: createHash("sha256").update(fs.readFileSync(path.join(root, "pnpm-lock.yaml"))).digest("hex"),
+    sourceStampSha256: sha256Of(commit),
+    lockSha256: sha256Of(fs.readFileSync(path.join(root, "pnpm-lock.yaml"))),
   };
 }
 
@@ -224,13 +224,49 @@ function workflowWorkerIn(runtimeDir: string) {
   if (path.isAbsolute(executable) || relative === "" || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     throw new Error("the workflow worker executable is outside its directory");
   }
-  const actualSha256 = createHash("sha256").update(fs.readFileSync(executablePath)).digest("hex");
+  const actualSha256 = sha256Of(fs.readFileSync(executablePath));
   if (actualSha256 !== sha256) throw new Error(`workflow worker digest mismatch: expected ${sha256}, got ${actualSha256}`);
   return { runtimeDir, executable, sha256: actualSha256 };
 }
 
-/** The workflow worker carried in the built agent pack, with the digest measured from its executable. */
-export const packagedWorkflowWorker = () => workflowWorkerIn(packWorkerDir);
+/** Restoring the manifest selects one complete worker generation, even when the cache overlays an older pack. */
+export function workflowWorkers(dist: string, sourceCommit: string) {
+  const source = path.join(dist, "workers", sha256Of(sourceCommit));
+  const manifest = path.join(source, "manifest.json");
+  const directory = (bytes: Buffer) => path.join(source, sha256Of(bytes));
+  return {
+    async publish(build: (output: string) => Promise<unknown>, verifyExisting: (output: string) => Promise<unknown>) {
+      const staging = fs.mkdtempSync(path.join(dist, ".worker-"));
+      try {
+        const output = path.join(staging, "worker");
+        await build(output);
+        const bytes = fs.readFileSync(path.join(output, "manifest.json"));
+        const target = directory(bytes);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        try {
+          fs.renameSync(output, target);
+        } catch (cause) {
+          if (!(cause instanceof Error && "code" in cause && (cause.code === "EEXIST" || cause.code === "ENOTEMPTY"))) throw cause;
+          if (!fs.readFileSync(path.join(target, "manifest.json")).equals(bytes)) throw new Error("The existing workflow worker manifest differs from its generation");
+          await verifyExisting(target);
+        }
+        const next = path.join(staging, "manifest.json");
+        fs.writeFileSync(next, bytes);
+        fs.renameSync(next, manifest);
+      } finally {
+        fs.rmSync(staging, { recursive: true, force: true });
+      }
+    },
+    read() {
+      const bytes = fs.readFileSync(manifest);
+      const target = directory(bytes);
+      if (!fs.readFileSync(path.join(target, "manifest.json")).equals(bytes)) throw new Error("The packaged workflow worker manifest differs from its generation");
+      return workflowWorkerIn(target);
+    },
+  };
+}
+
+export const { publish: publishWorkflowWorker, read: packagedWorkflowWorker } = workflowWorkers(packDist, checkout().commit);
 
 /**
  * What a launch of the built pack names: the bundle, the phone's character, the policy's allowed actions and plugins (load list and product), the workflow
