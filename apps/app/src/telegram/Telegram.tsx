@@ -1381,6 +1381,7 @@ function ChatOverlays({
   photoPreview,
   openedDocument,
   onCloseProfile,
+  closeProfileForAlpha,
   onOpenPeerDm,
   onCopyHandle,
   onForward,
@@ -1409,6 +1410,7 @@ function ChatOverlays({
   photoPreview: { readonly src: string; readonly name: string } | undefined;
   openedDocument: { readonly chat: string; readonly messageId: number; readonly media: TelegramMessageMedia } | undefined;
   onCloseProfile: () => void;
+  closeProfileForAlpha?: RefCallback<HTMLButtonElement> | undefined;
   onOpenPeerDm: (peer: string, peerHandle?: string) => void;
   onCopyHandle: (value: string) => void;
   onForward: Parameters<typeof ForwardMessageSheet>[0]["onForward"];
@@ -1439,6 +1441,7 @@ function ChatOverlays({
         onLoadMoreMembers={(peer, offset) => run(runtime, (d) => d.loadProfile(peer, { append: true, offset }))}
         onRetry={(peer) => run(runtime, (d) => d.loadProfile(peer))}
         onClose={onCloseProfile}
+        closeForAlpha={closeProfileForAlpha}
       />
       <ForwardMessageSheet
         message={forwarding}
@@ -1671,13 +1674,33 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
     };
   }, [bindScroll, bindJumpScroller]);
   const replying = state.replyTo > 0 ? messages.find((one) => one.id === state.replyTo) : undefined;
-  const unobstructed = state.replyTo === 0 && editing === undefined && !attaching && profile === undefined
+  const ordinaryChat = state.replyTo === 0 && editing === undefined && !attaching
     && forwarding === undefined && photoPreview === undefined && openedDocument === undefined && shown.proposal === undefined
     && state.op.outcome !== "Sent" && !state.deleteReview.showing;
+  const unobstructed = ordinaryChat && profile === undefined;
   const canOfferDraft = shown.status?.auth.stage === "Authenticated" && composable && state.kind !== "BroadcastChannel" && unobstructed;
   const thinDraft = canOfferDraft && !searchingInChat;
   const searchVisit = standalone && unobstructed && draft === "" && !pinBusy ? telegramChatVisit(shown) : undefined;
   const chatLayer = canOfferDraft ? "telegram-composer" : "telegram-chat";
+  const profileVisit = standalone && ordinaryChat && composable && state.kind === "DirectMessage" && !saved
+    && profile?.kind === "chat" && profile.peer === state.chat && draft === "" && !searchingInChat && !shown.chatSearching && !pinBusy
+    ? telegramChatVisit(shown) : undefined;
+  const bindProfileClose = (button: HTMLButtonElement | null) => {
+    if (!button || profileVisit === undefined || profile === undefined) return undefined;
+    return thinScreenDestination(button, () => {
+      const sheet = button.closest("[data-alpha-thin-layer='telegram-profile'][data-state='open']");
+      const chat = chatRef.current;
+      const timeline = chat?.querySelector("[data-alpha-chat-scroller]");
+      const composer = chat?.querySelector<HTMLTextAreaElement>("textarea");
+      if (!sheet || !chat || !timeline || !composer || composer.value !== "" || telegramChatVisit(desk.shown.get()) !== profileVisit) return undefined;
+      return (shown) => {
+        const latest = desk.shown.get();
+        return shown === chat && chatRef.current === chat && chat.contains(timeline) && chat.contains(composer) && composer.value === ""
+          && !sheet.isConnected && telegramChatVisit(latest) === profileVisit
+          && latest.profile === undefined && !latest.profileLoading && latest.profileError === undefined;
+      };
+    }, profile);
+  };
   type SearchStage = "chat" | "menu" | "search";
   const searchStage = (stage: SearchStage) => stage === "chat" ? chatRef.current : stage === "menu" ? menuRef.current : searchRef.current;
   const searchCurrent = () => searchVisit !== undefined && telegramChatVisit(desk.shown.get()) === searchVisit;
@@ -1901,6 +1924,7 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
         photoPreview={photoPreview}
         openedDocument={openedDocument}
         onCloseProfile={closeProfile}
+        closeProfileForAlpha={profileVisit === undefined ? undefined : bindProfileClose}
         onOpenPeerDm={openPeerDm}
         onCopyHandle={copyHandle}
         onForward={handleForwardTo}

@@ -348,6 +348,23 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(telegram, sheet.replace("\"label\":\"Username or phone number\"", "\"label\":\"Username or phone number\",\"value\":\"+1 415 555 0102\"")));
     }
 
+    @Test public void admitsOnlyTheSignedTelegramProfileClose() {
+        var telegram = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Telegram"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(telegram.app(), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"telegram","layer":"telegram-profile","revision":12,"controls":[
+            {"role":"button","label":"Close profile","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        var offer = ThinNotesObservation.offer(telegram, offered);
+        assertNotNull(offer);
+        assertEquals("Profile", offer.publicTitle());
+        assertEquals(List.of("Close profile"), offer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(telegram, offered.replace("telegram-profile", "telegram-chat")));
+        assertNull(ThinNotesObservation.offer(telegram, offered.replace("Close profile", "Mute notifications")));
+        assertNull(ThinNotesObservation.offer(telegram, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+    }
+
     @Test public void admitsOnlyTheSignedInboxSearchDraftAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

@@ -27,6 +27,11 @@ the same mounted list and filter. Only the owner's Open starts a contact
 lookup. The screen offer uses the fixed labels and keeps account identity,
 the draft and chat rows private.
 
+When the owner opens an ordinary direct chat's profile in standalone
+Telegram, Ask Alpha can see the fixed Profile title and press Close profile.
+Closing returns to the same chat and timeline and retires any pending profile
+read. Profile details and the provider actions in the sheet stay with the owner.
+
 ```quint
 pure def telegramShowsChats(stage: str): bool = stage == "Authenticated"
 pure def lawTelegramChatsNeedTheSignIn(stage: str): bool = telegramShowsChats(stage) implies stage == "Authenticated"

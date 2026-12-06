@@ -4695,6 +4695,8 @@ describe("Browser hit-test", () => {
     ];
     tg.messages.set(chat, [{ id: 1, chat, date: 1_700_000_001, text: "Telegram history stays private", out: false, mentioned: false, reactions: [], fromName: title }]);
     tg.messages.set(telegramChannel, [{ id: 2, chat: telegramChannel, date: 1_700_000_002, text: "Broadcast history stays private", out: false, mentioned: false, reactions: [], fromName: channelTitle }]);
+    const profileTitle = "Fixture private Telegram profile", profileAbout = "Fixture private Telegram biography";
+    tg.profiles.set(chat, { chat, kind: "DirectMessage", title: profileTitle, about: profileAbout, username: "private_fixture_handle", phone: "+1 415 555 0102" });
     const searches: Array<readonly [string, string]> = [];
     const clearSearchRead = Promise.withResolvers<void>();
     const clearSearchReply = Promise.withResolvers<void>();
@@ -4717,11 +4719,24 @@ describe("Browser hit-test", () => {
     const listSearches: string[] = [];
     const clearFilters: string[] = [];
     const contactLookups: string[] = [];
+    const profileRequests: string[] = [];
+    const heldProfileRead = Promise.withResolvers<void>();
+    const releasedProfileReply = Promise.withResolvers<void>();
+    let holdProfile = false;
     let holdClearList = false;
     const telegramApp = await openOver(fakeWorld(telegram, { agent: async (request) => {
       const url = new URL(request.url);
       const query = url.searchParams.get("query") ?? "";
       if (url.pathname === "/api/telegram/account/resolve") contactLookups.push(url.searchParams.get("name") ?? "");
+      if (url.pathname === "/api/telegram/account/profile" && url.searchParams.get("chat") === chat) {
+        profileRequests.push(chat);
+        if (holdProfile) {
+          await heldProfileRead.promise;
+          const result = await telegramAgent(request);
+          releasedProfileReply.resolve();
+          return result;
+        }
+      }
       if (url.pathname === "/api/telegram/account/search" && !url.searchParams.get("chat")) {
         listSearches.push(query);
         if (query === title) {
@@ -4885,6 +4900,45 @@ describe("Browser hit-test", () => {
     await telegramField.fill("");
     const retainedChat = document.querySelector("[data-alpha-telegram-conversation]");
     const retainedTimeline = retainedChat?.querySelector("[data-alpha-chat-scroller]");
+    const profileOpener = page.getByRole("button", { name: `Open ${title} profile`, exact: true });
+    await expect.element(profileOpener).toBeEnabled();
+    const beforeProfile = [tg.read.length, tg.sent.length, tg.chats[0]?.muteUntil];
+    await profileOpener.click();
+    const profileSheet = page.getByRole("dialog", { name: profileTitle, exact: true });
+    const closeProfile = profileSheet.getByRole("button", { name: "Close profile", exact: true });
+    await expect.element(profileSheet.getByText(profileAbout, { exact: true })).toBeVisible();
+    await expect.element(closeProfile).toBeEnabled();
+    const profileOffer = thinOffer();
+    expect(profileOffer).toMatchObject({ layer: "telegram-profile", controls: [
+      { role: "button", label: "Close profile", id: expect.any(String) },
+    ] });
+    const describedProfile = seeScreen(document);
+    expect([describedProfile?.layer, describedProfile?.controls.map(({ control }) => control.label)]).toEqual(["Profile", ["Close profile"]]);
+    expect([JSON.stringify(profileOffer), describedProfile?.text].join(" ")).not.toMatch(/Fixture private Telegram|private_fixture_handle|415 555 0102|Mute notifications|701067|user:82/u);
+    const earlierProfileClose = profileOffer?.controls[0]?.id ?? "";
+    await closeProfile.click();
+    await expect.element(profileSheet).not.toBeInTheDocument();
+    await expect.element(page.getByText("Telegram history stays private", { exact: true })).toBeVisible();
+    try {
+      holdProfile = true;
+      await profileOpener.click();
+      await expect.element(page.getByLabelText("Loading profile details", { exact: true })).toBeVisible();
+      await expect.poll(() => profileRequests).toEqual([chat, chat]);
+      expect(thinBridge()?.perform(earlierProfileClose)).toBe("refused");
+      await actThin("Close profile");
+      await expect.element(page.getByRole("button", { name: "Close profile", exact: true })).not.toBeInTheDocument();
+      await expect.element(page.getByText("Telegram history stays private", { exact: true })).toBeVisible();
+      expect([document.querySelector("[data-alpha-telegram-conversation]") === retainedChat,
+        retainedChat?.querySelector("[data-alpha-chat-scroller]") === retainedTimeline]).toEqual([true, true]);
+      expect([tg.read.length, tg.sent.length, tg.chats[0]?.muteUntil]).toEqual(beforeProfile);
+    } finally {
+      holdProfile = false;
+      heldProfileRead.resolve();
+    }
+    await releasedProfileReply.promise;
+    await later(telegramApp.alpha, 1);
+    const afterProfile = telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.shown.get()));
+    expect([afterProfile.conversation.state.chat, afterProfile.profile, afterProfile.profileLoading]).toEqual([chat, undefined, false]);
     const searchField = page.getByRole("searchbox", { name: "Search in chat", exact: true });
     const closeSearch = page.getByRole("button", { name: "Close chat search", exact: true });
     const searchItem = page.getByRole("menuitem", { name: "Search in chat", exact: true });
