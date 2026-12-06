@@ -249,6 +249,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Retry" },
       },
       {
+        text: "Press Close Clock", view: "workflows", layer: "workflows-clock-alarms",
+        controls: [{ role: "button", label: "Close Clock" }],
+        operation: { type: "screen_press", label: "Close Clock" },
+      },
+      {
         text: "Press Vibrate", view: "clock", layer: "clock-alarm-draft",
         controls: [{ role: "toggle", label: "Vibrate" }],
         operation: { type: "screen_press", label: "Vibrate" },
@@ -958,6 +963,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "File is open in Telegram. I can see Close file." },
         { view: "telegram", layer: "telegram-file", title: "fixture-private-file.txt", button: "Close file",
           reply: "In Telegram, I can see Close file." },
+        { view: "workflows", layer: "workflows-clock-alarms", title: "Clock alarms", button: "Close Clock",
+          reply: "Clock alarms is open in Workflows. I can see Close Clock." },
+        { view: "workflows", layer: "workflows-clock-alarms", title: "Private Clock label", button: "Close Clock",
+          reply: "In Workflows, I can see Close Clock." },
         { view: "settings", layer: "settings-sound", title: "Sound", button: "Back to General",
           reply: "Sound is open in Settings. I can see Back to General." },
         { view: "settings", layer: "settings-battery", title: "Battery", button: "Back to General",

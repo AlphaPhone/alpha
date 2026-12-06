@@ -7,6 +7,7 @@ import { Machine as Camera } from "../gen/app__camera.effect.vibe";
 import { Machine as Storage } from "../gen/app__files.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as WorkflowClock } from "../gen/app__workflows__clock.effect.vibe";
 import { typingPause } from "../gen/kit__read.ts";
 import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
@@ -20,6 +21,7 @@ import { Player } from "../src/phone/voicemail.vibe";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
+import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import type { Faked } from "./fakes/phone.ts";
 import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
@@ -809,7 +811,7 @@ describe("Browser hit-test", () => {
     expect(world.clock.timers).toEqual([]);
   }, 30_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/workflows/builder.md, "Story: Choose when a workflow runs"
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/workflows/builder.md, "Story: Choose when a workflow runs"; spec/app/workflows/clock.md, "Story: Describe an alarm for Clock"
   it('Edits a manual draft in standalone Workflows (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
@@ -817,7 +819,7 @@ describe("Browser hit-test", () => {
     const mutations: string[] = [];
     const workflowRequests: string[] = [];
     const { agent } = services(world);
-    await openOver(fakeWorld(world, { agent: (request) => {
+    const { alpha } = await openOver(fakeWorld(world, { agent: (request) => {
       const { pathname } = new URL(request.url);
       if (/^\/api\/(?:workflow\/|triggers|scheduled-tasks)/u.test(pathname)) {
         workflowRequests.push(pathname);
@@ -827,6 +829,49 @@ describe("Browser hit-test", () => {
     } }), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
     await expect.element(page.getByRole("list", { name: "Workflows", exact: true })).toBeVisible();
     await actThin("Add to Workflows");
+    const alarmOpener = page.getByRole("button", { name: "Clock alarms", exact: true });
+    await expect.element(alarmOpener).toBeEnabled();
+    const parentAlarmOpener = alarmOpener.element();
+    const parentAdd = parentAlarmOpener.closest("[data-alpha-thin-layer='workflows-add']");
+    await alarmOpener.click();
+    const clockAlarms = page.getByRole("dialog", { name: "Clock alarms", exact: true });
+    const closeClock = clockAlarms.getByRole("button", { name: "Close Clock", exact: true });
+    const alarmLabel = clockAlarms.getByRole("textbox", { name: "Alarm label", exact: true });
+    const currentClock = () => workflows.runtime(alpha).runSync(Effect.flatMap(WorkflowClock, (machine) => machine.get()));
+    await expect.poll(() => currentClock().history.status).toBe("Loaded");
+    await expect.element(alarmLabel).toBeEnabled();
+    await alarmLabel.fill("Private unsent Clock label");
+    await expect.element(alarmLabel).toHaveValue("Private unsent Clock label");
+    await expect.element(closeClock).toBeEnabled();
+    const clockOffer = thinOffer();
+    expect(clockOffer).toMatchObject({ layer: "workflows-clock-alarms", controls: [
+      { role: "button", label: "Close Clock", id: expect.any(String) },
+    ] });
+    const clockDescription = seeScreen(document);
+    expect([clockDescription?.layer, clockDescription?.controls.map(({ control }) => control.label)]).toEqual(["Clock alarms", ["Close Clock"]]);
+    expect([JSON.stringify(clockOffer), clockDescription?.text].join(" ")).not.toMatch(/Private unsent Clock label|Alarm label|Review Clock request/u);
+    const beforeReview = clockOffer?.controls[0]?.id ?? "";
+    const handoff = currentClock().handoff;
+    await clockAlarms.getByRole("button", { name: "Review Clock request", exact: true }).click();
+    await expect.element(clockAlarms.getByRole("button", { name: "Confirm Clock request", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(beforeReview)).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await clockAlarms.getByRole("button", { name: "Cancel Clock review", exact: true }).click();
+    const oldClockClose = thinOffer()?.controls.find(({ label }) => label === "Close Clock")?.id ?? "";
+    expect(oldClockClose).not.toBe("");
+    await closeClock.click();
+    await expect.element(clockAlarms).not.toBeInTheDocument();
+    await expect.element(alarmOpener).toBeEnabled();
+    await alarmOpener.click();
+    await expect.element(alarmLabel).toHaveValue("Private unsent Clock label");
+    await expect.poll(() => currentClock().history.status).toBe("Loaded");
+    expect(thinBridge()?.perform(oldClockClose)).toBe("refused");
+    await actThin("Close Clock");
+    await expect.element(clockAlarms).not.toBeInTheDocument();
+    await expect.element(alarmOpener).toBeEnabled();
+    expect(alarmOpener.element()).toBe(parentAlarmOpener);
+    expect(parentAlarmOpener.closest("[data-alpha-thin-layer='workflows-add']")).toBe(parentAdd);
+    expect([currentClock().open, currentClock().handoff, world.clock.alarms]).toEqual([false, handoff, []]);
     await actThin("More options");
     await actThin("Steps");
 

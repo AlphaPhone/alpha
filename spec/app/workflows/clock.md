@@ -213,6 +213,11 @@ Closing waits for a handoff in flight. Hiding does not, so the handoff
 recorded for a review that is gone is never sent. Opening Ask Alpha inside
 Clock alarms keeps that draft open.
 
+In standalone Workflows, an ordinary Clock alarms page with its history read
+can offer Close Clock to Ask Alpha while no review or handoff is in progress.
+Closing returns to the same Add to Workflows page and preserves the Clock
+draft. The screen offer keeps the draft and all handoff controls private.
+
 ```quint
 pure def withdrawn(c: Clock): A::Attempt = if (c.handoff.outcome == A::Recorded) A::plan(c.handoff.id) else c.handoff
 

@@ -2,7 +2,7 @@
 import { Button, EmptyState, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
 import { Effect } from "effect";
 import { Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Phone, Plus, Repeat, Sparkles, Sun, Workflow } from "lucide-react";
-import { type MouseEvent, memo, useCallback, useMemo, useRef, useState } from "react";
+import { type MouseEvent, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
 import { type Event, badge, passes } from "../../gen/app__workflows__list.ts";
@@ -26,11 +26,12 @@ import { useMachine as useAutomations } from "../../gen/app__workflows__automati
 import { Automation, AutomationPower, automationSource } from "./Automation.tsx";
 import { RecapMessages } from "./Recap.tsx";
 import type { AutomationWords } from "./automations.vibe";
-import type { Machine as ClockMachine } from "../../gen/app__workflows__clock.effect.vibe";
+import { Machine as ClockMachine } from "../../gen/app__workflows__clock.effect.vibe";
+import { busy as clockBusy } from "../../gen/app__workflows__clock.ts";
 import type { Machine as RecapMachine } from "../../gen/app__workflows__recap.effect.vibe";
 import { useMachine as useClock } from "../../gen/app__workflows__clock.react.ts";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
-import { type AlarmLabel, clockAvailable } from "./clock.vibe";
+import { AlarmLabel, clockAvailable } from "./clock.vibe";
 import { ClockPage } from "./Clock.tsx";
 import { newPhoneReminder } from "./handoffs.vibe";
 import { Machine as DigestMachine } from "../../gen/app__digests__schedules.effect.vibe";
@@ -41,6 +42,7 @@ import { ApprovalWords } from "./approvals.vibe";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx";
 import { AppBack } from "../shell/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import { Filters, kinds, statuses } from "./Filters.tsx";
 import { History, WorkflowPower } from "./History.tsx";
 import type { HistoryWordsPort } from "./history.vibe";
@@ -149,6 +151,7 @@ const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, wai
 
 /** The owner's workflows, prompts, reminders and schedules, with the last filter choices kept while looking at a row. */
 export function Workflows({ runtime, alpha }: WorkflowsProps) {
+  const standalone = use(StandaloneView) === "Workflows";
   const { state, can, send } = useMachine(runtime);
   const rowsSnapshot = useStore(runtime.runSync(Rows));
   const pendingApproval = useStore(runtime.runSync(ApprovalWords));
@@ -219,6 +222,37 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const mayOpenDigest = place?.tag === "ListingAdd" && owner !== undefined && owner > 0 && digest?.owner === owner && !digest.open;
   const readListing = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
   const readDigest = () => runtime.runSync(Effect.flatMap(DigestMachine, (machine) => machine.get()));
+  const clockState = clock.state;
+  const mayCloseClock = standalone && place?.tag === "ListingAdd" && !editingAutomation && !editingWorkflow
+    && clockState?.open === true && clockState.clock && clockState.history.status === "Loaded"
+    && !clockState.review.showing && !clockBusy(clockState);
+  const bindClockClose = (button: HTMLButtonElement | null) => {
+    if (!button || !mayCloseClock) return undefined;
+    return thinScreenDestination(button, () => {
+      const frame = screenRef.current;
+      const add = addRef.current;
+      const opener = clockOpenerRef.current;
+      const panel = button.closest("[data-alpha-thin-layer='workflows-clock-alarms'][data-state='open']");
+      const readClock = () => runtime.runSync(Effect.flatMap(ClockMachine, (machine) => machine.get()));
+      const listing = readListing();
+      const before = readClock();
+      if (!frame || !add || !opener || !panel || !frame.contains(add) || !add.contains(opener) || listing.owner !== owner
+        || listing.place.tag !== "ListingAdd" || listing.list.ticket !== state?.list.ticket || before !== clockState) return undefined;
+      const label = runtime.runSync(AlarmLabel);
+      const draftLabel = label.snapshot();
+      return (shown) => {
+        const after = readClock();
+        const current = readListing();
+        return shown === frame && screenRef.current === frame && addRef.current === add && clockOpenerRef.current === opener
+          && frame.contains(add) && add.contains(opener) && !panel.isConnected && current.owner === listing.owner
+          && current.place.tag === "ListingAdd" && current.list.ticket === listing.list.ticket && !after.open && !after.review.showing
+          && after.history.ticket === before.history.ticket && after.kind === before.kind && after.hour === before.hour
+          && after.minute === before.minute && after.snooze === before.snooze && after.label === before.label
+          && after.days.length === before.days.length && after.days.every((day, index) => day === before.days[index])
+          && after.handoff.id === before.handoff.id && after.handoff.outcome === before.handoff.outcome && label.snapshot() === draftLabel;
+      };
+    }, JSON.stringify([owner, state?.list.ticket, addLayer, clockState]));
+  };
   const bindDigestOpen = (button: HTMLButtonElement | null) => {
     if (!button || !mayOpenDigest) return;
     return thinScreenDestination(button, () => {
@@ -363,7 +397,8 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {screen}
-      {clock.state?.open && <ClockPage runtime={runtime} restoreFocus={() => clockOpenerRef.current?.focus()} />}
+      {clock.state?.open && <ClockPage runtime={runtime} restoreFocus={() => clockOpenerRef.current?.focus()}
+        thinClose={mayCloseClock ? { destination: addLayer, bind: bindClockClose } : undefined} />}
     </div>
   );
 }

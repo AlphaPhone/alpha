@@ -292,6 +292,7 @@ public final class ThinNotesObservation {
             int maxSettingsControls = settingsForward == null ? 1 : 2;
             String contactsTitle = CONTACTS_TITLES.get(layer);
             boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean workflowsClock = "workflows-clock-alarms".equals(layer);
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
             boolean digestList = "workflows-digests".equals(layer);
@@ -322,6 +323,7 @@ public final class ThinNotesObservation {
             if (directions && (!maps(profile) || controls.length() > 3)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
+            if (workflowsClock && (!workflows || controls.length() != 1)) return null;
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
@@ -398,6 +400,7 @@ public final class ThinNotesObservation {
                 case "telegram-profile" -> "Profile";
                 case "telegram-file" -> "File";
                 case "workflows-run-history" -> "Run history";
+                case "workflows-clock-alarms" -> "Clock alarms";
                 case "workflows-run-details" -> "Run details";
                 case "workflows-digests" -> "Scheduled digests";
                 case "workflows-digest-draft" -> "Schedule digest";
@@ -457,6 +460,8 @@ public final class ThinNotesObservation {
                     && "button".equals(role) && "Close profile".equals(label);
                 boolean closesTelegramFile = telegram && telegramFile && id != null && !disabled && consequence == null
                     && "button".equals(role) && "Close file".equals(label);
+                boolean closesWorkflowClock = workflows && workflowsClock && id != null && !disabled && consequence == null
+                    && "button".equals(role) && "Close Clock".equals(label);
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail) && "More".equals(label) && "button".equals(role)
@@ -528,6 +533,8 @@ public final class ThinNotesObservation {
                     || (telegramApp && "Close profile".equals(label) && !closesTelegramProfile)
                     || (telegramFile && !closesTelegramFile)
                     || (telegramApp && "Close file".equals(label) && !closesTelegramFile)
+                    || (workflowsClock && !closesWorkflowClock)
+                    || ("workflows".equals(profile.app().id()) && "Close Clock".equals(label) && !closesWorkflowClock)
                     || (telegramApp && (("New chat".equals(label) && !opensTelegramChat)
                         || (("Username or phone number".equals(label) || "Close new chat".equals(label)) && !telegramChatDraft)))
                     || (telegramApp && ("Search Telegram".equals(label) || "Clear search".equals(label) || "Load more".equals(label)) && !telegramListRead)
