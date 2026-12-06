@@ -393,8 +393,8 @@ function reviewedRead(operation: DeviceOperation): operation is ReviewedRead {
 
 /** Whether `operation` is a read that runs at once, with no card, when the owner's own message asked for it: its result goes only to the owner's agent, to answer that message. */
 function readsAsAsked(operation: DeviceOperation): boolean {
-  return operation.type === "calls_read_recent" || operation.type === "messages_read_recent"
-    || operation.type === "calendar_read_day" || operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
+  return operation.type === "calls_read_recent" || operation.type === "messages_read_recent" || operation.type === "calendar_read_day"
+    || operation.type === "calendar_read_next" || operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
 }
 
 function acceptsRead(opened: Session, operation: ReviewedRead): boolean {
