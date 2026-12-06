@@ -465,6 +465,7 @@
     {"id":"notes.options-ask","area":"notes","kind":"button","what":"Ask Alpha to press New folder inside the open Notes options menu","cases":[],"journeys":["dock.browser.test.tsx"]},
     {"id":"notes.standalone-folder-rename-draft","area":"notes","kind":"flow","what":"Describe Rename folder, fill Folder name, and cancel to the same selected folder","cases":[],"journeys":["notes.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"notes.standalone-previous-back","area":"notes","kind":"flow","what":"Describe owner-opened Previous notes and go Back from an old note and the list","cases":[],"journeys":["notes.browser.test.tsx","local-llm.eliza.test.tsx"]},
+    {"id":"notes.standalone-trash-back","area":"notes","kind":"flow","what":"Describe owner-opened Recently deleted and press Back to notes","cases":[],"journeys":["notes.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"notes.options-stale","area":"notes","kind":"safety","what":"Refuse a delayed press after the Notes options menu closes and reopens","cases":[],"journeys":["assistant.test.tsx"]},
     {"id":"notes.native-search","area":"notes","kind":"field","what":"Fill Search your notes in the foreground standalone Compose Notes list","cases":[],"journeys":["assistant.test.tsx"]},
     {"id":"notes.native-layout","area":"notes","kind":"button","what":"Press the foreground standalone Compose Notes layout control","cases":[],"journeys":["assistant.test.tsx"]},

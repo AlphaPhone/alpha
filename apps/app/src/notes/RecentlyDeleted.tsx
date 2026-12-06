@@ -1,9 +1,14 @@
 // spec/app/notes/trash.md, "Story: Delete a note and get it back"; spec/app/notes/trash.md, "Story: Erase for good"; spec/app/notes/trash.md, "Story: Leave Recently deleted"
 import { Alert, AppHeader, Button, cn, dockClearance, EmptyState, NoteRow, pageMark, Sheet, SheetContent, Spinner } from "@repo/ui";
+import { Effect } from "effect";
 import { ChevronLeft, Trash2 } from "lucide-react";
-import type * as Trash from "../../gen/app__notes__trash.ts";
+import { useRef } from "react";
+import { Machine as TrashMachine } from "../../gen/app__notes__trash.effect.vibe";
+import * as Trash from "../../gen/app__notes__trash.ts";
 import { useMachine as useTrash } from "../../gen/app__notes__trash.react.ts";
+import { Machine as RecoveryMachine } from "../../gen/app__notes__voiceDeletion.effect.vibe";
 import { useMachine as useRecovery } from "../../gen/app__notes__voiceDeletion.react.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -30,10 +35,19 @@ const askEmpty = { type: "askEmpty" } as const;
 const cancel = { type: "cancel" } as const;
 const confirm = { type: "confirm", storage: true, now: untimed } as const;
 
+function ordinaryTrash(state: Trash.Trash): boolean {
+  return state.showing && state.read.status === "Loaded" && state.opened === 0 && Trash.ready(state);
+}
+
 /** Deleted notes keep their own list and are reviewed in a sheet before any change. */
-export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alpha["runtime"]; readonly collection: Collection }) {
+export function RecentlyDeleted({ runtime, collection, captureNotesReturn }: {
+  readonly runtime: Alpha["runtime"];
+  readonly collection: Collection;
+  readonly captureNotesReturn?: (owner: number) => ((anchor: Element) => boolean) | undefined;
+}) {
   const model = useTimed(runtime, useTrash);
   const recovery = useRecovery(runtime);
+  const panelRef = useRef<HTMLElement>(null);
   const state = model.state;
   if (!state || (!state.showing && state.question !== "AskFull")) return null;
   const can = (event: Trash.Event) => model.can(event, "Owner");
@@ -55,12 +69,33 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
   const eraseRecording = { type: "decide", choice: "FinishCanonical" } as const;
   const reviewingRecording = state.showing && !showRecording.covered && recovery.state?.review.showing === true;
   const recordingNeedsReview = recovery.can(showRecording, "Owner");
+  const observed = captureNotesReturn !== undefined && ordinaryTrash(state) && !reviewingRecording && can(back);
+  const read = () => runtime.runSync(Effect.flatMap(TrashMachine, (machine) => machine.get()));
+  const bindBack = (button: HTMLButtonElement | null) => {
+    if (!button || !observed) return;
+    return thinScreenDestination(button, () => {
+      const before = read();
+      const panel = panelRef.current;
+      const recording = runtime.runSync(Effect.flatMap(RecoveryMachine, (machine) => machine.get()));
+      if (!panel?.contains(button) || !ordinaryTrash(before) || before.owner !== state.owner || before.read.ticket !== state.read.ticket
+        || recording.review.showing) return undefined;
+      const returned = captureNotesReturn(before.owner);
+      if (!returned) return undefined;
+      return (anchor) => {
+        const after = read();
+        return !panel.isConnected && !after.showing && after.opened === 0 && after.question === "NoQuestion"
+          && after.owner === before.owner && after.read.ticket === before.read.ticket && returned(anchor);
+      };
+    }, `${state.owner}/${state.read.ticket}`);
+  };
 
   return <>
-    {state.showing && <section aria-label="Recently deleted" data-alpha-subview="notes-trash" className="flex min-h-0 flex-1 flex-col">
+    {state.showing && <section ref={panelRef} aria-label="Recently deleted" data-alpha-subview="notes-trash"
+      data-alpha-thin-layer={observed ? "notes-trash" : undefined} data-alpha-thin-describe={observed ? "" : undefined} className="flex min-h-0 flex-1 flex-col">
       <AppHeader title="Recently deleted" detail
         className="shrink-0 [&>h1]:ml-1 [&>h1]:font-display [&>h1]:text-title [&>h1]:leading-serif [&>h1]:font-light [&>button[data-notes-empty][aria-label]]:h-12 [&>button[data-notes-empty][aria-label]]:w-auto"
-        leading={<Button size="icon" variant="ghost" aria-label="Back to notes" disabled={!can(back)} onClick={() => send(back)}><ChevronLeft /></Button>}>
+        leading={<Button size="icon" variant="ghost" aria-label="Back to notes" disabled={!can(back)}
+          data-alpha-thin-control={observed ? "notes-list" : undefined} ref={observed ? bindBack : undefined} onClick={() => send(back)}><ChevronLeft /></Button>}>
         {state.entries.length > 0 && <Button data-notes-empty="" aria-label="Empty Recently deleted" className="px-3.5 text-base"
           variant="ghost" disabled={!can(askEmpty)} onClick={() => send(askEmpty)}>Empty</Button>}
       </AppHeader>

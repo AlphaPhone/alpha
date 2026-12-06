@@ -692,6 +692,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["notes-folder-rename", "Rename folder"],
     ["notes-previous-list", "Previous notes"],
     ["notes-previous-note", "Previous note"],
+    ["notes-trash", "Recently deleted"],
   ])],
   ["photos", new Map([
     ["photos-crop", "Crop photo"],

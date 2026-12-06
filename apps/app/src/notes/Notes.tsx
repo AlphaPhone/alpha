@@ -628,8 +628,19 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   if (state === undefined || writing === undefined) return <NotesOpening alpha={alpha} />;
   const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
-  const over: { readonly key: string; readonly page: ReactNode } | undefined = previous.state?.showing ? { key: "previous", page: <Previous runtime={runtime} shelfRef={listRef} /> }
-    : bin.state?.showing ? { key: "trash", page: <RecentlyDeleted runtime={runtime} collection={collection} /> }
+  const read = () => runtime.runSync(Effect.flatMap(NotesMachine, (machine) => machine.get()));
+  const captureNotesReturn = (owner: number) => {
+    const shelf = listRef.current;
+    const before = read();
+    if (!shelf?.isConnected || before.owner !== owner) return undefined;
+    return (anchor: Element) => {
+      const after = read();
+      return anchor === shelf && listRef.current === shelf && after.owner === owner && after.shelf === before.shelf && after.filter === before.filter
+        && after.read.ticket === before.read.ticket && after.read.status === before.read.status;
+    };
+  };
+  const over: { readonly key: string; readonly page: ReactNode } | undefined = previous.state?.showing ? { key: "previous", page: <Previous runtime={runtime} captureNotesReturn={captureNotesReturn} /> }
+    : bin.state?.showing ? { key: "trash", page: <RecentlyDeleted runtime={runtime} collection={collection} captureNotesReturn={captureNotesReturn} /> }
     : links.state?.showing ? { key: "link", page: <LinkedNote runtime={runtime} collection={collection} /> }
     : voice.state?.showing ? { key: "voice", page: <VoiceNote runtime={runtime} collection={collection} /> }
     : writing.showing && creation !== undefined ? { key: `note-${creation}`, page: <>
@@ -688,7 +699,6 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const rename = folder !== undefined && available ? { op: "RenameFolder", folder, owner: state.owner, shelf: state.shelf, ticket: state.read.ticket } as const : undefined;
   const canOfferRename = over === undefined && !draftWaiting && form === undefined && rename !== undefined && sameRenameFolder(state, rename);
   const renameDraft = over === undefined && !draftWaiting && form?.op === "RenameFolder" && sameRenameFolder(state, form) ? form : undefined;
-  const read = () => runtime.runSync(Effect.flatMap(NotesMachine, (machine) => machine.get()));
   const renameSource = (draft: RenameFolder) => `${draft.owner}/${draft.shelf}/${draft.ticket}/${draft.folder.id}`;
   const editFolderName = (value: string) => {
     setFolderName(value);

@@ -1,6 +1,7 @@
 import { expect, it, onTestFinished } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { closeAll, later, only, openOver } from "./alpha.tsx";
+import { note } from "./fakes/notes.ts";
 import { scene, services } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
@@ -161,6 +162,53 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await close();
 });
 
+it('Returns from owner-opened Recently deleted (spec/app/notes/trash.md, "Story: Leave Recently deleted")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, now: Date.UTC(2026, 0, 5, 12) };
+  const title = "Private recently deleted memo";
+  const body = "Private deleted words";
+  const entry = { note: note("deleted-1", title, body, world.now - 120_000), deletedAt: new Date(world.now - 60_000).toISOString() };
+  world.notes.trash.push(entry);
+  const mutations: string[] = [];
+  const { agent } = services(world);
+  const { close } = await openOver(fakeWorld(world, { agent: (request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
+    return agent(request);
+  } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  const options = page.getByRole("button", { name: "Notes options", exact: true });
+  await expect.element(options).toBeEnabled();
+  const original = options.element();
+  await options.click();
+  const openTrash = page.getByRole("menuitem", { name: "Recently deleted", exact: true });
+  await expect.element(openTrash).toBeEnabled();
+  expect(read()?.offer?.controls.some(({ label }) => label === "Recently deleted")).toBe(false);
+  await openTrash.click();
+
+  const row = page.getByRole("button", { name: title, exact: true });
+  await expect.element(row).toBeVisible();
+  const bin = read()?.offer;
+  expect(bin).toMatchObject({ layer: "notes-trash", controls: [{ id: expect.any(String), role: "button", label: "Back to notes" }] });
+  expect(JSON.stringify(bin)).not.toMatch(/Private|Recover|Erase|Empty/u);
+  const oldBack = bin?.controls[0]?.id ?? "";
+  await row.click();
+  const entrySheet = page.getByRole("dialog", { name: `Recover “${title}”?` });
+  await expect.element(entrySheet).toBeVisible();
+  expect(host.alphaThinScreen?.perform(oldBack)).toBe("refused");
+  expect(read()?.offer).toBeUndefined();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(entrySheet).not.toBeInTheDocument();
+  await expect.element(row).toBeVisible();
+  await pressNamed("Back to notes");
+  await expect.element(row).not.toBeInTheDocument();
+  expect(options.element()).toBe(original);
+  expect(read()?.offer?.layer).toBe("notes-list");
+  expect(world.notes.trash).toEqual([entry]);
+  expect(mutations).toEqual([]);
+  await close();
+});
+
 it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
@@ -204,9 +252,11 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words|Enclave launch/u);
   await later(alpha, 1_000);
   await expect.poll(() => world.notes.notes.filter((row) => row.title === "Screen draft title").map(({ body }) => body)).toEqual([`\n${body}`]);
-  const returnId = offered("Back to notes")?.id ?? "";
-  expect(host.alphaThinScreen?.perform(returnId)).toBe("refused");
+  const unreviewed = offered("Back to notes")?.id ?? "";
+  expect(unreviewed).not.toBe("");
+  expect(host.alphaThinScreen?.perform(unreviewed)).toBe("refused");
   await expect.element(note).toBeVisible();
+  const returnId = offered("Back to notes")?.id ?? "";
   await press(returnId, true);
   await expect.element(note).not.toBeInTheDocument();
   expect(read()?.offer?.layer).toBe("notes-list");

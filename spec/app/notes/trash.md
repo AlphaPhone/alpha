@@ -651,6 +651,11 @@ pure def sometimesWrittenDownAgain(s: Trash): bool = s.attempt.outcome == A::Rec
 > As the owner, I want Back to close the question first, then the note
 > open, then Recently deleted, and leaving Notes to close them all.
 
+After the owner opens Recently deleted and its list has loaded, Ask Alpha
+can describe the list by its fixed title and press Back to notes to return
+to the same Notes shelf. It offers neither deleted-note names nor controls
+for an open entry, recording review, recovery or deletion.
+
 ### Back closes the question, then the open note, then Recently deleted; leaving Notes closes everything and keeps the action under way
 
 ```quint

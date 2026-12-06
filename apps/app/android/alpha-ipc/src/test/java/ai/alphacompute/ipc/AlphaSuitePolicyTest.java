@@ -1109,7 +1109,7 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-rename", "field", "Folder name", "Line\nBreak"));
     }
 
-    @Test public void admitsOnlyBackAndFixedTitlesForPreviousNotes() {
+    @Test public void admitsOnlyBackAndFixedTitlesForPreviousNotesAndTrash() {
         var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
         String panel = """
@@ -1132,6 +1132,16 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, detail.replace("Back to previous notes", "Delete")));
         assertNull(ThinNotesObservation.offer(notes, detail.replace("\"role\":\"button\"", "\"role\":\"field\"")));
         assertNull(ThinNotesObservation.offer(notes, detail.replace("\"revision\":8", "\"revision\":8,\"text\":\"Private earlier words\"")));
+
+        String trash = panel.replace("notes-previous-list", "notes-trash").replace("Return to Notes", "Back to notes");
+        var bin = ThinNotesObservation.offer(notes, trash);
+        assertNotNull(bin);
+        assertEquals("Recently deleted", bin.publicTitle());
+        assertEquals("Back to notes", bin.controls().getFirst().label());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, trash));
+        for (String label : List.of("Private deleted memo", "Recover", "Delete now", "Empty Recently deleted")) {
+            assertNull(ThinNotesObservation.offer(notes, trash.replace("Back to notes", label)));
+        }
     }
 
     @Test public void describesSignedContactsLayersWithPublicTitles() {
