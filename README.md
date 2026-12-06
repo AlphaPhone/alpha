@@ -191,8 +191,9 @@ On the dedicated Android 35 lab device, the lab-signed copy ran as the
 elected Home. Tapping Clock on its Home grid opened `views.Clock` in a
 separate foreground Android task and showed World Clock. In that task's
 New timer view, Ask Alpha filled **Timer label** with a synthetic label,
-kept **Minutes** at 5 and started no timer. Returning Home restored the
-original Launcher task. Android 35 enforces the Launcher’s
+kept **Minutes** at 5 and started no timer. A separate run confirmed
+**Back to timers**, restoring the Timers tab with no timers. Returning Home
+restored the original Launcher task. Android 35 enforces the Launcher’s
 portrait activity declaration, so the quiet side-by-side Home editing
 journey is exercised separately in the browser.
 
