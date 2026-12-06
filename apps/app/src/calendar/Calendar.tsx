@@ -1157,6 +1157,8 @@ function wallMessage(kind: string): string {
   return "";
 }
 
+type LocalDraftChoice = { readonly select: () => void; readonly ref?: RefCallback<HTMLButtonElement> };
+
 interface FormOptionsProps {
   readonly fields: Fields;
   readonly e: Editor.Editor;
@@ -1170,7 +1172,8 @@ interface FormOptionsProps {
   readonly offeredRepeats: typeof repeats;
   readonly offeredAlerts: typeof alerts;
   readonly repeatDraft?: RepeatDraft;
-  readonly phoneChoice: { readonly select: () => void; readonly ref?: RefCallback<HTMLButtonElement> };
+  readonly phoneChoice: LocalDraftChoice;
+  readonly clearAlert: LocalDraftChoice;
   readonly destinations: ReadonlyArray<{ readonly name: string; readonly value: NonNullable<Fields["calendar"]> }>;
   readonly destination: NonNullable<Fields["calendar"]>;
   readonly change: (next: Fields, edit: Editor.Event) => void;
@@ -1180,7 +1183,7 @@ interface FormOptionsProps {
 
 function FormOptionsCard({
   fields, e, editor, reminder, canEdit, plain, choosesCalendar, choosesRepeat, choosesAlert, offeredRepeats, offeredAlerts,
-  repeatDraft, phoneChoice, destinations, destination, change, withExtras, picked,
+  repeatDraft, phoneChoice, clearAlert, destinations, destination, change, withExtras, picked,
 }: FormOptionsProps) {
   return (
     <CalendarFormCard className="gap-1 py-2 pr-3 pl-4">
@@ -1228,12 +1231,11 @@ function FormOptionsCard({
           <div role="group" aria-label="Alert" className="flex min-w-0 flex-[1_1_0] flex-wrap gap-1.5">
             {offeredAlerts.map(({ minutes, label }) => (
               <CalendarChip key={label} label={label} chosen={minutes === fields.alert}
+                data-alpha-thin-control={minutes === undefined && clearAlert.ref ? newEventLayer : undefined}
+                ref={minutes === undefined ? clearAlert.ref : undefined}
                 disabled={!canEdit} onClick={() => {
                   if (minutes !== undefined) picked({ ...fields, alert: minutes });
-                  else {
-                    const { alert: _alert, ...next } = fields;
-                    withExtras(next);
-                  }
+                  else clearAlert.select();
                 }} />
             ))}
           </div>
@@ -1540,9 +1542,12 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const chips = chipDays.map(({ nextBegin, nextEnd, ...chip }) => ({
     ...chip, onPick: !locked && canEdit && editor.can(timing(nextBegin, nextEnd)) ? () => moveStartTo(chip.key) : undefined,
   }));
-  const withExtras = (next: Fields, fallback: Editor.Event = plain, current?: (state: Editor.Editor) => boolean) => {
+  const extrasEdit = (next: Fields, fallback: Editor.Event = plain): Editor.Event => {
     const extras = next.people.trim() !== "" || next.video === true || next.alert !== undefined;
-    change(next, extras === e.extras ? fallback : { type: "setExtras", extras }, current);
+    return extras === e.extras ? fallback : { type: "setExtras", extras };
+  };
+  const withExtras = (next: Fields, fallback?: Editor.Event, current?: (state: Editor.Editor) => boolean) => {
+    change(next, extrasEdit(next, fallback), current);
   };
   const setPeople = (list: ReadonlyArray<string>) => {
     withExtras({ ...fields, people: list.join(", ") });
@@ -1572,47 +1577,67 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   if (e.form === "NewEvent" && shown.present()) destinations.push({ name: "This phone's calendar", value: "Phone" });
   const destination = fields.calendar ?? (connected ? "Agent" : "Phone");
   const phoneAvailable = (current: View.Calendar) => shown.present() && allows(current.access) && current.phone.status === "Loaded"
-    && current.owner === e.owner && current.front && current.connected && current.form === "NewFormShown"
+    && current.owner === e.owner && current.front && current.form === "NewFormShown"
     && !current.review && !current.writing;
-  const phoneDraft = thinNew && thinDraft && peopleScope !== undefined && destination === "Agent"
-    && view.state !== undefined && phoneAvailable(view.state) && !otherAccount && !e.extras && !e.unreadable && e.banner === "NoBanner"
-    && people.length === 0 && fields.alert === undefined && fields.video !== true ? peopleScope.ready : undefined;
-  let guardedPhoneChoice: ((current: Editor.Editor) => boolean) | undefined;
-  const phoneChoice: FormOptionsProps["phoneChoice"] = {
-    select: () => {
-      const current = guardedPhoneChoice;
-      guardedPhoneChoice = undefined;
-      withExtras({ ...fields, calendar: "Phone" }, plain, current);
-    },
-    ref: phoneDraft === undefined ? undefined : (button) => {
-      if (button === null) return undefined;
-      return thinScreenDestination(button, () => {
-        const form = button.closest(`[data-alpha-thin-layer='${newEventLayer}']`);
-        const group = button.closest("[data-calendar-destinations]");
-        if (!form || !group) return undefined;
-        const readEditor = () => runtime.runSync(EditorMachine.use((machine) => machine.get()));
-        const readCalendar = () => runtime.runSync(CalendarMachine.use((machine) => machine.get()));
-        const before = readEditor();
-        const phone = readCalendar().phone.ticket;
-        const available = () => {
-          const latest = readCalendar();
-          return latest.phone.ticket === phone && phoneAvailable(latest);
-        };
-        const current = (latest: Editor.Editor) => editorReady(latest) === phoneDraft && latest.day === e.day
-          && !latest.extras && !latest.unreadable && latest.banner === "NoBanner" && form.contains(button) && available();
-        if (form.getAttribute("data-alpha-thin-ready") !== phoneDraft || button.getAttribute("aria-pressed") !== "false"
-          || !group.querySelector("[data-calendar-destination='Agent'][aria-pressed='true']")
-          || !current(before) || !Editor.enabled(before, plain) || runtime.runSync(kept(e.day, e.owner)).calendar !== fields.calendar) return undefined;
-        const expected = editorReady(Editor.step(before, plain).state);
-        guardedPhoneChoice = current;
-        return (anchor) => {
-          const after = readEditor();
-          return anchor === form && form.contains(button) && button.getAttribute("aria-pressed") === "true"
-            && form.getAttribute("data-alpha-thin-ready") === expected && editorReady(after) === expected && after.kept
-            && available() && runtime.runSync(kept(e.day, e.owner)).calendar === "Phone";
-        };
-      }, phoneDraft);
-    },
+  const phoneDraft = thinNew && thinDraft && peopleScope !== undefined && view.state !== undefined && phoneAvailable(view.state)
+    && !otherAccount && !e.unreadable && e.banner === "NoBanner" && people.length === 0 && fields.video !== true
+    && e.repeats === ((fields.repeat ?? "NoRepeat") !== "NoRepeat") ? peopleScope.ready : undefined;
+  const localChoice = (field: "calendar" | "alert"): LocalDraftChoice => {
+    const choosePhone = field === "calendar";
+    const { alert: _alert, ...withoutAlert } = fields;
+    const next: Fields = choosePhone ? { ...fields, calendar: "Phone" } : withoutAlert;
+    const sourceAlert = alerts.find(({ minutes }) => minutes === fields.alert)?.label;
+    const eligible = choosePhone
+      ? destination === "Agent" && view.state?.connected && !e.extras && fields.alert === undefined
+      : fields.calendar === "Phone" && e.kept && e.extras && fields.alert !== undefined && sourceAlert !== undefined;
+    const ready = eligible ? phoneDraft : undefined;
+    const edit = extrasEdit(next);
+    let guard: ((current: Editor.Editor) => boolean) | undefined;
+    return {
+      select: () => {
+        const current = guard;
+        guard = undefined;
+        withExtras(next, plain, current);
+      },
+      ref: ready === undefined ? undefined : (button) => {
+        if (button === null) return undefined;
+        return thinScreenDestination(button, () => {
+          const form = button.closest(`[data-alpha-thin-layer='${newEventLayer}']`);
+          const group = button.closest(choosePhone ? "[data-calendar-destinations]" : "[role='group'][aria-label='Alert']");
+          const active = group?.querySelector("button[aria-pressed='true']");
+          const shownSource = choosePhone ? active?.getAttribute("data-calendar-destination") === "Agent" : active?.textContent === sourceAlert;
+          if (!form || !group || !shownSource) return undefined;
+          const readEditor = () => runtime.runSync(EditorMachine.use((machine) => machine.get()));
+          const readCalendar = () => runtime.runSync(CalendarMachine.use((machine) => machine.get()));
+          const readDraft = () => runtime.runSync(kept(e.day, e.owner));
+          const before = readEditor();
+          const stored = readDraft();
+          const phone = readCalendar().phone.ticket;
+          const available = () => {
+            const latest = readCalendar();
+            return latest.phone.ticket === phone && phoneAvailable(latest) && (!choosePhone || latest.connected);
+          };
+          const retained = (draft: Fields) => {
+            const { [field]: _changed, ...rest } = draft;
+            return JSON.stringify(rest);
+          };
+          const current = (latest: Editor.Editor) => editorReady(latest) === ready && latest.day === e.day
+            && latest.extras === e.extras && !latest.unreadable && latest.banner === "NoBanner" && form.contains(button) && available();
+          if (form.getAttribute("data-alpha-thin-ready") !== ready || button.getAttribute("aria-pressed") !== "false"
+            || !current(before) || !Editor.enabled(before, edit) || stored[field] !== fields[field]) return undefined;
+          const projected = Editor.step(before, edit).state;
+          const expected = editorReady(projected);
+          guard = current;
+          return (anchor) => {
+            const after = readEditor();
+            const saved = readDraft();
+            return anchor === form && form.contains(button) && button.getAttribute("aria-pressed") === "true"
+              && form.getAttribute("data-alpha-thin-ready") === expected && editorReady(after) === expected
+              && after.kept && after.extras === projected.extras && available() && saved[field] === next[field] && retained(saved) === retained(stored);
+          };
+        }, ready);
+      },
+    };
   };
   const toggleAllDayEvent: Editor.Event = editor.can({ type: "setAllDay", allDay: !fields.allDay }) ? { type: "setAllDay", allDay: !fields.allDay } : plain;
   const onAgent = destination === "Agent";
@@ -1731,7 +1756,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
         {choosesCalendar || choosesRepeat || choosesAlert ? (
           <FormOptionsCard fields={fields} e={e} editor={editor} reminder={reminder} canEdit={canEdit} plain={plain}
             choosesCalendar={choosesCalendar} choosesRepeat={choosesRepeat} choosesAlert={choosesAlert}
-            offeredRepeats={offeredRepeats} offeredAlerts={offeredAlerts} repeatDraft={repeatDraft} phoneChoice={phoneChoice}
+            offeredRepeats={offeredRepeats} offeredAlerts={offeredAlerts} repeatDraft={repeatDraft}
+            phoneChoice={localChoice("calendar")} clearAlert={localChoice("alert")}
             destinations={destinations} destination={destination} change={change} withExtras={withExtras} picked={picked} />
         ) : null}
         {!reminder && (fields.video || fields.alert !== undefined) ? <p className="text-sm text-muted-foreground">Opens in Android Calendar</p> : null}

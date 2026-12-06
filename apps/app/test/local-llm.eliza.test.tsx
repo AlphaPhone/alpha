@@ -576,6 +576,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "In Calendar, I can see Back to calendar." },
         { view: "calendar", layer: "calendar-new-event", title: "New event", toggle: "This phone's calendar",
           reply: "New event is open in Calendar. I can see This phone's calendar." },
+        { view: "calendar", layer: "calendar-new-event", title: "New event", toggle: "None",
+          reply: "New event is open in Calendar. I can see None." },
         { view: "phone", layer: "phone-voicemail-playback", title: "Voicemail playback", button: "Pause",
           reply: "Voicemail playback is open in Phone. I can see Pause." },
         { view: "phone", layer: "phone-voicemail-playback", title: "Private caller fixture", button: "Play",

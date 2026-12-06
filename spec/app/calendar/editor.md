@@ -38,6 +38,10 @@ draft while the phone calendar is already available and allowed. Calendar
 keeps that destination in the same draft without asking for access or
 saving an event.
 
+If the owner chose an alert in an ordinary unsaved phone-calendar draft,
+Ask Alpha can press None in Alert. Calendar keeps the rest of the draft
+as it was and clears the alert without scheduling it.
+
 The owner can open an existing event and use Ask Alpha to enter its
 ordinary local editor. Fields the form can change carry their fixed
 labels. Back returns to the same event and keeps any draft as Calendar
