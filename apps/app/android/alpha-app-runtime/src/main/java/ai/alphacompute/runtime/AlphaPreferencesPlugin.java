@@ -22,6 +22,7 @@ public final class AlphaPreferencesPlugin extends Plugin {
         if (!AlphaIpcContract.hasSameSignatureAsCore(getContext())) return;
         observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
             @Override public void onChange(boolean selfChange, Uri uri) {
+                if (observer == null) return;
                 String key = uri == null ? null : uri.getLastPathSegment();
                 if (key == null || !AlphaIpcContract.isReadablePreferenceKey(key)) {
                     notifyListeners("changed", new JSObject().put("key", JSONObject.NULL));
@@ -39,7 +40,7 @@ public final class AlphaPreferencesPlugin extends Plugin {
                 true,
                 observer
             );
-        } catch (SecurityException ignored) {
+        } catch (RuntimeException ignored) {
             observer = null;
         }
     }

@@ -118,4 +118,22 @@ public final class AlphaPlatformBrokerConsentTest {
         );
         assertTrue(restoreCloud.getBoolean("ok"));
     }
+
+    @Test
+    public void brokerTargetBuilderAndEnvelopeValidationRejectTraversalAndInvalidInputs() {
+        assertEquals("/api/v1/user", AlphaPlatformBrokerService.buildTarget("/api/v1/user", "{}"));
+        assertEquals("/api/v1/maps/routes?q=a+b", AlphaPlatformBrokerService.buildTarget("/api/v1/maps/routes", "{\"q\":\"a b\"}"));
+        assertEquals(null, AlphaPlatformBrokerService.buildTarget("/api/v1/maps/../user", "{}"));
+        assertEquals(null, AlphaPlatformBrokerService.buildTarget("/api/v1/maps/%252e%252e/user", "{}"));
+        assertEquals(null, AlphaPlatformBrokerService.buildTarget("/api/v1/user#frag", "{}"));
+        assertEquals(null, AlphaPlatformBrokerService.buildTarget("/api/v1/user", "{\"k\":null}"));
+        assertEquals(null, AlphaPlatformBrokerService.buildTarget("/api/v1/user", "{\"k\":{\"nested\":1}}"));
+
+        assertTrue(AlphaAgentBrokerService.isValidRequestEnvelope("call-1", "GET"));
+        assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("", "GET"));
+        assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("   ", "GET"));
+        assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope(null, "GET"));
+        assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("call-1", ""));
+        assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("call-1", null));
+    }
 }
