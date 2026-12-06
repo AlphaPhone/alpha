@@ -108,6 +108,10 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   };
   const suppliedText = selected === "supplied_text";
   const compose = screen && selected === "compose_draft" && from ? { source: from.id, prefix: text, suffix, revision } : undefined;
+  const sourceChoices = first ? [] : prior.map(({ id }, index) => ({ value: String(id), label: `Step ${index + 1}` }));
+  const sourceValue = String(from?.id ?? "");
+  const offersSource = compose !== undefined && sourceChoices.length > 1;
+  const chooseSource = (value: string) => { setSource(Number(value)); revised(); };
   const offersStep = screen !== undefined && prior.length > 0 && options.includes("compose_draft") && (suppliedText || compose !== undefined)
     && text === "" && suffix === "" && choices.length === 0;
   const chooseStep = (value: string) => {
@@ -134,6 +138,22 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
       };
     });
   };
+  const bindSource = (button: HTMLButtonElement | null) => {
+    if (!button || !screen || !offersSource) return;
+    return bindScreenFill(button, (value) => {
+      const form = stepForm.current;
+      const held = sourceChoices.find((choice) => choice.value === sourceValue);
+      const chosen = sourceChoices.find((choice) => choice.label === value);
+      const shows = (label: string, edit: number) => stepForm.current === form && form?.contains(button)
+        && form.dataset.alphaDraftRevision === String(edit) && screen.current()
+        && button.getAttribute("aria-expanded") === "false" && button.textContent?.trim() === label;
+      if (!held || !chosen || chosen === held || !shows(held.label, revision)) return undefined;
+      return {
+        apply: () => chooseSource(chosen.value),
+        confirmed: () => shows(chosen.label, revision + 1) === true,
+      };
+    });
+  };
   return (
     <form ref={stepForm} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
       event.preventDefault();
@@ -146,9 +166,9 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
         </Select>
       </label>
       {!first && <label className="grid gap-1 text-sm">Input from
-        <Select value={String(from?.id ?? "")} onValueChange={(id) => { setSource(Number(id)); revised(); }}>
-          <SelectTrigger aria-label="Input from" />
-          <SelectContent>{prior.map((step, index) => <SelectItem key={step.id} value={String(step.id)}>Step {index + 1}</SelectItem>)}</SelectContent>
+        <Select value={sourceValue} onValueChange={chooseSource}>
+          <SelectTrigger ref={offersSource ? bindSource : undefined} aria-label="Input from" data-alpha-thin-control={offersSource ? "" : undefined} />
+          <SelectContent>{sourceChoices.map((choice) => <SelectItem key={choice.value} value={choice.value}>{choice.label}</SelectItem>)}</SelectContent>
         </Select>
       </label>}
       {resources ? (

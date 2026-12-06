@@ -480,6 +480,8 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                if ("Input from".equals(label) && (!workflows || !"workflows-step-draft".equals(layer)
+                    || !"field".equals(role) || disabled || consequence != null || id == null)) return null;
                 if ("Close list editor".equals(label) && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                     || !"reminders-list-draft".equals(layer) || !"button".equals(role) || disabled || consequence != null || id == null)) return null;
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);

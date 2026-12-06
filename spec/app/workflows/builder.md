@@ -27,6 +27,10 @@ options, and open Steps. It can fill the draft Name and Text for the
 Supplied text step and add it through the visible form. With an earlier step
 in the same draft, it can choose Compose text in an empty Step editor, fill
 Prefix and Suffix, and press Add step using the current Input from selection.
+With at least two earlier steps, it can fill Input from with the displayed
+step number. The existing editor shows the selection before confirming it.
+An owner edit ends an earlier offer. Choosing an input keeps it in the
+editor and does not add, save or run a step.
 Back keeps both steps in the local draft. The offer carries control names
 only. The review, its Save, and generation remain with the owner.
 

@@ -1082,6 +1082,24 @@ describe("Browser hit-test", () => {
     await expect.element(steps.getByRole("listitem").nth(1)).toHaveTextContent("Compose text");
     await expect.element(prefix).toHaveValue("");
     await expect.element(suffix).toHaveValue("");
+    const inputFrom = page.getByRole("combobox", { name: "Input from", exact: true });
+    await expect.element(inputFrom).toHaveTextContent("Step 2");
+    inputFrom.element().scrollIntoView({ block: "center" });
+    await expect.element(inputFrom).toBeEnabled();
+    const getSource = () => thinOffer()?.controls.find(({ label }) => label === "Input from");
+    expect(getSource()).toMatchObject({ role: "field", label: "Input from", id: expect.any(String) });
+    expect(thinBridge()?.perform(getSource()?.id ?? "", "Step 99")).toBe("refused");
+    await expect.element(inputFrom).toHaveTextContent("Step 2");
+    await actThin("Input from", "Step 1");
+    await expect.element(inputFrom).toHaveTextContent("Step 1");
+    const oldSource = getSource()?.id ?? "";
+    expect(oldSource).not.toBe("");
+    await inputFrom.click();
+    await page.getByRole("option", { name: "Step 2", exact: true }).click();
+    await expect.element(inputFrom).toHaveTextContent("Step 2");
+    expect(thinBridge()?.perform(oldSource, "Step 1")).toBe("refused");
+    await actThin("Input from", "Step 1");
+    await expect.element(inputFrom).toHaveTextContent("Step 1");
     expect(workflowRequests).toEqual(beforeCompose);
 
     name.element().scrollIntoView({ block: "center" });

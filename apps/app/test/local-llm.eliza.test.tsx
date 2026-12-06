@@ -244,6 +244,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Resize directions sheet" },
       },
       {
+        text: "Fill Input from with Step 1", view: "workflows", layer: "workflows-step-draft",
+        controls: [{ role: "field", label: "Input from" }, { role: "field", label: "Prefix" }],
+        operation: { type: "screen_fill", label: "Input from", value: "Step 1" },
+      },
+      {
         text: "Press Alternative 1", view: "maps", layer: "maps-directions",
         controls: [{ role: "toggle", label: "Alternative 1" }, { role: "toggle", label: "Alternative 2" }],
         operation: { type: "screen_press", label: "Alternative 1" },
