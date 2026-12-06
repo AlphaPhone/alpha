@@ -520,6 +520,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const browserMenuQuestion = "What menu is in front of this Browser screen";
     const controlsQuestion = "What controls are visible?";
     const visibleQuestion = "What can you see on this screen?";
+    const shortScreenQuestion = "What is on screen?";
+    const screenWithoutArticle = "What do you see on screen?";
+    const controlsWithoutArticle = "What controls are visible on screen?";
     const inferredScreenAnswers: string[] = [];
     const firefoxToolResult = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({
       status: Schema.Literal("done"), opId: Schema.Int, postSnapshotId: Schema.Int,
@@ -562,7 +565,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           }
           if (op === "generate" || op === "generate_stream") {
             const subject = req.messages?.findLast(({ role }) => role === "user")?.content ?? "";
-            const screenQuestion = [menuQuestion, browserMenuQuestion, controlsQuestion, visibleQuestion].find((question) => subject.startsWith(question));
+            const screenQuestion = [menuQuestion, browserMenuQuestion, controlsQuestion, visibleQuestion,
+              shortScreenQuestion, screenWithoutArticle, controlsWithoutArticle].find((question) => subject.startsWith(question));
             if (screenQuestion !== undefined) inferredScreenAnswers.push(screenQuestion);
             const canPropose = req.tools?.some((tool) => tool.function?.name === "PROPOSE_DEVICE_ACTION") === true;
             if (repeating !== undefined) {
@@ -724,10 +728,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       }))(panelConversation.body);
       const visibleScreens = [
         { view: "wallet", layer: "wallet-add-pass", title: "Add to Passes", button: "Close add pass", field: "Pass title",
+          question: screenWithoutArticle,
           reply: "Add to Passes is open in Wallet. I can see Close add pass and Pass title." },
         { view: "wallet", layer: "wallet-add-pass", title: "Add to Passes",
           reply: "Add to Passes is open in Wallet." },
         { view: "wallet", layer: "wallet-add-pass", title: "Private pass title fixture",
+          question: controlsWithoutArticle,
           reply: "The current view is Wallet." },
         { view: "settings", layer: "settings-os-notifications", title: "Notifications", button: "Back",
           options: [{ role: "toggle" as const, label: "Notification summaries", value: "on" },
@@ -860,6 +866,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "notes", layer: "notes-checklist-draft", title: "Private checklist title", field: "New item",
           reply: "In Notes, I can see New item." },
         { view: "notes", layer: "notes-share", title: "Share", button: "Close share",
+          question: shortScreenQuestion,
           reply: "Share is open in Notes. I can see Close share." },
         { view: "notes", layer: "notes-share", title: "Private note title", button: "Close share",
           reply: "In Notes, I can see Close share." },

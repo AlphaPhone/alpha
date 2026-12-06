@@ -654,8 +654,8 @@ async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | unde
 }
 
 const menuQuestion = /^(?:what|which) menu is (?:open|visible|in front)(?: of (?:this|the|my) (?:[a-z]+ )?(?:preview|screen|view|app))?\??$/iu;
-const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can you see)(?: on (?:this|the|my) screen)?\??$/iu;
-const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:this|the|my) screen)?|what(?: is|['’]s) (?:visible )?on (?:this|the|my) screen)\??$/iu;
+const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can you see)(?: on (?:(?:this|the|my) )?screen)?\??$/iu;
+const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:(?:this|the|my) )?screen)?|what(?: is|['’]s) (?:visible )?on (?:(?:this|the|my) )?screen)\??$/iu;
 const unqualifiedQuestion = /^what (?:do|can) you see\??$/iu;
 const controlList = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
 const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
