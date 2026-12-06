@@ -20,7 +20,9 @@ async function openInboxFromHome(world: Parameters<typeof open>[0], ...extraPlac
 it("Keep a message and its list on a wide phone canvas", async () => {
   await page.viewport(1280, 800);
   const world = { ...scene(), phone: true };
-  await openInboxFromHome(world);
+  world.clock.timers.push({ id: "tea", label: "Tea", status: "running", durationMs: 300_000, remainingMs: 300_000,
+    startedAtMs: world.now, endAtMs: world.now + 300_000, ringStartedAtMs: null, revision: 1, updatedAtMs: world.now });
+  await openInboxFromHome(world, "home/cards");
   const subviewElement = async (name: string) => {
     const selector = `[data-alpha-subview="${name}"]`;
     await expect.poll(() => document.querySelector(selector), { timeout: 10_000 }).toBeInstanceOf(HTMLElement);
@@ -62,6 +64,7 @@ it("Keep a message and its list on a wide phone canvas", async () => {
   await actions.click();
   const chat = page.getByRole("dialog", { name: "Ask Alpha", exact: true });
   await expect.element(chat.getByRole("menuitem", { name: "Attach media" })).toBeVisible();
+  expect(document.querySelector('[data-alpha-home-layer][inert] [role="img"][aria-label="Clock"]')).toBeInTheDocument();
   expect(countClockSheets({ document })).toBe(0);
   await userEvent.keyboard("{Escape}");
   await expect.element(chat).not.toBeInTheDocument();
