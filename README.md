@@ -574,6 +574,12 @@ for device tests. Alpha's named actions use fresh Direct Actions offers.
 [Android Assist session](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#onHandleAssist(android.service.voice.VoiceInteractionSession.AssistState)) ·
 [Android UI Automator](https://developer.android.com/training/testing/other-components/ui-automator)
 
+On supported Android devices, AppFunctions lets approved callers invoke
+workflows that an app declares explicitly. Those workflows can run
+independently of the foreground view. Named screen actions use the
+foreground view's labels and confirm what it renders after the action.
+[Android AppFunctions overview](https://developer.android.com/ai/appfunctions)
+
 Standalone control offers cover mounted controls near the viewport. Reaching
 a row outside that area requires scrolling and reading the view again.
 Virtualized rows need to render before they can be named. A custom canvas,
