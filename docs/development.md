@@ -320,14 +320,8 @@ requests. A quota-project override on Google's identity endpoint can leave that
 contact empty and cause Google to reject the increase. Runtime authentication uses
 GitHub OIDC. The protected GitHub `release` environment holds the existing five
 launcher and OS secrets and three secrets for the APKs inside Android system modules.
-The Pixel dispatch passes the five launcher and OS secret names to the compute
-workflow. Keep both workflow calls wired so the pinned signer can read the
-secrets it needs in the `release` environment. The module signer reads its three
-additional secrets from that environment after the reviewed signer is enrolled.
-
-Before promoting this module key policy to `main`, enroll the signer image built
-from the reviewed revision and update the immutable workflow reference and its
-matching identity binding together. The previous signer refuses the new policy.
+The Pixel dispatch forwards all eight names to the compute workflow and the pinned
+signer reads them in the release environment. A normal release needs no key setup.
 
 For module-key recovery only, the release administrator uses the generation-pinned,
 GCP KMS-wrapped backup and read-only verification procedure in the
@@ -418,8 +412,10 @@ the key's first 40 hex digits, and its description ends with the whole key. A `R
 image with that key is reused; otherwise a bake VM on the bake network clones the input
 snapshot read-only, installs the toolchain, builds `/srv/eliza` at the pin, fills the pnpm
 store for both lockfiles, verifies the snapshot against the SDK's physical-source lock, and
-proves an offline `guest.sh prepare` for each commit. The first compiler and each independent signer use the reviewed [host inputs](../infra/pixel-release/image/inputs.json)
-from the controller commit. Later compilers retain the matching compiler family’s snapshot,
+proves an offline `guest.sh prepare` for each commit. The first compiler takes its
+[host inputs](../infra/pixel-release/image/inputs.json) from the main controller commit.
+Each independent signer takes those inputs from its exact enrolled signer commit.
+Later compilers retain the matching compiler family’s snapshot,
 OTA tools and recorded Ubuntu image. A new physical lock uses its reviewed inputs. A dispatch with
 all five explicit coordinates can exercise a new input set before its reviewed promotion. The builder checks the image's numeric ID before and after allocation. The signer
 compares that ID with the resolved compiler image and verifies its own distinct boot image ID.
@@ -807,14 +803,17 @@ package versions, package digests and platform certificate digest. Record
 them in the [Cuttlefish descriptor](../apps/app/aosp/cuttlefish.json) when
 they are reviewed. Record development Cuttlefish boots as smoke evidence.
 
-On the controlled signing host, use the signing request schema from the SDK in
-`eliza.lock.json`. Alpha supplies its descriptor, product, channel and key manifest.
+For a manual full-image run on the controlled signing host, check out the exact
+Alpha commit in the [Pixel compute workflow](../.github/workflows/pixel-compute.yml)
+under `jobs.sign.uses`. The host bake installs that signer revision’s SDK before
+the release job starts. On the signing host, `git -C /srv/eliza rev-parse HEAD` must
+match `jq -r .commit eliza.lock.json` in the signer checkout. Alpha supplies the
+enrolled descriptor, product, channel and key manifest.
 For Pixel 10a, set `source.factory` to the Google factory ZIP used for staging.
 The signer checks its SHA-256 against the Pixel channel and uses its verified-boot
 metadata to authenticate the compiler's partition layout and firmware. Bind the
 admitted source, exact target-files hash, executable releasetools, APK signer
-map and APEX container/payload maps.
-
+map and APEX container/payload maps. [SDK signing request](https://github.com/elizaOS/eliza/blob/1db50f5b7e908cbab56dae6740683da3c346eab2/packages/os/src/image/signing.vibe#L125-L140)
 The signer reads the trusted source-certificate fingerprints for APKs from Alpha’s
 key manifest. Its checks cover APKs in the target files and APKs inside re-signed
 Android system modules. Keep those fingerprints with the reviewed signer revision.
