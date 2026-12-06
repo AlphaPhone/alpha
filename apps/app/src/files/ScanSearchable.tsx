@@ -23,22 +23,31 @@ const saveProblems = {
 } satisfies Record<Scan["problem"], string | undefined>;
 type ReviewProps = { readonly state: Scan; readonly scanner: RefObject<HTMLDivElement | null>; readonly layer: string };
 
+function pageVersions(pages: Scan["pages"]): string {
+  return pages.map(({ image, camera, text, blank, edits, links }) => [image, camera, text, blank, edits, links].join(":")).join("/");
+}
+
 function captureCancel(button: HTMLButtonElement, { state, scanner, layer }: ReviewProps,
   runtime: Shown<Runtime>["runtime"]) {
   const dialog = button.closest(`[role='dialog'][data-alpha-thin-layer='${reviewLayer}']`);
   const parent = scanner.current;
   if (dialog === null || parent === null) return undefined;
   const read = () => runtime.runSync(Machine.use((machine) => machine.get()));
+  const pages = pageVersions(state.pages);
+  const { search, pdf } = state;
   const sameScan = (latest: Scan) => scanner.current === parent && parent.isConnected
     && parent.getAttribute("data-alpha-thin-layer") === layer && latest.open && latest.origin === state.origin
-    && latest.images === state.images && latest.pages === state.pages && latest.pdf === state.pdf;
-  const current = (latest: Scan) => sameScan(latest) && latest.search === state.search && button.isConnected
-    && dialog.contains(button) && seeScreen(button.ownerDocument)?.root === dialog;
+    && latest.images === state.images && pageVersions(latest.pages) === pages
+    && latest.pdf.id === pdf.id && latest.pdf.outcome === pdf.outcome;
+  const current = (latest: Scan) => sameScan(latest) && currentSearch(latest, search.ticket)
+    && latest.search.stage === search.stage && latest.search.tried === search.tried
+    && latest.search.remaining.join("/") === search.remaining.join("/")
+    && button.isConnected && dialog.contains(button) && seeScreen(button.ownerDocument)?.root === dialog;
   if (!current(read())) return undefined;
   const arrived = (anchor: Element) => {
     const latest = read();
     return anchor === parent && !dialog.isConnected && sameScan(latest)
-      && latest.search.ticket === state.search.ticket && latest.search.stage === "SearchClosed";
+      && latest.search.ticket === search.ticket && latest.search.stage === "SearchClosed";
   };
   return { current, arrived };
 }
