@@ -185,6 +185,9 @@ At `6b35f16eab`, all 18 companion debug APKs built after the Telegram document
 preview change. An independent check of the downloaded APKs matched all
 18 package IDs, byte lengths, SHA-256 digests and signing certificates to
 the build records.
+The same artifact checks passed for all 18 companion debug APKs built at
+`9bda640037`, which includes the reviewed Notes editor, Inbox attachment
+dismissal, Map credits and Reminders list-editor dismissal.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
@@ -252,7 +255,16 @@ confirmed it. The same editor still showed its one original item. After
 restarting Notes and reopening the checklist, **New item** was blank and
 the original item was still the only saved item.
 
-With the same signed Core and Workflows from `810c921a25`, **Press Close
+With signed Core from `8795b94c9c` and Notes from `ef0bb529a4`, **Press
+More** opened Note actions on the same saved checklist. Dismissing the
+menu kept the unadded item in **New item**. The first **Press Done** request
+ended before showing its approval. On a fresh request, Core showed the
+owner that **Done** closes the editor and can save its changes. After the
+owner approved, Core confirmed the press and the Notes list returned.
+Reopening the fixture showed the original item and the one approved
+addition, with **New item** blank.
+
+With signed Core from `979b37c124` and Workflows from `810c921a25`, **Press Close
 Clock** dismissed the Clock alarms dialog and returned to the same Add to
 Workflows screen. Core confirmed the press. Reopening Clock alarms showed
 the same unsent synthetic alarm label in the draft.
