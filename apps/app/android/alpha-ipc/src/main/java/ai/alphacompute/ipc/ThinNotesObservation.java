@@ -247,7 +247,7 @@ public final class ThinNotesObservation {
                     || (photoName && (id == null || !("field".equals(role) && "Album name".equals(label))
                         && !("button".equals(role) && "Cancel".equals(label))))
                     || (photoCrop && (id == null || !cropControl(role, label)))
-                    || ((photosApp || photoClipEditor) && trimPlaybackLabel(label)
+                    || ((photosApp || photoClipEditor) && (trimPlaybackLabel(label) || "Close video editor".equals(label))
                         && (!photos || !photoClipEditor || id == null || !"button".equals(role)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
                     || (inboxSearch && (id == null || !("button".equals(role) && "Back to inbox".equals(label)

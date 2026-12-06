@@ -84,6 +84,7 @@ export interface PhotosScene {
   /** The phone's video editor; unimplemented while unset. */
   beginVideoEdit?: PhotosPlugin["beginVideoEdit"];
   saveVideoEdit?: PhotosPlugin["saveVideoEdit"];
+  cancelVideoEdit?: PhotosPlugin["cancelVideoEdit"];
 }
 
 export function photosScene(): PhotosScene {
@@ -250,7 +251,7 @@ export function alphaPhotos(scene: PhotosScene): Faked {
       },
       beginVideoEdit: (item) => scene.beginVideoEdit?.(item) ?? unimplemented("beginVideoEdit"),
       saveVideoEdit: (edit) => scene.saveVideoEdit?.(edit) ?? unimplemented("saveVideoEdit"),
-      cancelVideoEdit: () => Promise.resolve(),
+      cancelVideoEdit: (session) => scene.cancelVideoEdit?.(session) ?? Promise.resolve(),
       prepareDeleteTrash: (selection) => {
         const binned = scene.rows.filter((item) => item.trashed === true);
         const asked = "items" in selection ? selection.items : binned.map((item) => ({ id: item.id, revision: item.mutationRevision ?? item.revision }));

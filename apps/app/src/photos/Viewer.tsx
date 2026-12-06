@@ -3,7 +3,7 @@ import { Effect, Exit, type ManagedRuntime } from "effect";
 import { Fragment, useCallback, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, type RefObject } from "react";
 import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing, usePortalContainer } from "@repo/ui";
 import { useMachine } from "../../gen/app__photos__viewer.react.ts";
-import { canBeginCrop, canCancelCrop, canPlay, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
+import { canBeginCrop, canCancelCrop, canCancelEdit, canPlay, cancelEdit, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
 import { Machine } from "../../gen/app__photos__viewer.effect.vibe";
 import { taken, type Row } from "./catalog.vibe";
 import { OpenedPhoto, photoEmailAllowed, photoLook, photoMessageType, type EditView, type MediaView } from "./viewer.vibe";
@@ -295,34 +295,60 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const thinEditReady = thinClip === "photos-clip-editor" && canEditClip && preview !== undefined && preview.image === current.uri;
   const thinOpeningReady = thinEditReady && edited?.image === current.uri
     && state.preview.showing && state.preview.shown === state.preview.revision;
+  const ordinaryOwnerClip = standalone && stillScreenAllowed && !state.secure && current.uri !== ""
+    && state.openedBy === "Owner" && state.origin === "LibraryItem";
+  const clipEditVisit = JSON.stringify([state.open, state.read.ticket, state.revision, state.preview.revision, current.uri]);
+  const mountedClip = (button: HTMLButtonElement) => {
+    const player = videoRef.current;
+    const viewer = viewerRef.current;
+    if (!player || !viewer?.contains(player) || !viewer.contains(button)) return undefined;
+    const read = () => {
+      const live = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+      const media = shelves.media.snapshot();
+      return videoRef.current === player && viewerRef.current === viewer && player.isConnected && player.getAttribute("src") === current.uri
+        && media.photo === state.open && media.uri === current.uri && live.visible && !live.gone && !live.secure
+        && live.kind === "Clip" && live.open === state.open && live.read.status === "Loaded" && live.read.ticket === state.read.ticket
+        && live.revision === state.revision ? live : undefined;
+    };
+    return { player, viewer, read };
+  };
   const canPreview = canEditClip && (allows({ type: "play" }) || allows({ type: "pause" }) || replay);
-  const previewWitness = standalone && stillScreenAllowed && thinOpeningReady && canPreview
-    && !state.secure && state.openedBy === "Owner" && state.origin === "LibraryItem" ? JSON.stringify([
-      state.open, state.read.ticket, state.revision, state.preview.revision, current.uri,
-      state.edit.start, state.edit.end, state.playing, state.playing ? null : state.position,
-    ]) : undefined;
+  const previewWitness = ordinaryOwnerClip && thinOpeningReady && canPreview ? JSON.stringify([
+    clipEditVisit, state.edit.start, state.edit.end, state.playing, state.playing ? null : state.position,
+  ]) : undefined;
   const bindPreview = (button: HTMLButtonElement | null) => {
     if (!button || previewWitness === undefined) return undefined;
     return thinScreenConfirmation(button, previewWitness, async (press, here) => {
-      const clip = videoRef.current;
-      const editor = viewerRef.current;
-      if (!clip || !editor?.contains(clip) || !editor.contains(button)) return false;
+      const mounted = mountedClip(button);
+      if (!mounted) return false;
       const exact = (playing: boolean) => {
-        const live = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
-        const media = shelves.media.snapshot();
-        return videoRef.current === clip && viewerRef.current === editor && clip.isConnected && clip.getAttribute("src") === current.uri
-          && media.photo === state.open && media.uri === current.uri && live.visible && !live.gone && !live.secure && live.editing
-          && live.kind === "Clip" && live.open === state.open && live.read.status === "Loaded" && live.read.ticket === state.read.ticket
-          && live.revision === state.revision && live.preview.revision === state.preview.revision && live.preview.showing
+        const live = mounted.read();
+        const player = mounted.player;
+        return live !== undefined && live.editing && live.preview.revision === state.preview.revision && live.preview.showing
           && live.preview.shown === state.preview.shown && live.edit.start === state.edit.start && live.edit.end === state.edit.end
-          && live.playing === playing && clip.paused !== playing
-          && (!playing || (clip.currentTime >= live.edit.start / 10 && clip.currentTime < live.edit.end / 10));
+          && live.playing === playing && player.paused !== playing
+          && (!playing || (player.currentTime >= live.edit.start / 10 && player.currentTime < live.edit.end / 10));
       };
       if (!exact(state.playing)) return false;
       let finished: Promise<boolean> | undefined;
       if (!press(() => { finished = toggle(); })) return false;
       return (await finished) === true && here() && exact(!state.playing);
     });
+  };
+  const clipCancel = thinClip === "photos-clip-editor" && (thinEditReady || ordinaryOwnerClip) && allows({ type: "cancelEdit" });
+  const bindClipCancel = (button: HTMLButtonElement | null) => {
+    if (!button || !clipCancel) return undefined;
+    return thinScreenDestination(button, () => {
+      const mounted = mountedClip(button);
+      const before = mounted?.read();
+      if (!mounted || !before || before.preview.revision !== state.preview.revision || !canCancelEdit(before, "Owner")) return undefined;
+      const closed = cancelEdit(before, "Owner");
+      return (shown) => {
+        const after = mounted.read();
+        return shown === mounted.viewer && after !== undefined && !after.editing && !after.playing && mounted.player.paused
+          && shallow(after.preview, closed.preview);
+      };
+    }, clipEditVisit);
   };
   const clipOpening = `${state.open}:${state.read.ticket}:${state.preview.revision + (clipEditor ? 0 : 1)}`;
   const offersClipOpening = thinClip === "photos-clip-viewer" && chrome && current.item?.kind === "video";
@@ -428,8 +454,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
       <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
       <header data-host-chrome="" className={cn("motion-safe:transition-opacity", clipEditor ? "flex shrink-0 items-center gap-2 bg-foreground/[0.066667] px-3 pt-3 pb-2" : state.editing ? editHeader : cn("pointer-events-auto flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:gap-1.5", launcherInnerHeader), !chrome && hiddenChrome)}>
-        <Button ref={returnGrid?.bind} variant="ghost" size="icon" className={clipEditor ? "size-11" : state.editing ? undefined : "size-13 rounded-tile in-data-[alpha-launcher]:size-11"} aria-label={backLabel}
-          data-alpha-thin-control={thinEditReady && allows({ type: "cancelEdit" }) ? "photos-clip-viewer" : stillCancel ? "photos-still-viewer" : returnGrid?.layer}
+        <Button ref={clipCancel ? bindClipCancel : returnGrid?.bind} variant="ghost" size="icon" className={clipEditor ? "size-11" : state.editing ? undefined : "size-13 rounded-tile in-data-[alpha-launcher]:size-11"} aria-label={backLabel}
+          data-alpha-thin-control={clipCancel ? "photos-clip-viewer" : stillCancel ? "photos-still-viewer" : returnGrid?.layer}
           data-alpha-thin-ready={stillCancel ? stillOriginal : undefined}
           onClick={close}>{state.editing && !clipEditor ? <X /> : <ChevronLeft />}</Button>
         {clipEditor ? <h1 className="flex-1 text-base font-normal">Edit video</h1> : state.editing ? <div className="flex-1"><h1 className="sr-only">Edit photo</h1></div> : <div className="min-w-0 flex-1">

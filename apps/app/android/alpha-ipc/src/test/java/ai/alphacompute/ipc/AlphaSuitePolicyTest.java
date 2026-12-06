@@ -101,8 +101,15 @@ public final class AlphaSuitePolicyTest {
             """;
         var start = ThinNotesObservation.offer(photos, offer);
         var pause = ThinNotesObservation.offer(photos, offer.replace("Preview trim", "Pause preview"));
+        String closeOffer = offer.replace("Preview trim", "Close video editor");
+        var close = ThinNotesObservation.offer(photos, closeOffer);
         assertNotNull(start);
         assertNotNull(pause);
+        assertNotNull(close);
+        assertEquals("Edit video", close.publicTitle());
+        assertEquals("Close video editor", close.controls().getFirst().label());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, closeOffer));
+        assertNull(ThinNotesObservation.offer(photos, closeOffer.replace("photos-clip-editor", "photos-clip-viewer")));
         assertEquals("Edit video", start.publicTitle());
         assertTrue(ThinNotesObservation.needsActionFocus(photos, start.layer(), "button", start.controls().getFirst().label()));
         assertTrue(ThinNotesObservation.needsActionFocus(photos, pause.layer(), "button", pause.controls().getFirst().label()));

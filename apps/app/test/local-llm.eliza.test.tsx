@@ -238,6 +238,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Preview trim" },
       },
       {
+        text: "Press Close video editor", view: "photos", layer: "photos-clip-editor",
+        controls: [{ role: "button", label: "Close video editor" }],
+        operation: { type: "screen_press", label: "Close video editor" },
+      },
+      {
         text: "Press Pause preview", view: "photos", layer: "photos-clip-editor",
         controls: [{ role: "button", label: "Pause preview" }],
         operation: { type: "screen_press", label: "Pause preview" },

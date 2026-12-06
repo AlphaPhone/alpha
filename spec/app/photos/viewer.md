@@ -539,8 +539,10 @@ In standalone Photos, the elected assistant can press Edit video on the
 open clip. The phone gives Photos focus for the existing editor opening.
 The press is confirmed when the same clip's new editor has a decoded video
 and the phone confirms its preview. In that editor the assistant can rotate
-the clip and use the two trim controls. The owner saves a standalone edit
-directly.
+the clip and use the two trim controls. Close video editor can return
+to the same paused clip as soon as its editor opens, including while the
+first preview is pending. A late preview cannot reopen that editor.
+The owner saves a standalone edit directly.
 
 On an ordinary still the owner opened in standalone Photos, Ask Alpha can
 press Edit photo, choose a displayed filter other than the active one, and

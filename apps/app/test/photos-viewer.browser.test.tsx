@@ -787,11 +787,16 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   const world = { ...scene(), phone: true };
   clipIn(world, new URL("./fakes/img/clip.webm", import.meta.url).href);
   const editing = Promise.withResolvers<void>();
-  let opening = editing.promise;
+  const late = Promise.withResolvers<void>();
+  const requested = Promise.withResolvers<void>();
+  let opening = late.promise;
   world.photos.beginVideoEdit = async () => {
+    requested.resolve();
     await opening;
     return { sessionId: "thin-clip", operationId: "thin-clip", duration: 5, width: 480, height: 320 };
   };
+  const released: Array<string | undefined> = [];
+  world.photos.cancelVideoEdit = (session) => { released.push(session?.sessionId); return Promise.resolve(); };
   let saved = 0;
   world.photos.saveVideoEdit = async () => { saved += 1; throw new Error("The editor has no Ask Alpha save route"); };
   const { alpha } = await openOver(fakeWorld(world), only("view:Photos", "notice"), { world, surface: { mode: "app", view: "Photos" } });
@@ -810,14 +815,40 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
     const id = offeredId(label) ?? "";
     const outcome = bridge?.perform(id, value);
     await expect.poll(() => outcome === "pending" ? bridge?.status(id) : outcome).toBe("applied");
+    return id;
   };
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-clip-viewer", controls: [
     { label: "Back from photo", role: "button", id: expect.any(String) },
     { label: "Edit video", role: "button", id: expect.any(String) },
     { label: "Video info", role: "button", id: expect.any(String) },
   ] });
+  const original = document.querySelector("video");
+  const before = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+  const close = page.getByRole("button", { name: "Close video editor", exact: true });
+  let retiredClose: string;
+  try {
+    await edit.click();
+    await requested.promise;
+    await expect.element(close).toBeEnabled();
+    const pending = bridge?.read();
+    expect(pending?.offer).toMatchObject({ view: "photos", layer: "photos-clip-editor",
+      controls: [{ label: "Close video editor", role: "button", id: expect.any(String) }] });
+    expect(JSON.stringify(pending)).not.toMatch(/Clip\.mp4|thin-clip|Save video copy/u);
+    retiredClose = await apply("Close video editor");
+    await expect.element(edit).toBeEnabled();
+    const closed = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+    expect([document.querySelector("video") === original, original?.paused, closed.open, closed.read.ticket, closed.revision, closed.editing, closed.playing, saved])
+      .toEqual([true, true, before.open, before.read.ticket, before.revision, false, false, 0]);
+  } finally {
+    late.resolve();
+  }
+  await expect.poll(() => released).toEqual(["thin-clip"]);
+  await expect.element(close).not.toBeInTheDocument();
+  expect(offer()?.layer).toBe("photos-clip-viewer");
+  opening = editing.promise;
   const openEditor = offeredId("Edit video") ?? "";
   expect(bridge?.perform(openEditor)).toBe("pending");
+  expect(bridge?.perform(retiredClose)).toBe("refused");
   expect(bridge?.perform(openEditor)).toBe("refused");
   const start = page.getByRole("slider", { name: "Start seconds", exact: true });
   const end = page.getByRole("slider", { name: "End seconds", exact: true });
