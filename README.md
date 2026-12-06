@@ -248,6 +248,10 @@ support.
 All 18 companion APKs built again from `2aa97118d0` with the current
 Eliza pin. The downloaded APKs matched the catalog and build manifest
 for package ID, version, byte length, SHA-256 and v2 signing certificate.
+All 18 corresponding lab-signed APKs then reached a labeled view in their
+own foreground activity on Android 35, with each installed digest verified.
+The Settings companion reached its view after retrying an Android input
+dispatch timeout during the first cold launch.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
