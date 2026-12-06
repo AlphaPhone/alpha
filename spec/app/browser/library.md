@@ -12,8 +12,10 @@ In standalone Browser, Ask Alpha can press Menu on a committed, secure
 normal page and open Library, bookmarks and history from that menu. The
 library offers Bookmarks, History, and Back to page. Opening, switching
 sections and returning keep the same browser visit. The offer uses fixed
-controls and keeps record titles and addresses private. The menu's other
-actions and Clear history stay with the owner.
+controls and keeps record titles and addresses private. Besides Library,
+the menu offers Ask Alpha only Close menu ([Browser](./index.md)) and Find
+in page ([Address](./address.md)); its other actions and Clear history stay
+with the owner.
 
 ## Story: Keep bookmarks
 
