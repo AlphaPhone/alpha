@@ -127,6 +127,11 @@ that require review present the exact proposed action before it can run.
 The activity returns the outcome after checking its own visible result.
 [Android Direct Actions](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#requestDirectActions(android.service.voice.VoiceInteractionSession.ActivityId,android.os.CancellationSignal,java.util.concurrent.Executor,java.util.function.Consumer))
 
+With signed Core from `c8b321bf0f`, **Press Hide Ask Alpha** submitted in
+the floating sheet used its visible Hide control and returned to native
+Phone. The same Contacts view stayed in front. The command was handled
+locally before a chat turn could start.
+
 To repeat the signed Browser demonstration, open an existing blank tab in
 the standalone Browser and open the elected Assistant with **See screen**
 enabled. Send `Press Edit address`, `Fill Address with Alpha Address Fixture`,
