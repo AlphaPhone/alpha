@@ -1035,7 +1035,10 @@ public final class AlphaFloatingOverlayController implements
             return true;
         }
         var controls = new StringJoiner(", ", "The Ask Alpha sheet shows ", ".");
-        if (shownOnSheet(seeScreenChip)) controls.add(seeScreenEnabled ? "See screen (on)" : "See screen (off)");
+        if (shownOnSheet(seeScreenChip)) {
+            controls.add("Screen hidden".contentEquals(seeScreenChip.getText()) ? "Screen hidden"
+                : seeScreenEnabled ? "See screen (on)" : "See screen (off)");
+        }
         if (shownOnSheet(hideSheetControl)) controls.add("Hide Ask Alpha");
         controls.add("Message Alpha");
         if (shownOnSheet(sheetMicButton)) controls.add("Voice dictation");
