@@ -239,6 +239,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
     const exactScreenRequests = [
       {
+        text: "Press Smart bundles", view: "settings", layer: "settings-os-notifications",
+        controls: [{ role: "button", label: "Back" }, { role: "toggle", label: "Smart bundles", value: "on" }],
+        operation: { type: "screen_press", label: "Smart bundles" },
+      },
+      {
         text: "Press Tokyo Night", view: "settings", layer: "settings-os-themes",
         controls: [{ role: "button", label: "Back" }, { role: "option", label: "Tokyo Night" }],
         operation: { type: "screen_press", label: "Tokyo Night" },
@@ -881,6 +886,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         conversation: Schema.Struct({ id: Schema.NonEmptyString }),
       }))(panelConversation.body);
       const visibleScreens = [
+        { view: "settings", layer: "settings-os-notifications", title: "Notifications", button: "Back",
+          options: [{ role: "toggle" as const, label: "Notification summaries", value: "on" },
+            { role: "toggle" as const, label: "Smart bundles", value: "off" },
+            { role: "option" as const, label: "On-device Gemma only", value: "selected" }],
+          reply: "Notifications is open in Settings. I can see Back, Notification summaries (on), Smart bundles (off), and On-device Gemma only (selected)." },
         { view: "settings", layer: "settings-os-themes", title: "Themes & navigation", button: "Back",
           options: [{ role: "option" as const, label: "Material You", value: "selected" }, { role: "option" as const, label: "Tokyo Night" }],
           reply: "Themes & navigation is open in Settings. I can see Back, Material You (selected), and Tokyo Night (not selected)." },

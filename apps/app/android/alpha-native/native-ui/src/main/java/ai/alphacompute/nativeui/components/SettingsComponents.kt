@@ -367,6 +367,7 @@ fun SettingsSwitchRow(
     leadingIcon: ImageVector? = null,
     iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     enabled: Boolean = true,
+    titleModifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier
@@ -393,6 +394,7 @@ fun SettingsSwitchRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
+                modifier = titleModifier,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,

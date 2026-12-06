@@ -1,6 +1,6 @@
 package ai.alphacompute.os.settings
 
-import ai.alphacompute.ipc.NativeThemeScreen
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
@@ -106,7 +106,7 @@ class AlphaSettingsRouteTest {
             selected.await()
         }
         fun choice(label: String, isSelected: Boolean, button: ScreenControl.Button? = null) =
-            DrawnThemeChoice(NativeThemeScreen.Choice(label, isSelected), button)
+            DrawnSettingChoice(NativeSettingsScreen.Choice(label, isSelected), button)
         var choices = listOf(choice("Material You", true), choice("Ink Dark", false, ink))
         val visit = SettingsDetailVisit(SettingsHubSection.THEMES, { current }, { choices }) {
             current = false
@@ -114,8 +114,10 @@ class AlphaSettingsRouteTest {
         }
         val assistant = Any()
         val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
-        fun describe() = NativeThemeScreen.decode(NativeThemeScreen.encode(requireNotNull(visit.frame()?.themeChoices)))
-            ?.map { it.label() to it.selected() }
+        fun describe() = NativeSettingsScreen.decode(
+            NativeSettingsScreen.Panel.THEMES,
+            NativeSettingsScreen.encode(requireNotNull(visit.frame()?.settingsChoices)),
+        )?.map { it.label() to it.selected() }
 
         val first = requireNotNull(actions.offer(assistant, visit.frame()))
         assertEquals(listOf("Material You" to true, "Ink Dark" to false), describe())
@@ -137,6 +139,33 @@ class AlphaSettingsRouteTest {
         assertEquals("Back", back.label)
         assertEquals(true, actions.perform(assistant, visit.frame(), back.id, ScreenInput.Press))
         assertNull(visit.frame())
-        assertNull(NativeThemeScreen.decode(arrayOf("+Material You\nprivate")))
+        assertNull(NativeSettingsScreen.decode(NativeSettingsScreen.Panel.THEMES, arrayOf("+Material You\nprivate")))
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun notificationsShowsPublicChoicesAndOffersOnlySmartBundles() = runTest {
+        val panel = NativeSettingsScreen.Panel.NOTIFICATIONS
+        var checked = true
+        val bundles = ScreenControl.Button(NativeSettingsScreen.SMART_BUNDLES) {
+            checked = false
+            true
+        }
+        val visit = SettingsDetailVisit(SettingsHubSection.NOTIFICATIONS, { true }, {
+            listOf(
+                DrawnSettingChoice(NativeSettingsScreen.Choice(NativeSettingsScreen.NOTIFICATION_SUMMARIES, true)),
+                DrawnSettingChoice(NativeSettingsScreen.Choice(NativeSettingsScreen.SMART_BUNDLES, checked), bundles),
+                DrawnSettingChoice(NativeSettingsScreen.Choice("On-device Gemma only", true)),
+            )
+        }) { true }
+        val assistant = Any()
+        val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+        val screen = requireNotNull(visit.frame())
+        val offered = requireNotNull(actions.offer(assistant, screen))
+        assertEquals(listOf("Back", NativeSettingsScreen.SMART_BUNDLES), offered.targets.map { it.label })
+        assertEquals(true, actions.perform(assistant, visit.frame(), offered.targets.last().id, ScreenInput.Press))
+        val choices = requireNotNull(visit.frame()?.settingsChoices)
+        assertEquals(listOf(true, false, true), NativeSettingsScreen.decode(panel, NativeSettingsScreen.encode(choices))?.map { it.selected() })
+        assertNull(NativeSettingsScreen.decode(panel, arrayOf("+Private installed app fixture")))
     }
 }

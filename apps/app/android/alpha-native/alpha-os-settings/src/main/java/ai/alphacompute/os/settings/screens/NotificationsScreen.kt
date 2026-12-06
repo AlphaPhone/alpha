@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.NotificationSummaryMode
 import ai.alphacompute.nativeipc.NotificationSummaryState
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
@@ -23,46 +24,54 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
+private const val SHADE_CHOICES = "shade_group"
+private const val ROUTING_CHOICES = "routing_group"
+
 /**
  * Screen 3: Notification Summaries - authentic Android 16/17 Notification Settings mirroring
  * `KEY_SUMMARIZATION` and `KEY_TYPE`, hybrid Local Gemma / Eliza Cloud mode, 8 GB RAM guardrail,
  * fail-closed Privacy Shield, and per-app toggle list.
  */
 @Composable
-fun NotificationsScreen(
+internal fun NotificationsScreen(
     state: NotificationSummaryState,
     onBack: () -> Unit,
     onShadeSummariesToggle: (Boolean) -> Unit,
-    onSmartBundlesToggle: (Boolean) -> Unit,
+    onSmartBundlesToggle: (Boolean) -> Boolean,
     onModeChange: (NotificationSummaryMode) -> Unit,
     onAppToggle: (String, Boolean) -> Unit,
+    choices: VisibleSettingsChoices,
 ) {
+    val bundles = VisibleSettingsChoices.Change(!state.smartBundlesEnabled) { onSmartBundlesToggle(!state.smartBundlesEnabled) }
     AndroidSettingsScaffold(
-        title = "Notifications",
+        title = NativeSettingsScreen.Panel.NOTIFICATIONS.title,
         onNavigateBack = onBack,
+        listState = choices.listState,
     ) {
         item(key = "shade_header") {
             SettingsSectionHeader(title = "Shade intelligence (Zero GMS)")
         }
 
-        item(key = "shade_group") {
+        item(key = SHADE_CHOICES) {
             SettingsCardGroup {
                 item {
                     SettingsSwitchRow(
-                        title = "Notification summaries",
+                        title = NativeSettingsScreen.NOTIFICATION_SUMMARIES,
                         summary = "Condense active conversation threads in the shade (KEY_SUMMARIZATION)",
                         leadingIcon = Icons.AutoMirrored.Rounded.ShortText,
                         checked = state.shadeSummariesEnabled,
                         onCheckedChange = onShadeSummariesToggle,
+                        titleModifier = choices.track(SHADE_CHOICES, NativeSettingsScreen.NOTIFICATION_SUMMARIES, state.shadeSummariesEnabled),
                     )
                 }
                 item {
                     SettingsSwitchRow(
-                        title = "Smart bundles",
+                        title = NativeSettingsScreen.SMART_BUNDLES,
                         summary = "Classify promotions, news, social, and priority alerts locally (KEY_TYPE)",
                         leadingIcon = Icons.Rounded.AutoAwesomeMotion,
                         checked = state.smartBundlesEnabled,
-                        onCheckedChange = onSmartBundlesToggle,
+                        onCheckedChange = { onSmartBundlesToggle(it) },
+                        titleModifier = choices.track(SHADE_CHOICES, NativeSettingsScreen.SMART_BUNDLES, state.smartBundlesEnabled, bundles),
                     )
                 }
             }
@@ -72,7 +81,7 @@ fun NotificationsScreen(
             SettingsSectionHeader(title = "Summarization model")
         }
 
-        item(key = "routing_group") {
+        item(key = ROUTING_CHOICES) {
             SettingsCardGroup {
                 NotificationSummaryMode.entries.forEach { mode ->
                     item {
@@ -81,6 +90,7 @@ fun NotificationsScreen(
                             summary = mode.summary,
                             selected = state.mode == mode,
                             onClick = { onModeChange(mode) },
+                            titleModifier = choices.track(ROUTING_CHOICES, mode.title, state.mode == mode),
                         )
                     }
                 }

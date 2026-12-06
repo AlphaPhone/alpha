@@ -1,7 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
-import ai.alphacompute.ipc.NativeThemeScreen
-import ai.alphacompute.nativeapp.common.screen.ScreenControl
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.NavPolicyMode
 import ai.alphacompute.nativeipc.ThemesAndNavState
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
@@ -16,7 +15,6 @@ import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.AlphaThemePalette
 import ai.alphacompute.nativeui.theme.AlphaThemeRegistry
 import ai.alphacompute.nativeui.theme.hexColor
-import ai.alphacompute.os.settings.DrawnThemeChoice
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -32,7 +30,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -42,26 +39,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.first
 
 private const val MATERIAL_ROW = "dynamic_group"
 private const val CURATED_ROWS = "curated_grid"
@@ -80,18 +65,18 @@ internal fun ThemesScreen(
     onBack: () -> Unit,
     onSelectTheme: (AlphaThemeMode, Boolean) -> Boolean,
     onSelectNavMode: (NavPolicyMode) -> Unit,
-    choices: VisibleThemeChoices,
+    choices: VisibleSettingsChoices,
 ) {
     val paletteRows = AlphaThemeRegistry.allCuratedPalettes.chunked(2)
 
     @Composable
     fun trackTheme(itemKey: String, mode: AlphaThemeMode): Modifier {
-        val select = { onSelectTheme(mode, true) }
+        val select = VisibleSettingsChoices.Change(true) { onSelectTheme(mode, true) }
         return choices.track(itemKey, mode.displayName, state.activeThemeMode == mode, select.takeUnless { state.osOverlaysSupported })
     }
 
     AndroidSettingsScaffold(
-        title = NativeThemeScreen.TITLE,
+        title = NativeSettingsScreen.Panel.THEMES.title,
         onNavigateBack = onBack,
         listState = choices.listState,
     ) {
@@ -241,51 +226,6 @@ internal fun ThemesScreen(
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
-}
-
-internal class VisibleThemeChoices(val listState: LazyListState) {
-    private inner class Placed(val itemKey: String, val label: String) {
-        var coordinates by mutableStateOf<LayoutCoordinates?>(null)
-        var selected by mutableStateOf(false)
-        var localSelect: (() -> Boolean)? = null
-
-        val button = ScreenControl.Button(label) {
-            if (bounds() == null || localSelect?.invoke() != true) false
-            else snapshotFlow { selected.takeIf { bounds() != null } }.first { it != false }
-        }
-
-        fun bounds(): Rect? {
-            val coordinates = coordinates ?: return null
-            if (!coordinates.isAttached || listState.layoutInfo.visibleItemsInfo.none { it.key == itemKey }) return null
-            val bounds = coordinates.boundsInWindow()
-            val size = coordinates.size
-            return bounds.takeIf { !it.isEmpty && it.width + 1 >= size.width && it.height + 1 >= size.height }
-        }
-    }
-
-    private val placed = mutableMapOf<String, Placed>()
-
-    @Composable
-    fun track(itemKey: String, label: String, selected: Boolean, localSelect: (() -> Boolean)? = null): Modifier {
-        val row = remember(itemKey, label) { Placed(itemKey, label) }
-        DisposableEffect(row) {
-            placed[label] = row
-            onDispose {
-                row.coordinates = null
-                placed.remove(label, row)
-            }
-        }
-        SideEffect {
-            row.selected = selected
-            row.localSelect = localSelect
-        }
-        return Modifier.onGloballyPositioned { row.coordinates = it }
-    }
-
-    fun read(): List<DrawnThemeChoice> = placed.values
-        .mapNotNull { row -> row.bounds()?.let { bounds -> bounds to row } }
-        .sortedWith(compareBy({ it.first.top }, { it.first.left }))
-        .map { (_, row) -> DrawnThemeChoice(NativeThemeScreen.Choice(row.label, row.selected), row.button.takeIf { row.localSelect != null }) }
 }
 
 @Composable

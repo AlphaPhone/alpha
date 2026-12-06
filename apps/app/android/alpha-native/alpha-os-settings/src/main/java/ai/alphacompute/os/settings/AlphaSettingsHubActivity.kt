@@ -1,6 +1,6 @@
 package ai.alphacompute.os.settings
 
-import ai.alphacompute.ipc.NativeThemeScreen
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -10,7 +10,7 @@ import ai.alphacompute.os.settings.screens.NotificationsScreen
 import ai.alphacompute.os.settings.screens.PhoneUseScreen
 import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
-import ai.alphacompute.os.settings.screens.VisibleThemeChoices
+import ai.alphacompute.os.settings.screens.VisibleSettingsChoices
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -107,8 +107,8 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 
     override fun currentScreen() = screenVisit?.invoke().also(::screenRendered)
 
-    override fun screenDescription(state: SettingsScreenFrame) = state.themeChoices?.let { choices ->
-        Bundle().apply { putStringArray(NativeThemeScreen.CHOICES, NativeThemeScreen.encode(choices)) }
+    override fun screenDescription(state: SettingsScreenFrame) = state.settingsChoices?.let { choices ->
+        Bundle().apply { putStringArray(NativeSettingsScreen.CHOICES, NativeSettingsScreen.encode(choices)) }
     }
 
     override fun describeScreen(state: SettingsScreenFrame) = state.describe()
@@ -208,7 +208,9 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.NOTIFICATIONS) { entry ->
-            SettingsDetail(SettingsHubSection.NOTIFICATIONS, entry, navController, onRouteRendered) { back ->
+            val listState = rememberLazyListState()
+            val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            SettingsDetail(SettingsHubSection.NOTIFICATIONS, entry, navController, onRouteRendered, readChoices = choices::read) { back ->
                 NotificationsScreen(
                     state = state.notifications,
                     onBack = back,
@@ -216,6 +218,7 @@ private fun AlphaSettingsNavApp(
                     onSmartBundlesToggle = viewModel::setSmartBundlesEnabled,
                     onModeChange = viewModel::setNotificationSummaryMode,
                     onAppToggle = viewModel::setAppNotificationSummarize,
+                    choices = choices,
                 )
             }
         }
@@ -233,8 +236,8 @@ private fun AlphaSettingsNavApp(
 
         composable(AlphaSettingsRoute.THEMES) { entry ->
             val listState = rememberLazyListState()
-            val choices = remember(entry, listState) { VisibleThemeChoices(listState) }
-            SettingsDetail(SettingsHubSection.THEMES, entry, navController, onRouteRendered, readThemeChoices = choices::read) { back ->
+            val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            SettingsDetail(SettingsHubSection.THEMES, entry, navController, onRouteRendered, readChoices = choices::read) { back ->
                 ThemesScreen(
                     state = state.themes,
                     onBack = back,
@@ -254,7 +257,7 @@ private fun SettingsDetail(
     navController: NavController,
     onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
     covered: Boolean = false,
-    readThemeChoices: () -> List<DrawnThemeChoice> = { emptyList() },
+    readChoices: () -> List<DrawnSettingChoice> = { emptyList() },
     content: @Composable (onBack: () -> Unit) -> Unit,
 ) {
     val isCovered by rememberUpdatedState(covered)
@@ -266,7 +269,7 @@ private fun SettingsDetail(
                 navController.currentBackStackEntry === entry &&
                     entry.lifecycle.currentState == Lifecycle.State.RESUMED && !isCovered
             },
-            readThemeChoices = readThemeChoices,
+            readChoices = readChoices,
             back = back,
         )
     }

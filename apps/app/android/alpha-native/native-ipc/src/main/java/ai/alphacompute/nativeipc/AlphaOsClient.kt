@@ -311,9 +311,10 @@ class AlphaOsClient(
         _state.update { it.copy(notifications = next) }
     }
 
-    fun setSmartBundlesEnabled(enabled: Boolean) {
+    fun setSmartBundlesEnabled(enabled: Boolean): Boolean {
         val next = notificationEngine.setSmartBundlesEnabled(enabled)
         _state.update { it.copy(notifications = next) }
+        return next.smartBundlesEnabled == enabled
     }
 
     fun setNotificationSummaryMode(mode: NotificationSummaryMode) {
