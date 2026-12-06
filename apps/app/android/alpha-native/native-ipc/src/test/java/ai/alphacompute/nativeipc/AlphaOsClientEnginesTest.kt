@@ -738,4 +738,369 @@ class AlphaOsClientEnginesTest {
         assertFalse(badScript.ok)
         assertNull(badScript.command)
     }
+
+    @Test
+    fun localAiJsonParserParsesCoreStatusProgressAndFormatting() {
+        val emptyEnv = LocalAiJsonParser.parseEnvelope("")
+        assertTrue(emptyEnv is LocalAiJsonParser.PluginEnvelope.Failure)
+        val badEnv = LocalAiJsonParser.parseEnvelope("{broken")
+        assertTrue(badEnv is LocalAiJsonParser.PluginEnvelope.Failure)
+        val errEnv = LocalAiJsonParser.parseEnvelope("""{"ok":false,"error":"METERED_NETWORK_REQUIRED","message":"Connect to Wi-Fi"}""")
+        assertTrue(errEnv is LocalAiJsonParser.PluginEnvelope.Failure)
+        assertEquals(LocalAiJsonParser.ERROR_METERED_NETWORK, (errEnv as LocalAiJsonParser.PluginEnvelope.Failure).code)
+        assertEquals("Connect to Wi-Fi", errEnv.message)
+
+        val rawStatus = """
+            {
+              "ok": true,
+              "result": {
+                "mode": "local",
+                "activeModelId": "gemma-4-e2b-it-q4",
+                "activeStatus": "ready",
+                "engineAvailable": true,
+                "metered": false,
+                "deviceRamMb": 7326,
+                "availableRamMb": 2950,
+                "lowMemory": false,
+                "constrainedRamDevice": true,
+                "freeDiskMb": 42000,
+                "ramTier": "standard",
+                "lastEvictionReason": "avf_terminal_launch",
+                "lastEvictionAtMs": 1765000000000,
+                "models": [
+                  {
+                    "id": "gemma-4-e2b-it-q4",
+                    "displayName": "Gemma 4 E2B",
+                    "family": "gemma",
+                    "role": "chat",
+                    "sizeBytes": 1932735283,
+                    "minRamMb": 6144,
+                    "contextLength": 8192,
+                    "recommended": true,
+                    "description": "Fast on-device multimodal assistant model.",
+                    "installPhase": "installed",
+                    "installed": true,
+                    "active": true,
+                    "downloadedBytes": 1932735283,
+                    "percent": 100,
+                    "installedOptionalArtifacts": ["mtp", "vision"],
+                    "fit": {
+                      "fits": true,
+                      "fitsRam": true,
+                      "fitsDisk": true,
+                      "ramTier": "standard",
+                      "reason": "Ready for standard memory profile (8192 token context)",
+                      "recommendedContextTokens": 8192
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val okEnv = LocalAiJsonParser.parseEnvelope(rawStatus) as LocalAiJsonParser.PluginEnvelope.Ok
+        val state = requireNotNull(LocalAiJsonParser.parseStatusPayload(okEnv.result))
+        assertTrue(state.brokerConnected)
+        assertTrue(state.loaded)
+        assertEquals(LocalAiMode.LOCAL, state.mode)
+        assertEquals("gemma-4-e2b-it-q4", state.activeModelId)
+        assertEquals("ready", state.activeStatus)
+        assertTrue(state.engineAvailable)
+        assertEquals(7326L, state.deviceRamMb)
+        assertEquals(2950L, state.availableRamMb)
+        assertTrue(state.constrainedRamDevice)
+        assertEquals("avf_terminal_launch", state.lastEvictionReason)
+        assertEquals(1, state.models.size)
+        val model = state.models.single()
+        assertTrue(model.installed)
+        assertTrue(model.active)
+        assertEquals(listOf("mtp", "vision"), model.installedOptionalArtifacts)
+        assertEquals(8192, model.fit.recommendedContextTokens)
+
+        val unknownMode = org.json.JSONObject("""{"mode":"auto","models":[]}""")
+        assertNull(LocalAiJsonParser.parseStatusPayload(unknownMode))
+        val missingModels = org.json.JSONObject("""{"mode":"local"}""")
+        assertNull(LocalAiJsonParser.parseStatusPayload(missingModels))
+
+        val progress = requireNotNull(
+            LocalAiJsonParser.parseDownloadProgress(
+                """{"modelId":"gemma-4-e2b-it-q4","phase":"downloading","downloadedBytes":966367641,"totalBytes":1932735283,"percent":50}""",
+            ),
+        )
+        val downloading = LocalAiJsonParser.applyDownloadProgress(
+            state.copy(models = listOf(model.copy(installed = false, active = false, installPhase = "absent", percent = 0))),
+            progress,
+        )
+        assertEquals("downloading", downloading.models.single().installPhase)
+        assertEquals(50, downloading.models.single().percent)
+
+        val paused = LocalAiJsonParser.applyDownloadProgress(
+            downloading,
+            requireNotNull(
+                LocalAiJsonParser.parseDownloadProgress(
+                    """{"modelId":"gemma-4-e2b-it-q4","phase":"cancelled","downloadedBytes":966367641,"totalBytes":1932735283,"percent":50}""",
+                ),
+            ),
+        )
+        assertEquals("partial", paused.models.single().installPhase)
+        assertTrue(paused.models.single().isPartial)
+
+        assertEquals("1.80 GB", LocalAiJsonParser.formatBytes(1932735283L))
+        assertEquals("512 MB", LocalAiJsonParser.formatBytes(512L * 1024L * 1024L))
+        assertEquals("7.2 GB", LocalAiJsonParser.formatMegabytes(7326L))
+        assertEquals("512 MB", LocalAiJsonParser.formatMegabytes(512L))
+    }
+
+    @Test
+    fun alphaOsClientManagesLocalAiOverPlatformBrokerAndHandlesMeteredAndLiveProgress() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val calls = mutableListOf<Pair<String, String>>()
+        var currentMode = "cloud"
+        var installed = false
+        var active = false
+        var installPhase = "absent"
+        var percent = 0
+        var downloadedBytes = 0L
+        var evictedCount = 0
+
+        fun statusEnvelope(): String = """
+            {
+              "ok": true,
+              "result": {
+                "mode": "$currentMode",
+                "activeModelId": "gemma-4-e2b-it-q4",
+                "activeStatus": "${if (active) "ready" else "idle"}",
+                "engineAvailable": true,
+                "metered": true,
+                "deviceRamMb": 7326,
+                "availableRamMb": 3100,
+                "lowMemory": false,
+                "constrainedRamDevice": true,
+                "freeDiskMb": 32000,
+                "ramTier": "standard",
+                "models": [
+                  {
+                    "id": "gemma-4-e2b-it-q4",
+                    "displayName": "Gemma 4 E2B",
+                    "family": "gemma",
+                    "role": "chat",
+                    "sizeBytes": 1000000000,
+                    "minRamMb": 6144,
+                    "contextLength": 8192,
+                    "recommended": true,
+                    "description": "Default local model.",
+                    "installPhase": "$installPhase",
+                    "installed": $installed,
+                    "active": $active,
+                    "downloadedBytes": $downloadedBytes,
+                    "percent": $percent,
+                    "installedOptionalArtifacts": [],
+                    "fit": {
+                      "fits": true,
+                      "fitsRam": true,
+                      "fitsDisk": true,
+                      "ramTier": "standard",
+                      "reason": "Ready for standard memory profile (8192 token context)",
+                      "recommendedContextTokens": 8192
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val client = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            onEvictLocalLlm = {
+                evictedCount += 1
+                true
+            },
+            onPlatformPluginCall = { plugin, method, argsJson ->
+                assertEquals(AlphaOsClient.PLUGIN_LOCAL_LLM, plugin)
+                calls.add(method to argsJson)
+                val args = org.json.JSONObject(argsJson)
+                when (method) {
+                    "status" -> statusEnvelope()
+                    "setMode" -> {
+                        currentMode = args.getString("mode")
+                        """{"ok":true,"result":{"ok":true,"mode":"$currentMode"}}"""
+                    }
+                    "download" -> {
+                        if (!args.optBoolean("allowMetered", false)) {
+                            """{"ok":false,"error":"METERED_NETWORK_REQUIRED","message":"Connect to Wi-Fi or confirm cellular download"}"""
+                        } else {
+                            installPhase = "downloading"
+                            percent = 10
+                            downloadedBytes = 100000000L
+                            """{"ok":true,"result":{"ok":true,"modelId":"gemma-4-e2b-it-q4"}}"""
+                        }
+                    }
+                    "cancelDownload" -> {
+                        installPhase = "partial"
+                        """{"ok":true,"result":{"ok":true,"modelId":"gemma-4-e2b-it-q4"}}"""
+                    }
+                    "activate" -> {
+                        installed = true
+                        active = true
+                        installPhase = "installed"
+                        percent = 100
+                        downloadedBytes = 1000000000L
+                        """{"ok":true,"result":{"ok":true,"activeModelId":"gemma-4-e2b-it-q4","activeStatus":"ready"}}"""
+                    }
+                    "unload" -> {
+                        active = false
+                        """{"ok":true,"result":{"ok":true,"activeStatus":"idle"}}"""
+                    }
+                    "delete" -> {
+                        installed = false
+                        active = false
+                        installPhase = "absent"
+                        percent = 0
+                        downloadedBytes = 0L
+                        """{"ok":true,"result":{"ok":true,"deletedModelId":"gemma-4-e2b-it-q4"}}"""
+                    }
+                    "adoptPreStaged" -> {
+                        installed = true
+                        installPhase = "installed"
+                        percent = 100
+                        downloadedBytes = 1000000000L
+                        val body = org.json.JSONObject(statusEnvelope()).getJSONObject("result").put("adoptedCount", 1)
+                        org.json.JSONObject().put("ok", true).put("result", body).toString()
+                    }
+                    else -> """{"ok":false,"error":"UNSUPPORTED_METHOD","message":"Unsupported"}"""
+                }
+            },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        try {
+            client.refreshLocalAiStatus()
+            advanceUntilIdle()
+            assertTrue(client.state.value.localAi.loaded)
+            assertEquals(LocalAiMode.CLOUD, client.state.value.localAi.mode)
+            assertEquals("Gemma 4 E2B", client.state.value.agent.modelLabel)
+            assertEquals("Alpha Cloud", client.state.value.agent.routingLabel)
+
+            client.setLocalAiMode(LocalAiMode.LOCAL)
+            advanceUntilIdle()
+            assertEquals(LocalAiMode.LOCAL, client.state.value.localAi.mode)
+            assertEquals("This phone (Local)", client.state.value.agent.routingLabel)
+
+            client.downloadLocalAiModel("gemma-4-e2b-it-q4", allowMetered = false)
+            advanceUntilIdle()
+            assertEquals("gemma-4-e2b-it-q4", client.state.value.localAi.meteredPromptModelId)
+            assertEquals(1, client.state.value.localAi.models.size)
+
+            client.downloadLocalAiModel("gemma-4-e2b-it-q4", allowMetered = true)
+            advanceUntilIdle()
+            assertNull(client.state.value.localAi.meteredPromptModelId)
+            assertEquals("downloading", client.state.value.localAi.models.single().installPhase)
+
+            client.applyLocalAiDownloadProgressJson(
+                """{"modelId":"gemma-4-e2b-it-q4","phase":"downloading","downloadedBytes":420000000,"totalBytes":1000000000,"percent":42}""",
+            )
+            assertEquals(42, client.state.value.localAi.models.single().percent)
+
+            client.cancelLocalAiDownload("gemma-4-e2b-it-q4")
+            advanceUntilIdle()
+            assertEquals("partial", client.state.value.localAi.models.single().installPhase)
+
+            client.adoptPreStagedLocalAiModels()
+            advanceUntilIdle()
+            assertTrue(client.state.value.localAi.models.single().installed)
+
+            client.setLocalAiMode(LocalAiMode.CLOUD)
+            advanceUntilIdle()
+            assertEquals(LocalAiMode.CLOUD, client.state.value.localAi.mode)
+
+            val callsBeforeActivate = calls.size
+            client.activateLocalAiModel("gemma-4-e2b-it-q4")
+            advanceUntilIdle()
+            assertTrue(client.state.value.localAi.models.single().active)
+            assertEquals("ready", client.state.value.localAi.activeStatus)
+            assertEquals(LocalAiMode.LOCAL, client.state.value.localAi.mode)
+            assertEquals("This phone (Local)", client.state.value.agent.routingLabel)
+            val activateCalls = calls.drop(callsBeforeActivate)
+            assertEquals("activate", activateCalls[0].first)
+            assertEquals("setMode", activateCalls[1].first)
+            val setModeArgs = org.json.JSONObject(activateCalls[1].second)
+            assertEquals(LocalAiMode.LOCAL.id, setModeArgs.getString("mode"))
+            assertEquals("gemma-4-e2b-it-q4", setModeArgs.getString("modelId"))
+
+            client.unloadLocalAiModels()
+            advanceUntilIdle()
+            assertFalse(client.state.value.localAi.models.single().active)
+            assertEquals("idle", client.state.value.localAi.activeStatus)
+            assertEquals(0, evictedCount)
+
+            client.deleteLocalAiModel("gemma-4-e2b-it-q4")
+            advanceUntilIdle()
+            assertFalse(client.state.value.localAi.models.single().installed)
+            assertEquals("absent", client.state.value.localAi.models.single().installPhase)
+            assertTrue(calls.any { it.first == "setMode" })
+            assertTrue(calls.any { it.first == "download" })
+            assertTrue(calls.any { it.first == "cancelDownload" })
+            assertTrue(calls.any { it.first == "activate" })
+            assertTrue(calls.any { it.first == "unload" })
+            assertTrue(calls.any { it.first == "delete" })
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun alphaOsClientLocalAiFailsClosedWhenDisconnectedDeniedOrMalformed() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        val disconnected = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        try {
+            disconnected.refreshLocalAiStatus()
+            advanceUntilIdle()
+            assertFalse(disconnected.state.value.localAi.brokerConnected)
+            assertFalse(disconnected.state.value.localAi.loaded)
+            assertTrue(disconnected.state.value.localAi.models.isEmpty())
+            assertEquals("Alpha Core platform service is disconnected.", disconnected.state.value.localAi.errorMessage)
+        } finally {
+            disconnected.close()
+        }
+
+        val denied = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            onPlatformPluginCall = { _, _, _ -> throw SecurityException("caller signature rejected") },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        try {
+            denied.refreshLocalAiStatus()
+            advanceUntilIdle()
+            assertFalse(denied.state.value.localAi.loaded)
+            assertTrue(denied.state.value.localAi.models.isEmpty())
+            assertEquals("Alpha Core denied Local AI access.", denied.state.value.localAi.errorMessage)
+        } finally {
+            denied.close()
+        }
+
+        val malformed = AlphaOsClient(
+            context = null,
+            prefsStore = InMemorySettingsPreferenceStore(),
+            onPlatformPluginCall = { _, _, _ -> """{"ok":true,"result":{"mode":"invalid-mode"}}""" },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+        )
+        try {
+            malformed.refreshLocalAiStatus()
+            advanceUntilIdle()
+            assertFalse(malformed.state.value.localAi.loaded)
+            assertTrue(malformed.state.value.localAi.models.isEmpty())
+            assertEquals("Received invalid Local AI status from Alpha Core.", malformed.state.value.localAi.errorMessage)
+        } finally {
+            malformed.close()
+        }
+    }
 }

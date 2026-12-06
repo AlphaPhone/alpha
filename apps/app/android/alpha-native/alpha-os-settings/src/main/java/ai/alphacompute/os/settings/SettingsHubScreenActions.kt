@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal enum class SettingsHubSection(val route: String, val label: String) {
+    LOCAL_AI(AlphaSettingsRoute.LOCAL_AI, "Local AI"),
     PHONE_USE(AlphaSettingsRoute.PHONE_USE, "Phone Use & APK Control"),
     NOTIFICATIONS(AlphaSettingsRoute.NOTIFICATIONS, "Notification summaries"),
     SANDBOXED_PLAY(AlphaSettingsRoute.SANDBOXED_PLAY, "Sandboxed Google Play"),
