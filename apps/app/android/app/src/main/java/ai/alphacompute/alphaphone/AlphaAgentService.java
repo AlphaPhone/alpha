@@ -504,21 +504,23 @@ public final class AlphaAgentService extends AgentService {
     });
   }
 
-  /** Proactively releases local LLM and resident speech weights for a heavy external workload such as AVF Linux Terminal. */
+  /**
+   * Releases local LLM and resident speech weights before a heavy external workload such as AVF
+   * Linux Terminal, on the caller's thread, answering whether local LLM weights were resident.
+   */
   public static boolean evictLocalMemory(Context context, String reason) {
     if (context == null) return false;
     Context appContext = context.getApplicationContext();
     String label = (reason == null || reason.isBlank()) ? "external_workload" : reason.trim();
     boolean evicted = AlphaLocalModelManager.shared(appContext).evictForWorkload(label);
-    releaseSpeechForMemoryPressure(label);
+    SpeechHost active = residentSpeech();
+    if (active != null) active.host().release(label);
     return evicted;
   }
 
-  private static void releaseSpeechForMemoryPressure(String reason) {
-    SpeechHost active;
-    synchronized (SHARED_SPEECH_LOCK) {
-      active = sharedSpeech;
-    }
+  /** Releases resident speech contexts off the calling thread after the local model was trimmed. */
+  static void releaseSpeechForMemoryPressure(String reason) {
+    SpeechHost active = residentSpeech();
     if (active != null) {
       Thread worker = new Thread(() -> active.host().release(reason), "AlphaResidentSpeechTrim");
       worker.setDaemon(true);
@@ -526,10 +528,9 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  @Override public void onTrimMemory(int level) {
-    super.onTrimMemory(level);
-    if (AlphaLocalInferenceHost.shared(this).onTrimMemory(level)) {
-      releaseSpeechForMemoryPressure("trim_memory_" + level);
+  private static SpeechHost residentSpeech() {
+    synchronized (SHARED_SPEECH_LOCK) {
+      return sharedSpeech;
     }
   }
 

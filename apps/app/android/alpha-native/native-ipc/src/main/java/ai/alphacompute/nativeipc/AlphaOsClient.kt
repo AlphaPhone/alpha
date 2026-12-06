@@ -427,8 +427,6 @@ class AlphaOsClient(
         _state.update { it.copy(themes = updated) }
     }
 
-    // ---- AVF Linux Terminal ----
-
     fun refreshAvfTerminal() {
         scope.launch(ioDispatcher) {
             val refreshed = probeAvfState()
@@ -445,9 +443,9 @@ class AlphaOsClient(
             }
             val message = when {
                 outcome.launched() && outcome.evictedLocalLlm() ->
-                    "Released local Gemma weights and launched Linux Terminal"
+                    "Released local model weights and launched Linux Terminal"
                 outcome.launched() && outcome.status().requiresLocalLlmEviction() ->
-                    "Launched Linux Terminal (could not confirm local Gemma eviction)"
+                    "Launched Linux Terminal (could not confirm local model eviction)"
                 outcome.launched() ->
                     "Launched Linux Terminal"
                 outcome.openedDeveloperOptions() ->
