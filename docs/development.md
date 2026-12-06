@@ -1045,17 +1045,19 @@ case "$(cat "$evidence/before/slot")" in _a) expected=_b ;; _b) expected=_a ;; *
 uid=$(phone shell cmd package list packages -U --user 0 ai.eliza.systemupdater |
   sed -n 's/^package:ai\.eliza\.systemupdater uid:\([0-9][0-9]*\)$/\1/p')
 test -n "$uid"
-printf '%s\n' "$uid" > "$evidence/updater.uid"
+uid_name=$(phone shell id -nu "$uid")
+printf '%s %s\n' "$uid" "$uid_name" > "$evidence/updater.uid"
 since=$(phone shell date +%s.%N)
-phone logcat -b main -b system --uid="$uid,1000" -v epoch -v uid -T "$since" \
+phone logcat -b main -b system --uid="$uid,1000" -v threadtime -v epoch -v uid -T "$since" \
   -s ElizaSystemUpdater:I ShutdownThread:I > "$evidence/source-boot.log" 2> "$evidence/logcat.stderr" &
 capture=$!
 test "$(cat "$evidence/before/boot")" = "$(phone shell cat /proc/sys/kernel/random/boot_id)"
 ```
 
-Retain the verified public successor OTA digest and its matching `release-record.json` as
-`B_RECORD`. After the phone restarts itself, wait for the original log stream to end and
-Android to finish booting. Keep the same serial and Bash session.
+Retain the public `os-stable/alpha-os-update.json` offer, the verified whole OTA digest
+and its matching `release-record.json` as `B_RECORD`. After the phone restarts itself,
+wait for the original log stream to end and Android to finish booting. Keep the same
+serial and Bash session.
 
 ```bash
 wait "$capture" || true
@@ -1069,10 +1071,10 @@ test "$(cat "$evidence/before/fingerprint")" != "$(cat "$evidence/after/fingerpr
 test "$(cat "$evidence/before/boot")" != "$(cat "$evidence/after/boot")"
 jq -es 'length == 2 and all(.[]; type == "number") and .[1] == (.[0] + 1)' \
   "$evidence/before/count" "$evidence/after/count" >/dev/null
-awk -v updater="$uid" '
-  $2 == updater && / ElizaSystemUpdater: Installing system update$/ { stage = 1 }
-  stage == 1 && $2 == updater && / ElizaSystemUpdater: Restarting to finish the system update$/ { stage = 2 }
-  stage == 2 && $2 == 1000 && / ShutdownThread: Rebooting, reason: system-update$/ { stage = 3 }
+awk -v uid="$uid" -v name="$uid_name" '
+  ($2 == uid || $2 == name) && $6 == "ElizaSystemUpdater:" && /: Installing system update$/ { stage = 1 }
+  stage == 1 && ($2 == uid || $2 == name) && $6 == "ElizaSystemUpdater:" && /: Restarting to finish the system update$/ { stage = 2 }
+  stage == 2 && $2 == 1000 && $6 == "ShutdownThread:" && /: Rebooting, reason: system-update$/ { stage = 3 }
   END { print (stage == 3 ? "Native apply and restart observed" : "Unattended attribution unverified") }
 ' "$evidence/source-boot.log" | tee "$evidence/native-path.txt"
 ```
