@@ -2,7 +2,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { Check, Copy, Pause, Play } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Mark } from "../Mark.tsx";
-import { noteViewFrame } from "./view.tsx";
+import { type NoteViewBackProps, noteViewFrame } from "./view.tsx";
 
 /** One line of a voice note's transcript: who said it, when, and what. */
 export interface VoiceNoteLine {
@@ -23,7 +23,7 @@ export interface VoiceNoteAction {
   done: boolean;
 }
 
-export type VoiceNoteViewProps = Omit<ComponentProps<"section">, "title"> & {
+export type VoiceNoteViewProps = Omit<ComponentProps<"section">, "title"> & NoteViewBackProps & {
   title: string;
   /** When it was recorded and how long it runs. */
   meta: string;

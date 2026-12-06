@@ -1678,6 +1678,31 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-rename", "field", "Folder name", "Line\nBreak"));
     }
 
+    @Test public void admitsOnlyBackForTheCurrentNotesLinkAndVoiceDetails() {
+        var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
+        String id = "c54c40df-7eb4-4cfe-ad11-6095294b63c4";
+        String back = "{\"role\":\"button\",\"label\":\"Back to notes\",\"id\":\"" + id + "\"}";
+        String base = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"%s","revision":7,"controls":[%s]}
+            """;
+        for (String layer : List.of("notes-linked-note", "notes-voice-note")) {
+            String value = base.formatted(layer, back);
+            var accepted = ThinNotesObservation.offer(notes, value);
+            assertNotNull(accepted);
+            assertNull(accepted.publicTitle());
+            assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Back to notes", null, false)), accepted.controls());
+            assertNull(ThinNotesObservation.offer(wrongCarrier, value));
+            assertNull(ThinNotesObservation.offer(notes, base.formatted(layer, "")));
+            assertNull(ThinNotesObservation.offer(notes, base.formatted(layer, back + "," + back)));
+            assertNull(ThinNotesObservation.offer(notes, value.replace("button", "field")));
+            assertNull(ThinNotesObservation.offer(notes, value.replace("\"label\":\"Back to notes\"", "\"label\":\"Back to notes\",\"disabled\":true")));
+            for (String label : List.of("Play recording", "Open private source", "Private note title")) {
+                assertNull(ThinNotesObservation.offer(notes, value.replace("Back to notes", label)));
+            }
+        }
+    }
+
     @Test public void admitsOnlyBackAndFixedTitlesForPreviousNotesAndTrash() {
         var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);

@@ -555,6 +555,8 @@ one current control and the exact requested value. A fill receipt confirms
 the draft was filled. The Notes editor still owns save and its result.
 Note titles, contents, privately entered values, recording, linked
 editors, deletion, and review surfaces stay on the phone.
+An owner-opened link note or idle voice note can offer only Back to notes.
+It returns to the same loaded list without opening a link or using playback.
 The packaged WebView Clock app can offer Add city from World Clock and
 Search cities from the open city picker. Filling the field filters the
 picker without adding a city or sharing the search value.

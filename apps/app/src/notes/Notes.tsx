@@ -8,6 +8,8 @@ import { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
 import * as Editor from "../../gen/app__notes__editor.ts";
 import * as Trash from "../../gen/app__notes__trash.ts";
 import { Machine as TrashMachine } from "../../gen/app__notes__trash.effect.vibe";
+import { Machine as LinkMachine } from "../../gen/app__notes__linkNote.effect.vibe";
+import { Machine as VoiceMachine } from "../../gen/app__notes__voice.effect.vibe";
 import type { Destination } from "../../gen/app__notes__voice.ts";
 import { useMachine as useActions } from "../../gen/app__notes__actions.react.ts";
 import { useMachine as useNotes } from "../../gen/app__notes.react.ts";
@@ -313,7 +315,46 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   );
 });
 
-function LinkedNote({ runtime, collection }: { readonly runtime: Runtime; readonly collection: Collection }) {
+type CaptureNotesReturn = (owner: number, requiredRead?: Notes.Notes["read"]["status"]) => ((anchor: Element) => boolean) | undefined;
+type NoteDetailProps = {
+  readonly runtime: Runtime;
+  readonly collection: Collection;
+  readonly captureNotesReturn: CaptureNotesReturn | undefined;
+};
+type NoteDetail = { readonly owner: number; readonly note: number; readonly revision: number; readonly showing: boolean };
+
+function noteDetailBack({ props, layer, state, read }: {
+  readonly props: NoteDetailProps;
+  readonly layer: "notes-linked-note" | "notes-voice-note";
+  readonly state: NoteDetail;
+  readonly read: () => NoteDetail;
+}) {
+  const { runtime, collection, captureNotesReturn } = props;
+  if (captureNotesReturn === undefined) return undefined;
+  const sameCollection = () => runtime.runSync(NoteContent).snapshot().collection === collection;
+  return {
+    "data-alpha-thin-layer": layer,
+    backButtonProps: {
+      "data-alpha-thin-control": "notes-list",
+      ref: (button: HTMLButtonElement | null) => {
+        if (!button) return;
+        return thinScreenDestination(button, () => {
+          const detail = button.closest(`[data-alpha-thin-layer="${layer}"]`);
+          const returned = captureNotesReturn(state.owner, "Loaded");
+          if (!detail || !returned || !sameCollection() || read() !== state) return undefined;
+          return (anchor) => {
+            const after = read();
+            return !detail.isConnected && !after.showing && after.owner === state.owner && after.note === state.note
+              && after.revision === state.revision && sameCollection() && returned(anchor);
+          };
+        }, state);
+      },
+    },
+  };
+}
+
+function LinkedNote(props: NoteDetailProps) {
+  const { runtime, collection } = props;
   const link = useLink(runtime);
   const bin = useTrash(runtime);
   const state = link.state;
@@ -326,6 +367,10 @@ function LinkedNote({ runtime, collection }: { readonly runtime: Runtime; readon
   const visitEvent = { type: "visit", mark: liveMark } as const;
   const backEvent = { type: "back" } as const;
   const close = link.can(backEvent, "Owner") ? () => void link.send(backEvent, From.owner) : undefined;
+  const thin = close && state.owner > 0 && note !== undefined && state.revision === collection.version
+    && !state.changed && !state.review.showing && state.removal.outcome !== "Sent"
+    ? noteDetailBack({ props, layer: "notes-linked-note", state, read: () => runtime.runSync(LinkMachine.use((current) => current.get())) })
+    : undefined;
   const askRemove = { type: "askRemove" } as const;
   const confirmRemove = { type: "confirmRemove" } as const;
   const discardEvent: Trash.Event = { type: "discard", id: state.note, revision: state.revision, recording: 0, asked: 1, now: untimed, storage: true };
@@ -338,6 +383,7 @@ function LinkedNote({ runtime, collection }: { readonly runtime: Runtime; readon
     title={note === undefined ? "Link note" : titleOf(note)}
     domain={typeof data?.domain === "string" ? data.domain : URL.parse(page)?.hostname ?? ""}
     clips={clips}
+    {...thin}
     onBack={close}
     onVisit={page !== "" && link.can(visitEvent, "Owner") ? () => void link.send(visitEvent, From.owner) : undefined}
     menu={(canAskRemove || canDelete || organised.pin !== undefined) && <Menu>
@@ -413,7 +459,8 @@ function useTranscriptionReady(
   );
 }
 
-function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonly collection: Collection }) {
+function VoiceNote(props: NoteDetailProps) {
+  const { runtime, collection } = props;
   const voice = useVoice(runtime);
   const bin = useTrash(runtime);
   const device = runtime.runSync(NoteDevice);
@@ -444,6 +491,12 @@ function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonl
   const audio = audioId !== "";
   const recordingNumber = audio ? numberOf("recording", audioId) : 0;
   const current = state.revision === collection.version;
+  const close = voice.can(back, "Owner") ? () => void voice.send(back, From.owner) : undefined;
+  const thin = close && state.owner > 0 && note !== undefined && current && state.play.status === "Idle"
+    && state.listen.status !== "Loading" && state.writing.outcome !== "Sent" && state.handoff.status !== "Loading"
+    && !state.review.showing && !state.sharing
+    ? noteDetailBack({ props, layer: "notes-voice-note", state, read: () => runtime.runSync(VoiceMachine.use((current) => current.get())) })
+    : undefined;
   const pending = current && state.heard > state.added && staged !== undefined
     && staged.owner === state.owner && staged.note === state.note && staged.revision === state.revision && staged.upTo === state.heard
     ? staged : undefined;
@@ -496,7 +549,8 @@ function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonl
       onDelete={canDelete ? () => void runtime.runPromise(discardNote(state.note, state.revision, recordingNumber)) : undefined} />}
     onAskTranscript={canUseTranscript ? () => void voice.send(ask, From.owner) : undefined}
     onCopyTranscript={copy}
-    onBack={voice.can(back, "Owner") ? () => void voice.send(back, From.owner) : undefined}
+    {...thin}
+    onBack={close}
     feedback={<>
       <TransferNotice runtime={runtime} />
       {state.shareNotice === "Copied" && <Alert variant="info" className="mt-4">Copied</Alert>}
@@ -663,20 +717,21 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
   const read = () => runtime.runSync(Effect.flatMap(NotesMachine, (machine) => machine.get()));
-  const captureNotesReturn = (owner: number) => {
+  const captureNotesReturn: CaptureNotesReturn = (owner, requiredRead) => {
     const shelf = listRef.current;
     const before = read();
-    if (!shelf?.isConnected || before.owner !== owner) return undefined;
+    if (!shelf?.isConnected || before.owner !== owner || (requiredRead !== undefined && before.read.status !== requiredRead)) return undefined;
     return (anchor: Element) => {
       const after = read();
       return anchor === shelf && listRef.current === shelf && after.owner === owner && after.shelf === before.shelf && after.filter === before.filter
         && after.read.ticket === before.read.ticket && after.read.status === before.read.status;
     };
   };
+  const captureDetailReturn = state.read.status === "Loaded" ? captureNotesReturn : undefined;
   const over: { readonly key: string; readonly page: ReactNode } | undefined = previous.state?.showing ? { key: "previous", page: <Previous runtime={runtime} captureNotesReturn={captureNotesReturn} /> }
     : bin.state?.showing ? { key: "trash", page: <RecentlyDeleted runtime={runtime} collection={collection} captureNotesReturn={captureNotesReturn} /> }
-    : links.state?.showing ? { key: "link", page: <LinkedNote runtime={runtime} collection={collection} /> }
-    : voice.state?.showing ? { key: "voice", page: <VoiceNote runtime={runtime} collection={collection} /> }
+    : links.state?.showing ? { key: "link", page: <LinkedNote runtime={runtime} collection={collection} captureNotesReturn={captureDetailReturn} /> }
+    : voice.state?.showing ? { key: "voice", page: <VoiceNote runtime={runtime} collection={collection} captureNotesReturn={captureDetailReturn} /> }
     : writing.showing && creation !== undefined ? { key: `note-${creation}`, page: <>
       <EditorScreen key={creation} runtime={runtime} creation={creation} />
       {bin.state?.question === "AskFull" && <RecentlyDeleted runtime={runtime} collection={collection} />}

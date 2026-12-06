@@ -192,6 +192,10 @@ pure def sometimesRemovalUnknown(d: Dialog): bool = d.removal.outcome == A::Unkn
 > As the owner, I want Back to close the question first and then the
 > dialog, and nothing of the dialog shown to whoever uses the phone after me.
 
+In standalone Notes, Ask Alpha can press Back to notes from the current
+owner-opened link note when no question or removal is active. The offer
+only describes the Back button and excludes the note's title and source.
+
 ### Back closes the question first, then the dialog; leaving Notes closes both and keeps a removal on its way
 
 ```quint

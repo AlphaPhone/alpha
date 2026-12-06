@@ -1,7 +1,7 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { closeAll, later, only, openOver } from "./alpha.tsx";
-import { note } from "./fakes/notes.ts";
+import { developedRecording, note } from "./fakes/notes.ts";
 import { scene, services } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
@@ -283,6 +283,91 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await expect.element(earlier).not.toBeInTheDocument();
   expect(options.element()).toBe(original);
   expect(read()?.offer?.layer).toBe("notes-list");
+  await close();
+});
+
+// spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Leave a voice note"
+it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  const { audioId, noteId, durationMs } = developedRecording;
+  world.notes.audio.set(audioId, { noteId, durationMs });
+  world.notes.notes = world.notes.notes.map((item) => item.id === noteId && item.format !== undefined
+    ? { ...item, format: { ...item.format, data: { ...item.format.data, audioId } } }
+    : item);
+  const openPage = vi.spyOn(window, "open").mockReturnValue(null);
+  onTestFinished(() => openPage.mockRestore());
+  const mutations: string[] = [];
+  const { agent } = services(world);
+  const { close } = await openOver(fakeWorld(world, { agent: (request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
+    return agent(request);
+  } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  const linkTitle = "The case for on-device agents";
+  const voiceTitle = "Design sync";
+  const link = page.getByRole("button", { name: `Open ${linkTitle}`, exact: true });
+  const voice = page.getByRole("button", { name: `Open ${voiceTitle}`, exact: true });
+  const back = page.getByRole("button", { name: "Back to notes", exact: true });
+  await expect.element(link).toBeVisible();
+  const linkRow = link.element();
+  const voiceRow = voice.element();
+  const shelf = linkRow.closest('[data-alpha-subview="notes-list"]');
+  const offeredBack = (layer: string) => {
+    const offer = read()?.offer;
+    expect(offer).toMatchObject({ layer, controls: [{ id: expect.any(String), role: "button", label: "Back to notes" }] });
+    expect(JSON.stringify(offer)).not.toMatch(/on-device agents|Design sync|https:|play recording|transcript/i);
+    return offer?.controls[0]?.id ?? "";
+  };
+
+  await link.click();
+  const linkDetail = page.getByRole("region", { name: linkTitle, exact: true });
+  await expect.element(linkDetail).toBeVisible();
+  const oldLink = offeredBack("notes-linked-note");
+  await back.click();
+  await expect.element(linkDetail).not.toBeInTheDocument();
+  await link.click();
+  await expect.element(linkDetail).toBeVisible();
+  expect(host.alphaThinScreen?.perform(oldLink)).toBe("refused");
+  const beforeReview = offeredBack("notes-linked-note");
+  await linkDetail.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Remove source", exact: true }).click();
+  const remove = linkDetail.getByRole("button", { name: "Remove", exact: true });
+  await expect.element(remove).toBeVisible();
+  expect(host.alphaThinScreen?.perform(beforeReview)).toBe("refused");
+  expect(read()?.offer).toBeUndefined();
+  await linkDetail.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(remove).not.toBeInTheDocument();
+  await pressNamed("Back to notes");
+  await expect.element(linkDetail).not.toBeInTheDocument();
+  expect(link.element()).toBe(linkRow);
+
+  await voice.click();
+  const voiceDetail = page.getByRole("region", { name: voiceTitle, exact: true });
+  await expect.element(voiceDetail).toBeVisible();
+  const play = voiceDetail.getByRole("button", { name: "Play recording", exact: true });
+  await expect.element(play).toBeEnabled();
+  const beforePlaying = offeredBack("notes-voice-note");
+  await play.click();
+  const stop = voiceDetail.getByRole("button", { name: "Stop recording playback", exact: true });
+  await expect.element(stop).toBeVisible();
+  await expect.poll(() => world.notes.playing?.noteId).toBe(noteId);
+  expect(host.alphaThinScreen?.perform(beforePlaying)).toBe("refused");
+  expect(read()?.offer).toBeUndefined();
+  expect(world.notes.playing?.noteId).toBe(noteId);
+  await stop.click();
+  await expect.element(play).toBeEnabled();
+  await expect.poll(() => world.notes.playing).toBeUndefined();
+  offeredBack("notes-voice-note");
+  await pressNamed("Back to notes");
+  await expect.element(voiceDetail).not.toBeInTheDocument();
+  expect(voice.element()).toBe(voiceRow);
+  expect(voiceRow.closest('[data-alpha-subview="notes-list"]')).toBe(shelf);
+  expect(read()?.offer?.layer).toBe("notes-list");
+  expect(world.notes.playing).toBeUndefined();
+  expect(openPage).not.toHaveBeenCalled();
+  expect(mutations).toEqual([]);
   await close();
 });
 

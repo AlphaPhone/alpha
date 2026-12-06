@@ -193,16 +193,17 @@ public final class ThinNotesObservation {
             boolean notesOptions = "notes-options".equals(layer);
             boolean notesFolderRename = "notes-folder-rename".equals(layer);
             boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
+            boolean notesDetail = "notes-linked-note".equals(layer) || "notes-voice-note".equals(layer);
             String notesBack = switch (layer) {
                 case "notes-previous-list" -> "Return to Notes";
                 case "notes-previous-note" -> "Back to previous notes";
-                case "notes-trash" -> "Back to notes";
+                case "notes-trash", "notes-linked-note", "notes-voice-note" -> "Back to notes";
                 default -> null;
             };
             if ((notesOptions || notesFolderRename || notesBack != null || notesSelection)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
                     || controls.length() > (notesOptions ? 4 : notesFolderRename ? 2 : 1))) return null;
-            if (notesSelection && controls.length() != 1) return null;
+            if ((notesSelection || notesDetail) && controls.length() != 1) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
@@ -452,7 +453,8 @@ public final class ThinNotesObservation {
                     || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
                         || "button".equals(role) && "Cancel".equals(label))))
-                    || (notesBack != null && (id == null || !"button".equals(role) || !notesBack.equals(label)))
+                    || (notesBack != null && (id == null || !"button".equals(role) || !notesBack.equals(label)
+                        || (notesDetail && (disabled || consequence != null))))
                     || (VIEW.equals(profile.app().id()) && "Clear filter".equals(label)
                         && (!ACTION.equals(profile.carrier()) || !"notes-list".equals(layer) || !"button".equals(role)
                             || id == null || disabled || consequence != null))

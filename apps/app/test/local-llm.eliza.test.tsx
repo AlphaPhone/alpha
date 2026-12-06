@@ -474,6 +474,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Pause preview" },
       },
       {
+        text: "Press Back to notes", view: "notes", layer: "notes-linked-note",
+        controls: [{ role: "button", label: "Back to notes" }],
+        operation: { type: "screen_press", label: "Back to notes" },
+      },
+      {
+        text: "Press Back to notes", view: "notes", layer: "notes-voice-note",
+        controls: [{ role: "button", label: "Back to notes" }],
+        operation: { type: "screen_press", label: "Back to notes" },
+      },
+      {
         text: "Press Select", view: "notes", layer: "notes-options",
         controls: [{ role: "button", label: "Select" }, { role: "button", label: "Recently deleted" }, { role: "button", label: "New folder" }],
         operation: { type: "screen_press", label: "Select" },
@@ -791,6 +801,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Rename folder is open in Notes. I can see Cancel and Folder name." },
         { view: "notes", layer: "notes-folder-rename", title: "Private original folder", button: "Cancel", field: "Folder name",
           reply: "In Notes, I can see Cancel and Folder name." },
+        { view: "notes", layer: "notes-linked-note", title: "Private source title", button: "Back to notes",
+          reply: "In Notes, I can see Back to notes." },
+        { view: "notes", layer: "notes-voice-note", title: "Private voice note title", button: "Back to notes",
+          reply: "In Notes, I can see Back to notes." },
         { view: "notes", layer: "notes-options", title: "Notes options", button: "Rename folder", question: "What menu is open?",
           reply: "Notes options is open." },
         { view: "notes", layer: "notes-options", title: "Notes options", button: "Select",
