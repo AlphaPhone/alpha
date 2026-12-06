@@ -3,6 +3,8 @@ package ai.alphacompute.nativeapp.phone
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ContentProviderOperation
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -192,6 +194,7 @@ interface PhoneSystemProvider {
     fun readSystemContacts(): List<ContactEntry>?
     fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>?
     fun insertSystemContact(name: String, phoneNumber: String, role: String?, isFavorite: Boolean): Boolean
+    fun setContactStarred(contactId: String, starred: Boolean): Boolean = false
     fun placeSystemCall(phoneNumber: String): CallPlaceOutcome
 }
 
@@ -222,6 +225,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
         if (!isGranted(Manifest.permission.READ_CONTACTS)) return null
         val resolver = appContext.contentResolver
         val emailsByContact = readEmailsByContactId()
+        val orgsByContact = readOrganizationsByContactId()
         val rows = mutableListOf<RawContactPhoneRow>()
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
@@ -260,11 +264,43 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
                         customLabel = customLabel,
                         starred = starred,
                         email = emailsByContact[contactId],
+                        organization = orgsByContact[contactId],
                     )
                 }
             }
         }
         return PhoneProviderMappers.mapContacts(rows)
+    }
+
+    private fun readOrganizationsByContactId(): Map<String, String> {
+        val result = HashMap<String, String>()
+        runCatching {
+            appContext.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data.CONTACT_ID,
+                    ContactsContract.CommonDataKinds.Organization.TITLE,
+                    ContactsContract.CommonDataKinds.Organization.COMPANY,
+                ),
+                "${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE),
+                null,
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
+                val titleIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.TITLE)
+                val companyIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.COMPANY)
+                while (cursor.moveToNext()) {
+                    val id = if (idIdx >= 0) cursor.getString(idIdx) else null
+                    val title = if (titleIdx >= 0) cursor.getString(titleIdx)?.trim() else null
+                    val company = if (companyIdx >= 0) cursor.getString(companyIdx)?.trim() else null
+                    val label = title?.takeIf { it.isNotEmpty() } ?: company?.takeIf { it.isNotEmpty() }
+                    if (!id.isNullOrBlank() && label != null && !result.containsKey(id)) {
+                        result[id] = label
+                    }
+                }
+            }
+        }
+        return result
     }
 
     private fun readEmailsByContactId(): Map<String, String> {
@@ -391,6 +427,18 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
         return runCatching {
             appContext.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
             true
+        }.getOrDefault(false)
+    }
+
+    override fun setContactStarred(contactId: String, starred: Boolean): Boolean {
+        if (!isGranted(Manifest.permission.WRITE_CONTACTS)) return false
+        val numericId = contactId.removePrefix("sys-").toLongOrNull() ?: return false
+        val contactUri = ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, numericId)
+        val values = ContentValues().apply {
+            put(ContactsContract.Contacts.STARRED, if (starred) 1 else 0)
+        }
+        return runCatching {
+            appContext.contentResolver.update(contactUri, values, null, null) > 0
         }.getOrDefault(false)
     }
 

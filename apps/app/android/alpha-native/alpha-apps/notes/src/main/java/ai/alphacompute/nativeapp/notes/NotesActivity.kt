@@ -81,8 +81,11 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onAddChecklistItem = { noteId -> store.addChecklistItem(noteId) },
                     onUpdateChecklistItemText = store::updateChecklistItemText,
                     onRemoveChecklistItem = store::removeChecklistItem,
+                    onClearCompletedChecklist = store::clearCompletedChecklistItems,
                     onAddToChecklist = store::addToChecklist,
                     onDeleteNote = store::deleteNote,
+                    onUndoDelete = store::undoDelete,
+                    onDismissUndoDelete = store::dismissUndoDelete,
                     onAskAlpha = { noteId ->
                         lifecycleScope.launch { store.askAlphaAboutNote(noteId) }
                     },
