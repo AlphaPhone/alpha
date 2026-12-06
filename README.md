@@ -366,6 +366,12 @@ same command opened the owner's card with both exact proposed rows. One
 approval returned **Done.** The original title and both unchecked items
 were still present after restarting Notes and reopening the note.
 
+With signed Notes and Core from `2959e53009` using resident Eliza
+`93394ef80e80`, Ask Alpha read the controls of a second saved text note
+and offered **Turn into checklist** for approval in the same conversation.
+The card showed both proposed rows, one approval returned **Done.**, and
+reopening the note after restarting showed the same title and both rows.
+
 With signed Core and Notes from `74562a8360`, Ask Alpha read the open
 checklist and named the four checkmark controls by row. **Press Check item 4**
 showed the owner an approval for that checkmark and its autosave consequence.
