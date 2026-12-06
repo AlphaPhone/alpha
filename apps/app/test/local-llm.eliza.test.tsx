@@ -444,6 +444,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Done" },
       },
       {
+        text: "Press Clear filter", view: "notes", layer: "notes-list",
+        controls: [{ role: "button", label: "Notes options" }, { role: "button", label: "Clear filter" }],
+        operation: { type: "screen_press", label: "Clear filter" },
+      },
+      {
         text: `Fill Search your notes with ${email}`, view: "notes", layer: "notes-list",
         controls: [{ role: "field", label: "Search your notes" }],
         operation: { type: "screen_fill", label: "Search your notes", value: email },

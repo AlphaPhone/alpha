@@ -18,15 +18,17 @@ async function pressNamed(label: string) {
   await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
 }
 
-// spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "Story: Select and delete notes"
-it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/notes/index.md, "Story: Select and delete notes")', async () => {
+// spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "The owner narrows the list to a folder, and clears the filter"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Select and delete notes")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
   const mutations: string[] = [];
+  let listReads = 0;
   const { agent } = services(world);
   const { alpha, close } = await openOver(fakeWorld(world, { agent: (request) => {
     const path = new URL(request.url).pathname;
+    if (request.method === "GET" && path === "/api/notes/state") listReads += 1;
     if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
     return agent(request);
   } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
@@ -190,6 +192,24 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   await expect.element(field).not.toBeInTheDocument();
   await expect.element(page.getByRole("status").filter({ hasText: otherFolder })).toBeVisible();
   await expect.element(pick(firstFolder)).toBeEnabled();
+
+  const clear = page.getByRole("button", { name: "Clear filter", exact: true });
+  await expect.element(clear).toBeEnabled();
+  const fromOtherFolder = clear.element();
+  const initialClear = read()?.offer?.controls.find(({ label }) => label === "Clear filter");
+  expect(initialClear).toMatchObject({ id: expect.any(String), role: "button" });
+  await pick(firstFolder).click();
+  await expect.element(page.getByRole("status").filter({ hasText: firstFolder })).toBeVisible();
+  expect(clear.element()).toBe(fromOtherFolder);
+  expect(host.alphaThinScreen?.perform(initialClear?.id ?? "")).toBe("refused");
+  await expect.element(page.getByRole("heading", { name: "No matches", exact: true })).toBeVisible();
+  expect(JSON.stringify(read())).not.toContain(firstFolder);
+  const readsBeforeClear = listReads;
+  await pressNamed("Clear filter");
+  await expect.element(clear).not.toBeInTheDocument();
+  await expect.element(ordinaryRow).toBeVisible();
+  expect(ordinaryRow.element().closest('[data-alpha-subview="notes-list"]')).toBe(shelf);
+  expect(listReads).toBe(readsBeforeClear);
   expect(folders()).toEqual(persisted);
   expect(mutations).toEqual([]);
   await close();

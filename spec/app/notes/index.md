@@ -296,6 +296,10 @@ pure def lawAWaitingDraftLeads(s: Notes, draft: int, fresh: bool): bool =
 
 ### The owner narrows the list to a folder, and clears the filter
 
+In standalone Notes, Ask Alpha can press Clear filter on the current folder
+chip while the list is settled. The unfiltered rows appear on the same shelf
+from the same reading. The offer withholds the folder name and note rows.
+
 ```quint
 pure def canFilterBy(s: Notes, folder: int): bool =
   s.selection == NoSelection and folder != s.filter and folder != 0 and hasFolder(s.folders, folder)

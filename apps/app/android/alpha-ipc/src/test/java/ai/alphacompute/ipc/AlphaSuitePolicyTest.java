@@ -1535,6 +1535,27 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-draft", "field", "Folder name", "a".repeat(41)));
     }
 
+    @Test public void admitsClearFilterOnlyInTheSignedNotesList() {
+        var policy = AlphaSuitePolicy.defaults();
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-list","revision":8,
+             "controls":[{"role":"button","label":"Notes options","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Clear filter","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var clear = ThinNotesObservation.offer(notes, offered);
+        assertNotNull(clear);
+        assertEquals(List.of("Notes options", "Clear filter"), clear.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(notes, offered.replace("notes-list", "notes-preview")));
+        assertNull(ThinNotesObservation.offer(notes, offered.replace("\"role\":\"button\",\"label\":\"Clear filter\"", "\"role\":\"field\",\"label\":\"Clear filter\"")));
+        for (String extra : List.of("\"disabled\":true", "\"consequence\":\"outward\"", "\"value\":\"Private folder\"")) {
+            assertNull(ThinNotesObservation.offer(notes, offered.replace("\"label\":\"Clear filter\"", "\"label\":\"Clear filter\"," + extra)));
+        }
+        assertNull(ThinNotesObservation.offer(notes, offered.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"", "")));
+    }
+
     @Test public void admitsOnlyTheNotesFolderRenameDraftAndItsPublicControls() {
         var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);

@@ -51,6 +51,7 @@ type RenameFolder = { readonly op: "RenameFolder"; readonly folder: Notes.Folder
 type Form = { readonly op: "AddFolder" } | RenameFolder;
 const renameFolderLayer = "notes-folder-rename";
 const emptySelectionLayer = "notes-selection-empty";
+const noteRowNumbers = new WeakMap<HTMLButtonElement, number>();
 
 function sameRenameFolder(current: Notes.Notes, draft: RenameFolder): boolean {
   return Notes.readyForNew(current) && !Notes.writing(current) && current.owner === draft.owner
@@ -540,7 +541,7 @@ function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonl
  * The rows of the list, drawn again only when the list, the notes or the waiting draft change, never as the open
  * note is typed. `hidden` is the note whose unsaved draft waits above the list; `covered` says a draft waits at all.
  */
-const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hidden, available, canNewNote, canStartRecord, selecting }: {
+const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hidden, available, canNewNote, canStartRecord, selecting, exposeClear }: {
   readonly runtime: Runtime;
   readonly collection: Collection;
   readonly covered: boolean;
@@ -549,6 +550,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   readonly canNewNote: boolean;
   readonly canStartRecord: boolean;
   readonly selecting: boolean;
+  readonly exposeClear: boolean;
 }) {
   const list = useNotes(runtime);
   const writer = runtime.runSync(NoteEditor);
@@ -557,6 +559,34 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
   const shown = Notes.shown(state).filter((item) => item.id !== hidden);
+  const clear = { type: "clearFilter" } as const;
+  const canClear = can(clear);
+  const offersClear = exposeClear && !covered && available && canClear && !Notes.writing(state) && !state.review.showing;
+  const bindClear = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      const shelf = button.closest('[data-alpha-subview="notes-list"][data-alpha-thin-layer="notes-list"]');
+      if (!shelf) return undefined;
+      const read = () => runtime.runSync(NotesMachine.use((machine) => machine.get()));
+      const ready = (current: Notes.Notes) => Notes.readyForNew(current) && current.owner === state.owner && current.shelf === state.shelf
+        && current.read.ticket === state.read.ticket && !Notes.writing(current) && !current.review.showing;
+      const draws = (current: Notes.Notes) => {
+        const visible = Notes.shown(current);
+        const ordered = [...visible.filter((row) => row.pinned), ...visible.filter((row) => !row.pinned)];
+        const nodes = shelf.querySelectorAll<HTMLButtonElement>("button[data-alpha-notes-row]");
+        return shelf.getAttribute("data-alpha-thin-ready") === `${current.owner}:${current.filter}:${current.shelf}`
+          && nodes.length === ordered.length && Array.from(nodes).every((row, index) => noteRowNumbers.get(row) === ordered[index]?.id);
+      };
+      const before = read();
+      if (!ready(before) || before.filter !== state.filter || !Notes.canClearFilter(before) || !draws(before)) return undefined;
+      const expected = Notes.clearFilter(before);
+      return (anchor) => {
+        const after = read();
+        return anchor === shelf && !button.isConnected && ready(after) && after.filter === expected.filter
+          && after.rows === before.rows && draws(after);
+      };
+    }, `${state.owner}/${state.shelf}/${state.filter}/${state.read.ticket}`);
+  };
   const first = shown[0];
   const canOpen = first !== undefined && can({ type: "openRow", id: first.id, covered });
   const row = (entry: Notes.Row) => {
@@ -564,7 +594,8 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     if (note === undefined) return null;
     const open = { type: "openRow", id: entry.id, covered } as const;
     const toggle = { type: "toggleSelection", id: entry.id } as const;
-    return <NoteRow key={entry.id} data-alpha-notes-row="" data-consequence="none" className="[contain-intrinsic-size:auto_4rem] [content-visibility:auto]" title={titleOf(note)}
+    return <NoteRow key={entry.id} data-alpha-notes-row="" data-consequence="none" ref={(element) => { if (element) noteRowNumbers.set(element, entry.id); }}
+      className="[contain-intrinsic-size:auto_4rem] [content-visibility:auto]" title={titleOf(note)}
       aria-label={`${selecting ? "Select" : "Open"} ${titleOf(note)}`}
       aria-pressed={selecting ? state.selected.includes(entry.id) : undefined}
       date={dated(note, collection.readAt)} preview={preview(note)} voice={entry.kind === "Voice"}
@@ -591,7 +622,8 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     pinned={shown.filter((item) => item.pinned).map(row)}
     others={shown.filter((item) => !item.pinned).map(row)}
     filter={state.folders.find((item) => item.id === state.filter)?.name}
-    onClearFilter={can({ type: "clearFilter" }) ? () => listEvent({ type: "clearFilter" }) : undefined}
+    onClearFilter={canClear ? () => listEvent(clear) : undefined}
+    clearFilterButtonProps={offersClear ? { ref: bindClear, "data-alpha-thin-control": "notes-list", "data-consequence": "none" } : undefined}
     onRetry={can({ type: "refresh" }) ? () => void runtime.runPromise(enter()) : undefined}
     emptyActions={emptyActions}
   />;
@@ -884,6 +916,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         canNewNote={canNewNote}
         canStartRecord={canStartRecord}
         selecting={selecting}
+        exposeClear={over === undefined && form === undefined}
       />
       <ConfirmDialog open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
         destructive confirmLabel="Delete" onCancel={closeSelection} onConfirm={() => void runtime.runPromise(deleteSelection())} />
