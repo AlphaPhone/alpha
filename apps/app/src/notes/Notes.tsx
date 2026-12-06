@@ -30,7 +30,7 @@ import { native } from "../platform/index.vibe";
 import { NoteDevice } from "../platform/index.vibe";
 import { unfinished } from "../../gen/app__notes__recording.ts";
 import { type Alpha, type Readable, shallow, useStore } from "../runtime/ui.tsx";
-import { bindScreenFill, pressElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenFill, bindScreenPressVisit, pressElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import { externalStore, fresh } from "../runtime/index.vibe";
 import { untimed } from "../runtime/index.vibe";
@@ -1472,7 +1472,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
       )}
     </div>
   ) : undefined;
-  return <NoteRows
+  return <NoteRows data-screen-withheld={selecting ? "" : undefined}
     state={state.read.status === "Failed" || state.owner === 0 ? "unavailable" : state.read.status === "Loaded" || state.rows.length > 0 ? "listed" : "loading"}
     message="Notes unavailable"
     pinned={shown.filter((item) => item.pinned).map(row)}
@@ -1564,7 +1564,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const selected = state.selected.length;
   const startSelection = { type: "beginSelection", covered: draftWaiting } as const;
   const reviewSelection = { type: "reviewSelection", available: bin.state !== undefined && Trash.ready(bin.state) } as const;
-  const closeSelection = () => listEvent({ type: "back" });
+  const closeSelection = () => list.send({ type: "back" }, From.owner);
   const selectionNotice = state.selectionResult === "UnknownSelection" ? "Deletion unconfirmed"
     : state.selectionResult === "RefusedSelection" ? "Some notes not deleted" : undefined;
   const folder = state.folders.find((item) => item.id === state.filter);
@@ -1591,43 +1591,61 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const selectionLayer = state.selection === "Picking" && selectionVisit !== undefined
     ? selected === 0 ? emptySelectionLayer : "notes-selection"
     : undefined;
-  const bindSelection = (element: HTMLElement | null, move: "select" | "done") => {
-    if (!element || selectionVisit === undefined) return;
+  const captureSelection = (element: HTMLElement, move: "select" | "done") => {
+    if (selectionVisit === undefined) return undefined;
     const opens = move === "select";
-    return thinScreenDestination(element, () => {
-      const shelf = listRef.current;
-      const options = optionsRef.current;
-      const menu = opens ? element.closest('[role="menu"][data-alpha-thin-layer="notes-options"]') : undefined;
-      const sameShelf = captureNotesReturn(state.owner);
-      const before = read();
-      if (!shelf || !sameShelf || before.shelf !== state.shelf || before.filter !== state.filter || before.read.ticket !== state.read.ticket
-        || before.read.status !== "Loaded" || !before.storage || before.review.showing || Notes.writing(before)
-        || formRef.current !== null || shelf.getAttribute("data-alpha-thin-layer") !== (opens ? "notes-list" : selectionLayer)) return undefined;
-      if (opens ? !options || !shelf.contains(options) || !menu?.id || options.getAttribute("aria-controls") !== menu.id
-        || options.getAttribute("aria-expanded") !== "true" || !Notes.canBeginSelection(before, draftWaiting, "Owner")
-        : !shelf.contains(element) || before !== state || before.selection !== "Picking" || !Notes.canBack(before)) return undefined;
-      const visibleRows = () => Array.from(shelf.querySelectorAll<HTMLButtonElement>("button[data-alpha-notes-row]"));
-      const rows = visibleRows();
-      const shown = Notes.shown(before);
-      const ordered = [...shown.filter((row) => row.pinned), ...shown.filter((row) => !row.pinned)];
-      const sameRows = (picked?: ReadonlySet<number>) => {
-        const current = visibleRows();
-        return current.length === rows.length && rows.every((row, index) => {
-          const number = ordered[index]?.id;
-          return number !== undefined && row === current[index]
-            && row.getAttribute("aria-pressed") === (picked ? String(picked.has(number)) : null);
-        });
-      };
-      if (rows.length === 0 || rows.length !== ordered.length || !rows.every((row, index) => noteRowNumbers.get(row) === ordered[index]?.id)
-        || !sameRows(opens ? undefined : new Set(before.selected))) return undefined;
-      return (anchor) => {
-        const after = read();
-        return sameShelf(anchor) && !element.isConnected && after.selected.length === 0
-          && after.selection === (opens ? "Picking" : "NoSelection") && sameRows(opens ? new Set(after.selected) : undefined)
-          && (opens ? !menu?.isConnected && shelf.querySelector('button[data-alpha-thin-control="notes-list"]') !== null
-            : optionsRef.current !== null && shelf.contains(optionsRef.current));
-      };
-    }, opens ? selectionVisit : state);
+    const shelf = listRef.current;
+    const origin = opens && element instanceof HTMLDivElement ? captureNotesMenuRead(element) : undefined;
+    const sameShelf = captureNotesReturn(state.owner);
+    const before = read();
+    if (!shelf || !sameShelf || before.shelf !== state.shelf || before.filter !== state.filter || before.read.ticket !== state.read.ticket
+      || before.read.status !== "Loaded" || !before.storage || before.review.showing || Notes.writing(before)
+      || formRef.current !== null || shelf.getAttribute("data-alpha-thin-layer") !== (opens ? "notes-list" : selectionLayer)) return undefined;
+    if (opens ? !origin || !Notes.canBeginSelection(before, false, "Owner")
+      : !shelf.contains(element) || before.selection !== "Picking" || !Notes.canBack(before)
+        || before.selected.length !== state.selected.length || before.selected.some((id, index) => id !== state.selected[index])) return undefined;
+    const visibleRows = () => Array.from(shelf.querySelectorAll<HTMLButtonElement>("button[data-alpha-notes-row]"));
+    const rows = visibleRows();
+    const shown = Notes.shown(before);
+    const ordered = [...shown.filter((row) => row.pinned), ...shown.filter((row) => !row.pinned)];
+    const sameRows = (picked?: ReadonlySet<number>) => {
+      const current = visibleRows();
+      return current.length === rows.length && rows.every((row, index) => {
+        const number = ordered[index]?.id;
+        return number !== undefined && row === current[index]
+          && row.getAttribute("aria-pressed") === (picked ? String(picked.has(number)) : null);
+      });
+    };
+    if (rows.length === 0 || rows.length !== ordered.length || !rows.every((row, index) => noteRowNumbers.get(row) === ordered[index]?.id)
+      || !sameRows(opens ? undefined : new Set(before.selected))) return undefined;
+    return (anchor: Element) => {
+      const after = read();
+      return sameShelf(anchor) && !element.isConnected && after.selected.length === 0
+        && after.selection === (opens ? "Picking" : "NoSelection") && sameRows(opens ? new Set(after.selected) : undefined)
+        && (opens ? origin?.returned() === true && shelf.querySelector('button[data-alpha-thin-control="notes-list"]') !== null
+          : optionsRef.current !== null && shelf.contains(optionsRef.current));
+    };
+  };
+  const bindSelection = (element: HTMLElement | null, move: "select" | "done") => {
+    if (!element) return;
+    const releaseVisit = move === "done" && element instanceof HTMLButtonElement
+      ? bindScreenPressVisit(element, selectionLayer === undefined ? false : state) : undefined;
+    const releaseThin = selectionVisit === undefined ? undefined
+      : thinScreenDestination(element, () => captureSelection(element, move), move === "select" ? selectionVisit : state);
+    return () => { releaseVisit?.(); releaseThin?.(); };
+  };
+  const beginSelection = (event: Event) => {
+    const item = event.target;
+    const shown = item instanceof HTMLDivElement ? captureSelection(item, "select") : undefined;
+    const sent = list.send(startSelection, From.owner);
+    if (!(item instanceof HTMLDivElement)) return;
+    reportScreenPress(item, sent.then((result) => Exit.isSuccess(result)
+      ? () => shown !== undefined && showsNotesLayer(item, emptySelectionLayer, shown) : false));
+  };
+  const finishSelection = (button: HTMLButtonElement) => {
+    const shown = captureSelection(button, "done");
+    reportScreenPress(button, closeSelection().then((result) => Exit.isSuccess(result)
+      ? () => shown !== undefined && showsNotesLayer(button, "notes-list", shown) : false));
   };
   const canOpenTrash = bin.can(openTrash, "Owner");
   const captureNotesMenuRead = (item: HTMLDivElement) => {
@@ -1646,7 +1664,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
     return { owner, returned: () => !menu.isConnected && held(shelf) };
   };
   const openReadSource = `${state.owner}/${state.shelf}/${state.filter}/${state.read.ticket}`;
-  const showsRead = (item: HTMLDivElement, layer: "notes-trash" | "notes-previous-list", confirmed: (anchor: Element) => boolean) => {
+  const showsNotesLayer = (item: HTMLElement, layer: "notes-trash" | "notes-previous-list" | "notes-selection-empty" | "notes-list", confirmed: (anchor: Element) => boolean) => {
     const root = seeScreen(item.ownerDocument)?.root;
     const selector = `[data-alpha-thin-layer="${layer}"]`;
     const anchor = root?.matches(selector) ? root : root?.querySelector(selector);
@@ -1687,7 +1705,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
       if (!captured || request?.tag !== "Lists" || request.owner !== captured.owner || request.ticket !== captured.source + 1) return () => false;
       captured.attempt.request = request;
       const loaded = await runtime.runPromise(trashReadLoaded(request));
-      return () => loaded && showsRead(item, "notes-trash", captured.confirmed);
+      return () => loaded && showsNotesLayer(item, "notes-trash", captured.confirmed);
     }));
   };
   const canShowPrevious = previous.can(showPrevious, "Owner");
@@ -1726,7 +1744,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
       if (!captured || request?.tag !== "ListsPrevious" || request.owner !== captured.owner || request.ticket !== captured.source + 1) return () => false;
       captured.attempt.request = request;
       const loaded = await runtime.runPromise(earlierReadLoaded(request));
-      return () => loaded && showsRead(item, "notes-previous-list", captured.confirmed);
+      return () => loaded && showsNotesLayer(item, "notes-previous-list", captured.confirmed);
     }));
   };
   const canAddFolder = available && can(folderChange("AddFolder", 0, "New"));
@@ -1790,9 +1808,11 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
     <section ref={listRef} aria-label="Notes" data-alpha-subview="notes-list" data-alpha-thin-layer={selectionLayer ?? (!selecting && !form ? "notes-list" : undefined)}
       data-alpha-thin-ready={`${state.owner}:${state.filter}:${state.shelf}`} className="flex min-h-0 flex-1 flex-col">
       {selecting ? <AppHeader detail className={launcherInnerHeader} title={selected === 0 ? "Select notes" : `${selected} selected`}>
-        <Button size="icon" variant="ghost" aria-label="Delete selected notes" disabled={!can(reviewSelection)} onClick={() => listEvent(reviewSelection)}><Trash2 /></Button>
-        <Button variant="ghost" className="h-11 px-3 font-semibold" disabled={busy} onClick={closeSelection}
-          data-alpha-thin-control={selectionLayer ? "notes-list" : undefined} ref={selectionLayer ? (button) => bindSelection(button, "done") : undefined}>Done</Button>
+        <Button size="icon" variant="ghost" aria-label="Delete selected notes" data-screen-withheld=""
+          disabled={!can(reviewSelection)} onClick={() => listEvent(reviewSelection)}><Trash2 /></Button>
+        <Button variant="ghost" className="h-11 px-3 font-semibold" disabled={busy} onClick={(event) => finishSelection(event.currentTarget)}
+          data-alpha-thin-control={selectionLayer ? "notes-list" : undefined} data-screen-press-receipt={selectionLayer ? "" : undefined}
+          ref={(button) => bindSelection(button, "done")}>Done</Button>
       </AppHeader> : <AppHeader title="Notes" className={launcherFirstHeader} leading={<AppBack alpha={alpha} firstPage />}>
         {!shownEmptyActions && (canStartRecord || canNewNote) && (
           <div className="flex shrink-0 items-center gap-2">
@@ -1803,8 +1823,9 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         {hasOptionsMenu && <Menu>
           <MenuTrigger asChild><Button ref={optionsRef} size="icon" variant="ghost" aria-label="Notes options" data-alpha-thin-control="notes-options"><Ellipsis /></Button></MenuTrigger>
           <MenuContent align="end" sideOffset={4} alignOffset={2} className={noteMenuPanel} data-alpha-thin-layer="notes-options">
-            {canSelect && <MenuItem className={notesOption} onSelect={() => listEvent(startSelection)}
-              data-alpha-thin-control={offerSelect ? emptySelectionLayer : undefined} ref={offerSelect ? (item) => bindSelection(item, "select") : undefined}><ListChecks /> Select</MenuItem>}
+            {canSelect && <MenuItem className={notesOption} onSelect={beginSelection}
+              data-alpha-thin-control={offerSelect ? emptySelectionLayer : undefined} data-screen-press-receipt={offerSelect ? "" : undefined}
+              ref={offerSelect ? (item) => bindSelection(item, "select") : undefined}><ListChecks /> Select</MenuItem>}
             {canOpenTrash && <MenuItem className={notesOption} data-alpha-thin-control="notes-trash" data-screen-press-receipt=""
               ref={bindTrash} onSelect={showTrash}><Trash2 /> Recently deleted</MenuItem>}
             {canShowPrevious && <MenuItem className={notesOption} data-alpha-thin-control="notes-previous-list" data-screen-press-receipt=""

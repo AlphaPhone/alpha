@@ -549,6 +549,78 @@ it('Standalone recorder commands (spec/app/notes/recording.md, "Story: Record a 
   await close();
 });
 
+it('Launcher Notes selection (spec/app/notes/index.md, "Story: Select and delete notes")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const review = textReview(world.notes.owner, "enter-launcher-selection", { type: "screen_press", label: "Select" });
+  world.telephony.textReview = review;
+  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
+  const asking = assistant.runtime(alpha);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const shelf = page.getByRole("region", { name: "Notes", exact: true });
+  const options = shelf.getByRole("button", { name: "Notes options", exact: true });
+  await expect.element(options).toBeEnabled();
+  const mounted = shelf.element();
+  const openGroceries = shelf.getByRole("button", { name: "Open Groceries", exact: true });
+  await expect.element(openGroceries).toBeVisible();
+  const groceryRow = openGroceries.element();
+  const revision = world.notes.revision;
+  const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  const minimize = ask.getByRole("button", { name: "Minimize chat", exact: true });
+  const send = async (dock: typeof ask, label: "Select" | "Done", id: string) => {
+    const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+    if (open.query() !== null) await open.click();
+    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Checking the Notes selection."];
+    world.ask.nextActions = () => {
+      if (id === review.proposal.id) return bindDirect(world, review);
+      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
+      return [directProposal(id)];
+    };
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+  };
+  await options.click();
+  const select = page.getByRole("menuitem", { name: "Select", exact: true });
+  const menuAsk = page.getByRole("dialog").filter({ has: select }).getByRole("region", { name: "Ask Alpha", exact: true });
+  await expect.element(menuAsk).toBeInTheDocument();
+  await send(menuAsk, "Select", review.proposal.id);
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: review.proposal.id, outcome: "applied" }));
+  if (minimize.query() !== null) await minimize.click();
+  const groceries = shelf.getByRole("button", { name: "Select Groceries", exact: true });
+  const article = shelf.getByRole("button", { name: "Select The case for on-device agents", exact: true });
+  await groceries.click();
+  await expect.element(groceries).toHaveAttribute("aria-pressed", "true");
+  world.ask.holdAfterTools = true;
+  await send(ask, "Done", "stale-launcher-selection");
+  await expect.poll(() => world.ask.turns.size).toBe(1);
+  const [answer] = world.ask.turns.values();
+  try {
+    if (minimize.query() !== null) await minimize.click();
+    await groceries.click();
+    await article.click();
+    await expect.element(article).toHaveAttribute("aria-pressed", "true");
+    await expect.element(shelf.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
+  } finally {
+    answer?.();
+  }
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "stale-launcher-selection", outcome: "failed" }));
+  await expect.element(article).toHaveAttribute("aria-pressed", "true");
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", controls: [{ role: "button", label: "Done" }] } });
+  expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Groceries|on-device agents|Delete selected/u);
+  await send(ask, "Done", "fresh-launcher-selection");
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "fresh-launcher-selection", outcome: "applied" }));
+  expect(shelf.element()).toBe(mounted);
+  expect(openGroceries.element()).toBe(groceryRow);
+  expect({ revision: world.notes.revision, trash: world.notes.trash }).toEqual({ revision, trash: [] });
+  await close();
+});
+
 // spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "The owner narrows the list to a folder, and clears the filter"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Select and delete notes")', async () => {
   onTestFinished(closeAll);
