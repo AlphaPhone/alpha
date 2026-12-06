@@ -270,7 +270,10 @@ and the actual **To** field. Its mounted journey holds the storage answer
 past the original deadline and confirms the first press when the field opens.
 With the same Core and signed Messages from `9e947e7873`, Core confirmed
 **New message** on Android 35. The rendered draft showed a blank **To**
-field and a blank message body. SMS and Contacts access remained denied.
+field and a blank message body. **Back** returned to the same Messages list
+and Core confirmed it. The resident sent the terminal frame for Back
+73 seconds after it sent `reply_ready`. SMS and Contacts access remained
+denied throughout.
 
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an
