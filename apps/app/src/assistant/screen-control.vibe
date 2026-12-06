@@ -227,8 +227,9 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       const place = visit.place
       if (owned.retainedField && place.layer === walletPassDraftLayer) {
         const latest = seeScreen(target.element.ownerDocument)
+        const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
         if (latest?.root !== place.root || latest.layer !== place.layer || layerVisit(place.root) !== place.layerVisit
-          || !place.root.contains(target.element) || isScreenTargetProtected(target.element)) return undefined
+          || !inside || isScreenTargetProtected(target.element)) return undefined
       } else if (named(operation, visit)?.target.element !== target.element) return undefined
       const confirmed = Effect.try(() => owned.confirmed()) catch () => false
       return confirmed ? { kind: "applied" } as const : undefined
