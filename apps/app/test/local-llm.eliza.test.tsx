@@ -1232,7 +1232,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         expect(reply.kind).toBe("Done");
         if (reply.kind !== "Done") throw new Error("The exact screen turn did not finish");
         const ownerApproval = "ownerApproval" in request && request.ownerApproval;
-        const acknowledgement = ownerApproval ? "Review this action on your phone." : "I’ve prepared that action.";
+        const acknowledgement = ownerApproval ? `Review pressing “${request.operation.label}” on your phone.` : "I’ve prepared that action.";
         if (reply.text !== acknowledgement) {
           const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
           const shape = Schema.decodeUnknownOption(Schema.Struct({
@@ -1244,19 +1244,19 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         }
         expect(reply.actionResults).toMatchObject([{
           action: "PROPOSE_DEVICE_ACTION",
-          data: { proposalId: expect.any(String), state: "pending", executed: false,
-            ...(ownerApproval ? { approvalRequired: true, awaitingUserInput: true } : { awaitingDeviceExecution: true }),
-          },
+          data: ownerApproval ? { approvalRequired: true, awaitingUserInput: true }
+            : { proposalId: expect.any(String), state: "pending", executed: false, awaitingDeviceExecution: true },
         }]);
-        requestMessageIds.push(reply.userMessageId);
+        if (!ownerApproval) requestMessageIds.push(reply.userMessageId);
       }
       expect(fs.existsSync(path.join(stateDir, "phone-shaped-uuid-used"))).toBe(true);
       expect(inferredExactRequests).toEqual([]);
       const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
       expect(listed.status).toBe(200);
       const { proposals } = Schema.decodeUnknownSync(Schema.Struct({ proposals: Schema.Array(Schema.Unknown) }))(listed.body);
-      expect(proposals).toHaveLength(exactScreenRequests.length);
-      expect(proposals).toEqual(expect.arrayContaining(exactScreenRequests.map(({ operation }, index) => expect.objectContaining({
+      const directRequests = exactScreenRequests.filter((request) => !("ownerApproval" in request && request.ownerApproval));
+      expect(proposals).toHaveLength(directRequests.length);
+      expect(proposals).toEqual(expect.arrayContaining(directRequests.map(({ operation }, index) => expect.objectContaining({
         state: "pending", id: expect.any(String), digest: expect.any(String),
         payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: requestMessageIds[index] }),
       }))));
