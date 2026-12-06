@@ -39,6 +39,7 @@ public final class ThinNotesObservation {
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
     private static final Set<String> BROWSER_FIND_STEPS = Set.of("Previous match", "Next match");
+    private static final Set<String> CALENDAR_EVENT_ALERTS = Set.of("None", "At start", "10 min", "1 hour");
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
     private static final Set<String> STILL_FILTERS = Set.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir");
     private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
@@ -368,7 +369,7 @@ public final class ThinNotesObservation {
                 if (browserLibrary && !("tab".equals(role) && ("Bookmarks".equals(label) || "History".equals(label)))
                     && !("button".equals(role) && ("Back to page".equals(label) || "Retry".equals(label)))) return null;
                 if (calendarNewEvent && switch (label) {
-                    case "Once", "Daily", "Weekdays", "Weekly", "This phone's calendar", "None" -> !"toggle".equals(role);
+                    case "Once", "Daily", "Weekdays", "Weekly", "This phone's calendar" -> !"toggle".equals(role);
                     default -> false;
                 }) return null;
                 if (remindersOverview && (("Search reminders".equals(label) && !"field".equals(role))
@@ -444,7 +445,8 @@ public final class ThinNotesObservation {
                     || (browserLibrary && "Retry".equals(label) && id == null)
                     || (mapsSearch && "Clear search".equals(label) && id == null)
                     || ("This phone's calendar".equals(label) && (!calendarNewEvent || id == null))
-                    || ("calendar".equals(profile.app().id()) && "None".equals(label) && (!calendarNewEvent || id == null))
+                    || ("calendar".equals(profile.app().id()) && CALENDAR_EVENT_ALERTS.contains(label)
+                        && (!calendarNewEvent || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
                     || (directions && id == null)
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))

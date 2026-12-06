@@ -1322,7 +1322,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(browser, libraryOffer.replace(",\"id\":\"b54c40df-7eb4-4cfe-ad11-6095294b63c4\"", "")));
     }
 
-    @Test public void describesCalendarRepeatPhoneDestinationAndClearAlertOnItsSignedNewEventDraft() {
+    @Test public void describesCalendarRepeatPhoneDestinationAndAlertOnItsSignedNewEventDraft() {
         var policy = AlphaSuitePolicy.defaults();
         var calendar = new ThinNotesObservation.Profile(policy.ruleForView("Calendar"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(calendar.app(), ThinNotesObservation.ACTION);
@@ -1344,8 +1344,20 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace("calendar-new-event", "calendar-edit-event")));
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace("\"role\":\"toggle\",\"label\":\"This phone's calendar\"", "\"role\":\"button\",\"label\":\"This phone's calendar\"")));
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"", "")));
-        assertNull(ThinNotesObservation.offer(calendar, displayed.replace("\"role\":\"toggle\",\"label\":\"None\"", "\"role\":\"button\",\"label\":\"None\"")));
-        assertNull(ThinNotesObservation.offer(calendar, displayed.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c6\"", "")));
+        for (var label : List.of("None", "At start", "10 min", "1 hour")) {
+            String offer = displayed.replace("\"None\"", "\"" + label + "\"");
+            var selected = ThinNotesObservation.offer(calendar, offer);
+            assertNotNull(selected);
+            assertEquals(label, selected.controls().getLast().label());
+            assertNull(ThinNotesObservation.offer(otherCarrier, offer));
+            assertNull(ThinNotesObservation.offer(calendar, offer.replace("\"role\":\"toggle\",\"label\":\"" + label, "\"role\":\"button\",\"label\":\"" + label)));
+            assertNull(ThinNotesObservation.offer(calendar, offer.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c6\"", "")));
+            assertNull(ThinNotesObservation.offer(calendar, offer.replace("\"label\":\"" + label + "\"", "\"label\":\"" + label + "\",\"disabled\":true")));
+            assertNull(ThinNotesObservation.offer(calendar, """
+                {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-edit-event","revision":2,
+                 "controls":[{"role":"toggle","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6"}]}
+                """.formatted(label)));
+        }
     }
 
     @Test public void admitsTheSignedRemindersOverviewSearchControlsWithoutValues() {

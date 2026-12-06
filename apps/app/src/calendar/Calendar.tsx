@@ -1158,6 +1158,7 @@ function wallMessage(kind: string): string {
 }
 
 type LocalDraftChoice = { readonly select: () => void; readonly ref?: RefCallback<HTMLButtonElement> };
+type DraftChoiceTarget = { readonly field: "calendar" } | { readonly field: "alert"; readonly minutes: Fields["alert"] };
 
 interface FormOptionsProps {
   readonly fields: Fields;
@@ -1173,7 +1174,7 @@ interface FormOptionsProps {
   readonly offeredAlerts: typeof alerts;
   readonly repeatDraft?: RepeatDraft;
   readonly phoneChoice: LocalDraftChoice;
-  readonly clearAlert: LocalDraftChoice;
+  readonly alertChoice: (minutes: Fields["alert"]) => LocalDraftChoice;
   readonly destinations: ReadonlyArray<{ readonly name: string; readonly value: NonNullable<Fields["calendar"]> }>;
   readonly destination: NonNullable<Fields["calendar"]>;
   readonly change: (next: Fields, edit: Editor.Event) => void;
@@ -1183,7 +1184,7 @@ interface FormOptionsProps {
 
 function FormOptionsCard({
   fields, e, editor, reminder, canEdit, plain, choosesCalendar, choosesRepeat, choosesAlert, offeredRepeats, offeredAlerts,
-  repeatDraft, phoneChoice, clearAlert, destinations, destination, change, withExtras, picked,
+  repeatDraft, phoneChoice, alertChoice, destinations, destination, change, withExtras, picked,
 }: FormOptionsProps) {
   return (
     <CalendarFormCard className="gap-1 py-2 pr-3 pl-4">
@@ -1229,15 +1230,12 @@ function FormOptionsCard({
       {choosesAlert ? (
         <CalendarFormRow icon={<Bell />}>
           <div role="group" aria-label="Alert" className="flex min-w-0 flex-[1_1_0] flex-wrap gap-1.5">
-            {offeredAlerts.map(({ minutes, label }) => (
-              <CalendarChip key={label} label={label} chosen={minutes === fields.alert}
-                data-alpha-thin-control={minutes === undefined && clearAlert.ref ? newEventLayer : undefined}
-                ref={minutes === undefined ? clearAlert.ref : undefined}
-                disabled={!canEdit} onClick={() => {
-                  if (minutes !== undefined) picked({ ...fields, alert: minutes });
-                  else clearAlert.select();
-                }} />
-            ))}
+            {offeredAlerts.map(({ minutes, label }) => {
+              const choice = alertChoice(minutes);
+              return <CalendarChip key={label} label={label} chosen={minutes === fields.alert}
+                data-alpha-thin-control={choice.ref ? newEventLayer : undefined} ref={choice.ref}
+                disabled={!canEdit} onClick={choice.select} />;
+            })}
           </div>
         </CalendarFormRow>
       ) : null}
@@ -1582,14 +1580,17 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const phoneDraft = thinNew && thinDraft && peopleScope !== undefined && view.state !== undefined && phoneAvailable(view.state)
     && !otherAccount && !e.unreadable && e.banner === "NoBanner" && people.length === 0 && fields.video !== true
     && e.repeats === ((fields.repeat ?? "NoRepeat") !== "NoRepeat") ? peopleScope.ready : undefined;
-  const localChoice = (field: "calendar" | "alert"): LocalDraftChoice => {
+  const localChoice = (choice: DraftChoiceTarget): LocalDraftChoice => {
+    const { field } = choice;
     const choosePhone = field === "calendar";
     const { alert: _alert, ...withoutAlert } = fields;
-    const next: Fields = choosePhone ? { ...fields, calendar: "Phone" } : withoutAlert;
+    const next: Fields = choosePhone ? { ...fields, calendar: "Phone" }
+      : choice.minutes === undefined ? withoutAlert : { ...fields, calendar: destination, alert: choice.minutes };
     const sourceAlert = alerts.find(({ minutes }) => minutes === fields.alert)?.label;
     const eligible = choosePhone
       ? destination === "Agent" && view.state?.connected && !e.extras && fields.alert === undefined
-      : fields.calendar === "Phone" && e.kept && e.extras && fields.alert !== undefined && sourceAlert !== undefined;
+      : fields.calendar === "Phone" && e.kept && e.extras === (fields.alert !== undefined)
+        && fields.alert !== choice.minutes && sourceAlert !== undefined;
     const ready = eligible ? phoneDraft : undefined;
     const edit = extrasEdit(next);
     let guard: ((current: Editor.Editor) => boolean) | undefined;
@@ -1757,7 +1758,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
           <FormOptionsCard fields={fields} e={e} editor={editor} reminder={reminder} canEdit={canEdit} plain={plain}
             choosesCalendar={choosesCalendar} choosesRepeat={choosesRepeat} choosesAlert={choosesAlert}
             offeredRepeats={offeredRepeats} offeredAlerts={offeredAlerts} repeatDraft={repeatDraft}
-            phoneChoice={localChoice("calendar")} clearAlert={localChoice("alert")}
+            phoneChoice={localChoice({ field: "calendar" })} alertChoice={(minutes) => localChoice({ field: "alert", minutes })}
             destinations={destinations} destination={destination} change={change} withExtras={withExtras} picked={picked} />
         ) : null}
         {!reminder && (fields.video || fields.alert !== undefined) ? <p className="text-sm text-muted-foreground">Opens in Android Calendar</p> : null}

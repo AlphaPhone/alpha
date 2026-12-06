@@ -5076,23 +5076,35 @@ describe("Browser hit-test", () => {
     await actThin("Weekly");
     await expect.element(repeatChip("Weekly")).toHaveAttribute("aria-pressed", "true");
     const alertGroup = draft.getByRole("group", { name: "Alert", exact: true });
-    const noAlert = alertGroup.getByRole("button", { name: "None", exact: true });
-    const tenMinutes = alertGroup.getByRole("button", { name: "10 min", exact: true });
-    const hour = alertGroup.getByRole("button", { name: "1 hour", exact: true });
+    const alertChip = (label: string) => alertGroup.getByRole("button", { name: label, exact: true });
+    const noAlert = alertChip("None");
+    const tenMinutes = alertChip("10 min");
+    const hour = alertChip("1 hour");
     const androidHandoff = draft.getByRole("button", { name: "Open in Android Calendar", exact: true });
     await expect.element(noAlert).toHaveAttribute("aria-pressed", "true");
-    await tenMinutes.click();
-    await expect.element(tenMinutes).toHaveAttribute("aria-pressed", "true");
-    await expect.element(androidHandoff).toBeEnabled();
+    const retainedAlert = alertGroup.element();
+    for (const label of ["At start", "1 hour", "10 min"]) {
+      const chip = alertChip(label);
+      await expect.element(chip).toBeEnabled();
+      chip.element().scrollIntoView({ block: "center" });
+      expect(thinOffer()?.controls.find((control) => control.label === label)).toMatchObject({ role: "toggle", label, id: expect.any(String) });
+      await actThin(label);
+      await expect.element(chip).toHaveAttribute("aria-pressed", "true");
+      await expect.element(androidHandoff).toBeEnabled();
+      expect(thinOffer()?.controls.find((control) => control.label === label || control.label === "Open in Android Calendar")).toBeUndefined();
+      expect(alertGroup.element()).toBe(retainedAlert);
+    }
     noAlert.element().scrollIntoView({ block: "center" });
-    const staleClearAlert = thinOffer()?.controls.find(({ label }) => label === "None");
-    expect(staleClearAlert).toMatchObject({ role: "toggle", id: expect.any(String) });
+    const staleAlertChoices = thinOffer()?.controls.filter(({ label }) => label === "None" || label === "At start");
+    expect(staleAlertChoices).toEqual([
+      { label: "None", role: "toggle", id: expect.any(String) },
+      { label: "At start", role: "toggle", id: expect.any(String) },
+    ]);
     await hour.click();
     await expect.element(hour).toHaveAttribute("aria-pressed", "true");
     await tenMinutes.click();
     await expect.element(tenMinutes).toHaveAttribute("aria-pressed", "true");
-    expect(thinBridge()?.perform(staleClearAlert?.id ?? "")).toBe("refused");
-    const retainedAlert = alertGroup.element();
+    for (const stale of staleAlertChoices ?? []) expect(thinBridge()?.perform(stale.id ?? "")).toBe("refused");
     noAlert.element().scrollIntoView({ block: "center" });
     await actThin("None");
     await expect.element(noAlert).toHaveAttribute("aria-pressed", "true");
