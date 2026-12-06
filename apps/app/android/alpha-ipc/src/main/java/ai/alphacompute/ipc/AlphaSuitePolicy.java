@@ -392,7 +392,7 @@ public final class AlphaSuitePolicy {
             Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"),
             Set.of(), false);
         put(rules, "native_assistant", null, "native", "ai.alphacompute.native.assistant",
-            Set.of("/api/health", "/api/status", "/api/chat", "/api/alpha/control/state", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "native_phone", null, "native", "ai.alphacompute.native.phone",
             Set.of("/api/health", "/api/status", "/api/views/phone/lookup"), Set.of(), Set.of(), false);
         put(rules, "native_messages", null, "native", "ai.alphacompute.native.messages",
@@ -400,7 +400,7 @@ public final class AlphaSuitePolicy {
         put(rules, "native_notes", null, "native", "ai.alphacompute.native.notes",
             Set.of("/api/health", "/api/status", "/api/notes/ask"), Set.of(), Set.of(), false);
         put(rules, "os_overlay", null, "native", OVERLAY_PACKAGE,
-            Set.of("/api/health", "/api/status", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
         return new AlphaSuitePolicy(rules);

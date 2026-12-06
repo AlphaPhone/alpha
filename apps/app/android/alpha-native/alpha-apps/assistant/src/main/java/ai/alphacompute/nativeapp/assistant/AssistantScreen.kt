@@ -123,6 +123,8 @@ fun AssistantScreen(
     onVoiceTranscriptChange: (String) -> Unit,
     onSubmitVoiceTranscript: (String) -> Unit,
     onRuntimeSheetOpenChange: (Boolean) -> Unit,
+    onRemoveScreenshot: (String) -> Unit = {},
+    onRetryLastPrompt: (() -> Unit)? = null,
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -282,9 +284,11 @@ fun AssistantScreen(
                 // Single-line Material 3 composer docked cleanly at bottom: ZERO suggestion chips, ZERO helper text.
                 AssistantBottomComposer(
                     value = uiState.composerText,
+                    attachedScreenshots = uiState.attachedScreenshots,
                     onValueChange = onComposerChange,
+                    onRemoveScreenshot = onRemoveScreenshot,
                     onSend = onSendPrompt,
-                    sendEnabled = uiState.composerText.isNotBlank() && !uiState.isSending,
+                    sendEnabled = uiState.canSendPrompt,
                 )
             },
             floatingActionButton = {
@@ -393,7 +397,15 @@ fun AssistantScreen(
                                     )
                                     val retryPrompt = uiState.retryablePrompt
                                     if (!retryPrompt.isNullOrBlank()) {
-                                        TextButton(onClick = { onSubmitVoiceTranscript(retryPrompt) }) {
+                                        TextButton(
+                                            onClick = {
+                                                if (onRetryLastPrompt != null) {
+                                                    onRetryLastPrompt()
+                                                } else {
+                                                    onSubmitVoiceTranscript(retryPrompt)
+                                                }
+                                            },
+                                        ) {
                                             Icon(
                                                 imageVector = Icons.Outlined.Refresh,
                                                 contentDescription = null,
@@ -453,11 +465,22 @@ private fun UserTurnBubble(turn: AssistantTurn) {
             ),
             modifier = Modifier.widthIn(max = 304.dp),
         ) {
-            Text(
-                text = turn.text,
-                style = MaterialTheme.typography.bodyLarge,
+            Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
-            )
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (turn.attachments.isNotEmpty()) {
+                    AssistantScreenshotStrip(
+                        attachments = turn.attachments,
+                        onRemove = null,
+                        thumbnailSize = 54.dp,
+                    )
+                }
+                Text(
+                    text = turn.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
         }
     }
 }
@@ -633,7 +656,9 @@ private fun receiptIcon(category: ToolReceiptCategory): ImageVector = when (cate
 @Composable
 private fun AssistantBottomComposer(
     value: String,
+    attachedScreenshots: List<AssistantScreenshotAttachment>,
     onValueChange: (String) -> Unit,
+    onRemoveScreenshot: (String) -> Unit,
     onSend: () -> Unit,
     sendEnabled: Boolean,
 ) {
@@ -644,12 +669,18 @@ private fun AssistantBottomComposer(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (attachedScreenshots.isNotEmpty()) {
+                AssistantScreenshotStrip(
+                    attachments = attachedScreenshots,
+                    onRemove = onRemoveScreenshot,
+                )
+            }
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -669,7 +700,11 @@ private fun AssistantBottomComposer(
                     ) {
                         if (value.isEmpty()) {
                             Text(
-                                text = "Message Alpha",
+                                text = if (attachedScreenshots.isNotEmpty()) {
+                                    "Add a note or send screenshot"
+                                } else {
+                                    "Message Alpha"
+                                },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

@@ -367,6 +367,7 @@
       "allowedAgentRoutePrefixes": [
         "/api/health",
         "/api/status",
+        "/api/conversations",
         "/api/chat",
         "/api/alpha/control/state",
         "/api/alpha/notifications/status"
@@ -424,6 +425,7 @@
       "allowedAgentRoutePrefixes": [
         "/api/health",
         "/api/status",
+        "/api/conversations",
         "/api/chat",
         "/api/alpha/control/state",
         "/api/alpha/control/stop",

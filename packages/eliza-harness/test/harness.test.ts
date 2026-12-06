@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { alone, checkout, checkoutSource, pinBranchMembership, prepared } from "../src/checkout.ts";
-import { packEntryName, packRoot, stagePackEntry } from "../src/pack.ts";
+import { packEntryName, packRoot, seedPreparedArtifacts, stagePackEntry } from "../src/pack.ts";
 import { pinnedCheckout } from "../src/pinned.vibe";
 import { startProvider } from "../src/providers/provider-routes.ts";
 import { qaState } from "../src/qa.ts";
@@ -386,6 +386,47 @@ describe("the eliza harness", () => {
       expect(fs.readdirSync(path.join(root, ".alpha")).filter((name) => name.startsWith(".pack-entry-"))).toEqual([]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("seeds prepared eliza dist and gen artifacts into the pack clone only when the shared checkout matches the pinned commit", () => {
+    const dir = scratch();
+    try {
+      const shared = path.join(dir, "shared");
+      const pack = path.join(dir, "pack");
+      fs.mkdirSync(path.join(shared, ".alpha"), { recursive: true });
+      fs.mkdirSync(path.join(shared, "dist"), { recursive: true });
+      fs.mkdirSync(path.join(shared, "gen"), { recursive: true });
+      fs.mkdirSync(path.join(shared, "packages/core/gen"), { recursive: true });
+      fs.mkdirSync(path.join(shared, "packages/design-system/generated"), { recursive: true });
+      fs.mkdirSync(path.join(shared, "vibestack/studio/dist"), { recursive: true });
+      fs.mkdirSync(pack, { recursive: true });
+      fs.writeFileSync(path.join(shared, "README.md"), "eliza\n");
+      execFileSync("git", ["init", "-q"], { cwd: shared });
+      execFileSync("git", ["add", "README.md"], { cwd: shared });
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@alpha.test", "commit", "-q", "-m", "init"], { cwd: shared });
+      const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: shared, encoding: "utf8" }).trim();
+      fs.writeFileSync(path.join(shared, "dist/spec.js"), "export {}\n");
+      fs.writeFileSync(path.join(shared, "gen/root.ts"), "export const r = 1;\n");
+      fs.writeFileSync(path.join(shared, "packages/core/gen/core.ts"), "export const c = 2;\n");
+      fs.writeFileSync(path.join(shared, "packages/design-system/generated/tokens.css"), ":root {}\n");
+      fs.writeFileSync(path.join(shared, "vibestack/studio/dist/index.html"), "<html></html>\n");
+
+      expect(seedPreparedArtifacts(shared, pack, commit)).toBe(false);
+
+      fs.writeFileSync(path.join(shared, ".alpha/ready.json"), JSON.stringify({ commit: "0".repeat(40) }));
+      expect(seedPreparedArtifacts(shared, pack, commit)).toBe(false);
+
+      fs.writeFileSync(path.join(shared, ".alpha/ready.json"), JSON.stringify({ commit }));
+      expect(seedPreparedArtifacts(shared, shared, commit)).toBe(false);
+      expect(seedPreparedArtifacts(shared, pack, commit)).toBe(true);
+      expect(fs.readFileSync(path.join(pack, "dist/spec.js"), "utf8")).toBe("export {}\n");
+      expect(fs.readFileSync(path.join(pack, "gen/root.ts"), "utf8")).toBe("export const r = 1;\n");
+      expect(fs.readFileSync(path.join(pack, "packages/core/gen/core.ts"), "utf8")).toBe("export const c = 2;\n");
+      expect(fs.readFileSync(path.join(pack, "packages/design-system/generated/tokens.css"), "utf8")).toBe(":root {}\n");
+      expect(fs.readFileSync(path.join(pack, "vibestack/studio/dist/index.html"), "utf8")).toBe("<html></html>\n");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

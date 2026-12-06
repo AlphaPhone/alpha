@@ -450,6 +450,7 @@ esac
       run("transport.sh", ["create"], { TEST_BOOT_ID: "102" });
       const instance = fs.readFileSync(path.join(root, "instance"), "utf8").trim().split("\n");
       expect(instance).toEqual(expect.arrayContaining(["--image=alpha-pixel-signer-" + tool,
+        "--machine-type=n2-standard-32", "--boot-disk-size=1500GB", "--boot-disk-type=pd-ssd",
         "--service-account=alpha-pixel-sign@alpha-aosp-lab-20261024.iam.gserviceaccount.com", "--no-address"]));
 
       fs.writeFileSync(path.join(bin, "ssh"), `#!/usr/bin/env python3
@@ -487,6 +488,8 @@ sys.exit(2)
         const runner = path.join(root, "build-" + attempt);
         const compiler = { PIXEL_ROLE: "build", GITHUB_RUN_ATTEMPT: attempt, RUNNER_TEMP: runner, GITHUB_OUTPUT: path.join(runner, "output"), TEST_BOOT_ID: "102" };
         run("transport.sh", ["create"], compiler);
+        const buildInstance = fs.readFileSync(path.join(runner, "instance"), "utf8").trim().split("\n");
+        expect(buildInstance).toEqual(expect.arrayContaining(["--machine-type=n2-highmem-64", "--boot-disk-size=1500GB", "--boot-disk-type=pd-ssd"]));
         fs.writeFileSync(path.join(runner, "pixel-build/user"), "operator\n");
         run("transport.sh", ["build"], compiler);
         const buildArgs = fs.readFileSync(path.join(runner, "build-cmd"), "utf8").split("guest.sh build ")[1]?.split(" ");

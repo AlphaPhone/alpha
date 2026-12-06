@@ -1,6 +1,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -381,6 +382,26 @@ public final class BridgePolicyTest {{
                 "blocks launching privileged Alpha OS Settings");
         check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.vending", "BillingActivity"),
                 "blocks Play billing activity");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.vending", "billingactivity"),
+                "blocks Play billing activity case-insensitively");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.google.android.gms", "com.google.android.gms.AUTH.login"),
+                "blocks GMS auth activity case-insensitively");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.credentialmanager", null),
+                "blocks Android CredentialManager");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.vpndialogs", null),
+                "blocks Android VPN confirmation dialogs");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.certinstaller", null),
+                "blocks Android CertInstaller");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.keychain", null),
+                "blocks Android KeyChain");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.managedprovisioning", null),
+                "blocks Android ManagedProvisioning");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("org.keepassxc.android", null),
+                "blocks KeePassXC");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.yubico.yubioath", null),
+                "blocks Yubico Authenticator");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.beemdevelopment.aegis", null),
+                "blocks Aegis Authenticator");
         check(!AlphaControlBridgeService.isBlockedLaunchTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity"),
                 "allows normal app launch");
         check(AlphaControlBridgeService.isValidActivityClassName(".HomeActivity"), "allows relative activity");
@@ -413,6 +434,16 @@ public final class BridgePolicyTest {{
                 text=True,
             )
             self.assertIn('PASS control-bridge compile and policy tests', output)
+
+    def test_blocked_launch_packages_matches_alpha_control_policy(self) -> None:
+        bridge_src = (ROOT / 'src/ai/alphacompute/control/AlphaControlBridgeService.java').read_text()
+        policy_src = (
+            ROOT.parent.parent / 'android/alpha-control/src/main/java/ai/alphacompute/control/AlphaControlPolicy.java'
+        ).read_text()
+        bridge_blocked = set(re.findall(r'blocked\.add\("([^"]+)"\);', bridge_src))
+        policy_blocked = set(re.findall(r'blocked\.add\("([^"]+)"\);', policy_src))
+        self.assertEqual(len(policy_blocked), 36)
+        self.assertEqual(bridge_blocked, policy_blocked)
 
 
 if __name__ == '__main__':

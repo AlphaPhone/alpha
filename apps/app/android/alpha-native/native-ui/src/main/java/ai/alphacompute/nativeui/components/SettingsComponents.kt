@@ -2,6 +2,8 @@ package ai.alphacompute.nativeui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -368,10 +370,11 @@ fun SettingsSwitchRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
+            .toggleable(
+                value = checked,
                 enabled = enabled,
                 role = Role.Switch,
-                onClick = { onCheckedChange(!checked) },
+                onValueChange = onCheckedChange,
             )
             .alpha(if (enabled) 1f else 0.48f)
             .padding(horizontal = 20.dp, vertical = 14.dp),
@@ -411,7 +414,7 @@ fun SettingsSwitchRow(
 
         Switch(
             checked = checked,
-            onCheckedChange = if (enabled) onCheckedChange else null,
+            onCheckedChange = null,
             enabled = enabled,
             thumbContent = if (checked) {
                 {
@@ -442,7 +445,8 @@ fun SettingsRadioRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
+            .selectable(
+                selected = selected,
                 enabled = enabled,
                 role = Role.RadioButton,
                 onClick = onClick,

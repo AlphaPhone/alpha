@@ -164,13 +164,17 @@ export function prepared(): Checkout {
   return at;
 }
 
-export async function run(cwd: string, command: string, ...args: string[]) {
+export async function runWithEnv(cwd: string, env: NodeJS.ProcessEnv, command: string, ...args: string[]) {
   const started = Date.now();
   process.stdout.write(`$ ${command} ${args.join(" ")}\n`);
-  const child = spawn(command, args, { cwd, stdio: "inherit", env: { ...process.env, CI: "1" } });
+  const child = spawn(command, args, { cwd, stdio: "inherit", env: { ...process.env, ...env, CI: "1" } });
   await once(child, "close");
   if (child.exitCode !== 0) throw new Error(`${command} ${args.join(" ")} failed (${child.signalCode ?? child.exitCode})`);
   process.stdout.write(`  ${Math.round((Date.now() - started) / 1000)} s\n`);
+}
+
+export async function run(cwd: string, command: string, ...args: string[]) {
+  await runWithEnv(cwd, {}, command, ...args);
 }
 
 function pidAlive(pid: number): boolean {

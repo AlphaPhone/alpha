@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeui.theme
 
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -70,7 +71,7 @@ enum class AlphaThemeMode(
         /** Resolve a mode by canonical wire ID (case-insensitive), or null if unknown. */
         fun fromId(rawId: String?): AlphaThemeMode? {
             if (rawId.isNullOrBlank()) return null
-            val normalized = rawId.trim().lowercase()
+            val normalized = rawId.trim().lowercase(Locale.ROOT)
             return entries.firstOrNull { it.id == normalized }
         }
     }
@@ -125,7 +126,7 @@ data class AlphaThemePalette(
 ) {
     /** 6-digit uppercase hex seed without leading `#` (matches `AlphaThemeCatalog.seedHex`). */
     val seedHex: String
-        get() = primaryHex.removePrefix("#").uppercase()
+        get() = primaryHex.removePrefix("#").uppercase(Locale.ROOT)
 
     /** Screen canvas hex used beneath grouped Android 16 preference cards. */
     val settingsCanvasHex: String
@@ -307,7 +308,9 @@ object AlphaThemeRegistry {
     /** Parse `#RRGGBB` into an opaque 32-bit ARGB integer (`0xFFRRGGBB`). */
     fun parseHexArgb(hex: String): Long {
         val cleaned = hex.trim().removePrefix("#")
-        require(cleaned.length == 6) { "Expected #RRGGBB hex color, got '$hex'" }
+        require(cleaned.length == 6 && cleaned.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            "Expected #RRGGBB hex color, got '$hex'"
+        }
         return 0xFF000000L or cleaned.toLong(16)
     }
 

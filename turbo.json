@@ -471,7 +471,10 @@
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/eliza.lock.json"
+        "$TURBO_ROOT$/eliza.lock.json",
+        "!android/**",
+        "!aosp/**",
+        "!ios/**"
       ],
       "env": [
         "ELIZA_DEV_ALLOW_TEST_MOCKS",
@@ -510,7 +513,7 @@
     },
     "@repo/app#build:slack-web": {
       "dependsOn": ["//#gen", "@repo/deployment#build", "@repo/design-system#build", "@repo/eliza-harness#build", "@repo/ui#gen"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json", "!android/**", "!aosp/**", "!ios/**"],
       "outputs": [".cache/hosted-slack/**"]
     },
     "@repo/app#typecheck": {
@@ -521,7 +524,10 @@
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/eliza.lock.json"
+        "$TURBO_ROOT$/eliza.lock.json",
+        "!android/**",
+        "!aosp/**",
+        "!ios/**"
       ],
       "outputs": [
         ".vibe/declarations/**"
@@ -553,7 +559,10 @@
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/eliza.lock.json"
+        "$TURBO_ROOT$/eliza.lock.json",
+        "!android/**",
+        "!aosp/**",
+        "!ios/**"
       ],
       "outputs": [],
       "env": [
@@ -608,6 +617,9 @@
       ],
       "inputs": [
         "apps/**",
+        "!apps/app/android/**",
+        "!apps/app/aosp/**",
+        "!apps/app/ios/**",
         "packages/**",
         "vibestack/**",
         "!vibestack/examples/**",
