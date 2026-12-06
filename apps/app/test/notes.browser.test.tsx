@@ -286,7 +286,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await close();
 });
 
-// spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Leave a voice note"; spec/app/notes/voice.md, "Story: Listen to a voice note"
+// spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Leave a voice note"; spec/app/notes/voice.md, "Story: Listen to a voice note"; spec/app/notes/voice.md, "Story: Share the text of a saved voice note"
 it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
@@ -374,6 +374,36 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   const voiceDetail = page.getByRole("region", { name: voiceTitle, exact: true });
   await expect.element(voiceDetail).toBeVisible();
   await detailActions();
+  const voicePane = voiceDetail.element();
+  const voiceMore = voiceDetail.getByRole("button", { name: "More", exact: true });
+  const moreButton = voiceMore.element();
+  const voiceShare = page.getByRole("dialog", { name: "Share", exact: true });
+  const openVoiceShare = async () => {
+    await voiceMore.click();
+    const actions = page.getByRole("menu", { name: "Note actions", exact: true });
+    await actions.getByRole("menuitem", { name: "Share", exact: true }).click();
+    await expect.element(voiceShare).toBeVisible();
+    await expect.element(actions).not.toBeInTheDocument();
+    await expect.element(voiceShare.getByRole("button", { name: "Close share", exact: true })).toBeEnabled();
+  };
+  await openVoiceShare();
+  const shareOffer = read()?.offer;
+  expect(shareOffer).toMatchObject({ layer: "notes-share", controls: [
+    { id: expect.any(String), role: "button", label: "Close share" },
+  ] });
+  expect(JSON.stringify(shareOffer)).not.toMatch(/Design sync|Copy text|Email|Save file/i);
+  const oldShare = shareOffer?.controls[0]?.id ?? "";
+  await voiceShare.getByRole("button", { name: "Close share", exact: true }).click();
+  await expect.element(voiceShare).not.toBeInTheDocument();
+  await openVoiceShare();
+  expect(host.alphaThinScreen?.perform(oldShare)).toBe("refused");
+  await pressNamed("Close share");
+  await expect.element(voiceShare).not.toBeInTheDocument();
+  await expect.element(voiceMore).toBeEnabled();
+  expect(voiceDetail.element()).toBe(voicePane);
+  expect(voiceMore.element()).toBe(moreButton);
+  expect(world.notes.playing).toBeUndefined();
+  expect(mutations).toEqual([]);
   const play = voiceDetail.getByRole("button", { name: "Play recording", exact: true });
   await expect.element(play).toBeEnabled();
   const beforePlaying = offeredBack("notes-voice-note");

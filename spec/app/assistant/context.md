@@ -569,6 +569,8 @@ the owner.
 When the owner opens Share from a saved note editor, Ask Alpha can
 describe Share and press Close share. Closing returns to the same Note
 actions menu and leaves the note and share destinations with the owner.
+In a saved idle voice note, Close share returns to the same voice note and
+its More control.
 An owner-opened link note or idle voice note can offer More and Back to notes.
 More reports the fixed Note actions title while its choices stay with the
 owner. Back returns to the same loaded list. Neither action opens a link
