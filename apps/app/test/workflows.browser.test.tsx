@@ -69,6 +69,11 @@ it('Cancels and discards in the Launcher prompt (spec/app/workflows/generate.md,
   const world = { ...scene(), phone: true, image: true };
   holdHomeRole(world);
   world.workflows.catalogGeneration = 1;
+  const reviews = {
+    Cancel: textReview(world.notes.owner, "launcher-workflow-cancel", { type: "screen_press", label: "Cancel" }),
+    Discard: textReview(world.notes.owner, "launcher-workflow-discard", { type: "screen_press", label: "Discard" }),
+  };
+  world.telephony.textReview = reviews.Cancel;
   world.workflows.generatedDraft = {
     version: 1, name: "Private generated name", description: "Private generated description", trigger: { kind: "manual" },
     steps: [{ id: "private-step", kind: "Read", operation: "supplied_text", text: "Private generated words" }],
@@ -106,8 +111,7 @@ it('Cancels and discards in the Launcher prompt (spec/app/workflows/generate.md,
   const prompt = sheet.getByRole("textbox", { name: "What should it do?", exact: true });
   const generate = sheet.getByRole("button", { name: "Draft workflow", exact: true });
   const askToPress = async (label: "Cancel" | "Discard") => {
-    const operationId = `launcher-workflow-${label.toLowerCase()}`;
-    const review = textReview(world.notes.owner, operationId, { type: "screen_press", label });
+    const review = reviews[label];
     world.telephony.textReview = review;
     const conversation = sheet.getByRole("button", { name: "Open conversation" });
     expect(conversation.elements()).toHaveLength(1);
@@ -117,11 +121,10 @@ it('Cancels and discards in the Launcher prompt (spec/app/workflows/generate.md,
     world.ask.nextReplyChunks = ["Working on the current prompt."];
     world.ask.nextActions = () => bindDirect(world, review);
     await sheet.getByRole("button", { name: "Send", exact: true }).click();
-    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId })]);
-    const metadata = world.ask.metadata.at(-1);
-    expect(metadata).toMatchObject({ screen: { view: "workflows", layer: "Describe a workflow",
+    await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "workflows", layer: "Describe a workflow",
       controls: [{ role: "button", label }] } });
-    expect(JSON.stringify(metadata)).not.toMatch(/Private|Supplied text|Use draft|What should it do/u);
+    expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/Private|Supplied text|Use draft|What should it do/u);
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: review.proposal.id })]);
   };
   await openPrompt.click();
   await prompt.fill("Private prompt retained after cancel");

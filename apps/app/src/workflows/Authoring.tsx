@@ -316,6 +316,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const builderRef = useRef<HTMLElement>(null);
   const stepsRef = useRef<HTMLOListElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement>(null);
   const reviewRef = useRef<HTMLDivElement>(null);
   const state = builder.state;
   const model = generate.state;
@@ -372,16 +373,16 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
     if (model === undefined || !(discarding ? offersDiscard : thinDrafting)) return undefined;
     const editor = builderRef.current;
     const sheet = promptRef.current;
-    const input = sheet?.querySelector("textarea");
+    const input = promptInputRef.current;
     const steps = sheet?.querySelector("[data-alpha-generated-steps]");
-    if (!editor || !sheet?.contains(button) || !input || (discarding && !steps)) return undefined;
+    if (!editor || !sheet?.contains(button) || !input || !sheet.contains(input) || (discarding && !steps)) return undefined;
     const supplied = input.value;
     const sameDraft = () => {
       const current = readBuilder();
       return editor.isConnected && builderRef.current === editor && draftWords.snapshot() === draft
         && draftStamp(current) === draftRevision && unlocked(current) && !current.review.showing;
     };
-    const samePrompt = () => promptRef.current === sheet && sheet.contains(input) && input.value === supplied;
+    const samePrompt = () => promptRef.current === sheet && promptInputRef.current === input && sheet.contains(input) && input.value === supplied;
     const sameRequest = (current: Generate) => current.generation.ticket === model.generation.ticket && current.baseline === model.baseline;
     const current = (source: Generate) => source.describing && sameRequest(source) && sameDraft() && samePrompt() && sheet.contains(button)
       && (discarding ? source.generation.status === "Loaded" && source.ending === "Drafted" && source.drafted.length === model.drafted.length
@@ -646,7 +647,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         )}>
           <div className="flex flex-col gap-3 py-2" data-screen-withheld={suggestion || drafting ? "" : undefined}>
             <label className="grid gap-1 text-sm">What should it do?
-              <Textarea data-alpha-thin-control={thinPrompt ? "" : undefined} data-screen-value-withheld=""
+              <Textarea ref={promptInputRef} data-alpha-thin-control={thinPrompt ? "" : undefined} data-screen-value-withheld=""
                 value={prompt} maxLength={maxDescription} onChange={(event) => setPrompt(event.currentTarget.value)} />
             </label>
             {drafting && <Spinner aria-label="Drafting workflow" />}
