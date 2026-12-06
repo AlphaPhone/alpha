@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeipc.ProfilePreviewState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
@@ -70,7 +71,7 @@ class AlphaSettingsRouteTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun eachVisibleDetailCanGoBackAndAProfileReviewCannotBeControlled() = runTest {
+    fun eachVisibleDetailCanGoBackAndItsCoveredControlsAreRetired() = runTest {
         for (section in SettingsHubSection.entries) {
             var route = section.route
             var covered = false
@@ -105,6 +106,47 @@ class AlphaSettingsRouteTest {
             assertEquals(AlphaSettingsRoute.HUB, route)
             assertNull(actions.offer(assistant, visit.frame()))
         }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun onlyTheVisibleCancelCanDismissTheExactPhoneUseProfilePreview() = runTest {
+        val assistant = Any()
+        val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+        val phoneUse = SettingsDetailVisit(SettingsHubSection.PHONE_USE, current = { false }, back = { false })
+        val preview = SettingsProfilePreviewVisit()
+        val focus = ProfilePreviewState(1, "focus", "Focus Mode", emptyList(), emptyList())
+        var current: ProfilePreviewState? = focus
+        fun cancelFor(opening: ProfilePreviewState) = ScreenControl.Button(NativeSettingsScreen.CANCEL_PREVIEW) {
+            if (current != opening) false else {
+                current = null
+                preview.heading = null
+                true
+            }
+        }
+
+        val firstCancel = cancelFor(focus)
+        assertNull(phoneUse.frame())
+        assertNull(actions.offer(assistant, preview.frame(current, firstCancel)))
+        preview.heading = focus.visit
+        assertNull(actions.offer(assistant, preview.frame(current, null)))
+        val first = requireNotNull(actions.offer(assistant, preview.frame(current, firstCancel)))
+        assertEquals(NativeSettingsScreen.ProfilePreview.FOCUS.layer, first.layer)
+        assertEquals(NativeSettingsScreen.CANCEL_PREVIEW, first.targets.single().label)
+
+        val reopened = focus.copy(visit = 2)
+        current = reopened
+        val newCancel = cancelFor(reopened)
+        assertNull(actions.offer(assistant, preview.frame(current, newCancel)))
+        preview.heading = reopened.visit
+        val drawn = requireNotNull(preview.frame(current, newCancel))
+        assertEquals(false, actions.perform(assistant, drawn, first.targets.single().id, ScreenInput.Press))
+        assertEquals(reopened, current)
+        val next = requireNotNull(actions.offer(assistant, drawn))
+        assertEquals(true, actions.perform(assistant, drawn, next.targets.single().id, ScreenInput.Press))
+        assertNull(actions.offer(assistant, preview.frame(current, null)))
+        val returned = SettingsDetailVisit(SettingsHubSection.PHONE_USE, current = { current == null }, back = { true })
+        assertEquals("Back", requireNotNull(actions.offer(assistant, returned.frame())).targets.single().label)
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

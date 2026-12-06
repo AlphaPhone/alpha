@@ -194,9 +194,15 @@ private fun AlphaSettingsNavApp(
         composable(AlphaSettingsRoute.PHONE_USE) { entry ->
             val listState = rememberLazyListState()
             val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            val previewChoices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            val previewVisit = remember(entry) { SettingsProfilePreviewVisit() }
+            val current = remember(entry, navController) { { navController.presents(entry) } }
             SettingsDetail(
                 SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered,
-                covered = state.phoneUse.previewingProfile != null, readChoices = choices::read,
+                covered = { viewModel.uiState.value.phoneUse.previewingProfile != null }, readChoices = choices::read,
+                readCovered = {
+                    previewVisit.frame(viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button)
+                },
             ) { back ->
                 PhoneUseScreen(
                     state = state.phoneUse,
@@ -209,6 +215,9 @@ private fun AlphaSettingsNavApp(
                     onSimulateManualEdit = viewModel::simulateManualProfileEdit,
                     onRestoreProfile = viewModel::restoreActiveProfile,
                     choices = choices,
+                    previewChoices = previewChoices,
+                    previewVisit = previewVisit,
+                    current = current,
                 )
             }
         }
@@ -265,26 +274,34 @@ private fun SettingsDetail(
     entry: NavBackStackEntry,
     navController: NavController,
     onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
-    covered: Boolean = false,
+    covered: () -> Boolean = { false },
     readChoices: () -> List<DrawnSettingChoice> = { emptyList() },
+    readCovered: () -> SettingsScreenFrame? = { null },
     content: @Composable (onBack: () -> Unit) -> Unit,
 ) {
     val isCovered by rememberUpdatedState(covered)
+    val cover by rememberUpdatedState(readCovered)
     val back = remember(navController) { { navController.popBackStack() } }
-    val visit = remember(entry, navController) {
-        val resumed = {
-            navController.currentBackStackEntry === entry && entry.lifecycle.currentState == Lifecycle.State.RESUMED
-        }
-        SettingsDetailVisit(
+    val frame = remember(entry, navController) {
+        val resumed = { navController.presents(entry) }
+        val visit = SettingsDetailVisit(
             section,
-            current = { resumed() && !isCovered },
+            current = { resumed() && !isCovered() },
             readChoices = readChoices,
             resumed = resumed,
             back = back,
         )
+        val read: () -> SettingsScreenFrame? = {
+            val detail = visit.frame()
+            if (isCovered() && resumed()) cover() else detail
+        }
+        read
     }
     content { back() }
     SideEffect {
-        if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
+        if (navController.currentBackStackEntry === entry) onRouteRendered(frame)
     }
 }
+
+private fun NavController.presents(entry: NavBackStackEntry): Boolean =
+    currentBackStackEntry === entry && entry.lifecycle.currentState == Lifecycle.State.RESUMED

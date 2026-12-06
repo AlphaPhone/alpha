@@ -91,6 +91,8 @@ final class AlphaNativeScreen {
                 "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", NativeSettingsScreen.NOTIFICATION_SUMMARIES),
                     new Control("button", "Sandboxed Google Play"), new Control("button", NativeSettingsScreen.Panel.THEMES.title)),
                 "settings-os-phone-use", Set.of(new Control("button", "Back")),
+                NativeSettingsScreen.ProfilePreview.FOCUS.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
+                NativeSettingsScreen.ProfilePreview.RECORDING.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
                 "settings-os-notifications", Set.of(new Control("button", "Back")),
                 "settings-os-sandboxed-play", Set.of(new Control("button", "Back")),
                 "settings-os-themes", Set.of(new Control("button", "Back")))));
@@ -166,7 +168,8 @@ final class AlphaNativeScreen {
                 if (!byControl.keySet().equals(Set.of(new Control("button", "Back")))) return null;
                 byControl.putAll(visible);
             }
-            String title = panel != null ? panel.title : switch (layer) {
+            var preview = NativeSettingsScreen.ProfilePreview.at(layer);
+            String title = panel != null ? panel.title : preview != null ? preview.title : switch (layer) {
                 case "messages-attachments" -> "Attachments";
                 case "phone-contact-details" -> "Contact details";
                 default -> "";

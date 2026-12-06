@@ -42,7 +42,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun previewProfile(profileId: String, onlyWhenClosed: Boolean) = client.previewProfile(profileId, onlyWhenClosed)
 
-    fun dismissProfilePreview() = client.dismissProfilePreview()
+    fun dismissProfilePreview(visit: Long) = client.dismissProfilePreview(visit)
 
     fun applyProfile(profileId: String) = client.applyProfile(profileId)
 

@@ -12,6 +12,7 @@ public final class NativeSettingsScreen {
     public static final String ACCESSIBILITY_FALLBACK = "Accessibility fallback";
     public static final String PREVIEW_FOCUS = "Preview diff for Focus Mode";
     public static final String PREVIEW_RECORDING = "Preview diff for Recording Mode";
+    public static final String CANCEL_PREVIEW = "Cancel";
     public static final String INSTALL_PLAY = "Install Play services";
     public static final String INSTALLING_PLAY = "Installing…";
     public static final String INSTALLED_PLAY = "Installed in /data/app";
@@ -31,6 +32,31 @@ public final class NativeSettingsScreen {
     private static final Set<String> PLAY_CONTROLS = Set.of(INSTALL_PLAY, INSTALLING_PLAY, INSTALLED_PLAY, REMOVE_PLAY);
 
     public record Choice(String label, boolean selected) {}
+
+    public enum ProfilePreview {
+        FOCUS("focus", "settings-os-focus-preview", "Preview: Focus Mode"),
+        RECORDING("recording", "settings-os-recording-preview", "Preview: Recording Mode");
+
+        public final String profileId;
+        public final String layer;
+        public final String title;
+
+        ProfilePreview(String profileId, String layer, String title) {
+            this.profileId = profileId;
+            this.layer = layer;
+            this.title = title;
+        }
+
+        public static ProfilePreview forProfile(String profileId) {
+            for (var preview : values()) if (preview.profileId.equals(profileId)) return preview;
+            return null;
+        }
+
+        public static ProfilePreview at(String layer) {
+            for (var preview : values()) if (preview.layer.equals(layer)) return preview;
+            return null;
+        }
+    }
 
     public enum Panel {
         THEMES("settings-os-themes", "Themes & navigation"),

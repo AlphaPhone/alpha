@@ -739,6 +739,8 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-os-themes", "Themes & navigation"],
     ["settings-os-notifications", "Notifications"],
     ["settings-os-phone-use", "Phone Use"],
+    ["settings-os-focus-preview", "Preview: Focus Mode"],
+    ["settings-os-recording-preview", "Preview: Recording Mode"],
     ["settings-os-sandboxed-play", "Sandboxed Play"],
   ])],
   ["slack", new Map([["slack-thread", "Thread"]])],

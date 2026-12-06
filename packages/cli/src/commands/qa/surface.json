@@ -89,6 +89,7 @@
     {"id":"settings.native-themes-choices","area":"settings","kind":"see","what":"Describe the visible choices and selection in native Themes & navigation","cases":[],"journeys":["local-llm.eliza.test.tsx"]},
     {"id":"settings.native-notifications-controls","area":"settings","kind":"flow","what":"Describe the visible Notification switches and routing options and press Smart bundles","cases":[],"journeys":["local-llm.eliza.test.tsx"]},
     {"id":"settings.native-phone-use-preview","area":"settings","kind":"flow","what":"Describe the visible Phone Use choices and open a named profile preview","cases":[],"journeys":["local-llm.eliza.test.tsx"]},
+    {"id":"settings.native-phone-use-dismiss","area":"settings","kind":"flow","what":"Describe and cancel the fully visible Phone Use profile preview, then return to the same settings without applying the profile","cases":[],"journeys":["local-llm.eliza.test.tsx"]},
     {"id":"settings.native-sandboxed-play-controls","area":"settings","kind":"see","what":"Describe the visible Sandboxed Play controls and installation state","cases":[],"journeys":["local-llm.eliza.test.tsx"]},
     {"id":"settings.press-row","area":"settings","kind":"button","what":"Press a Settings row","cases":["screen.press-settings-row"],"journeys":["settings.test.tsx"]},
     {"id":"settings.account-signed-in","area":"settings","kind":"ask","what":"Say which account Alpha is signed in with","cases":["settings-system.account-signed-in"],"journeys":["settings.test.tsx"]},

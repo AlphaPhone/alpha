@@ -3,6 +3,10 @@ package ai.alphacompute.os.settings
 import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeipc.ProfilePreviewState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal enum class SettingsHubSection(val route: String, val label: String, val panel: NativeSettingsScreen.Panel? = null) {
@@ -68,6 +72,30 @@ internal class SettingsDetailVisit(
         }
         return presented
     }
+}
+
+internal class SettingsProfilePreviewVisit {
+    var heading by mutableStateOf<Long?>(null)
+    private var presented: SettingsProfilePreviewFrame? = null
+
+    fun frame(preview: ProfilePreviewState?, cancel: ScreenControl.Button?): SettingsScreenFrame? {
+        val publicPreview = preview?.let { NativeSettingsScreen.ProfilePreview.forProfile(it.profileId) }
+        if (preview == null || preview.visit != heading || publicPreview == null || cancel == null ||
+            cancel.label != NativeSettingsScreen.CANCEL_PREVIEW) {
+            presented = null
+        } else if (presented?.visit != preview.visit || presented?.cancel !== cancel) {
+            presented = SettingsProfilePreviewFrame(preview.visit, publicPreview.layer, cancel)
+        }
+        return presented
+    }
+}
+
+private class SettingsProfilePreviewFrame(
+    val visit: Long,
+    private val layer: String,
+    val cancel: ScreenControl.Button,
+) : SettingsScreenFrame {
+    override fun describe() = ScreenSurface("settings", layer, listOf(cancel))
 }
 
 private class SettingsDetailFrame(

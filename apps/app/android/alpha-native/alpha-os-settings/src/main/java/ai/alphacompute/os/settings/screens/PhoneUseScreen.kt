@@ -5,6 +5,7 @@ import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeipc.PhoneUseState
 import ai.alphacompute.nativeipc.ReversibleProfileManager
+import ai.alphacompute.os.settings.SettingsProfilePreviewVisit
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
 import ai.alphacompute.nativeui.components.SettingsCardGroup
@@ -37,10 +38,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,20 +71,33 @@ internal fun PhoneUseScreen(
     onExecutionModeChange: (PhoneUseExecutionMode) -> Unit,
     onAccessibilityToggle: (Boolean) -> Unit,
     onPreviewProfile: (String, Boolean) -> Boolean,
-    onDismissPreview: () -> Unit,
+    onDismissPreview: (Long) -> Boolean,
     onApplyProfile: (String) -> Unit,
     onSimulateManualEdit: () -> Unit,
     onRestoreProfile: () -> Unit,
     choices: VisibleSettingsChoices,
+    previewChoices: VisibleSettingsChoices,
+    previewVisit: SettingsProfilePreviewVisit,
+    current: () -> Boolean,
 ) {
-    val previewId by rememberUpdatedState(state.previewingProfile?.profileId)
-    var drawnPreview by remember { mutableStateOf<String?>(null) }
+    val currentState by rememberUpdatedState(state)
     val previewAnchor = remember { BringIntoViewRequester() }
     val openPreview: suspend (ProfilePreview) -> Boolean? = { preset ->
-        if (previewId != null || !onPreviewProfile(preset.id, true)) false else {
-            val (drawn, current) = snapshotFlow { drawnPreview to previewId }
-                .first { (drawn, current) -> drawn == preset.id || (current != null && current != preset.id) }
-            true.takeIf { drawn == preset.id && current == preset.id }
+        if (currentState.previewingProfile != null || !onPreviewProfile(preset.id, true)) false else {
+            val (heading, opened) = snapshotFlow { previewVisit.heading to currentState.previewingProfile }
+                .first { (heading, opened) -> opened != null && (opened.profileId != preset.id || opened.visit == heading) }
+            true.takeIf { current() && opened != null && opened.profileId == preset.id && opened.visit == heading }
+        }
+    }
+    val cancelPreview: suspend (Long) -> Boolean? = { visit ->
+        val before = currentState
+        if (!current() || before.previewingProfile?.visit != visit || !onDismissPreview(visit)) false else {
+            val (heading, after) = snapshotFlow { previewVisit.heading to currentState }
+                .first { (heading, after) -> heading != visit && after.previewingProfile?.visit != visit }
+            true.takeIf {
+                current() && heading == null && after.previewingProfile == null &&
+                    before.activeProfile == after.activeProfile && before.currentSettingValues == after.currentSettingValues
+            }
         }
     }
     val dndLive = ReversibleProfileManager.formatValue(
@@ -198,11 +210,12 @@ internal fun PhoneUseScreen(
 
                 val preview = state.previewingProfile
                 if (preview != null) {
-                    item {
-                        DisposableEffect(preview.profileId) {
-                            onDispose { if (drawnPreview == preview.profileId) drawnPreview = null }
+                    val itemKey = "profile-preview-${preview.visit}"
+                    item(key = itemKey) {
+                        DisposableEffect(preview.visit) {
+                            onDispose { if (previewVisit.heading == preview.visit) previewVisit.heading = null }
                         }
-                        LaunchedEffect(preview.profileId) { previewAnchor.bringIntoView() }
+                        LaunchedEffect(preview.visit) { previewAnchor.bringIntoView() }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -219,9 +232,11 @@ internal fun PhoneUseScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     modifier = Modifier.bringIntoViewRequester(previewAnchor).onGloballyPositioned { heading ->
                                         val bounds = heading.boundsInWindow()
-                                        drawnPreview = preview.profileId.takeIf {
-                                            heading.isAttached && !bounds.isEmpty && bounds.width + 1 >= heading.size.width &&
-                                                bounds.height + 1 >= heading.size.height
+                                        if (currentState.previewingProfile?.visit == preview.visit) {
+                                            previewVisit.heading = preview.visit.takeIf {
+                                                heading.isAttached && !bounds.isEmpty && bounds.width + 1 >= heading.size.width &&
+                                                    bounds.height + 1 >= heading.size.height
+                                            }
                                         }
                                     },
                                 )
@@ -252,8 +267,12 @@ internal fun PhoneUseScreen(
                                 Button(onClick = { onApplyProfile(preview.profileId) }) {
                                     Text("Apply")
                                 }
-                                OutlinedButton(onClick = onDismissPreview) {
-                                    Text("Cancel")
+                                OutlinedButton(
+                                    onClick = { onDismissPreview(preview.visit) },
+                                    modifier = previewChoices.track(itemKey, NativeSettingsScreen.CANCEL_PREVIEW, false,
+                                        VisibleSettingsChoices.Change.Open { cancelPreview(preview.visit) }),
+                                ) {
+                                    Text(NativeSettingsScreen.CANCEL_PREVIEW)
                                 }
                             }
                         }

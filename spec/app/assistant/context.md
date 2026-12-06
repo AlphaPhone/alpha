@@ -668,7 +668,7 @@ name, count or image.
 The native Alpha OS Settings hub offers its visible Phone Use & APK
 Control, Notification summaries, Sandboxed Google Play, and Themes &
 navigation links as navigation buttons. Each subpage offers Back once it
-is visible. A Phone Use profile review withholds the offer. Settings
+is visible. A Phone Use profile preview replaces the parent offer. Settings
 authorization stays at the owner surface. In Themes & navigation, Ask
 Alpha describes the fully visible choice labels and their drawn selection.
 Scrolling out of those labels or a selection change retires the earlier
@@ -684,9 +684,12 @@ Phone Use reports its visible accessibility switch and execution display
 choices with their drawn state. Ask Alpha can open the visible **Preview
 diff for Focus Mode** or **Preview diff for Recording Mode** through the
 same handler as the owner's button. The phone confirms only when the
-matching preview heading is visible on the same Phone Use page. The
-preview's contents and Apply, Cancel and restore controls stay with the
-owner. Sandboxed Play reports its visible install
+matching preview heading is visible on the same Phone Use page. When that
+heading and **Cancel** are fully visible, Ask Alpha can name the heading and
+press **Cancel** for that exact opening through the owner's dismiss handler.
+It confirms after the preview clears on the same Phone Use visit and leaves
+the active profile and settings unchanged. The diff contents, Apply and
+restore stay with the owner. Sandboxed Play reports its visible install
 or removal controls and the state shown on the install button. These
 installation and removal controls stay with the owner. Ask Alpha can use
 Back from either uncovered page.

@@ -252,11 +252,12 @@ class AlphaOsClient(
         return true
     }
 
-    fun dismissProfilePreview() {
-        activeProfileManager.dismissPreview()
+    fun dismissProfilePreview(visit: Long): Boolean {
+        if (_state.value.phoneUse.previewingProfile?.visit != visit || !activeProfileManager.dismissPreview(visit)) return false
         _state.update { current ->
             current.copy(phoneUse = current.phoneUse.copy(previewingProfile = null))
         }
+        return true
     }
 
     fun applyProfile(profileId: String) {

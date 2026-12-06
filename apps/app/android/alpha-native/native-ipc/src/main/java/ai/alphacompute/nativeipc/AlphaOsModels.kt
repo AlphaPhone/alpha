@@ -70,6 +70,7 @@ data class ProfileDiffRow(
 
 /** Dry-run preview of a reversible OS profile before applying any changes. */
 data class ProfilePreviewState(
+    val visit: Long,
     val profileId: String,
     val displayName: String,
     val changes: List<ProfileDiffRow>,
