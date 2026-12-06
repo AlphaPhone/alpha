@@ -19,7 +19,7 @@ import { createShelf } from "../runtime/index.vibe"
 import type { HomeAsk, HomeNoticeMessage } from "@repo/ui"
 import { type Said, say } from "../notices/index.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
-import { homeEditFrame, landscapeHomeInput } from "../shell/index.vibe"
+import { homeEditButtonsFrame, homeEditFrame, landscapeHomeInput } from "../shell/index.vibe"
 import { stepping } from "../shell/index.vibe"
 import { addHomeLayer, reconcileAddHome } from "./addHome.vibe"
 import { catalog, labelOf } from "./catalog.vibe"
@@ -191,8 +191,12 @@ export effect function editHome(input: HomeEditInput, route: number, beside: boo
   const event = "shell" in input ? { ...input, shell: before } : input
   const current = () => {
     const where = Effect.runSync(shell.get())
+    const frame = Effect.runSync(canvas.get())
+    const admitted = input.type === "done"
+      ? Home.addSite(where, beside) && homeEditButtonsFrame(frame)
+      : Home.editSite(where, beside) && homeEditFrame(frame)
     return where.route === route && where.image === before.image && where.contacts === before.contacts
-      && Home.editSite(where, beside) && free() && homeEditFrame(Effect.runSync(canvas.get()))
+      && admitted && free()
   }
   if (!current()) return false
   const accepted = try contained(home.send(event, owner, current), "changing Home")

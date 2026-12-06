@@ -929,10 +929,10 @@ export effect function clearCompletedReminders(): void!!RemindersEnv {
   return try inTurn(clearCompletedRemindersNow())
 }
 
-effect function prepareListWrite(name: string) {
+effect function prepareListWrite(name: string, settleUndo = true) {
   const trimmed = name.trim()
   if (trimmed === "") return undefined
-  try settlePendingUndoBeforeWrite()
+  if (settleUndo) try settlePendingUndoBeforeWrite()
   const now = try (try Time).now()
   const store = (try RemindersShelf).store
   const ledger = try RemindersLedger
@@ -942,8 +942,8 @@ effect function prepareListWrite(name: string) {
   return { trimmed, now, store, ledger, currentView, current: currentView.snapshot, state }
 }
 
-effect function createReminderListNow(name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
-  const ctx = try prepareListWrite(name)
+effect function createReminderListNow(name: string, color: ReminderListColor, icon: ReminderListIcon, settleUndo = true): (ReminderListRecord | undefined)!!RemindersEnv {
+  const ctx = try prepareListWrite(name, settleUndo)
   if (ctx === undefined) return undefined
   const { trimmed, now, ledger, currentView, current, state } = ctx
   if (!Reminders.canCreateList(state)) {
@@ -984,8 +984,8 @@ export effect function createReminderList(name: string, color: ReminderListColor
   return try inTurn(createReminderListNow(name, color, icon))
 }
 
-effect function updateReminderListNow(id: string, name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
-  const ctx = try prepareListWrite(name)
+effect function updateReminderListNow(id: string, name: string, color: ReminderListColor, icon: ReminderListIcon, settleUndo = true): (ReminderListRecord | undefined)!!RemindersEnv {
+  const ctx = try prepareListWrite(name, settleUndo)
   if (ctx === undefined) return undefined
   const { trimmed, now, store, ledger, current, state } = ctx
   const existing = current.lists.find((list) => list.id === id)
@@ -1007,6 +1007,38 @@ effect function updateReminderListNow(id: string, name: string, color: ReminderL
 /** Rename or restyle an existing custom list. */
 export effect function updateReminderList(id: string, name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
   return try inTurn(updateReminderListNow(id, name, color, icon))
+}
+
+export type ReviewedReminderListResult = { readonly kind: "applied"; readonly record: ReminderListRecord }
+  | { readonly kind: "refused" } | { readonly kind: "uncertain" }
+
+/** Write the approved draft and wait for its exact write to be confirmed. */
+export effect function saveReviewedReminderList(
+  original: ReminderListRecord | null, name: string, color: ReminderListColor, icon: ReminderListIcon, current: () => Promise<boolean>,
+): ReviewedReminderListResult!!RemindersEnv {
+  return try inTurn(effect {
+    if (!(try promise(current))) return { kind: "refused" } as const
+    const machine = try Reminders.Machine
+    const before = try machine.get()
+    const store = (try RemindersShelf).store
+    if (!before.front || before.sync.status !== "Loaded" || before.write.outcome === "Sent" || before.undo.holding === "Held") return { kind: "refused" } as const
+    if (original !== null) {
+      const matching = store.snapshot().snapshot.lists.find((list) => list.id === original.id)
+      if (matching === undefined || matching.name !== original.name || matching.color !== original.color || matching.icon !== original.icon
+        || matching.isDefault !== original.isDefault || matching.order !== original.order || matching.createdAtMs !== original.createdAtMs
+        || matching.updatedAtMs !== original.updatedAtMs) return { kind: "refused" } as const
+    }
+    const updated = original === null ? try createReminderListNow(name, color, icon, false)
+      : try updateReminderListNow(original.id, name, color, icon, false)
+    if (updated === undefined) return { kind: "refused" } as const
+    try writeAnswered()
+    const after = try machine.get()
+    if (after.owner !== before.owner || after.write.id !== before.write.id + 1) return { kind: "uncertain" } as const
+    if (after.write.outcome === "Refused") return { kind: "refused" } as const
+    const saved = store.snapshot().snapshot.lists.find((list) => list.id === updated.id)
+    return after.write.outcome === "Confirmed" && saved?.name === updated.name && saved.color === color && saved.icon === icon
+      ? { kind: "applied", record: saved } as const : { kind: "uncertain" } as const
+  })
 }
 
 effect function deleteReminderListNow(id: string, mode: DeleteMode): void!!RemindersEnv {

@@ -11,7 +11,11 @@ const resident = elizaOwner("core-screen");
 
 it('Sends Core screen proposals to current Android controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const mine = resident();
-  const { world, enrollment, exchanges, agent, conversation } = await createResidentConversation(mine);
+  const { world, enrollment, exchanges, agent: connected, conversation } = await createResidentConversation(mine);
+  let statusAvailable = true;
+  const agent = (request: Request) => !statusAvailable && new URL(request.url).pathname === "/api/status"
+    ? Promise.resolve(new Response("{}", { status: 503 }))
+    : connected(request);
   let sendEvent: ((name: string, value: unknown) => void) | undefined;
   let approve: ((value: { approved: boolean }) => void) | undefined;
   let lease = "";
@@ -107,6 +111,14 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   });
   try {
     await attachCoreScreen();
+    statusAvailable = false;
+    lease = crypto.randomUUID();
+    sendEvent?.("turn", { id: "resident-unavailable", text: "Press Grid view", conversation });
+    await onScreen(() => expect(replies.find(({ id }) => id === "resident-unavailable"))
+      .toMatchObject({ kind: "failed" }), 60_000);
+    expect(actions).toEqual([]);
+    expect(exchanges.some(({ path }) => path.endsWith("/messages/stream"))).toBe(false);
+    statusAvailable = true;
     const prompt = async (id: string, text: string, operation: { type: "screen_press" | "screen_fill"; label: string; value?: string }, reply = "I can do that.") => {
       lease = crypto.randomUUID();
       await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, text);

@@ -2,7 +2,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { Check, Copy, Pause, Play } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Mark } from "../Mark.tsx";
-import { noteViewFrame } from "./view.tsx";
+import { type NoteViewBackProps, noteViewFrame } from "./view.tsx";
 
 /** One line of a voice note's transcript: who said it, when, and what. */
 export interface VoiceNoteLine {
@@ -23,7 +23,7 @@ export interface VoiceNoteAction {
   done: boolean;
 }
 
-export type VoiceNoteViewProps = Omit<ComponentProps<"section">, "title"> & {
+export type VoiceNoteViewProps = Omit<ComponentProps<"section">, "title"> & NoteViewBackProps & {
   title: string;
   /** When it was recorded and how long it runs. */
   meta: string;
@@ -32,6 +32,7 @@ export type VoiceNoteViewProps = Omit<ComponentProps<"section">, "title"> & {
     time: string;
     playing: boolean;
     toggle?: () => void;
+    toggleProps?: Pick<ComponentProps<"button">, "ref"> & { "data-alpha-thin-control"?: string };
     seek?: (index: number) => void;
   };
   /** The summary's points. */
@@ -80,7 +81,8 @@ export function VoiceNoteView({ title, meta, playback, summary = [], actions = [
         <h1 className="py-1 font-display text-headline leading-serif font-light">{title}</h1>
         <div className="mt-0.5 text-sm leading-normal text-muted-foreground">{meta}</div>
         {playback && <div className="mt-5.5 flex items-center gap-3.5">
-          <button type="button" aria-label={playback.playing ? "Stop recording playback" : "Play recording"} disabled={!playback.toggle} onClick={playback.toggle} className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full bg-alpha text-alpha-foreground disabled:opacity-50")}>
+          <button type="button" aria-label={playback.playing ? "Stop recording playback" : "Play recording"} disabled={!playback.toggle}
+            onClick={playback.toggle} {...playback.toggleProps} className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full bg-alpha text-alpha-foreground disabled:opacity-50")}>
             {playback.playing ? <Pause aria-hidden className="size-5" /> : <Play aria-hidden className="size-5 fill-current" />}
           </button>
           <div className="min-w-0 grow">

@@ -1,5 +1,5 @@
 import { ChevronLeft, Download, Star, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { type Ref, useState } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
 import { Button } from "../Button.tsx";
@@ -20,6 +20,8 @@ export interface BrowserHistoryRange {
   label: string;
 }
 
+type LibraryRetry = { readonly ref: Ref<HTMLButtonElement>; readonly visit: string };
+
 export interface BrowserLibraryProps {
   /** The list showing, Bookmarks or History. */
   section: BrowserLibrarySection;
@@ -30,8 +32,8 @@ export interface BrowserLibraryProps {
   loading: boolean;
   failed: boolean;
   onBack: () => void;
-  /** The current Browser visit where Ask Alpha can switch library tabs or go back to the page. */
-  thinVisit?: string;
+  /** The current Browser visit and the read drawn in its active library panel. */
+  thin?: { readonly visit: string; readonly read?: string; readonly retry?: LibraryRetry };
   onDownloads: () => void;
   onOpen: (url: string) => void;
   onRemoveBookmark?: (entry: BrowserLibraryEntry) => void;
@@ -57,17 +59,18 @@ export type BrowserLibrarySection = typeof sections[number];
  * time range is the repo's `Select` and the actions its `Button`, drawn as v119's: a 44px white field with a 14px corner
  * beside a dark Clear history, and Reset browser data as quiet text under them.
  */
-export function BrowserLibrary({ section, onSection, bookmarks, history, loading, failed, onBack, thinVisit, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
+export function BrowserLibrary({ section, onSection, bookmarks, history, loading, failed, onBack, thin, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
   const [clearOpen, setClearOpen] = useState(false);
   const [range, setRange] = useState(historyRanges[0]?.id ?? "");
   const historyShown = section === "History";
-  const thinNavigation = thinVisit !== undefined && !clearOpen;
+  const thinNavigation = clearOpen ? undefined : thin;
+  const retry = failed ? thinNavigation?.retry : undefined;
   return (
     <Tabs value={section} onValueChange={(value) => { onSection?.(value as BrowserLibrarySection); setClearOpen(false); }} className="absolute inset-0 z-50 min-h-0 gap-0 bg-background motion-safe:animate-rise">
       <header data-host-chrome="" className="flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:mt-11 in-data-[alpha-launcher]:min-h-14 in-data-[alpha-launcher]:gap-2 in-data-[alpha-launcher]:pr-3">
         <h1 className="sr-only">Browser library</h1>
         <Button variant="ghost" size="icon" aria-label="Back to page" data-alpha-thin-control={thinNavigation ? "browser-page" : undefined}
-          data-alpha-thin-ready={thinNavigation ? thinVisit : undefined} className="size-13 rounded-lg in-data-[alpha-launcher]:size-11" onClick={onBack}><ChevronLeft aria-hidden /></Button>
+          data-alpha-thin-ready={thinNavigation?.visit} className="size-13 rounded-lg in-data-[alpha-launcher]:size-11" onClick={onBack}><ChevronLeft aria-hidden /></Button>
         <TabsList aria-label="Browser library" className="gap-0.5 p-0.75">
           {sections.map((one) => <TabsTrigger key={one} value={one} data-alpha-thin-control={thinNavigation ? "" : undefined}
             className="min-h-11 flex-none data-[state=active]:bg-alpha data-[state=active]:text-alpha-foreground">{one}</TabsTrigger>)}
@@ -81,7 +84,8 @@ export function BrowserLibrary({ section, onSection, bookmarks, history, loading
       <Button variant="ghost" className="mx-5 min-h-11 shrink-0 justify-start gap-3 rounded-xl" onClick={onDownloads}><Download aria-hidden />Downloads</Button>
       {sections.map((one) => (
         <TabsContent key={one} value={one} className="flex min-h-0 flex-1 flex-col rounded-none data-[state=inactive]:hidden">
-          <div data-screen-withheld={thinVisit === undefined ? undefined : ""} className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto pt-2")}>
+          <div data-screen-withheld={thin !== undefined && retry === undefined ? "" : undefined} data-browser-library-read={thinNavigation?.read}
+            className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto pt-2")}>
             {one === "History" && clearOpen && (
               <div id="alpha-history-clear" role="group" aria-label="Clear history options" className="mx-5 mt-1 mb-2.5 flex flex-col gap-2 rounded-xl bg-secondary p-3.5">
                 <Label htmlFor="alpha-history-range" className="font-semibold">Time range</Label>
@@ -100,7 +104,7 @@ export function BrowserLibrary({ section, onSection, bookmarks, history, loading
               </div>
             )}
             <LibraryList title={one} entries={one === "Bookmarks" ? bookmarks : history}
-              loading={loading} failed={failed} onRetry={onRetry} onOpen={onOpen}
+              loading={loading} failed={failed} onRetry={onRetry} retry={retry} onOpen={onOpen}
               onRemove={one === "Bookmarks" ? onRemoveBookmark : onRemoveHistory} />
           </div>
         </TabsContent>
@@ -113,10 +117,15 @@ type LibraryListProps = Pick<BrowserLibraryProps, "onOpen" | "onRetry" | "loadin
   onRemove?: (entry: BrowserLibraryEntry) => void;
   title: typeof sections[number];
   entries: readonly BrowserLibraryEntry[];
+  retry?: LibraryRetry;
 };
 
-function LibraryList({ title, entries, loading, failed, onRetry, onOpen, onRemove }: LibraryListProps) {
-  if (failed) return <div className="flex flex-col items-center gap-3 px-6 py-10" role="status"><p>Could not read the library</p>{onRetry && <Button variant="secondary" onClick={onRetry}>Retry</Button>}</div>;
+function LibraryList({ title, entries, loading, failed, onRetry, retry, onOpen, onRemove }: LibraryListProps) {
+  if (failed) return <div className="flex flex-col items-center gap-3 px-6 py-10" role="status">
+    <p>Could not read the library</p>
+    {onRetry && <Button variant="secondary" ref={retry?.ref} data-alpha-thin-control={retry === undefined ? undefined : "browser-library"}
+      data-alpha-thin-ready={retry?.visit} onClick={onRetry}>Retry</Button>}
+  </div>;
   if (loading) return <div className="flex justify-center py-10"><Spinner label={`Loading ${title.toLowerCase()}`} /></div>;
   if (entries.length === 0) return <div role="status" aria-label={`No ${title.toLowerCase()}`} className="flex flex-col items-center gap-2.5 px-6 py-15 text-center text-body text-muted-foreground"><Star aria-hidden className="size-7" />Empty</div>;
   return (

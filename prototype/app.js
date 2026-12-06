@@ -898,20 +898,30 @@ function bootPrototype(config = {}) {
         return;
       }
       case "ct-open-editor":
-        S.contactsEditorOpen = true;
+        S.contactsDraft = { givenName: "", familyName: "", phones: [""], emails: [""], notes: "" };
         render();
         return;
       case "ct-close-editor":
-        S.contactsEditorOpen = false;
+        S.contactsDraft = null;
         render();
         return;
+      case "ct-add-field": {
+        const { field } = target.dataset;
+        if (!S.contactsDraft || (field !== "phones" && field !== "emails") || S.contactsDraft[field].length >= 32) return;
+        S.contactsDraft[field].push("");
+        render();
+        return;
+      }
       case "ct-save": {
-        const name = (document.getElementById("ct-new-name")?.value || "New Contact").trim();
-        const phone = (document.getElementById("ct-new-phone")?.value || "").trim();
-        const email = (document.getElementById("ct-new-email")?.value || "").trim();
+        const draft = S.contactsDraft;
+        if (!draft) return;
+        const phones = draft.phones.map((one) => one.trim()).filter(Boolean);
+        const emails = draft.emails.map((one) => one.trim()).filter(Boolean);
+        const name = `${draft.givenName.trim()} ${draft.familyName.trim()}`.trim() || phones[0] || emails[0];
+        if (!name) return;
         const initials = name.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "NC";
-        S.contacts.push({ id: `ct${Date.now()}`, name, initials, role: "Saved on phone", phone, email, favorite: false });
-        S.contactsEditorOpen = false;
+        S.contacts.push({ id: `ct${Date.now()}`, name, initials, role: "Saved on phone", phones, emails, notes: draft.notes.trim(), favorite: false });
+        S.contactsDraft = null;
         showToast("Contact saved");
         render();
         return;
@@ -1310,6 +1320,12 @@ function bootPrototype(config = {}) {
     }
     else if (key === "browser-find") S.browserFindQuery = t.value;
     else if (key === "ct-query") S.contactsQuery = t.value;
+    else if (key === "ct-draft" && S.contactsDraft) {
+      const { field, slot } = t.dataset;
+      if (field === "phones" || field === "emails") S.contactsDraft[field][Number(slot)] = t.value;
+      else if (field === "givenName" || field === "familyName" || field === "notes") S.contactsDraft[field] = t.value;
+      return;
+    }
     else if (key === "files-query") S.filesQuery = t.value;
     else if (key === "signin-address") S.signInFlow.address = t.value;
     else if (key === "signin-code") S.signInFlow.code = t.value;

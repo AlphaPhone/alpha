@@ -1,7 +1,9 @@
 // spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/index.md, "Story: Open a workflow"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
 import { Button, EmptyState, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
+import { Effect } from "effect";
 import { Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Phone, Plus, Repeat, Sparkles, Sun, Workflow } from "lucide-react";
-import { type MouseEvent, memo, useCallback, useMemo, useRef, useState } from "react";
+import { type MouseEvent, memo, use, useCallback, useMemo, useRef, useState } from "react";
+import { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
 import { type Event, badge, passes } from "../../gen/app__workflows__list.ts";
 import { canFile } from "../../gen/app__workflows__request.ts";
@@ -9,7 +11,6 @@ import type { Workflows as WorkflowState } from "../../gen/app__workflows.ts";
 import type { Automations } from "../../gen/app__workflows__automations.ts";
 import type { Builder } from "../../gen/app__workflows__builder.ts";
 import type { Approvals } from "../../gen/app__workflows__approvals.ts";
-import type { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import type { Machine as RunSheet } from "../../gen/app__workflows__sheet.effect.vibe";
 import type { Machine as WorkflowMachine } from "../../gen/app__workflows.effect.vibe";
 import { useMachine as useWorkflow } from "../../gen/app__workflows.react.ts";
@@ -25,19 +26,23 @@ import { useMachine as useAutomations } from "../../gen/app__workflows__automati
 import { Automation, AutomationPower, automationSource } from "./Automation.tsx";
 import { RecapMessages } from "./Recap.tsx";
 import type { AutomationWords } from "./automations.vibe";
-import type { Machine as ClockMachine } from "../../gen/app__workflows__clock.effect.vibe";
+import { Machine as ClockMachine } from "../../gen/app__workflows__clock.effect.vibe";
+import { busy as clockBusy } from "../../gen/app__workflows__clock.ts";
 import type { Machine as RecapMachine } from "../../gen/app__workflows__recap.effect.vibe";
 import { useMachine as useClock } from "../../gen/app__workflows__clock.react.ts";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
-import { type AlarmLabel, clockAvailable } from "./clock.vibe";
+import { AlarmLabel, clockAvailable } from "./clock.vibe";
 import { ClockPage } from "./Clock.tsx";
 import { newPhoneReminder } from "./handoffs.vibe";
-import type { Machine as DigestMachine } from "../../gen/app__digests__schedules.effect.vibe";
-import { Digests } from "./Digests.tsx";
+import { Machine as DigestMachine } from "../../gen/app__digests__schedules.effect.vibe";
+import { useMachine as useDigestSchedules } from "../../gen/app__digests__schedules.react.ts";
+import { Digests, digestDraftLayer, digestListLayer, readyDigest } from "./Digests.tsx";
 import type { DigestWords } from "./digests.vibe";
 import { ApprovalWords } from "./approvals.vibe";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx";
 import { AppBack } from "../shell/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import { Filters, kinds, statuses } from "./Filters.tsx";
 import { History, WorkflowPower } from "./History.tsx";
 import type { HistoryWordsPort } from "./history.vibe";
@@ -146,12 +151,17 @@ const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, wai
 
 /** The owner's workflows, prompts, reminders and schedules, with the last filter choices kept while looking at a row. */
 export function Workflows({ runtime, alpha }: WorkflowsProps) {
+  const standalone = use(StandaloneView) === "Workflows";
   const { state, can, send } = useMachine(runtime);
   const rowsSnapshot = useStore(runtime.runSync(Rows));
   const pendingApproval = useStore(runtime.runSync(ApprovalWords));
   const definitionSnapshot = useStore(runtime.runSync(DefinitionWords));
   const clockOpenerRef = useRef<HTMLButtonElement>(null);
   const filterOpenerRef = useRef<HTMLButtonElement>(null);
+  const screenRef = useRef<HTMLDivElement>(null);
+  const digestRef = useRef<HTMLElement>(null);
+  const addRef = useRef<HTMLDivElement>(null);
+  const digest = useDigestSchedules(runtime).state;
   const automations = useAutomations(runtime, selectAutomations, shallow).state;
   const workflowFiles = useWorkflow(runtime, selectWorkflowFiles).state;
   const approval = useApprovals(runtime, selectApproval, shallow).state;
@@ -206,12 +216,87 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const add = { type: "openAdd" } as const;
   const listing = place?.tag === "ListingRows" || place === undefined;
   const addLayer = more ? "workflows-add-more" : "workflows-add";
+  const digestReady = place?.tag === "ListingDigests" && place.adding && place.result === 0 && digest !== undefined
+    && digest.owner === owner && readyDigest(digest);
+  const digestLayer = digestReady ? digest.editing ? digestDraftLayer : digestListLayer : undefined;
+  const mayOpenDigest = place?.tag === "ListingAdd" && owner !== undefined && owner > 0 && digest?.owner === owner && !digest.open;
+  const readListing = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const readDigest = () => runtime.runSync(Effect.flatMap(DigestMachine, (machine) => machine.get()));
+  const clockState = clock.state;
+  const mayCloseClock = standalone && place?.tag === "ListingAdd" && !editingAutomation && !editingWorkflow
+    && clockState?.open === true && clockState.clock && clockState.history.status === "Loaded"
+    && !clockState.review.showing && !clockBusy(clockState);
+  const bindClockClose = (button: HTMLButtonElement | null) => {
+    if (!button || !mayCloseClock) return undefined;
+    return thinScreenDestination(button, () => {
+      const frame = screenRef.current;
+      const add = addRef.current;
+      const opener = clockOpenerRef.current;
+      const panel = button.closest("[data-alpha-thin-layer='workflows-clock-alarms'][data-state='open']");
+      const readClock = () => runtime.runSync(Effect.flatMap(ClockMachine, (machine) => machine.get()));
+      const listing = readListing();
+      const before = readClock();
+      if (!frame || !add || !opener || !panel || !frame.contains(add) || !add.contains(opener) || listing.owner !== owner
+        || listing.place.tag !== "ListingAdd" || listing.list.ticket !== state?.list.ticket || before !== clockState) return undefined;
+      const label = runtime.runSync(AlarmLabel);
+      const draftLabel = label.snapshot();
+      return (shown) => {
+        const after = readClock();
+        const current = readListing();
+        return shown === frame && screenRef.current === frame && addRef.current === add && clockOpenerRef.current === opener
+          && frame.contains(add) && add.contains(opener) && !panel.isConnected && current.owner === listing.owner
+          && current.place.tag === "ListingAdd" && current.list.ticket === listing.list.ticket && !after.open && !after.review.showing
+          && after.history.ticket === before.history.ticket && after.kind === before.kind && after.hour === before.hour
+          && after.minute === before.minute && after.snooze === before.snooze && after.label === before.label
+          && after.days.length === before.days.length && after.days.every((day, index) => day === before.days[index])
+          && after.handoff.id === before.handoff.id && after.handoff.outcome === before.handoff.outcome && label.snapshot() === draftLabel;
+      };
+    }, JSON.stringify([owner, state?.list.ticket, addLayer, clockState]));
+  };
+  const bindDigestOpen = (button: HTMLButtonElement | null) => {
+    if (!button || !mayOpenDigest) return;
+    return thinScreenDestination(button, () => {
+      const source = readListing();
+      const before = readDigest();
+      const frame = screenRef.current;
+      if (!frame?.contains(button) || source.place.tag !== "ListingAdd" || source.owner !== owner
+        || before.owner !== owner || before.open || before.schedules.ticket !== digest.schedules.ticket) return undefined;
+      return (anchor) => {
+        const current = readListing();
+        const after = readDigest();
+        const panel = digestRef.current;
+        return anchor === frame && screenRef.current === frame && panel !== null && frame.contains(panel)
+          && current.owner === owner && current.place.tag === "ListingDigests" && current.place.adding && current.place.result === 0
+          && after.owner === owner && after.schedules.ticket === before.schedules.ticket + 1 && readyDigest(after) && !after.editing;
+      };
+    }, `${owner}/${digest.schedules.ticket}`);
+  };
+  const bindDigestBack = (button: HTMLButtonElement | null) => {
+    if (!button || !digest || digestLayer !== digestListLayer) return;
+    return thinScreenDestination(button, () => {
+      const source = readListing();
+      const before = readDigest();
+      const frame = screenRef.current;
+      const panel = digestRef.current;
+      if (!frame?.contains(button) || !panel || !frame.contains(panel) || source.owner !== owner
+        || source.place.tag !== "ListingDigests" || !source.place.adding || source.place.result !== 0
+        || before.owner !== owner || before.schedules.ticket !== digest.schedules.ticket || !readyDigest(before) || before.editing) return undefined;
+      return (anchor) => {
+        const current = readListing();
+        const addBody = addRef.current;
+        return anchor === frame && screenRef.current === frame && !panel.isConnected && addBody !== null && frame.contains(addBody)
+          && current.owner === owner && current.place.tag === "ListingAdd";
+      };
+    }, `${owner}/${digest.schedules.ticket}`);
+  };
   const layer = listing ? "workflows-list" : place?.tag === "ListingAdd" && !editingAutomation
-    ? editingWorkflow ? "workflows-step-draft" : addLayer : undefined;
-  const backLayer = layer === "workflows-step-draft" ? addLayer : layer === addLayer ? "workflows-list" : undefined;
+    ? editingWorkflow ? "workflows-step-draft" : addLayer : digestLayer;
+  const backLayer = layer === "workflows-step-draft" || layer === digestListLayer ? addLayer : layer === addLayer ? "workflows-list" : undefined;
   const screen = (
-    <Screen title={title} detail={!listing} inert={clock.state?.open === true} data-alpha-thin-layer={layer}
-      leading={<AppBack alpha={alpha} firstPage={listing} thinDestination={backLayer} />}
+    <Screen ref={screenRef} title={title} detail={!listing} inert={clock.state?.open === true} data-alpha-thin-layer={layer}
+      data-alpha-thin-ready={digestReady && !digest.editing ? String(digest.schedules.ticket) : undefined}
+      data-alpha-thin-describe={digestReady ? "" : undefined}
+      leading={<AppBack alpha={alpha} firstPage={listing} thinDestination={backLayer} ref={digestLayer === digestListLayer ? bindDigestBack : undefined} />}
       className={listing ? launcherHeader.list : selected?.kind === "Routine" ? launcherHeader.routine : launcherHeader.page}
       actions={<>
       {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-thin-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
@@ -277,10 +362,12 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
           </details>
         </div>
       )}
-      {state !== undefined && state.owner > 0 && place?.tag === "ListingAdd" && <div className={cn(inset, "gap-0.5")}>
+      {state !== undefined && state.owner > 0 && place?.tag === "ListingAdd" && <div ref={addRef} className={cn(inset, "gap-0.5")}>
         {!editingWorkflow && <Automation runtime={runtime} owner={state.owner} />}
         {!editingAutomation && !editingWorkflow && <>
-          {can(openDigests) && <WorkflowChoice label="Scheduled digest" icon={<Sun />} onClick={() => dispatch(openDigests)} />}
+          {can(openDigests) && <WorkflowChoice label="Scheduled digest" icon={<Sun />} ref={mayOpenDigest ? bindDigestOpen : undefined}
+            data-alpha-thin-control={mayOpenDigest ? digestListLayer : undefined}
+            data-alpha-thin-ready={mayOpenDigest ? String(digest.schedules.ticket + 1) : undefined} onClick={() => dispatch(openDigests)} />}
           {hasClock && <WorkflowChoice label="Alarm" icon={<ClockIcon />} aria-label="Clock alarms" aria-haspopup="dialog" onClick={showClock} />}
           <button type="button" aria-expanded={more} data-alpha-thin-control={more ? "workflows-add" : "workflows-add-more"} onClick={() => setMore(!more)}
             className={cn(focusRing, "min-h-11 py-2.5 text-left text-lg text-muted-foreground")}>{more ? "Fewer options" : "More options"}</button>
@@ -290,7 +377,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
           <WorkflowChoice label="Phone reminder" icon={<Phone />} onClick={() => void runtime.runPromiseExit(newPhoneReminder())} />
         )}
       </div>}
-      {state && place?.tag === "ListingDigests" && <Digests runtime={runtime} owner={state.owner} result={place.result}
+      {state && place?.tag === "ListingDigests" && <Digests runtime={runtime} owner={state.owner} result={place.result} panelRef={digestRef} thin={digestReady}
         notice={place.notice.runId === "" ? undefined : place.notice}
         onResult={(result) => dispatch({ type: "openDigestResult", result })} />}
       {place?.tag === "ListingDetail" && (selected === undefined || state === undefined
@@ -310,7 +397,8 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {screen}
-      {clock.state?.open && <ClockPage runtime={runtime} restoreFocus={() => clockOpenerRef.current?.focus()} />}
+      {clock.state?.open && <ClockPage runtime={runtime} restoreFocus={() => clockOpenerRef.current?.focus()}
+        thinClose={mayCloseClock ? { destination: addLayer, bind: bindClockClose } : undefined} />}
     </div>
   );
 }

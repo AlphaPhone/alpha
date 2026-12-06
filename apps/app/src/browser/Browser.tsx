@@ -1,8 +1,9 @@
 // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/share.md, "Story: Share the page"; spec/app/browser/share.md, "Story: Open the page in another browser"; spec/app/browser/address.md, "Story: Go where I typed"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Browse privately"
+// spec/app/browser/library.md, "Story: Keep bookmarks"
 import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserReview, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
 import { type BrowserPageBinding, sensitiveReadingUrl } from "@elizaos/os-bridges";
 import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Search, Share2, Star } from "lucide-react";
-import { Effect, Option } from "effect";
+import { Effect, Exit, Option } from "effect";
 import { use, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { canCancelErase, canConfirmErase, canOpenTab, openTab } from "../../gen/app__browser.ts";
 import type { Browser as State } from "../../gen/app__browser.ts";
@@ -14,6 +15,7 @@ import type { Kind } from "../../gen/app__browser__shared.ts";
 import { useMachine as usePage } from "../../gen/app__browser__address.react.ts";
 import { Machine as LibraryMachine } from "../../gen/app__browser__library.effect.vibe";
 import { useMachine as useLibrary } from "../../gen/app__browser__library.react.ts";
+import { askRead, type Library as LibraryState } from "../../gen/app__browser__library.ts";
 import { useMachine as useReader } from "../../gen/app__browser__reading.react.ts";
 import type { Machine as ReaderMachine } from "../../gen/app__browser__reading.effect.vibe";
 import { Machine as ShareMachine } from "../../gen/app__browser__share.effect.vibe";
@@ -567,7 +569,8 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: BrowserProps 
       {tabs.layer === "Menu" && <BrowserMenu items={offered} onClose={uncover}
         thinClose={menuInFront ? bindMenuClose : undefined} />}
       {tabs.layer === "Library" && <Library runtime={runtime} onBack={uncover} onOpen={submit} onResetData={tell({ type: "askErase" })}
-        thinVisit={loadedLayer === "browser-library" ? loadedVisit : undefined} />}
+        thin={loadedLayer === "browser-library" && loadedVisit !== undefined && loadedPage !== undefined
+          ? { visit: loadedVisit, current: (root) => currentLoadedVisit(root, loadedPage, "Library") !== undefined } : undefined} />}
       {libraryNotice && <p role="status" className="pointer-events-none absolute top-16 right-4 left-4 z-toast rounded-full bg-card px-5 py-3 text-center text-base shadow-menu">{libraryNotice}</p>}
       {readingNotice && <p role="status" className="pointer-events-none absolute top-16 right-4 left-4 z-toast rounded-full bg-card px-5 py-3 text-center text-base shadow-menu">{readingNotice}</p>}
       {tabs.layer === "Switcher" && (
@@ -658,8 +661,13 @@ const historyRanges = [
 
 type HistoryRange = typeof historyRanges[number];
 
-function Library({ runtime, onBack, onOpen, onResetData, thinVisit }: Pick<BrowserProps, "runtime"> & {
-  onBack: () => void; onOpen: (url: string) => void; onResetData?: () => void; thinVisit?: string;
+type LibraryVisit = { readonly visit: string; readonly current: (root: HTMLElement) => boolean };
+type LibraryRetry = { readonly source: (state: LibraryState) => boolean; accepted: boolean };
+const retryRead = { type: "askRead" } as const;
+const shownLibraryRead = ({ ticket, status }: LibraryState["read"]) => JSON.stringify([ticket, status]);
+
+function Library({ runtime, onBack, onOpen, onResetData, thin }: Pick<BrowserProps, "runtime"> & {
+  onBack: () => void; onOpen: (url: string) => void; onResetData?: () => void; thin?: LibraryVisit;
 }) {
   const { state, can, send } = useLibrary(runtime);
   const [clearing, setClearing] = useState<HistoryRange>(historyRanges[0]);
@@ -670,6 +678,40 @@ function Library({ runtime, onBack, onOpen, onResetData, thinVisit }: Pick<Brows
   const history = runtime.runSync(pages.history());
   const titles = new Map(bookmarks.map((entry) => [entry.url, entry.title]));
   const reviewing = state?.confirming === true;
+  let pendingRetry: LibraryRetry | undefined;
+  const canRetry = can(retryRead);
+  const failedRead = canRetry && state?.read.status === "Failed" && !state.damaged ? state : undefined;
+  const retryRef = (button: HTMLButtonElement | null) => {
+    if (button === null || thin === undefined || failedRead === undefined) return undefined;
+    const before = failedRead.read;
+    const nextTicket = askRead(failedRead).state.read.ticket;
+    const current = () => runtime.runSync(Effect.flatMap(LibraryMachine, (machine) => machine.get()));
+    return thinScreenDestination(button, () => {
+      const root = button.closest<HTMLElement>("[data-alpha-thin-layer='browser-library']");
+      const pane = button.closest<HTMLElement>("[data-browser-library-read]");
+      if (root === null || pane === null) return undefined;
+      const shown = (read: LibraryState["read"]) => root.contains(pane) && pane.getClientRects().length > 0
+        && thin.current(root) && pane.dataset.browserLibraryRead === shownLibraryRead(read);
+      const source = (model: LibraryState) => model.read.ticket === before.ticket && model.read.status === "Failed"
+        && !model.damaged && !model.confirming && shown(before);
+      if (!source(current())) return undefined;
+      const retry = { source, accepted: false };
+      pendingRetry = retry;
+      return (anchor) => {
+        if (anchor !== root || !retry.accepted) return false;
+        const result = current();
+        return result.read.ticket === nextTicket && !result.confirming
+          && (result.read.status === "Loaded" || result.read.status === "Failed") && shown(result.read);
+      };
+    }, JSON.stringify([thin.visit, before.ticket]));
+  };
+  const retry = () => {
+    const pending = pendingRetry;
+    pendingRetry = undefined;
+    void runtime.runPromiseExit(Effect.flatMap(LibraryMachine, (machine) => machine.send(retryRead, pending?.source))).then((exit) => {
+      if (pending !== undefined && Exit.isSuccess(exit)) pending.accepted = true;
+    });
+  };
   // spec/app/browser/library.md, "Clearing history asks first, and can be cancelled"
   const clearHistory = Effect.gen(function* () {
     const since = clearing.duration === undefined ? undefined : (yield* (yield* Time).now()) - clearing.duration;
@@ -681,7 +723,11 @@ function Library({ runtime, onBack, onOpen, onResetData, thinVisit }: Pick<Brows
       onSection={(section) => { if (can({ type: "showSection", section })) void send({ type: "showSection", section }); }}
       bookmarks={bookmarks} history={history.map(({ url, title }) => ({ url, title: title ?? titles.get(url) }))}
       loading={state === undefined || state.read.status === "Loading" || state.read.status === "Idle"}
-      failed={state?.read.status === "Failed"} onBack={onBack} onOpen={onOpen} thinVisit={thinVisit} onDownloads={() => void runtime.runPromise(openDownloads)}
+      failed={state?.read.status === "Failed"} onBack={onBack} onOpen={onOpen} onDownloads={() => void runtime.runPromise(openDownloads)}
+      thin={thin === undefined ? undefined : {
+        visit: thin.visit, read: state === undefined ? undefined : shownLibraryRead(state.read),
+        retry: failedRead === undefined ? undefined : { ref: retryRef, visit: thin.visit },
+      }}
       onRemoveBookmark={can({ type: "unmark" }) ? (entry) => void runtime.runPromise(setMark(entry, false)) : undefined}
       onRemoveHistory={can({ type: "removeVisit" }) || reviewing ? ({ url }) => {
         if (!can({ type: "removeVisit" })) return;
@@ -695,7 +741,7 @@ function Library({ runtime, onBack, onOpen, onResetData, thinVisit }: Pick<Brows
         void send({ type: "askClear" });
       } : undefined}
       onResetData={onResetData}
-      onRetry={can({ type: "askRead" }) ? () => void send({ type: "askRead" }) : undefined} />
+      onRetry={canRetry ? retry : undefined} />
     <BrowserReview open={reviewing} screen="asks" title="Clear history?" confirmLabel="Clear history" destructive
       onConfirm={() => void runtime.runPromise(clearHistory)}
       onCancel={() => { if (can({ type: "cancelClear" })) void send({ type: "cancelClear" }); }}>

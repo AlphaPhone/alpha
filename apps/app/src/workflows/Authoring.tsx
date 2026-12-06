@@ -1,10 +1,11 @@
 // spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
 import { Alert, Button, Checkbox, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetClose, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
+import { Effect } from "effect";
 import { ListChecks, Plus, Sparkles } from "lucide-react";
 import { useRef, useState, useSyncExternalStore } from "react";
-import type { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
+import { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
-import { type Event, maxName, unlocked } from "../../gen/app__workflows__builder.ts";
+import { type Builder, type Event, canSetPreset, canSetTime, maxName, unlocked } from "../../gen/app__workflows__builder.ts";
 import type { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
 import { useMachine as useGenerate } from "../../gen/app__workflows__generate.react.ts";
 import { maxDescription } from "../../gen/app__workflows__generate.ts";
@@ -12,6 +13,7 @@ import type { Machine as RunsMachine } from "../../gen/app__workflows__runs.effe
 import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
 import type { Preset } from "../../gen/app__workflows__schedule.ts";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { type DraftOperation, DraftWords, appendDraft, available, describeDraft, discardDraft, keepMyDraft, removeDraftStep, renameDraft, takeSavedDraft, adoptGeneratedDraft } from "./authoring.vibe";
@@ -33,7 +35,29 @@ const presets: readonly { key: Preset; label: string }[] = [
 ];
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-function StepInput({ options, prior, notes, calendars, list, calendarAccess, openSettings, loading, failed, zone, runDay, onAdd }: {
+function scheduleTime(value: string): Extract<Event, { type: "setTime" }> | undefined {
+  const parts = /^(\d{2}):(\d{2})$/u.exec(value);
+  return parts ? { type: "setTime", hour: Number(parts[1]), minute: Number(parts[2]) } : undefined;
+}
+
+const draftScope = (state: Builder) => [state.owner, state.workflow, state.version, state.offer.ticket].join("/");
+const draftStamp = (state: Builder) => `${draftScope(state)}/${state.draft.base}/${state.draft.edits}`;
+const confirmsDraftEdit = (before: Builder, after: Builder) => after.open && !after.review.showing
+  && draftScope(after) === draftScope(before) && after.draft.edits === before.draft.edits + 1;
+
+interface ComposeStepDraft {
+  readonly source: number;
+  readonly prefix: string;
+  readonly suffix: string;
+  readonly revision: number;
+}
+
+interface StepScreen {
+  readonly current: () => boolean;
+  readonly bindCompose: (button: HTMLButtonElement, draft: ComposeStepDraft) => () => void;
+}
+
+function StepInput({ options, prior, notes, calendars, list, calendarAccess, openSettings, loading, failed, zone, runDay, onAdd, screen }: {
   options: readonly DraftOperation[];
   prior: readonly { id: number }[];
   notes: readonly { id: string; title: string }[] | undefined;
@@ -46,6 +70,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   zone: string;
   runDay: boolean;
   onAdd: (operation: DraftOperation, source: number, text: string, suffix: string, selected: readonly string[], runDays?: number) => Promise<boolean>;
+  screen?: StepScreen;
 }) {
   const [operation, setOperation] = useState<DraftOperation>("supplied_text");
   const [source, setSource] = useState(0);
@@ -55,6 +80,9 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const [rejected, setRejected] = useState(false);
   const [relative, setRelative] = useState(false);
   const [days, setDays] = useState("1");
+  const [revision, setRevision] = useState(0);
+  const stepForm = useRef<HTMLFormElement>(null);
+  const revised = () => setRevision((current) => current + 1);
   const selected = options.find((item) => item === operation) ?? options[0];
   if (selected === undefined) return null;
   const from = prior.find((step) => step.id === source) ?? prior.at(-1);
@@ -74,31 +102,51 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
       setText("");
       setSuffix("");
       setChoices([]);
+      revised();
     }
     return added;
   };
   const suppliedText = selected === "supplied_text";
+  const compose = screen && selected === "compose_draft" && from ? { source: from.id, prefix: text, suffix, revision } : undefined;
+  const offersStep = screen !== undefined && prior.length > 0 && options.includes("compose_draft") && (suppliedText || compose !== undefined)
+    && text === "" && suffix === "" && choices.length === 0;
+  const chooseStep = (value: string) => {
+    const chosen = options.find((item) => item === value);
+    if (chosen === undefined || chosen === selected) return;
+    setOperation(chosen);
+    setRejected(false);
+    setText("");
+    setSuffix("");
+    setChoices([]);
+    revised();
+  };
+  const bindStep = (button: HTMLButtonElement | null) => {
+    if (!button || !screen || !offersStep) return;
+    return bindScreenFill(button, (value) => {
+      const form = stepForm.current;
+      const chosen = options.find((item) => (item === "compose_draft" || item === "supplied_text") && titles[item] === value);
+      if (chosen === undefined || !form?.contains(button) || form.dataset.alphaDraftRevision !== String(revision)
+        || button.getAttribute("aria-expanded") !== "false" || !screen.current()) return undefined;
+      return {
+        apply: () => chooseStep(chosen),
+        confirmed: () => stepForm.current === form && form.contains(button) && screen.current()
+          && button.getAttribute("aria-expanded") === "false" && button.textContent?.trim() === value,
+      };
+    });
+  };
   return (
-    <form className="flex flex-col gap-3" onSubmit={(event) => {
+    <form ref={stepForm} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
       event.preventDefault();
       void submit();
     }}>
       <label className="grid gap-1 text-sm">Step
-        <Select value={selected} onValueChange={(value) => {
-          const chosen = options.find((item) => item === value);
-          if (chosen === undefined || chosen === selected) return;
-          setOperation(chosen);
-          setRejected(false);
-          setText("");
-          setSuffix("");
-          setChoices([]);
-        }}>
-          <SelectTrigger aria-label="Step" />
+        <Select value={selected} onValueChange={chooseStep}>
+          <SelectTrigger ref={offersStep ? bindStep : undefined} aria-label="Step" data-alpha-thin-control={offersStep ? "" : undefined} />
           <SelectContent>{options.map((item) => <SelectItem key={item} value={item}>{titles[item]}</SelectItem>)}</SelectContent>
         </Select>
       </label>
       {!first && <label className="grid gap-1 text-sm">Input from
-        <Select value={String(from?.id ?? "")} onValueChange={(id) => setSource(Number(id))}>
+        <Select value={String(from?.id ?? "")} onValueChange={(id) => { setSource(Number(id)); revised(); }}>
           <SelectTrigger aria-label="Input from" />
           <SelectContent>{prior.map((step, index) => <SelectItem key={step.id} value={String(step.id)}>Step {index + 1}</SelectItem>)}</SelectContent>
         </Select>
@@ -150,20 +198,23 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
         </fieldset>
       ) : asksForNoText ? (selected === "selected_reminders" && <p className="text-caption text-muted-foreground">Due &amp; completed today · up to 50</p>)
         : <label className="grid gap-1 text-sm">{selected === "compose_draft" ? "Prefix" : selected === "model_draft" ? "Instructions" : selected === "save_note" ? "Note title" : selected === "app_notification" ? "Notification title" : "Text"}
-          <Textarea data-alpha-thin-control={suppliedText ? "" : undefined} value={text} maxLength={selected === "save_note" ? 256 : selected === "app_notification" ? 120 : 4000} onChange={(event) => setText(event.currentTarget.value)} />
+          <Textarea data-alpha-thin-control={suppliedText || compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
+            value={text} maxLength={selected === "save_note" ? 256 : selected === "app_notification" ? 120 : 4000}
+            onChange={(event) => { setText(event.currentTarget.value); revised(); }} />
         </label>}
       {selected === "compose_draft" && <label className="grid gap-1 text-sm">Suffix
-        <Input value={suffix} maxLength={Math.max(0, 4000 - text.length)} onChange={(event) => setSuffix(event.currentTarget.value)} />
+        <Input data-alpha-thin-control={compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
+          value={suffix} maxLength={Math.max(0, 4000 - text.length)} onChange={(event) => { setSuffix(event.currentTarget.value); revised(); }} />
       </label>}
       {rejected && <Alert variant="warn" role="status">{calendar
         ? "Pick calendars · max 7 days"
         : "Invalid step inputs"}</Alert>}
       <Button type="submit" variant="secondary" disabled={missing || (!first && from === undefined)}
-        data-alpha-thin-control={suppliedText ? "" : undefined}
+        data-alpha-thin-control={suppliedText ? "" : compose ? "workflows-step-draft" : undefined}
         ref={suppliedText ? (element) => element ? thinScreenConfirmation(element, JSON.stringify([prior.length, text]), async (press) => {
           let added: Promise<boolean> | undefined;
           return press(() => { added = submit(); }) && (await added) === true;
-        }) : undefined : undefined}>
+        }) : undefined : screen && compose ? (element) => element ? screen.bindCompose(element, compose) : undefined : undefined}>
         <Plus aria-hidden />Add step
       </Button>
     </form>
@@ -179,6 +230,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const draft = useSyncExternalStore(draftWords.subscribe, draftWords.snapshot, draftWords.snapshot);
   const [prompt, setPrompt] = useState("");
   const builderRef = useRef<HTMLElement>(null);
+  const stepsRef = useRef<HTMLOListElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
   const state = builder.state;
   const model = generate.state;
@@ -196,7 +248,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const builderLayer = "workflows-step-draft";
   const mayOfferPrompt = editable && !activeRun && !state.review.showing;
   const thinPrompt = mayOfferPrompt && model?.describing && model.generation.status !== "Loading" && model.drafted.length === 0;
-  const draftRevision = JSON.stringify([state.owner, state.workflow, state.version, state.offer.ticket, state.draft.base, state.draft.edits]);
+  const draftRevision = draftStamp(state);
   const bindDestination = (element: HTMLButtonElement | null, layer: typeof describeLayer | typeof builderLayer) => element === null ? undefined
     : thinScreenDestination(element, () => {
       const currentBuilder = builderRef.current;
@@ -216,7 +268,69 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
     else tell({ type: "listChoices", op });
   };
   const canRename = builder.can({ type: "rename", chars: draft.name.length });
-  const canSetTime = builder.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
+  const canEditTime = builder.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
+  const thinSchedule = mayOfferPrompt && state.schedules;
+  const readBuilder = () => runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get()));
+  const stepScreen: StepScreen | undefined = mayOfferPrompt ? {
+    current: () => {
+      const current = readBuilder();
+      return draftStamp(current) === draftRevision && unlocked(current) && !current.review.showing;
+    },
+    bindCompose: (button, contents) => thinScreenDestination(button, () => {
+      const before = readBuilder();
+      const builderElement = builderRef.current;
+      const list = stepsRef.current;
+      const form = button.form;
+      if (!builderElement || !form || !builderElement.contains(form) || !list || list.children.length !== before.steps.length
+        || form.dataset.alphaDraftRevision !== String(contents.revision) || draftStamp(before) !== draftRevision
+        || !unlocked(before) || before.review.showing) return undefined;
+      const source = runtime.runSync(draftWords.view()).steps[before.steps.findIndex(({ id }) => id === contents.source)]?.id;
+      if (source === undefined) return undefined;
+      return (anchor) => {
+        const after = readBuilder();
+        const added = after.steps.at(-1);
+        const appended = runtime.runSync(draftWords.view()).steps.at(-1);
+        return anchor.contains(builderElement) && builderRef.current === builderElement && stepsRef.current === list
+          && confirmsDraftEdit(before, after) && after.steps.length === before.steps.length + 1
+          && added?.op === "ComposeDraft" && added.id === before.next && added.source === contents.source
+          && appended?.operation === "compose_draft" && appended.source === source
+          && appended.prefix === contents.prefix && appended.suffix === contents.suffix
+          && list.children.length === after.steps.length && list.lastElementChild?.textContent === titles.compose_draft;
+      };
+    }, `${draftRevision}/${contents.source}/${contents.revision}`),
+  } : undefined;
+  const bindPreset = (button: HTMLButtonElement | null, preset: Preset) => {
+    if (button === null) return;
+    return thinScreenDestination(button, () => {
+      const before = readBuilder();
+      const form = builderRef.current;
+      if (!form?.contains(button) || draftStamp(before) !== draftRevision || before.review.showing || !canSetPreset(before, preset)) return undefined;
+      return (anchor) => {
+        const after = readBuilder();
+        return anchor.contains(form) && builderRef.current === form && form.contains(button)
+          && button.getAttribute("aria-pressed") === "true" && confirmsDraftEdit(before, after) && after.when.preset === preset;
+      };
+    }, `${draftRevision}:${preset}`);
+  };
+  const bindTime = (input: HTMLInputElement | null) => {
+    if (input === null || !thinSchedule) return;
+    return bindScreenFill(input, (value) => {
+      const edit = scheduleTime(value);
+      const before = readBuilder();
+      const form = builderRef.current;
+      if (!edit || !form?.contains(input) || draftStamp(before) !== draftRevision
+        || before.review.showing || !canSetTime(before, edit.hour, edit.minute)) return undefined;
+      return {
+        apply: () => tell(edit),
+        confirmed: () => {
+          const after = readBuilder();
+          return builderRef.current === form && form.contains(input) && input.value === value && confirmsDraftEdit(before, after)
+            && after.when.preset === before.when.preset
+            && after.when.hour === edit.hour && after.when.minute === edit.minute;
+        },
+      };
+    });
+  };
   const canGenerateNow = generate.can({ type: "generate", chars: prompt.trim().length, supported: true, edits: state.draft.edits });
   const canUseGenerated = model !== undefined && generate.can({ type: "useGenerated", edits: state.draft.edits })
     && builder.can({ type: "useGenerated", steps: model.drafted, baseline: model.baseline });
@@ -237,10 +351,10 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
       <label className="grid gap-1 text-sm">Name
         <Input data-alpha-thin-control="" disabled={!canRename} value={draft.name} maxLength={maxName} onChange={(event) => void runtime.runPromiseExit(renameDraft(event.currentTarget.value))} />
       </label>
-      <ol aria-label="Workflow steps" className="divide-y divide-border">
+      <ol ref={stepsRef} aria-label="Workflow steps" className="divide-y divide-border">
         {draft.steps.map((step) => <li key={step.id} className="py-2">{titles[step.operation]}</li>)}
       </ol>
-      {editable && <StepInput options={options} prior={state.steps} zone={draft.zone} runDay={state.catalog.runDay} list={listSources}
+      {editable && <StepInput options={options} prior={state.steps} zone={draft.zone} runDay={state.catalog.runDay} list={listSources} screen={stepScreen}
         notes={choices?.tag === "SelectedNotes" ? choices.rows : undefined}
         calendars={choices?.tag === "CalendarRange" ? choices.rows : undefined}
         calendarAccess={state.access.grant === "Granted" || state.access.grant === "Limited"}
@@ -258,7 +372,9 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         <div className="flex flex-wrap gap-2">
           {presets.map(({ key, label }) => {
             const event = { type: "setPreset", preset: key } as const;
+            const offersPreset = thinSchedule && builder.can(event);
             return <Button key={key} size="sm" variant={state.when.preset === key ? "primary" : "secondary"} aria-pressed={state.when.preset === key}
+              data-alpha-thin-control={offersPreset ? builderLayer : undefined} ref={offersPreset ? (button) => bindPreset(button, key) : undefined}
               disabled={state.when.preset !== key && !builder.can(event)} onClick={() => tell(event)}>{label}</Button>;
           })}
         </div>
@@ -267,13 +383,17 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
             const toggleDay = { type: "toggleDay", day: index } as const;
             return <Button key={day} size="sm" variant={state.when.days.includes(index) ? "primary" : "secondary"}
               aria-label={day} aria-pressed={state.when.days.includes(index)} disabled={!builder.can(toggleDay)}
+              data-alpha-thin-control={thinSchedule ? "" : undefined}
               onClick={() => tell(toggleDay)}>{day.slice(0, 3)}</Button>;
           })}
         </div>}
-        {state.when.preset !== "Manual" && <label className="grid gap-1 text-sm">Time in {draft.zone}
-          <Input type="time" value={clock} disabled={!canSetTime} onChange={(event) => {
-            const [hour, minute] = event.currentTarget.value.split(":").map(Number);
-            if (hour !== undefined && minute !== undefined) tell({ type: "setTime", hour, minute });
+        {state.when.preset !== "Manual" && <label className="grid gap-1 text-sm">
+          <span data-screen-withheld={thinSchedule ? "" : undefined}>Time in {draft.zone}</span>
+          <Input ref={thinSchedule ? bindTime : undefined} type="time" value={clock} disabled={!canEditTime}
+            aria-label={thinSchedule ? "Time" : undefined} data-alpha-thin-control={thinSchedule ? "" : undefined}
+            data-screen-value-withheld={thinSchedule ? "" : undefined} onChange={(event) => {
+            const edit = scheduleTime(event.currentTarget.value);
+            if (edit) tell(edit);
           }} />
         </label>}
       </fieldset>}

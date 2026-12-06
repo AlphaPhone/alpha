@@ -128,8 +128,23 @@ enabled. Send `Press Edit address`, `Fill Address with Alpha Address Fixture`,
 address field after each change and the original tab when the editor closes.
 
 Browser Find offers its search field and Close. The pinned Android bridge
-reports match positions against the search ticket. Giving Ask Alpha the
-Previous and Next buttons requires a result tied to the individual press.
+reports match positions against the search ticket. In the Android 35 lab,
+signed Core from `2e37b73c1e` and a Browser debug build paired with Eliza
+`19ca50a825` exposed **Previous match** and **Next match** as well. Core
+received all four controls. **Previous match** moved the search for
+`domain` on `example.com` from **1 of 2** to **2 of 2** and the activity
+confirmed the change. The subsequent **Next match** received a ready
+reply, then timed out before Core dispatched the action. This lab pairing
+uses the per-press WebView result from that Eliza revision.
+
+A later Android 35 run used the same signed Browser and the `e5a7f928f0`
+Core APK with a lab-signed resident backport that lets exact screen requests
+finish without waiting for unrelated Personal Assistant facts. The elected
+Assistant sent **Next match** and **Close find in page** in the same session.
+Both turns finished and the Browser confirmed both presses. The visible
+match moved from **1 of 2** to **2 of 2** for `domain`, then the Find bar
+closed and the same `example.com` page stayed open. This test pairing leaves
+the official Eliza pin unchanged.
 [Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
 
 The launcher and its optional per-view Android tasks share the React
@@ -150,6 +165,69 @@ The Launcher and 18 companion debug APKs built from `5588e9303b` also passed
 signature and artifact checksum verification. Signed Core and Files were built
 and verified again at `0ceb4843df`. All 44 selected Chromium journeys passed
 at `0ceb4843df`, including Reminders Quick Add and the six Files sort orders.
+Core, Launcher and all 18 companion debug APKs built again at `594cd87c87`.
+The downloaded artifacts matched their manifests and passed signature
+verification. The app and site browser exploration and the automated
+repository checks passed before owner review at that revision.
+At `34d5792d53`, Core, Launcher and all 18 companion debug APKs built again.
+The Android IPC and app runtime tests passed. The companion package names,
+signatures and checksums were verified from those artifacts. All 18
+installed lab-signed copies reached their own foreground activity on Android 35.
+At `9e947e7873`, Core, Launcher and all 18 companion debug APKs built again.
+Each downloaded package name, debug signing certificate and checksum matched
+its build manifest. All 18 lab-signed companion copies reached their own
+foreground activity on Android 35, with each installed checksum verified.
+At `6778879aae`, all 18 companion debug APKs built again. Their downloaded
+package IDs, sizes, checksums and signing certificates matched the build
+manifest. The automated repository checks passed at that commit, including
+app and site browser exploration. The spec changes await owner review.
+At `6b35f16eab`, all 18 companion debug APKs built after the Telegram document
+preview change. An independent check of the downloaded APKs matched all
+18 package IDs, byte lengths, SHA-256 digests and signing certificates to
+the build records.
+The same artifact checks passed for all 18 companion debug APKs built at
+`9bda640037`, which includes the reviewed Notes editor, Inbox attachment
+dismissal, Map credits and Reminders list-editor dismissal.
+All 18 lab-signed copies reached their own foreground activity on Android
+35 with verified installed digests. Notes required a lab-only version
+downgrade from the earlier debug package. Files reached the foreground on
+its second launch after the first timed out.
+At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
+debug APK matched the build manifest and passed signature and package
+checks for ARM64 and x86-64.
+The `943395b3a2` Launcher with `--view-tasks` also passed those checks, with
+the per-view activity aliases present in the APK manifest. Its SHA-256 is
+`7f13dc4c64b8547a4f23ad54648f7a5708b614d3ec344ed59da8028fd650e5cc`.
+On the dedicated Android 35 lab device, the lab-signed copy ran as the
+elected Home. Tapping Clock on its Home grid opened `views.Clock` in a
+separate foreground Android task and showed World Clock. In that task's
+New timer view, Ask Alpha filled **Timer label** with a synthetic label,
+kept **Minutes** at 5 and started no timer. A separate run confirmed
+**Back to timers**, restoring the Timers tab with no timers. When asked
+what controls were visible, Ask Alpha named World, Alarms, Timers,
+Stopwatch and New timer from the foreground Clock view. Returning Home
+restored the original Launcher task. The lab phone honored the Launcher's
+portrait activity declaration. The quiet side-by-side Home editing
+journey is exercised separately in the browser.
+[Android activity orientation](https://developer.android.com/guide/topics/manifest/activity-element#screen)
+
+The portrait Chromium journey opens Add to Home from the edit bar and
+uses the shared Ask Alpha composer inside the sheet. A pending Files
+request from the previous visit expires. A fresh request restores Files
+to Home and confirms the saved order after the sheet closes.
+
+The signed `f316f914f3` Launcher also ran this action on the portrait Android
+35 lab phone. **Press Files** removed Files from the same open Add to Home
+visit, left Wallet available there, and appended Files after the 13 visible
+Home tiles. The new order was in Home storage and remained after restarting
+the Launcher. The verified debug APK's SHA-256 is
+`f07a367973eb8a1be68fb1190b5e141e1ff19e12da95935bd5758f910cfbe9b9`.
+
+With the signed `979b37c124` Launcher and `--view-tasks`, Ask Alpha opened
+the actual portrait Add to Home sheet when asked to press **Add to Home**
+from the edit bar. After the owner dismissed the sheet, **Press Done**
+closed the edit bar. Home still showed the same 14 tiles in order, and
+the saved configuration still ended in Files.
 
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
@@ -172,14 +250,131 @@ loaded HTTPS page. It also opened the address editor, filled Address, cleared
 it and cancelled back to the loaded page. The resident received the menu,
 Library and address-editor control labels. These journeys check the rendered
 control or view after each action.
+
+With signed Core from `979b37c124` and standalone Notes from `1297ad9bb7`,
+the elected Assistant described the open saved checklist and named
+**New item**. The first fill was refused. A fresh Assistant session
+filled **New item** with the synthetic text `Pick up peaches` and
+confirmed it. The same editor still showed its one original item. After
+restarting Notes and reopening the checklist, **New item** was blank and
+the original item was still the only saved item.
+
+With signed Core from `8795b94c9c` and Notes from `ef0bb529a4`, **Press
+More** opened Note actions on the same saved checklist. Dismissing the
+menu kept the unadded item in **New item**. The first **Press Done** request
+ended before showing its approval. On a fresh request, Core showed the
+owner that **Done** closes the editor and can save its changes. After the
+owner approved, Core confirmed the press and the Notes list returned.
+Reopening the fixture showed the original item and the one approved
+addition, with **New item** blank. The same two items remained after
+restarting Notes.
+
+With signed Core from `a205cfd067` and Notes from `32ee781ce6`, **Press
+Close share** dismissed the owner-opened Share dialog and restored the same
+Note actions menu on the same saved checklist. Core confirmed the press.
+
+With signed Core from `979b37c124` and Workflows from `810c921a25`, **Press Close
+Clock** dismissed the Clock alarms dialog and returned to the same Add to
+Workflows screen. Core confirmed the press. Reopening Clock alarms showed
+the same unsent synthetic alarm label in the draft.
+
+With signed Core from `8795b94c9c` and Reminders from `9bda640037`, **Press
+Close list editor** dismissed a New list dialog with a synthetic unsaved
+name and returned to My Lists. Core confirmed the press. The draft name
+did not appear in My Lists.
+
+With signed Core from `a205cfd067`, Reminders from `021ed131ae` showed the
+correct **Save list** review but refused the approved write after the app
+refreshed the unchanged list. Reminders from `2e6df57971` confirmed that
+write after approval. The reviewed name replaced the original in My Lists
+and remained after restarting the app.
+
+With signed Core from `2e37b73c1e` and Calendar from `c752c22ef8`, Ask Alpha
+pressed **10 min** in an open Phone-calendar draft in the Android 35 lab.
+The elected Assistant read the draft controls, Core confirmed the action,
+and the same draft drew **10 min** selected. The local Calendar provider
+still contained zero events.
+
+On signed Core from `e5a7f928f0`, tapping the floating **Ask Alpha** pill in
+that Calendar draft opened the elected Assistant over the active app.
+**Press 1 hour** selected that option in the same draft, and Core confirmed
+the result. With **See screen** turned off, **Press At start** prompted the
+owner to turn it on. **1 hour** stayed selected and the local Calendar
+provider still held zero events.
+[Android Assistant session entry](https://developer.android.com/reference/android/service/voice/VoiceInteractionService#showSession(android.os.Bundle,%20int))
+
+With the same signed Core and Clock from `1f1992728f`, opening the pill
+from **New alarm** let Ask Alpha press **Vibrate**. Core confirmed the
+press and the switch turned off in the same open draft. The owner used
+**Cancel** and the Alarms tab still showed **No alarms**.
+
 With signed Core from `a606ac81de` and Browser from `fc99d6c0d2`, Ask Alpha
 opened Edit address on an existing blank tab, filled the Address field, and
 cleared it through the visible controls. It named the open panel and its
 Address, Clear address, and Cancel editing controls. Cancel editing returned
 to the same blank tab with the original tab count and no page load.
+
+With signed Core from `fba2c26ee6` and Settings from `1faa737179`, Ask Alpha
+described the App permissions page reached through Privacy and offered no
+permission control. With the same Core and Files from `0ceb4843df`, **Oldest
+first** reordered the same two synthetic entries in Downloads and closed
+the sort menu. Core reported that it could not confirm the result. The
+owner restored **Newest first**, and the renderer showed the original order.
+With Core and Settings from `34d5792d53`, Ask Alpha pressed **Privacy**,
+**Permissions**, and **Notifications**. The resident described the current
+Notifications page and named **Back to Privacy**. It pressed that button
+and **Back to Settings**. Each navigation was confirmed by Core and by the
+rendered screen. The last return restored focus to the original Privacy row.
+With the receipt recovery in Files from `775f27aa4a` and the same Core,
+Ask Alpha applied **Smallest first** and then **Newest first**. Core
+confirmed both, and the renderer showed the same two files in each chosen
+order before returning to the original order.
+With Core and Photos from `fba2c26ee6`, **Crop** opened the decoded test
+image and **Cancel crop** returned to the same original preview. Core
+confirmed both actions. With the same Core and Clock from `1faa737179`,
+Ask Alpha opened **Add city**, filled **Search cities** with `Tokyo`,
+and pressed **Clear**. Core confirmed each step. Clearing restored the
+full catalog in the same picker.
+With signed Core from `d3fadf1b8a` and Photos from `a697832d0b`, Ask Alpha
+pressed **Play video** on a five-minute synthetic clip. The same video
+advanced and displayed **Pause video**. Core confirmed the action after
+Photos reported playback.
+In the same lab, **Pause video** reached the resident turn deadline before
+Core attempted a press. A signed Notes options request reached the resident's
+`reply_ready` frame about 4.5 seconds after the stream opened. Its `done`
+frame arrived 42 seconds later, then the mounted Notes screen rejected the
+press. The menu stayed closed.
+With signed Core from `46b6267493` and Notes from `75dd54d4c5`, two updates
+changed neighboring Notes controls while the original offer was outstanding.
+Ask Alpha pressed the same **Notes options** button about 40 seconds after
+reading it. The menu opened, and Core confirmed the press.
+With Core and Photos from `d7b506`, Ask Alpha opened **Albums** and
+then described the owner-opened **Photos tools** menu, naming **New album**.
+**Press New album** opened a blank draft and **Fill Album name with Alpha
+Album Fixture** put that exact synthetic value in the field. Core confirmed
+both actions. **Cancel** returned to the original Albums list with the
+same three entries and no saved album. An earlier fill received its
+proposal after the original screen offer expired and left the draft blank.
+An earlier Cancel reached the turn deadline before dispatch. Reopening the
+Assistant from Photos obtained a fresh offer for the confirmed Cancel.
+With Core and Photos from `30986ab473`, a lab probe held Core's first
+foreground check for 128 seconds after the turn began. Core then used the
+original Photos offer, received a fresh resident proposal and confirmed the
+fill. The mounted field held the exact synthetic value, and no album was
+saved. The test used signed debug APKs on Android 35.
+With Core and Contacts from `d7b506`, Ask Alpha opened **New contact**,
+pressed **Add phone** and filled the newly visible **Phone 2** field with
+a synthetic number. **Cancel** returned to the original five-entry list
+without saving the draft. This Cancel succeeded from a fresh Assistant
+visit after an earlier request reached the turn deadline before dispatch.
+
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
-and returned from each list to the overview through Core.
-In a later run with signed Reminders from `399e47f74c`, Android's Assistant
+and returned from each list to the overview through Core. With signed Core
+from `fba2c26ee6` and Reminders from `5588e9303b`, **Quick add reminder**
+accepted a synthetic draft and Core replied “Done.” The renderer showed
+the exact draft and no saved reminder. Leaving the list and reopening it
+showed an empty draft.
+In an earlier run with signed Reminders from `399e47f74c`, Android's Assistant
 read the open Sort and filter menu. Core returned that it could not see the
 active screen. The request ended before dispatch, and the list kept its
 original Due date order.
@@ -189,6 +384,30 @@ same Run history. The standalone app's first-page Back left the task.
 Reopening it showed the same finished run and output.
 Linked Inbox, Slack and Telegram composers have mounted integration
 journeys. Their installed signed-in journeys require linked test accounts.
+
+With signed Core and Messages from `d3fadf1b8a`, **Press New message**
+opened the standalone draft while SMS read, SMS send and Contacts read
+access were all denied. The renderer showed the draft and Core reported
+that it could not confirm the open. **Fill To with 415-555-0139** put that exact
+synthetic text in the visible **To** field. Core replied **Done.** after the
+field was confirmed. The draft kept the number as uncommitted search text.
+An attempted **Back** reached the resident turn deadline without dispatch.
+The rendered **To** field still showed the same uncommitted search text.
+The newer readback for **New message** waits for the protected local draft
+and the actual **To** field. Its mounted journey holds the storage answer
+past the original deadline and confirms the first press when the field opens.
+With the same Core and signed Messages from `9e947e7873`, Core confirmed
+**New message** on Android 35. The rendered draft showed a blank **To**
+field and a blank message body. **Back** returned to the same Messages list
+and Core confirmed it. The resident sent the terminal frame for Back
+73 seconds after it sent `reply_ready`. SMS and Contacts access remained
+denied throughout.
+With signed Core from `46b6267493` and Messages from `f9db2ede22`, Ask Alpha
+filled **Message** in a blank New message draft after the displayed review
+was approved. The mounted field showed the exact test text, **To** was
+empty, and **Send** was unavailable. Leaving Messages and reopening New
+message restored the exact draft. SMS read, SMS send, Contacts and
+phone-state access stayed denied.
 
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an

@@ -24,9 +24,11 @@ refuses a save of a version that is no longer the newest.
 
 In standalone Workflows, Ask Alpha can open Add to Workflows, expand More
 options, and open Steps. It can fill the draft Name and Text for the
-Supplied text step and add that step through the visible form. Back keeps
-the draft as the owner's Back does. The offer carries control names only.
-The review, its Save, and generation remain with the owner.
+Supplied text step and add it through the visible form. With an earlier step
+in the same draft, it can choose Compose text in an empty Step editor, fill
+Prefix and Suffix, and press Add step using the current Input from selection.
+Back keeps both steps in the local draft. The offer carries control names
+only. The review, its Save, and generation remain with the owner.
 
 ### The builder holds the owner, the workflow being written and its version, the agent's offer, the draft, its name, steps and schedule, the phone's list to choose from, the review and the save
 
@@ -245,6 +247,14 @@ pure def sometimesNotesAreChosen(b: Builder): bool = b.steps.some(s => s.op == T
 
 A schedule is set only by the owner; a draft the agent writes never brings
 one.
+
+The standalone Steps builder can offer the available preset choices,
+the days of a Custom schedule and its Time field to Ask Alpha. A press
+or fill changes the same owner's open draft. The Time receipt confirms
+the machine's time and the value drawn in that field. Leaving the draft
+retires the offer. The offer uses the fixed Time label and carries no
+time value or time zone. Saving or running the workflow is a separate
+owner action.
 
 ```quint
 pure def canSetPreset(b: Builder, preset: S::Preset): bool =

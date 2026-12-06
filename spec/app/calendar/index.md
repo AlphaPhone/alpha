@@ -140,6 +140,12 @@ pure def readFor(day: int, s: Calendar): Viewed =
 Retry after a failed read, and opening Calendar, both read the anchored day
 again.
 
+On standalone Calendar's Day timeline with only the already authorized phone
+calendar available, Ask Alpha can press the visible Retry after the day read
+fails. Calendar confirms the press only when the next read finishes and the
+same timeline shows that day without its error. The screen offer leaves the
+calendar's entries and provider details on the phone.
+
 ```quint
 pure def canRefresh(s: Calendar): bool = P::allows(s.access) or s.connected
 

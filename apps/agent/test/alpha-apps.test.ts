@@ -1759,6 +1759,19 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(question, { ...menu, sensitive: true })).toMatchObject(unavailable);
         expect(await ask(question, { ...menu, reading: { ...menu.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
         expect(await ask("What is on this screen", { ...menu, withoutReadback: true })).toMatchObject(unavailable);
+        const trash = { view: "files", displayed: [{ role: "button", label: "Files" }], reading: {
+          layer: "files-trash", text: "Trash",
+        } } as const;
+        expect(await ask("What is on this screen", trash)).toMatchObject({
+          text: "[answer] Trash is open in Files. I can see Files.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...trash, reading: { ...trash.reading, text: "Private discarded file" } })).toMatchObject({
+          text: "[answer] In Files, I can see Files.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Files", trash)).toMatchObject(proposal({ type: "screen_press", label: "Files" }));
+        expect(await ask("Press Trash", { view: "files", displayed: [{ role: "button", label: "Trash" }] })).toMatchObject(
+          proposal({ type: "screen_press", label: "Trash" }),
+        );
         const album = { view: "photos", displayed: [], signed: false, reading: {
           layer: "photos-album-grid", text: "Photo album",
         } } as const;
@@ -1805,6 +1818,54 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("What is on this screen", { ...permissions, reading: { ...permissions.reading, text: "Microphone Allowed" } })).toMatchObject({
           text: "[answer] The current view is Settings.", toolCalls: [], finishReason: "stop",
         });
+        const permissionNavigation = { ...permissions, signed: true, displayed: [
+          { role: "button", label: "Back to Privacy" }, { role: "button", label: "Notifications" },
+        ] } as const;
+        expect(await ask("What is on this screen", permissionNavigation)).toMatchObject({
+          text: "[answer] App permissions is open in Settings. I can see Back to Privacy and Notifications.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Notifications", permissionNavigation)).toMatchObject(proposal({
+          type: "screen_press", label: "Notifications",
+        }));
+        const nestedNotifications = { view: "settings", displayed: [{ role: "button", label: "Back to Privacy" }], reading: {
+          layer: "settings-privacy-notifications", text: "Notifications",
+        } } as const;
+        expect(await ask("What is on this screen", nestedNotifications)).toMatchObject({
+          text: "[answer] Notifications is open in Settings. I can see Back to Privacy.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Back to Privacy", nestedNotifications)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to Privacy",
+        }));
+        const settingsCalendar = { ...nestedNotifications, reading: { layer: "settings-privacy-calendar", text: "Calendar" } };
+        expect(await ask("Press Back to Privacy", settingsCalendar)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to Privacy",
+        }));
+        const settingsInbox = { ...nestedNotifications, reading: { layer: "settings-privacy-inbox", text: "Inbox" } };
+        expect(await ask("Press Back to Privacy", settingsInbox)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to Privacy",
+        }));
+        const settingsDisplay = { view: "settings", displayed: [{ role: "button", label: "Back to General" }], reading: {
+          layer: "settings-display", text: "Display",
+        } } as const;
+        expect(await ask("Press Back to General", settingsDisplay)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to General",
+        }));
+        const settingsNetwork = { ...settingsDisplay, reading: { layer: "settings-network", text: "Network" } };
+        expect(await ask("Press Back to General", settingsNetwork)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to General",
+        }));
+        const privacy = { view: "settings", displayed: [
+          { role: "button", label: "Back to Settings" }, { role: "button", label: "Permissions" },
+        ], reading: { layer: "settings-privacy", text: "Privacy" } } as const;
+        expect(await ask("What is on this screen", privacy)).toMatchObject({
+          text: "[answer] Privacy is open in Settings. I can see Back to Settings and Permissions.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Privacy", { view: "settings", displayed: [{ role: "button", label: "Privacy" }] })).toMatchObject(
+          proposal({ type: "screen_press", label: "Privacy" }),
+        );
+        for (const label of ["Permissions", "Back to Settings"]) {
+          expect(await ask(`Press ${label}`, privacy)).toMatchObject(proposal({ type: "screen_press", label }));
+        }
         expect(inferred).toBe(priorInferences);
         expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
         expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);

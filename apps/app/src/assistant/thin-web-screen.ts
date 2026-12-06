@@ -16,21 +16,35 @@ type ReviewPlan = {
   readonly perform: (current: () => Promise<boolean>) => Promise<Exclude<Outcome, "pending">>;
 };
 type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<ReviewPlan | undefined> };
-type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean>;
+type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean | (() => boolean)>;
 type Confirmation = { readonly witness: string; readonly confirm: ConfirmPress };
 type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
-type Destination = { readonly capture: DestinationReadback; readonly source?: string };
+type Destination = {
+  readonly capture: DestinationReadback;
+  readonly source?: string | object;
+  readonly settlement?: "local-draft" | "read";
+};
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"] } | Press
   | { readonly kind: "confirmation"; readonly binding: Confirmation };
 type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action; readonly ownerReview: boolean };
 type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SeenControl[] };
+type ScreenVisit = Pick<Displayed, "anchor" | "layer" | "visit"> & { readonly seen: Pick<SeenScreen, "root"> };
+type Readback = {
+  readonly id: string;
+  readonly expires: number;
+  result: { readonly kind: "checking"; readonly confirmed: (screen: Displayed) => boolean; readonly source?: ScreenVisit }
+    | { readonly kind: "applied"; readonly visit: ScreenVisit };
+};
 
 const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
 const descriptionMarker = "data-alpha-thin-describe";
 const readinessMarker = "data-alpha-thin-ready";
+const notesScopeBoundary = `[${layerMarker}],[${descriptionMarker}],[${readinessMarker}],` +
+  "[data-alpha-sensitive],[data-alpha-draft],[data-screen-withheld],[data-screen-withheld-view],[role='dialog']";
+const actionTurnLimitMillis = 180_000;
 const maxOfferBytes = 8_192;
 const maxControls = 60;
 const reviews = new WeakMap<Element, ReviewBinding>();
@@ -38,13 +52,15 @@ const confirmations = new WeakMap<Element, Confirmation>();
 const destinations = new WeakMap<Element, Destination>();
 
 /** Binds the mounted destination to the control. An exact source keeps the binding current through an equivalent redraw. */
-export function thinScreenDestination(element: HTMLElement, capture: DestinationReadback, source?: string): () => void {
-  const binding = { capture, source };
+export function thinScreenDestination(
+  element: HTMLElement, capture: DestinationReadback, source?: Destination["source"], settlement?: Destination["settlement"],
+): () => void {
+  const binding = { capture, source, settlement };
   destinations.set(element, binding);
   return () => { if (destinations.get(element) === binding) destinations.delete(element); };
 }
 
-/** The mounted control's own handler and the state that was offered before it runs. */
+/** The mounted control's own handler. A returned readback waits for the same screen to show its outcome. */
 export function thinScreenConfirmation(element: HTMLButtonElement, witness: string, confirm: ConfirmPress): () => void {
   const binding: Confirmation = { witness, confirm };
   confirmations.set(element, binding);
@@ -107,6 +123,7 @@ function sameAction(one: Action, other: Action): boolean {
     if (other.kind !== one.kind || other.layer !== one.layer || other.witness !== one.witness) return false;
     const previous = one.destination;
     const current = other.destination;
+    if (previous?.settlement !== current?.settlement) return false;
     return previous?.source !== undefined || current?.source !== undefined
       ? previous?.source === current?.source
       : previous?.capture === current?.capture;
@@ -133,11 +150,13 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
 }
 
 function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "notes" && (layer === "notes-editor" || layer === "notes-checklist-draft") && role === "button" && label === "Done") return "destructive";
   if (view === "notes" && layer === "notes-editor") {
     if (role === "field" && (label === "Title" || label === "Note")) return "outward";
     if (role === "button" && label === "Back to notes") return "destructive";
   }
   if (view === "maps" && layer === "maps-place-name" && role === "field" && label === "Place name") return "destructive";
+  if (view === "messages" && (layer === "messages-conversation" || layer === "messages-new") && role === "field" && label === "Message") return "destructive";
   return undefined;
 }
 
@@ -155,15 +174,30 @@ const composerBacks = new Map([
 ]);
 
 function composerControl(view: string, seen: SeenControl): boolean {
+  if (messageField(seen)) return true;
   const back = composerBacks.get(view);
-  return messageField(seen) || (back !== undefined && seen.control.role === "button" && seen.control.label === back.label
-    && seen.element.getAttribute(controlMarker) === back.layer && destinations.has(seen.element));
+  const destination = seen.element.getAttribute(controlMarker);
+  return seen.control.role === "button" && destinations.has(seen.element)
+    && ((back !== undefined && seen.control.label === back.label && destination === back.layer)
+      || (view === "telegram" && seen.control.label === "Chat options" && destination === "telegram-chat-options"));
 }
 
 function draftValues(displayed: Displayed): string {
   return JSON.stringify(displayed.controls.flatMap(({ control, element }) =>
     control.role === "field" && (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
       ? [{ label: control.label, value: element.value }] : []));
+}
+
+function matchesVisit(screen: Displayed, visit: ScreenVisit): boolean {
+  return screen.anchor === visit.anchor && screen.layer === visit.layer
+    && screen.visit === visit.visit && screen.seen.root === visit.seen.root;
+}
+
+function notesNeighborsChanged(shelf: Element, button: Element, record: MutationRecord): boolean {
+  return record.type === "childList" && shelf.contains(record.target) && !button.contains(record.target)
+    && [...record.addedNodes, ...record.removedNodes].every((entry) =>
+      !(entry instanceof Element) || (!entry.contains(button) && !entry.matches(notesScopeBoundary)
+        && entry.querySelector(notesScopeBoundary) === null));
 }
 
 /** The exact current owner-annotated scope of an installed thin Alpha view, with at most one live offer. */
@@ -176,23 +210,43 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   let revision = 0;
   type ReviewTarget = { readonly seen: SeenControl; readonly binding: ReviewBinding };
   type Capture = { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target>;
-    readonly review: ReadonlyMap<string, ReviewTarget>; readonly draft?: string };
+    readonly review: ReadonlyMap<string, ReviewTarget>; readonly draft?: string; readonly notesOptions?: readonly [string, Target] };
   let offered: Capture | undefined;
-  let readback: { readonly id: string; readonly confirmed: (screen: Displayed) => boolean; readonly expires: number } | undefined;
+  let readback: Readback | undefined;
   let preparing: { readonly id: string; readonly nonce: string; readonly current: (requireEnabled?: boolean) => boolean; plan: ReviewPlan | "refused" | undefined } | undefined;
   let settling: { readonly id: string; outcome: Outcome } | undefined;
-  const observer = new MutationObserver(() => { offered = undefined; });
+  const retireChanged = (records: readonly MutationRecord[]) => {
+    if (offered === undefined || records.length === 0) return;
+    const { displayed, notesOptions } = offered;
+    offered = notesOptions !== undefined && displayed.anchor.isConnected
+      && records.every((entry) => notesNeighborsChanged(displayed.anchor, notesOptions[1].seen.element, entry))
+      ? { ...offered, handles: new Map([notesOptions]), review: new Map() } : undefined;
+  };
+  const observer = new MutationObserver(retireChanged);
   const retire = () => { offered = undefined; observer.takeRecords(); };
   const leave = () => { retire(); readback = undefined; preparing = undefined; settling = undefined; };
   const sameVisit = (screen: Displayed, capture: Capture): boolean =>
-    screen.anchor === capture.displayed.anchor && screen.layer === capture.displayed.layer
-    && screen.visit === capture.displayed.visit && screen.seen.root === capture.displayed.seen.root
+    matchesVisit(screen, capture.displayed)
     && host.performance.now() < capture.expires;
-  const confirmReadback = (id: string, confirmed: (screen: Displayed) => boolean, wait = 1_200): Outcome => {
+  const status = (id: string): Outcome => {
+    if (settling?.id === id) return settling.outcome;
+    if (readback?.id !== id) return "uncertain";
     const latest = current();
-    if (latest && confirmed(latest)) return "applied";
-    readback = { id, confirmed, expires: host.performance.now() + wait };
-    return "pending";
+    const { result } = readback;
+    const heldVisit = result.kind === "applied" ? result.visit : result.source;
+    if (host.performance.now() >= readback.expires || (heldVisit !== undefined && (!latest || !matchesVisit(latest, heldVisit)))) {
+      readback = undefined;
+      return "uncertain";
+    }
+    if (result.kind === "applied") return "applied";
+    if (!latest || !result.confirmed(latest)) return "pending";
+    const { anchor, layer, visit, seen } = latest;
+    readback.result = { kind: "applied", visit: { anchor, layer, ...(visit === undefined ? {} : { visit }), seen: { root: seen.root } } };
+    return "applied";
+  };
+  const confirmReadback = (id: string, confirmed: (screen: Displayed) => boolean, wait = 1_200, source?: ScreenVisit): Outcome => {
+    readback = { id, expires: host.performance.now() + wait, result: { kind: "checking", confirmed, ...(source === undefined ? {} : { source }) } };
+    return status(id);
   };
   observer.observe(node, { subtree: true, childList: true, attributes: true,
     attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-draft", "data-alpha-draft-revision",
@@ -206,7 +260,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const displayed = current();
       if (!displayed) return null;
       const messageComposer = isMessageComposer(wireView, displayed.layer);
-      if (messageComposer && (displayed.controls.length > 2
+      if (messageComposer && (displayed.controls.length > (wireView === "telegram" ? 3 : 2)
         || displayed.controls.filter(messageField).length !== 1 || !displayed.controls.every((seen) => composerControl(wireView, seen)))) return null;
       const labels = wireView === "notes" ? legacyNotesLabels(displayed) : undefined;
       const handles = new Map<string, Target>();
@@ -236,12 +290,16 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled && control.consequence === "outward"));
       const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
       const draft = Array.from(handles.values()).some(({ ownerReview }) => ownerReview) ? draftValues(displayed) : undefined;
-      if (offer) offered = { displayed, expires: host.performance.now() + 120_000, handles, review: reviewOffer ? review : new Map(),
-        ...(draft === undefined ? {} : { draft }) };
+      const notesOptions = displayed.layer === "notes-list" ? Array.from(handles).find(([, { seen, action, ownerReview }]) =>
+        !ownerReview && seen.control.role === "button" && seen.control.label === "Notes options"
+        && action.kind === "navigation" && action.layer === "notes-options") : undefined;
+      if (offer) offered = { displayed, expires: host.performance.now() + actionTurnLimitMillis, handles, review: reviewOffer ? review : new Map(),
+        ...(draft === undefined ? {} : { draft }),
+        ...(notesOptions === undefined ? {} : { notesOptions }) };
       return { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }), ...(reviewOffer === undefined ? {} : { reviewOffer }) };
     },
     perform(id, value, reviewed) {
-      if (observer.takeRecords().length !== 0) offered = undefined;
+      retireChanged(observer.takeRecords());
       const capture = offered;
       const target = typeof id === "string" ? capture?.handles.get(id) : undefined;
       if (!capture || !target || target.ownerReview !== (reviewed === true)) return "refused";
@@ -260,16 +318,21 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return "refused";
         const owned = prepareOwnedScreenFill(live.element, value);
         if (owned === null || (hasLineFeedOrTab && owned !== undefined)) return "refused";
+        if (wireView === "messages" && target.ownerReview && !owned?.retainedField) return "refused";
+        const fieldIsCurrent = (latest: Displayed) => sameVisit(latest, capture)
+          && latest.controls.some(({ element }) => element === live.element);
         if (owned !== undefined) {
           flushSync(owned.apply);
-          return confirmReadback(id, (latest) => sameVisit(latest, capture) &&
-            latest.controls.some(({ element }) => element === live.element) && owned.confirmed());
+          if (owned.retainedField) {
+            return confirmReadback(id, (latest) => latest.anchor.contains(live.element)
+              && !isScreenTargetProtected(live.element) && owned.confirmed(), 4_000, capture.displayed);
+          }
+          return confirmReadback(id, (latest) => fieldIsCurrent(latest) && owned.confirmed());
         }
         const filled = flushSync(() => fillNamedChoice(live.element, value) ?? fillElement(live.element, value));
-        if (typeof filled === "boolean") return filled ? "applied" : "refused";
+        if (typeof filled === "boolean") return filled ? confirmReadback(id, fieldIsCurrent) : "refused";
         if (filled.kind === "refused") return "refused";
-        return confirmReadback(id, (latest) => sameVisit(latest, capture)
-          && latest.controls.some(({ element }) => element === live.element) && filled.selected());
+        return confirmReadback(id, (latest) => fieldIsCurrent(latest) && filled.selected());
       }
       if (value !== undefined) return "refused";
       if (action.kind === "confirmation") {
@@ -291,10 +354,19 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
           flushSync(dispatch ?? (() => pressElement(control.element)));
           return true;
         };
-        void action.binding.confirm(press, stillCurrent).then(
-          (confirmed) => { claimed.outcome = confirmed && stillCurrent() ? "applied" : dispatched ? "uncertain" : "refused"; },
-          () => { claimed.outcome = "uncertain"; },
-        );
+        void action.binding.confirm(press, stillCurrent).then((result) => {
+          if (typeof result !== "function") {
+            claimed.outcome = result && stillCurrent() ? "applied" : dispatched ? "uncertain" : "refused";
+            return;
+          }
+          if (!dispatched || !stillCurrent()) {
+            claimed.outcome = dispatched ? "uncertain" : "refused";
+            return;
+          }
+          settling = undefined;
+          confirmReadback(id, (arrived) => sameVisit(arrived, capture)
+            && arrived.controls.some(({ element }) => element === live.element) && result(), 4_000, capture.displayed);
+        }, () => { claimed.outcome = "uncertain"; });
         return "pending";
       }
       const chose = choiceOptionReadback(live.element);
@@ -304,22 +376,11 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       flushSync(() => pressElement(live.element));
       return confirmReadback(id, (latest) => pressedOn(latest, action, capture.displayed) && (chose?.() ?? true)
         && (arrived?.(latest.anchor) ?? true),
-        action.kind === "navigation" && action.witness !== null ? 4_000 : undefined);
+        action.kind === "navigation" && (action.witness !== null || action.destination?.settlement !== undefined) ? 4_000 : undefined);
     },
-    status(id) {
-      if (settling?.id === id) return settling.outcome;
-      if (!readback || id !== readback.id) return "uncertain";
-      if (host.performance.now() >= readback.expires) {
-        readback = undefined;
-        return "uncertain";
-      }
-      const latest = current();
-      if (!latest || !readback.confirmed(latest)) return "pending";
-      readback = undefined;
-      return "applied";
-    },
+    status,
     prepare(id) {
-      if (observer.takeRecords().length !== 0) offered = undefined;
+      retireChanged(observer.takeRecords());
       const capture = offered;
       const target = typeof id === "string" ? capture?.review.get(id) : undefined;
       if (!capture || !target) return "refused";

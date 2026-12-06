@@ -40,6 +40,9 @@ export interface NotesScene {
   /** Android's recorder hears `heardMs` more and closes the segment being written, as it does every 27 s while recording, also with Alpha closed. */
   rollover: (heardMs: number) => void;
   playing?: { readonly audioId: string; readonly noteId: string; readonly offsetMs: number };
+  playGate?: Promise<void>;
+  preparingPlayback?: boolean;
+  tellPlaybackStarted?: () => void;
   /** Whether a read of the store fails, as an agent without its notes answers. */
   failing: boolean;
   /** Number of initial /api/auth/me probes to fail with 503 before answering. */
@@ -64,6 +67,7 @@ export interface NotesScene {
   viewClaimGate?: Promise<void>;
   /** Whether Android fails to confirm that playback stopped, as a player that did not answer its halt. */
   haltRefused?: boolean;
+  haltGate?: Promise<void>;
   /** Each claim and result a renderer sent eliza's views routes, in order. */
   readonly views: { readonly path: "claim" | "result"; readonly body: Record<string, unknown> }[];
   /** Android's microphone and a recorder that runs on the wall clock, where a capture records on the phone; without it the microphone is granted and `tape` is the recorder. */
@@ -401,6 +405,7 @@ export function alphaNotes(scene: NotesScene, calling: () => boolean): Faked {
       written();
       changed();
     };
+    let playbackTurn = 0;
     const ended = (ok: boolean) => {
       delete scene.playing;
       finish?.({ ok });
@@ -460,17 +465,33 @@ export function alphaNotes(scene: NotesScene, calling: () => boolean): Faked {
         const recording = scene.audio.get(audioId);
         return recording === undefined ? Promise.reject(rejection("No such recording")) : Promise.resolve({ ...recording, audioId });
       },
-      play: ({ audioId, noteId, offsetMs }: NonNullable<NotesScene["playing"]>) => {
+      play: async ({ audioId, noteId, offsetMs, requestId }: NonNullable<NotesScene["playing"]> & { requestId?: string }) => {
+        const turn = ++playbackTurn;
         const kept = scene.audio.get(audioId);
-        if (kept?.noteId !== noteId || kept.erased !== undefined) return Promise.resolve({ ok: false });
+        if (kept?.noteId !== noteId || kept.erased !== undefined) return { ok: false };
+        if (scene.playGate !== undefined) {
+          scene.preparingPlayback = true;
+          await scene.playGate;
+          if (turn !== playbackTurn) return { ok: false };
+          delete scene.preparingPlayback;
+        }
         finish?.({ ok: false });
         scene.playing = { audioId, noteId, offsetMs };
-        return new Promise<{ ok: boolean }>((resolve) => { finish = resolve; });
+        return new Promise<{ ok: boolean }>((resolve) => {
+          finish = resolve;
+          if (requestId !== undefined) {
+            scene.tellPlaybackStarted = () => emit("playbackStarted", { requestId });
+            scene.tellPlaybackStarted();
+          }
+        });
       },
-      halt: () => {
-        if (scene.haltRefused === true) return Promise.resolve({ ok: false });
+      halt: async () => {
+        if (scene.haltGate !== undefined) await scene.haltGate;
+        if (scene.haltRefused === true) return { ok: false };
+        playbackTurn += 1;
+        delete scene.preparingPlayback;
         ended(true);
-        return Promise.resolve({ ok: true });
+        return { ok: true };
       },
     };
   };

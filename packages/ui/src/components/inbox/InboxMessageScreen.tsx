@@ -1,4 +1,4 @@
-import type { ReactNode, RefCallback } from "react";
+import type { ReactNode, Ref, RefCallback } from "react";
 import { ChevronLeft, Image } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
@@ -17,6 +17,8 @@ export type InboxMessageScreenProps = InboxMessageHeaderProps &
     subject: string;
     /** Goes back to the list. */
     onClose: () => void;
+    /** The mounted reader retained while a message attachment is open. */
+    readerRef?: Ref<HTMLDivElement>;
     /** Grounds this message's real Back button in its retained standalone list. */
     thinBack?: RefCallback<HTMLButtonElement>;
     /** The body is being read from Gmail: placeholders stand in for it. */
@@ -48,7 +50,7 @@ export type InboxMessageScreenProps = InboxMessageHeaderProps &
  * @model spec/app/inbox/message.md
  */
 export function InboxMessageScreen({
-  subject, onClose, thinBack, sender, address, to, cc, replyTo, date, fullDate, place, count, threadRows, onOlder, onNewer, reading = false, fault, onFaultAction, fromPhone = false,
+  subject, onClose, readerRef, thinBack, sender, address, to, cc, replyTo, date, fullDate, place, count, threadRows, onOlder, onNewer, reading = false, fault, onFaultAction, fromPhone = false,
   imagesHidden = false, onShowImages, notice, onNoticeAction, attachments = [], children, ...actions
 }: InboxMessageScreenProps) {
   const body = reading ? (
@@ -70,6 +72,7 @@ export function InboxMessageScreen({
   );
   return (
     <Screen
+      ref={readerRef}
       data-alpha-thin-layer={thinBack ? "inbox-message" : undefined}
       title={subject}
       titleControl={<span className="flex-1" />}
