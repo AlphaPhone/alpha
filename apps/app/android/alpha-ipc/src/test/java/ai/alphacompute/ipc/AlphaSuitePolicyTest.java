@@ -537,6 +537,26 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
     }
 
+    @Test public void onlyAdmitsTheLiveCancelFromTheSignedDraftingWorkflow() {
+        var policy = AlphaSuitePolicy.defaults();
+        var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c1";
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-drafting","revision":12,"controls":[
+            {"role":"button","label":"Cancel","id":"%s"}]}
+            """.formatted(handle);
+        var offer = ThinNotesObservation.offer(workflows, offered);
+        assertNotNull(offer);
+        assertEquals("Drafting workflow", offer.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Cancel", null, false)), offer.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("Cancel", "Draft workflow")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("Cancel", "What should it do?")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace(",\"id\":\"" + handle + "\"", "")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"id\"", "\"value\"")));
+    }
+
     @Test public void admitsOnlyTheSignedWorkflowRefreshAndRetryReads() {
         var policy = AlphaSuitePolicy.defaults();
         var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
