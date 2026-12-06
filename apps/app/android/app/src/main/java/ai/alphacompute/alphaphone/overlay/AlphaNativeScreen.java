@@ -76,7 +76,8 @@ final class AlphaNativeScreen {
                     new Control("button", "6"), new Control("button", "7"), new Control("button", "8"),
                     new Control("button", "9"), new Control("button", "*"), new Control("button", "#")),
                 "phone-new-contact", Set.of(new Control("field", "Name"), new Control("field", "Phone"),
-                    new Control("field", "Label (optional)"), new Control("button", "Cancel")))),
+                    new Control("field", "Label (optional)"), new Control("button", "Cancel")),
+                "phone-contact-details", Set.of(new Control("button", "Close contact details")))),
         new App(new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
             "Messages", Map.of(
                 "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),
@@ -165,7 +166,11 @@ final class AlphaNativeScreen {
                 if (!byControl.keySet().equals(Set.of(new Control("button", "Back")))) return null;
                 byControl.putAll(visible);
             }
-            String title = panel != null ? panel.title : "messages-attachments".equals(layer) ? "Attachments" : "";
+            String title = panel != null ? panel.title : switch (layer) {
+                case "messages-attachments" -> "Attachments";
+                case "phone-contact-details" -> "Contact details";
+                default -> "";
+            };
             return new Offer(app.view(), layer, revision, byControl, title);
         }
 

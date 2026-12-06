@@ -244,6 +244,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Smart bundles" },
       },
       {
+        text: "Press Close contact details", view: "phone", layer: "phone-contact-details",
+        controls: [{ role: "button", label: "Close contact details" }],
+        operation: { type: "screen_press", label: "Close contact details" },
+      },
+      {
         text: "Press Close attachments", view: "messages", layer: "messages-attachments",
         controls: [{ role: "button", label: "Close attachments" }],
         operation: { type: "screen_press", label: "Close attachments" },
@@ -965,6 +970,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "New event is open in Calendar. I can see This phone's calendar." },
         { view: "calendar", layer: "calendar-new-event", title: "New event", toggle: "None",
           reply: "New event is open in Calendar. I can see None." },
+        { view: "phone", layer: "phone-contact-details", title: "Contact details", button: "Close contact details",
+          reply: "Contact details is open in Phone. I can see Close contact details." },
         { view: "phone", layer: "phone-voicemail-playback", title: "Voicemail playback", button: "Pause",
           reply: "Voicemail playback is open in Phone. I can see Pause." },
         { view: "phone", layer: "phone-voicemail-playback", title: "Private caller fixture", button: "Play",
