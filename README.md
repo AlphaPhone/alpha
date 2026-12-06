@@ -196,6 +196,13 @@ loaded HTTPS page. It also opened the address editor, filled Address, cleared
 it and cancelled back to the loaded page. The resident received the menu,
 Library and address-editor control labels. These journeys check the rendered
 control or view after each action.
+
+With signed Core from `2e37b73c1e` and Calendar from `c752c22ef8`, Ask Alpha
+pressed **10 min** in an open Phone-calendar draft in the Android 35 lab.
+The elected Assistant read the draft controls, Core confirmed the action,
+and the same draft drew **10 min** selected. The local Calendar provider
+still contained zero events.
+
 With signed Core from `a606ac81de` and Browser from `fc99d6c0d2`, Ask Alpha
 opened Edit address on an existing blank tab, filled the Address field, and
 cleared it through the visible controls. It named the open panel and its
