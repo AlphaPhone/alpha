@@ -800,8 +800,10 @@ the sheet or turning See screen off ends that permission. The complete
 owner request **Hide Ask Alpha** or **Press Hide Ask Alpha** uses the
 visible Hide control of the current floating sheet when it is idle and
 unlocked. It closes that sheet through the same handler as tapping Hide.
-This local command adds no chat turn and reads nothing from the app behind
-the sheet. The launcher and
+**What controls are on the Ask Alpha sheet?** uses the current sheet's
+drawn header and composer to name their visible controls and the screen
+sharing setting. This local answer reads only those controls. Neither
+request sends a chat turn or reads the app behind the sheet. The launcher and
 Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
