@@ -2760,19 +2760,34 @@ describe("Browser hit-test", () => {
     await actThin("Back to Settings");
 
     await page.getByRole("button", { name: "Privacy", exact: true }).click();
-    await page.getByRole("button", { name: "Permissions", exact: true }).click();
+    const permissionsRow = page.getByRole("button", { name: "Permissions", exact: true });
+    await permissionsRow.click();
     await expect.element(page.getByRole("heading", { name: "App permissions", exact: true })).toBeVisible();
     const permissionCamera = page.getByRole("button", { name: /^Camera\b/ });
+    const permissionBack = page.getByRole("button", { name: "Back to Privacy", exact: true });
     await expect.element(permissionCamera).toBeEnabled();
+    await expect.element(permissionBack).toBeEnabled();
+    const grantsBefore = structuredClone(settings.settings.hostFacts.permissions);
     const beforePermissions = settings.settings.opened.length;
     await expect.poll(thinOffer).toEqual({
-      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-app-permissions", revision: expect.any(Number), controls: [],
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-app-permissions", revision: expect.any(Number),
+      controls: [{ role: "button", label: "Back to Privacy", id: expect.any(String) }],
     });
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
-    expect(settings.settings.opened).toHaveLength(beforePermissions);
+    const backId = await actThin("Back to Privacy");
+    await expect.element(page.getByRole("heading", { name: "Privacy", exact: true })).toBeVisible();
+    await expect.element(permissionsRow).toHaveFocus();
+    expect(thinOffer()).toBeUndefined();
+    expect([settings.settings.opened.length, settings.settings.hostFacts.permissions]).toEqual([beforePermissions, grantsBefore]);
+    await permissionsRow.click();
+    await expect.element(permissionBack).toBeEnabled();
+    expect(thinBridge()?.perform(backId)).toBe("refused");
+    await expect.poll(() => thinOffer()?.controls[0]?.id).toBeDefined();
+    const handedOffBack = thinOffer()?.controls[0]?.id ?? "";
     try {
       await permissionCamera.click();
       await expect.poll(() => settings.settings.opened.slice(beforePermissions)).toEqual(["privacy"]);
+      expect(thinBridge()?.perform(handedOffBack)).toBe("refused");
       expect(thinOffer()).toBeUndefined();
     } finally {
       permissionsOpened.resolve();

@@ -44,7 +44,7 @@ import {
 import type { ManagedRuntime } from "effect";
 import { ExternalLink, Smartphone } from "lucide-react";
 import type { MailBackgroundStatus } from "@elizaos/plugin-inbox-client";
-import { type ReactNode, use, useCallback, useMemo, useState } from "react";
+import { type ReactNode, type RefCallback, use, useCallback, useMemo, useState } from "react";
 import * as Records from "../../gen/app__account__records.ts";
 import { useMachine as useRecords } from "../../gen/app__account__records.react.ts";
 import type { Machine as RecordsMachine } from "../../gen/app__account__records.effect.vibe";
@@ -63,13 +63,13 @@ import type { Machine as PrefsMachine } from "../../gen/app__settings__preferenc
 import type * as ResetGen from "../../gen/app__settings__reset.ts";
 import { useMachine as useReset } from "../../gen/app__settings__reset.react.ts";
 import type { Machine as ResetMachine } from "../../gen/app__settings__reset.effect.vibe";
-import { type Neighbour, type Page, type Settings as Pages, enabled as pagesAllow, parent, passwordPage, row as placeOn } from "../../gen/app__settings.ts";
+import { type Neighbour, type Page, type Settings as Pages, enabled as pagesAllow, goBack as backState, parent, passwordPage, row as placeOn } from "../../gen/app__settings.ts";
 import { useMachine as usePages, useMachineSelector as usePagesValue } from "../../gen/app__settings.react.ts";
 import type { Machine as PagesMachine } from "../../gen/app__settings.effect.vibe";
 import { useMachine as useDeveloper } from "../../gen/app__settings__developer.react.ts";
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
-import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
+import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { StandaloneView } from "../surface.ts";
 import { useMachine as useLayers, useMachineSelector as useLayersValue } from "../../gen/app__shell__layers.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
@@ -113,6 +113,7 @@ export interface PageProps {
 /** The props every page of Settings shares: the way back, the rows below, Android's pages and where the owner was. */
 export interface Common {
   readonly onBack?: () => void;
+  readonly permissionsBack?: RefCallback<HTMLButtonElement>;
   readonly actions?: ReactNode;
   readonly onOpen: (page: SettingsPageName) => void;
   readonly onHandOver: (neighbour: SettingsNeighbour) => void;
@@ -448,7 +449,8 @@ function Permissions({ runtime, common }: PageProps) {
       notifications: notification,
     }} onNotifications={onNotifications} />;
   }
-  return <SettingsPermissionsPage {...common} grants={grants(facts)} onNotifications={onNotifications} />;
+  return <SettingsPermissionsPage {...common} grants={grants(facts)} onNotifications={onNotifications}
+    backLayer={common.permissionsBack ? "settings-privacy" : undefined} backRef={common.permissionsBack} />;
 }
 
 function Phone({ alpha, common }: PageProps) {
@@ -693,6 +695,24 @@ function pagesTo(page: Page): Page[] {
   return pages;
 }
 
+const settingsVisit = ({ places }: Pages, mount: number) => [mount, ...places].join("/");
+
+function bindPermissionsBack(element: HTMLButtonElement, state: Pages, mount: number) {
+  const fromVisit = settingsVisit(state, mount);
+  const toVisit = settingsVisit(backState(state), mount + 1);
+  return thinScreenDestination(element, () => {
+    const source = element.closest('[data-settings-page="App permissions"]');
+    const frame = source?.closest<HTMLElement>("[data-settings-visit]");
+    if (!source || !frame || frame.dataset.settingsVisit !== fromVisit) return undefined;
+    const covered = frame.querySelector('[data-settings-page="Privacy"]');
+    return (anchor) => {
+      if (anchor !== frame || frame.dataset.settingsVisit !== toVisit || source.isConnected) return false;
+      const privacy = frame.querySelector('[data-settings-page="Privacy"]');
+      return privacy !== covered && privacy?.closest('[inert],[hidden],[aria-hidden="true"]') === null;
+    };
+  }, fromVisit);
+}
+
 /**
  * Settings: the page showing, built from its own component, each control offered exactly when its event is, with
  * what Android said about the last page it was asked to open. `further` draws the pages whose machines their own
@@ -739,11 +759,17 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
     : undefined;
   const refresh = { type: "refresh", at: untimed } as const;
   const micMayBeOn = facts.state?.micMayBeOn ?? false;
+  const ordinaryStandalone = standalone && state.phone && held === false && account.state === undefined && android.state?.starting === false;
+  const describesPermissions = ordinaryStandalone && page === "Permissions";
+  const showsPrivacy = ordinaryStandalone && page === "Privacy";
   const common: Common = {
     actions: state.development && state.phone && (page === "Top" || page === "General" || passwordPage(page)) && facts.can(refresh)
       ? <Button variant="ghost" size="sm" className="min-h-11" onClick={() => void facts.send(refresh)}>Refresh</Button>
       : undefined,
     onBack: can(goBack) ? () => void send(goBack) : undefined,
+    permissionsBack: describesPermissions && can(goBack) ? (element) => {
+      if (element) return bindPermissionsBack(element, state, currentMount);
+    } : undefined,
     onOpen: (name) => {
       const target = name === "carrier" && !state.phone ? "CarrierInfoPage" : pagesNamed[name];
       const open = { type: "open", page: target } as const;
@@ -774,10 +800,8 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   };
   const escapeBack = page !== "Top" && account.state !== true && can(goBack) ? () => void send(goBack) : undefined;
   const leavingForAndroid = start !== undefined && (page === "Sound" || page === "Battery" || page === "Notifications");
-  const describesPermissions = standalone && state.phone && page === "Permissions"
-    && held === false && account.state === undefined && android.state?.starting === false;
   const visibleSettings = describesPermissions ? "settings-app-permissions"
-    : account.state === true || leavingForAndroid ? undefined : thinSettings[page];
+    : showsPrivacy ? "settings-privacy" : account.state === true || leavingForAndroid ? undefined : thinSettings[page];
   const watchEscape = (element: HTMLElement | null) => {
     if (!element || !escapeBack) return;
     const handle = (event: KeyboardEvent) => {
@@ -791,6 +815,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   };
   return (
     <section ref={watchEscape} aria-label="Settings" data-alpha-thin-layer={visibleSettings}
+      data-settings-visit={describesPermissions || showsPrivacy ? settingsVisit(state, currentMount) : undefined}
       data-alpha-thin-describe={describesPermissions ? "" : undefined} className="relative flex h-full min-h-0 flex-col">
       {state.phone && facts.state?.failed && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
       <Layers>{pagesTo(page).map(layer)}</Layers>

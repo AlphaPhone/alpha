@@ -110,7 +110,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, filter.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
     }
 
-    @Test public void describesSettingsAppPermissionsWithoutControlsOrPermissionReports() {
+    @Test public void describesSettingsAppPermissionsWithOnlyItsBackControl() {
         var policy = AlphaSuitePolicy.defaults();
         var settings = new ThinNotesObservation.Profile(policy.ruleForView("Settings"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(settings.app(), ThinNotesObservation.ACTION);
@@ -126,7 +126,20 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
         assertNull(ThinNotesObservation.offer(settings, offered.replace("settings-app-permissions", "settings-privacy")));
         assertNull(ThinNotesObservation.offer(settings, offered.replace("\"controls\":[]", "\"controls\":[],\"text\":\"Microphone Allowed\"")));
-        assertNull(ThinNotesObservation.offer(settings, offered.replace("[]", "[{\"role\":\"button\",\"label\":\"Back to General\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"}]")));
+        String id = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String back = offered.replace("[]", "[{\"role\":\"button\",\"label\":\"Back to Privacy\",\"id\":\"" + id + "\"}]");
+        var withBack = ThinNotesObservation.offer(settings, back);
+        assertNotNull(withBack);
+        assertEquals("App permissions", withBack.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Back to Privacy", null, false)), withBack.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, back));
+        assertNull(ThinNotesObservation.offer(files, back.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(settings, back.replace("Back to Privacy", "Back to General")));
+        assertNull(ThinNotesObservation.offer(settings, back.replace("Back to Privacy", "Camera")));
+        assertNull(ThinNotesObservation.offer(settings, back.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(settings, back.replace(",\"id\":\"" + id + "\"", "")));
+        assertNull(ThinNotesObservation.offer(settings, back.replace("}]", ",\"disabled\":true}]")));
+        assertNull(ThinNotesObservation.offer(settings, back.replace("}]", "},{\"role\":\"button\",\"label\":\"Camera\"}]")));
     }
 
     @Test public void describesOrdinaryTrashWithOnlyItsFilesBackControl() {
