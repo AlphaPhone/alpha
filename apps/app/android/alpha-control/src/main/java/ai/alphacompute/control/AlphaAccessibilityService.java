@@ -185,6 +185,16 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
     }
 
+    static final class ForegroundTarget {
+        final String packageName;
+        final String activityName;
+
+        ForegroundTarget(String packageName, String activityName) {
+            this.packageName = packageName == null ? "" : packageName;
+            this.activityName = activityName == null ? "" : activityName;
+        }
+    }
+
     /** Returns the last observed non-overlay foreground application package name. */
     public String currentForegroundPackage() {
         return activePackage;
@@ -193,6 +203,36 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     /** Returns the last observed non-overlay foreground activity class name. */
     public String currentForegroundActivity() {
         return activeActivity;
+    }
+
+    ForegroundTarget liveForegroundTarget() {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        String securityOverlayPkg = findSystemSecurityOverlayPackage(windows);
+        AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+        AccessibilityNodeInfo primaryRoot = primary != null ? primary.getRoot() : null;
+        String primaryPkg = (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot))
+            ? primaryRoot.getPackageName().toString()
+            : null;
+        return resolveLiveForegroundTarget(securityOverlayPkg, primaryPkg, activePackage, activeActivity);
+    }
+
+    static ForegroundTarget resolveLiveForegroundTarget(
+        String securityOverlayPackage,
+        String primaryWindowPackage,
+        String trackedPackage,
+        String trackedActivity
+    ) {
+        String trackedPkg = trackedPackage == null ? "" : trackedPackage;
+        String trackedAct = trackedActivity == null ? "" : trackedActivity;
+        if (securityOverlayPackage != null && !securityOverlayPackage.isEmpty()) {
+            String act = securityOverlayPackage.equals(trackedPkg) ? trackedAct : "";
+            return new ForegroundTarget(securityOverlayPackage, act);
+        }
+        if (primaryWindowPackage != null && !primaryWindowPackage.isEmpty() && !SELF_PACKAGE.equals(primaryWindowPackage)) {
+            String act = primaryWindowPackage.equals(trackedPkg) ? trackedAct : "";
+            return new ForegroundTarget(primaryWindowPackage, act);
+        }
+        return new ForegroundTarget(trackedPkg, trackedAct);
     }
 
     /** Record a canonical URL supplied by VoiceInteractionSession AssistContent.getWebUri(). */
@@ -363,8 +403,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot)) {
             pkg = primaryRoot.getPackageName().toString();
         }
-        if (hasSystemSecurityOverlay(windows)) {
-            pkg = "com.android.permissioncontroller";
+        String securityOverlayPkg = findSystemSecurityOverlayPackage(windows);
+        if (securityOverlayPkg != null) {
+            pkg = securityOverlayPkg;
         }
         boolean privateTab = AlphaControlPolicy.isPrivateBrowserWindow(pkg, windowTitle, flagSecure);
         boolean sensitiveFocused = isSensitiveViewActive(windows, primaryRoot);
@@ -384,6 +425,16 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             Log.i(TAG_POLICY, "event=refuse pkg=" + pkg + " targetKind=" + targetKind + " protection=" + protection.name());
             Log.i(TAG_SERVICE, "event=observe pkg=" + pkg + " targetKind=" + targetKind + " protection=" + protection.name() + " nodes=0 snapId=" + revision);
             return new CapturedObservation(revision, pkg, activity, null, protection, windowCount, Collections.emptyList());
+        }
+        if (securityOverlayPkg == null
+            && primaryAppWindow != null
+            && primaryRoot != null
+            && primaryRoot.getPackageName() != null
+            && !isSelfNode(primaryRoot)
+            && !pkg.isEmpty()
+            && !pkg.equals(activePackage)) {
+            activePackage = pkg;
+            activeActivity = "";
         }
 
         List<SerializedNode> serialized = new ArrayList<>();
@@ -453,7 +504,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     /** Perform semantic click or long-click on a cached non-sensitive node, falling back to its center bounds if needed. */
     public boolean clickNode(String nodeId, boolean longClick) {
         AccessibilityNodeInfo node = lookupNode(nodeId);
-        if (node == null || isNodeSensitive(node)) return false;
+        if (node == null || !node.refresh() || isNodeSensitive(node)) return false;
         int action = longClick ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK;
         if (node.performAction(action)) return true;
         Rect bounds = new Rect();
@@ -469,7 +520,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
      */
     public boolean setNodeText(String nodeId, String text, boolean isFirefox) {
         AccessibilityNodeInfo node = lookupNode(nodeId);
-        if (node == null || isNodeSensitive(node)) return false;
+        if (node == null || !node.refresh() || isNodeSensitive(node)) return false;
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
@@ -488,7 +539,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     public boolean performImeEnter(String nodeId) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false;
         AccessibilityNodeInfo node = lookupNode(nodeId);
-        if (node == null || isNodeSensitive(node)) return false;
+        if (node == null || !node.refresh() || isNodeSensitive(node)) return false;
         return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
     }
 
@@ -499,14 +550,39 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     /** Scroll a cached container node or the active viewport along the requested direction. */
     public boolean scrollNode(String nodeId, String direction) {
-        AccessibilityNodeInfo node = nodeId == null ? getRootInActiveWindow() : lookupNode(nodeId);
-        if (node != null && !isNodeSensitive(node)) {
-            int action = ("up".equals(direction) || "left".equals(direction))
-                ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
-            if (node.performAction(action)) return true;
+        int action = ("up".equals(direction) || "left".equals(direction))
+            ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+        if (nodeId != null) {
+            AccessibilityNodeInfo node = lookupNode(nodeId);
+            if (node == null || !node.refresh() || isNodeSensitive(node)) return false;
+            return node.performAction(action);
         }
-        return false;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || isSelfNode(root) || isNodeSensitive(root)) return false;
+        if (root.isScrollable() && root.performAction(action)) return true;
+        AccessibilityNodeInfo scrollable = findScrollableDescendant(root, 128);
+        return scrollable != null && scrollable.performAction(action);
+    }
+
+    private static AccessibilityNodeInfo findScrollableDescendant(AccessibilityNodeInfo root, int maxVisited) {
+        List<AccessibilityNodeInfo> stack = new ArrayList<>();
+        stack.add(root);
+        int visited = 0;
+        while (!stack.isEmpty() && visited < maxVisited) {
+            AccessibilityNodeInfo current = stack.remove(stack.size() - 1);
+            if (current == null) continue;
+            visited++;
+            if (current != root && current.isVisibleToUser() && current.isScrollable() && !isNodeSensitive(current)) {
+                return current;
+            }
+            int childCount = current.getChildCount();
+            for (int c = childCount - 1; c >= 0; c--) {
+                AccessibilityNodeInfo child = current.getChild(c);
+                if (child != null) stack.add(child);
+            }
+        }
+        return null;
     }
 
     /** Dispatch a single-stroke tap or long-press gesture at screen coordinates. */
@@ -536,10 +612,13 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return false;
     }
 
-    /** Capture a Tier-1 screenshot via AccessibilityService.takeScreenshot() honoring the 1-second OS throttle. */
+    /** Capture a Tier-1 screenshot via AccessibilityService.takeScreenshot() honoring protection rules and the OS throttle. */
     public ScreenshotCapture captureTier1Screenshot(int maxWidth, int jpegQuality) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_API_UNSUPPORTED");
+        }
+        if (isForegroundProtectedOrBlockedForCapture()) {
+            return new ScreenshotCapture(null, 0, 0, "SCREEN_PROTECTED");
         }
         long now = SystemClock.elapsedRealtime();
         if (!AlphaControlPolicy.isScreenshotAllowed(lastScreenshotElapsedMs.get(), now, false)) {
@@ -550,38 +629,96 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             @Override
             public void onSuccess(ScreenshotResult result) {
                 lastScreenshotElapsedMs.set(SystemClock.elapsedRealtime());
-                Bitmap hardware = Bitmap.wrapHardwareBuffer(result.getHardwareBuffer(), result.getColorSpace());
-                result.getHardwareBuffer().close();
-                if (hardware == null) {
+                Bitmap hardware = null;
+                Bitmap soft = null;
+                Bitmap scaled = null;
+                try {
+                    android.hardware.HardwareBuffer buffer = result.getHardwareBuffer();
+                    if (buffer == null) {
+                        future.complete(new ScreenshotCapture(null, 0, 0, "SCREENSHOT_DECODE_FAILED"));
+                        return;
+                    }
+                    try {
+                        hardware = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                    } finally {
+                        buffer.close();
+                    }
+                    if (hardware == null) {
+                        future.complete(new ScreenshotCapture(null, 0, 0, "SCREENSHOT_DECODE_FAILED"));
+                        return;
+                    }
+                    soft = hardware.copy(Bitmap.Config.ARGB_8888, false);
+                    hardware.recycle();
+                    hardware = null;
+                    if (soft == null) {
+                        future.complete(new ScreenshotCapture(null, 0, 0, "SCREENSHOT_COPY_FAILED"));
+                        return;
+                    }
+                    scaled = scaleBitmap(soft, maxWidth);
+                    if (scaled != soft) {
+                        soft.recycle();
+                        soft = null;
+                    }
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    scaled.compress(Bitmap.CompressFormat.JPEG, Math.max(40, Math.min(85, jpegQuality)), out);
+                    int width = scaled.getWidth();
+                    int height = scaled.getHeight();
+                    future.complete(new ScreenshotCapture(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), width, height, null));
+                } catch (RuntimeException failed) {
                     future.complete(new ScreenshotCapture(null, 0, 0, "SCREENSHOT_DECODE_FAILED"));
-                    return;
+                } finally {
+                    if (scaled != null && !scaled.isRecycled()) scaled.recycle();
+                    if (soft != null && !soft.isRecycled()) soft.recycle();
+                    if (hardware != null && !hardware.isRecycled()) hardware.recycle();
                 }
-                Bitmap soft = hardware.copy(Bitmap.Config.ARGB_8888, false);
-                hardware.recycle();
-                if (soft == null) {
-                    future.complete(new ScreenshotCapture(null, 0, 0, "SCREENSHOT_COPY_FAILED"));
-                    return;
-                }
-                Bitmap scaled = scaleBitmap(soft, maxWidth);
-                if (scaled != soft) soft.recycle();
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                scaled.compress(Bitmap.CompressFormat.JPEG, Math.max(40, Math.min(85, jpegQuality)), out);
-                int width = scaled.getWidth();
-                int height = scaled.getHeight();
-                scaled.recycle();
-                future.complete(new ScreenshotCapture(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), width, height, null));
             }
 
             @Override
             public void onFailure(int errorCode) {
+                if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                    lastScreenshotElapsedMs.set(SystemClock.elapsedRealtime());
+                }
                 future.complete(new ScreenshotCapture(null, 0, 0, "SCREENSHOT_ERROR_" + errorCode));
             }
         });
         try {
             return future.get(3, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_INTERRUPTED");
         } catch (Exception failed) {
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_TIMEOUT");
         }
+    }
+
+    boolean isForegroundProtectedOrBlockedForCapture() {
+        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+        UserManager users = getSystemService(UserManager.class);
+        boolean keyguardLocked = keyguard != null && keyguard.isKeyguardLocked();
+        boolean deviceLocked = keyguard != null && keyguard.isDeviceLocked();
+        boolean userUnlocked = users == null || users.isUserUnlocked();
+        List<AccessibilityWindowInfo> windows = getWindows();
+        AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+        AccessibilityNodeInfo primaryRoot = primary != null ? primary.getRoot() : null;
+        String pkg = activePackage;
+        if (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot)) {
+            pkg = primaryRoot.getPackageName().toString();
+        }
+        String securityOverlayPkg = findSystemSecurityOverlayPackage(windows);
+        if (securityOverlayPkg != null) {
+            return true;
+        }
+        String title = primary != null && primary.getTitle() != null ? primary.getTitle().toString() : "";
+        boolean privateTab = AlphaControlPolicy.isPrivateBrowserWindow(pkg, title, activeWindowFlagSecure);
+        boolean sensitiveFocused = isSensitiveViewActive(windows, primaryRoot);
+        AlphaControlPolicy.ScreenProtection protection = AlphaControlPolicy.classifyScreenProtection(
+            keyguardLocked, deviceLocked, userUnlocked, activeWindowFlagSecure, privateTab, sensitiveFocused
+        );
+        if (protection != AlphaControlPolicy.ScreenProtection.ScreenClear) {
+            return true;
+        }
+        String activity = pkg.equals(activePackage) ? activeActivity : "";
+        return !pkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(pkg, activity);
     }
 
     /** Record whether WindowManager reported FLAG_SECURE on the foreground window. */
@@ -634,8 +771,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
         AccessibilityNodeInfo primaryRoot = primary != null ? primary.getRoot() : null;
         boolean sensitive = isSensitiveViewActive(windows, primaryRoot);
-        boolean securityOverlay = hasSystemSecurityOverlay(windows);
-        String effectivePkg = securityOverlay ? "com.android.permissioncontroller" : (pkg == null ? "" : pkg);
+        String securityOverlayPkg = findSystemSecurityOverlayPackage(windows);
+        boolean securityOverlay = securityOverlayPkg != null;
+        String effectivePkg = securityOverlay ? securityOverlayPkg : (pkg == null ? "" : pkg);
         boolean privateTab = AlphaControlPolicy.isPrivateBrowserWindow(
             effectivePkg,
             primary != null && primary.getTitle() != null ? primary.getTitle().toString() : "",
@@ -672,20 +810,17 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return null;
     }
 
-    private static boolean hasSystemSecurityOverlay(List<AccessibilityWindowInfo> windows) {
-        if (windows == null) return false;
+    private static String findSystemSecurityOverlayPackage(List<AccessibilityWindowInfo> windows) {
+        if (windows == null) return null;
         for (AccessibilityWindowInfo window : windows) {
             AccessibilityNodeInfo root = window.getRoot();
             if (root == null || root.getPackageName() == null) continue;
             String pkg = root.getPackageName().toString();
-            if ("com.android.permissioncontroller".equals(pkg)
-                || "com.google.android.permissioncontroller".equals(pkg)
-                || "com.android.packageinstaller".equals(pkg)
-                || "com.google.android.packageinstaller".equals(pkg)) {
-                return true;
+            if (AlphaControlPolicy.isSystemSecurityOverlayPackage(pkg)) {
+                return pkg;
             }
         }
-        return false;
+        return null;
     }
 
     static String resolveNextActivity(
@@ -694,15 +829,23 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         String currentActivity,
         String eventClass
     ) {
-        if (eventClass != null && !eventClass.isEmpty()) {
-            return eventClass;
-        }
         String prev = previousPackage == null ? "" : previousPackage;
         String next = nextPackage == null ? "" : nextPackage;
+        String curr = currentActivity == null ? "" : currentActivity;
+        if (eventClass != null && !eventClass.isEmpty()) {
+            if (next.equals(prev) && !curr.isEmpty() && isTransientWidgetClass(eventClass)) {
+                return curr;
+            }
+            return eventClass;
+        }
         if (!next.equals(prev)) {
             return "";
         }
-        return currentActivity == null ? "" : currentActivity;
+        return curr;
+    }
+
+    private static boolean isTransientWidgetClass(String className) {
+        return className.startsWith("android.widget.") || className.startsWith("android.view.");
     }
 
     static boolean shouldRetryEmptyObservation(
@@ -790,7 +933,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (current == null) continue;
             visited++;
             if (isNodeAccessibilityDataSensitive(current)) return -1;
-            if (current.isPassword() && (current.isFocused() || current.isAccessibilityFocused())) return -1;
+            if (isNodeSensitive(current) && (current.isFocused() || current.isAccessibilityFocused())) return -1;
             int childCount = current.getChildCount();
             for (int c = childCount - 1; c >= 0; c--) {
                 AccessibilityNodeInfo child = current.getChild(c);
@@ -805,7 +948,17 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     private static boolean isNodeSensitive(AccessibilityNodeInfo node) {
-        return node.isPassword() || isNodeAccessibilityDataSensitive(node);
+        CharSequence hint = node.getHintText();
+        CharSequence desc = node.getContentDescription();
+        return AlphaControlPolicy.isSensitiveField(
+            node.isPassword(),
+            isNodeAccessibilityDataSensitive(node),
+            node.getInputType(),
+            node.isEditable(),
+            node.getViewIdResourceName(),
+            hint == null ? null : hint.toString(),
+            desc == null ? null : desc.toString()
+        );
     }
 
     private static String collectNodes(

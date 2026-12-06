@@ -213,4 +213,60 @@ public final class ReversibleProfileControllerTest {
         check(ReversibleProfileController.AndroidSettingStore.wireToBrightnessMode("disabled") == Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL, "disabled -> MANUAL");
         check(ReversibleProfileController.AndroidSettingStore.wireToBrightnessMode("bright") == -1, "invalid brightness mode fails closed");
     }
+
+    @Test
+    public void testPartialRestoreFailureRemainsRetryableWithoutOverwritingManualEditsAndTtlClampsOverflow() throws Exception {
+        Map<ReversibleProfileController.SettingKey, String> backing = new EnumMap<>(ReversibleProfileController.SettingKey.class);
+        backing.put(ReversibleProfileController.SettingKey.DO_NOT_DISTURB, "off");
+        backing.put(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE, "disabled");
+        java.util.concurrent.atomic.AtomicBoolean failDndRestore = new java.util.concurrent.atomic.AtomicBoolean(false);
+        ReversibleProfileController.SettingStore flakyStore = new ReversibleProfileController.SettingStore() {
+            @Override
+            public String read(ReversibleProfileController.SettingKey key) {
+                return backing.get(key);
+            }
+
+            @Override
+            public boolean write(ReversibleProfileController.SettingKey key, String value) {
+                if (failDndRestore.get() && key == ReversibleProfileController.SettingKey.DO_NOT_DISTURB) {
+                    return false;
+                }
+                backing.put(key, value);
+                return true;
+            }
+        };
+        ReversibleProfileController controller = new ReversibleProfileController(flakyStore);
+
+        ReversibleProfileController.ProfileReceipt overflowSafe = controller.apply(
+            ReversibleProfileController.focusProfile(),
+            10_000L,
+            Long.MAX_VALUE
+        );
+        check(overflowSafe.expiresAtMs == Long.MAX_VALUE, "huge ttl must clamp to Long.MAX_VALUE without overflowing negative");
+
+        failDndRestore.set(true);
+        AlphaUiControlExecutor executor = new AlphaUiControlExecutor(null, null, null, null, () -> false, 0L, null, null, controller);
+        AlphaUiControlExecutor.StepOutcome partialFail = executor.executeOperation(
+            new JSONObject().put("type", "profile_restore").put("receiptId", overflowSafe.receiptId),
+            0,
+            ""
+        );
+        check("refused".equals(partialFail.outcome), "partial restore write failure must refuse instead of reporting done");
+        check("PROFILE_RESTORE_FAILED".equals(partialFail.refusalCode), "partial restore failure reports PROFILE_RESTORE_FAILED");
+        check(partialFail.result != null && partialFail.result.getJSONArray("failedKeys").length() == 1, "failedKeys records failed DND restore");
+        check(!controller.getReceipt(overflowSafe.receiptId).restored, "receipt remains open until failed keys restore");
+        check("disabled".equals(backing.get(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE)), "already-restored key wrote baseline");
+
+        backing.put(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE, "user_manual_choice");
+        failDndRestore.set(false);
+        AlphaUiControlExecutor.StepOutcome retried = executor.executeOperation(
+            new JSONObject().put("type", "profile_restore").put("receiptId", overflowSafe.receiptId),
+            0,
+            ""
+        );
+        check("done".equals(retried.outcome), "retry succeeds once permission is restored");
+        check("off".equals(backing.get(ReversibleProfileController.SettingKey.DO_NOT_DISTURB)), "retried DND restored to baseline");
+        check("user_manual_choice".equals(backing.get(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE)), "retry never overwrites user edits on previously restored key");
+        check(controller.getReceipt(overflowSafe.receiptId).restored, "receipt closes after all remaining keys restore");
+    }
 }
