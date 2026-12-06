@@ -1586,7 +1586,7 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
 });
 
 describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign a release\")", () => {
-  it("refuses to map a Pixel module APK to a different release identity in a signing dry run", async () => {
+  it('refuses to map a Pixel module APK to a different release identity in a signing dry run (spec/release/index.md, "Story: Sign a release")', async () => {
     const directory = scratch();
     const source = "packages/modules/AdServices/adservices/apk/com.android.adservices.api";
     const request = {
