@@ -41,6 +41,7 @@ public final class ThinNotesObservation {
     public static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final String WALLET_SECTIONS = "wallet-sections";
     private static final String WALLET_ADD_PASS = "wallet-add-pass";
+    private static final Map<String, Integer> WALLET_PASS_TEXT_LIMITS = Map.of("Pass title", 120, "Issuer", 100, "Subtitle", 140);
     private static final List<String> WALLET_TABS = List.of("Crypto", "Passes & Cards");
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
@@ -181,9 +182,9 @@ public final class ThinNotesObservation {
             && "contacts-list".equals(layer) && "button".equals(role) && label != null && CONTACTS_LIST_READS.contains(label);
     }
 
-    public static boolean fillsWalletPassTitle(Profile profile, String layer, String role, String label) {
+    public static boolean fillsWalletPassField(Profile profile, String layer, String role, String label) {
         return "wallet".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && WALLET_ADD_PASS.equals(layer)
-            && "field".equals(role) && "Pass title".equals(label);
+            && "field".equals(role) && label != null && WALLET_PASS_TEXT_LIMITS.containsKey(label);
     }
 
     public static boolean retriesWorkflowRun(Profile profile, String layer, String role, String label) {
@@ -927,6 +928,7 @@ public final class ThinNotesObservation {
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        boolean walletPassField = fillsWalletPassField(profile, layer, role, label);
         boolean note = VIEW.equals(profile.app().id());
         boolean checklistItem = notesChecklistItem(profile, layer, role, label);
         boolean checklistRow = editsNotesChecklistItem(profile, layer, role, label);
@@ -938,14 +940,15 @@ public final class ThinNotesObservation {
         boolean startingPoint = maps(profile) && "maps-directions".equals(layer) && "field".equals(role) && "Starting point".equals(label);
         boolean recipientQuery = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "messages-new".equals(layer) && "field".equals(role) && "To".equals(label);
-        boolean lines = "field".equals(role) && !albumName && !startingPoint && !recipientQuery && !checklistItem && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
+        boolean lines = "field".equals(role) && !walletPassField && !albumName && !startingPoint && !recipientQuery && !checklistItem && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
             && !readsTelegramList(profile, layer, role, label) && !"telegram-new-chat".equals(layer) && !"notes-folder-rename".equals(layer) && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
-        int limit = checklistItem || checklistRow ? 500 : albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300
+        int limit = walletPassField ? WALLET_PASS_TEXT_LIMITS.get(label)
+            : checklistItem || checklistRow ? 500 : albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300
             : recipientQuery ? 230 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
         return value.length() <= limit && (!recipientQuery || (value.indexOf(',') < 0 && value.indexOf(';') < 0))
-            && (!messageDraftField(profile, layer, role, label) || !value.isBlank())
+            && (!(walletPassField || messageDraftField(profile, layer, role, label)) || !value.isBlank())
             && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !(lines && (code == '\t' || code == '\n')))
                 || code == 0x2028 || code == 0x2029);
     }
@@ -1020,12 +1023,13 @@ public final class ThinNotesObservation {
     }
 
     private static Offer walletAddPass(long revision, JSONArray controls) {
-        if (controls.length() > 2) return null;
+        if (controls.length() > WALLET_PASS_TEXT_LIMITS.size() + 1) return null;
         List<Control> allowed = new ArrayList<>(controls.length());
         for (int index = 0; index < controls.length(); index++) {
             var entry = controls.optJSONObject(index);
             var close = walletControl(entry, "button", "Close add pass");
-            var control = close != null ? close : walletControl(entry, "field", "Pass title");
+            var control = close != null ? close : entry != null && entry.opt("label") instanceof String label
+                && WALLET_PASS_TEXT_LIMITS.containsKey(label) ? walletControl(entry, "field", label) : null;
             if (control == null || allowed.stream().anyMatch(prior -> prior.label().equals(control.label()) || prior.id().equals(control.id()))) return null;
             allowed.add(control);
         }

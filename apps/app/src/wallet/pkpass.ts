@@ -1,6 +1,8 @@
 // spec/app/wallet/passes.md, "Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links"; spec/app/wallet/passes.md, "Story: Add or import a pass while rejecting raw payment card numbers"
 import type { BarcodeFormat, PassKind, PassSummary } from "../../gen/app__wallet__passes.ts";
 
+export const passTextLimits = { title: 120, organizationName: 100, subtitle: 140 } as const;
+
 /** One structured field displayed on a pass face or back. */
 export interface PassField {
   readonly key: string;
@@ -364,9 +366,9 @@ export async function parsePkpass(bytes: Uint8Array, id: string): Promise<Pkpass
   const record: PassRecord = {
     id,
     kind,
-    title: title.slice(0, 120),
-    subtitle: subtitle.slice(0, 140),
-    organizationName: organizationName.slice(0, 100),
+    title: title.slice(0, passTextLimits.title),
+    subtitle: subtitle.slice(0, passTextLimits.subtitle),
+    organizationName: organizationName.slice(0, passTextLimits.organizationName),
     serialNumber: serialNumber.slice(0, 80),
     barcodeFormat,
     barcodeValue: barcodeMessage.slice(0, 2048),

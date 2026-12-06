@@ -141,6 +141,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Map credits" },
       },
       {
+        text: "Fill Issuer with Fixture Art Gallery", view: "wallet", layer: "wallet-add-pass",
+        controls: [{ role: "field", label: "Issuer" }, { role: "field", label: "Subtitle" }],
+        operation: { type: "screen_fill", label: "Issuer", value: "Fixture Art Gallery" },
+      },
+      {
+        text: "Fill Subtitle with Synthetic afternoon visit", view: "wallet", layer: "wallet-add-pass",
+        controls: [{ role: "field", label: "Subtitle" }],
+        operation: { type: "screen_fill", label: "Subtitle", value: "Synthetic afternoon visit" },
+      },
+      {
         text: "Press Retry map", view: "maps", layer: "maps-browse",
         controls: [{ role: "button", label: "Search" }, { role: "button", label: "Retry map" }],
         operation: { type: "screen_press", label: "Retry map" },

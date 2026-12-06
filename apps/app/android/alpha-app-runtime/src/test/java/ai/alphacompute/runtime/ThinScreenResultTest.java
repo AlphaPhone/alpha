@@ -91,35 +91,38 @@ public final class ThinScreenResultTest {
         assertEquals(1, expired.scripts().stream().filter(DISPATCH::equals).count());
     }
 
-    @Test public void confirmsWalletPassTitleAfterAnOrdinaryCallbackDeadlineWithoutRepeatingTheFill() {
+    @Test public void confirmsWalletPassFieldsAfterAnOrdinaryCallbackDeadlineWithoutRepeatingTheFill() {
         var profile = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Wallet"), ThinNotesObservation.APP_ACTION);
         var offer = ThinNotesObservation.offer(profile, """
             {"protocol":"ai.alphacompute.screen.v1","view":"wallet","layer":"wallet-add-pass","revision":1,
              "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"field","label":"Pass title"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"field","label":"Issuer"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5","role":"field","label":"Subtitle"},
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"Close add pass"}]}
             """);
-        var title = offer.controls().get(0);
-        boolean needsFocus = ThinNotesObservation.needsActionFocus(profile, offer.layer(), title.role(), title.label());
-        assertFalse(needsFocus);
-        long deadline = AlphaBaseActivity.screenReadbackDuration(profile, offer, title, needsFocus, false);
+        for (var field : offer.controls().subList(0, 3)) {
+            boolean needsFocus = ThinNotesObservation.needsActionFocus(profile, offer.layer(), field.role(), field.label());
+            assertFalse(needsFocus);
+            long deadline = AlphaBaseActivity.screenReadbackDuration(profile, offer, field, needsFocus, false);
 
-        var retained = new WebViewBoundary();
-        retained.start(deadline);
-        retained.respond(0, "\"pending\"");
-        while (retained.scheduled != null && retained.now < 1_800) retained.nextPoll();
-        retained.respond(retained.calls.size() - 1, "\"applied\"");
-        assertEquals(List.of("applied"), retained.replies);
-        assertEquals(1, retained.scripts().stream().filter(DISPATCH::equals).count());
+            var retained = new WebViewBoundary();
+            retained.start(deadline);
+            retained.respond(0, "\"pending\"");
+            while (retained.scheduled != null && retained.now < 1_800) retained.nextPoll();
+            retained.respond(retained.calls.size() - 1, "\"applied\"");
+            assertEquals(List.of("applied"), retained.replies);
+            assertEquals(1, retained.scripts().stream().filter(DISPATCH::equals).count());
 
-        var replaced = new WebViewBoundary();
-        replaced.start(deadline);
-        replaced.respond(0, "\"pending\"");
-        while (replaced.scheduled != null && replaced.now < 1_800) replaced.nextPoll();
-        replaced.current = false;
-        replaced.respond(replaced.calls.size() - 1, "\"applied\"");
-        assertEquals(List.of("uncertain"), replaced.replies);
-        assertEquals(1, replaced.scripts().stream().filter(DISPATCH::equals).count());
-        assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(profile, offer, offer.controls().get(1), false, false));
+            var replaced = new WebViewBoundary();
+            replaced.start(deadline);
+            replaced.respond(0, "\"pending\"");
+            while (replaced.scheduled != null && replaced.now < 1_800) replaced.nextPoll();
+            replaced.current = false;
+            replaced.respond(replaced.calls.size() - 1, "\"applied\"");
+            assertEquals(List.of("uncertain"), replaced.replies);
+            assertEquals(1, replaced.scripts().stream().filter(DISPATCH::equals).count());
+        }
+        assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(profile, offer, offer.controls().get(3), false, false));
     }
 
     private static final class WebViewBoundary {

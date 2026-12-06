@@ -4,11 +4,11 @@ import type { ManagedRuntime } from "effect";
 import { Building2, FileUp, ShieldAlert, Ticket } from "lucide-react";
 import { useRef, useState } from "react";
 import type { BarcodeFormat, Machine as PassesMachine, PassKind } from "../../gen/app__wallet__passes.effect.vibe";
-import { bindScreenFill, reportScreenPress, seeScreen, walletPassDraftLayer, walletSections, walletSectionsLayer } from "../assistant/screen-dom.ts";
+import { bindScreenFill, reportScreenPress, seeScreen, walletPassDraftFields, walletPassDraftLayer, walletSections, walletSectionsLayer } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Passing } from "./machines.ts";
 import { type PassRecords, importPkpassBytes, saveBankQuickLink, saveManualPass } from "./passes.vibe";
-import { BANK_PRESETS, containsPaymentCardData, type PassField } from "./pkpass.ts";
+import { BANK_PRESETS, containsPaymentCardData, passTextLimits, type PassField } from "./pkpass.ts";
 
 /** Props for the Add Pass / Import .pkpass / Add Bank Quick-Link sheet. */
 export interface AddPassSheetProps {
@@ -61,8 +61,11 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
 
   const close = { type: "closeAdd" } as const;
   const manual = publicPasses && initialMode === "manual" && mode === "manual";
-  const pristine = manual && !busy && kind === "LoyaltyCard" && barcodeFormat === "Code128"
-    && [title, subtitle, organization, barcodeValue, nfcMessage, fieldLabel, fieldValue, bankName, bankUrl, error].every((value) => value === "");
+  const safeDraft = manual && !busy && kind === "LoyaltyCard" && barcodeFormat === "Code128"
+    && [barcodeValue, nfcMessage, fieldLabel, fieldValue, bankName, bankUrl, error].every((value) => value === "")
+    && title.length <= passTextLimits.title && organization.length <= passTextLimits.organizationName && subtitle.length <= passTextLimits.subtitle
+    && !containsPaymentCardData([title, organization, subtitle]);
+  const pristine = safeDraft && title === "" && organization === "" && subtitle === "";
   const closedToPasses = (element: HTMLButtonElement) => {
     const panel = sheet.current;
     const sections = walletSections(element.ownerDocument);
@@ -87,18 +90,31 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
       return shown?.root !== undefined && arrived(shown.root);
     }));
   };
-  const bindTitle = (input: HTMLInputElement | null) => {
-    if (input === null) return;
-    return bindScreenFill(input, (value) => {
-      const panel = sheet.current;
-      if (!pristine || !panel?.contains(input) || input.value !== "" || value.trim() === "" || value.length > 120
-        || /[\p{Cc}\u2028\u2029]/u.test(value) || containsPaymentCardData([value])) return undefined;
-      return {
-        apply: () => setTitle(value),
-        confirmed: () => panel.isConnected && sheet.current === panel && panel.contains(input) && input.value === value,
-        retainedField: true,
-      };
-    });
+  const passField = (label: typeof walletPassDraftFields[number], text: string, limit: number, set: (value: string) => void) => {
+    const editable = safeDraft && text === "";
+    return {
+      "data-alpha-wallet-pass-field": label,
+      "data-alpha-thin-control": editable ? "" : undefined,
+      "data-screen-value-withheld": "",
+      ref: editable ? (input: HTMLInputElement | null) => {
+        if (input === null) return undefined;
+        return bindScreenFill(input, (value) => {
+          const panel = sheet.current;
+          if (!panel?.hasAttribute("data-alpha-wallet-safe-pass-draft") || !panel.contains(input) || input.value !== ""
+            || value.trim() === "" || value.length > limit || /[\p{Cc}\u2028\u2029]/u.test(value)
+            || containsPaymentCardData([value])) return undefined;
+          const peers = Array.from(panel.querySelectorAll<HTMLInputElement>("input[data-alpha-wallet-pass-field]"))
+            .filter((peer) => peer !== input).map((peer) => ({ peer, value: peer.value }));
+          if (peers.length !== walletPassDraftFields.length - 1) return undefined;
+          return {
+            apply: () => set(value),
+            confirmed: () => panel.isConnected && sheet.current === panel && panel.hasAttribute("data-alpha-wallet-safe-pass-draft")
+              && panel.contains(input) && input.value === value && peers.every((entry) => panel.contains(entry.peer) && entry.peer.value === entry.value),
+            retainedField: true,
+          };
+        });
+      } : undefined,
+    };
   };
 
   const handleFile = async (file: File | undefined) => {
@@ -142,6 +158,7 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent ref={sheet} title="Add to Passes" closeLabel="Close add pass" withAskAlpha={manual}
         data-alpha-thin-layer={manual ? walletPassDraftLayer : undefined} data-alpha-thin-describe={manual ? "" : undefined}
+        data-alpha-wallet-safe-pass-draft={safeDraft ? "" : undefined}
         closeButtonProps={pristine ? { ref: bindClose, "data-alpha-thin-control": walletSectionsLayer, "data-screen-press-receipt": "" } : undefined}>
         <div className="flex flex-col gap-4 pb-2">
           <div className="flex gap-2" role="group" aria-label="Add pass mode" data-screen-withheld="">
@@ -198,21 +215,22 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="wallet-pass-title">Pass title</Label>
                 <Input id="wallet-pass-title" aria-label="Pass title" value={title} onChange={(e) => setTitle(e.target.value)}
-                  ref={pristine ? bindTitle : undefined} data-alpha-wallet-pass-title={pristine ? "" : undefined}
-                  data-alpha-thin-control={pristine ? "" : undefined} data-screen-value-withheld=""
+                  {...passField("Pass title", title, passTextLimits.title, setTitle)}
                   placeholder="e.g. Blue Bottle Rewards or SFO to NRT" />
               </div>
-              <div className="contents" data-screen-withheld="">
               <div className="grid grid-cols-2 gap-2">
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="wallet-pass-org">Issuer</Label>
-                  <Input id="wallet-pass-org" aria-label="Issuer" value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="e.g. United" />
+                  <Input id="wallet-pass-org" aria-label="Issuer" value={organization} onChange={(e) => setOrganization(e.target.value)}
+                    {...passField("Issuer", organization, passTextLimits.organizationName, setOrganization)} placeholder="e.g. United" />
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="wallet-pass-subtitle">Subtitle</Label>
-                  <Input id="wallet-pass-subtitle" aria-label="Subtitle" value={subtitle} onChange={(e) => setSubtitle(e.target.value)} placeholder="e.g. Gate G12 / Seat 4A" />
+                  <Input id="wallet-pass-subtitle" aria-label="Subtitle" value={subtitle} onChange={(e) => setSubtitle(e.target.value)}
+                    {...passField("Subtitle", subtitle, passTextLimits.subtitle, setSubtitle)} placeholder="e.g. Gate G12 / Seat 4A" />
                 </div>
               </div>
+              <div className="contents" data-screen-withheld="">
               <div className="flex flex-wrap gap-1.5" role="group" aria-label="Barcode format">
                 {BARCODE_FORMATS.map((option) => (
                   <Chip key={option.format} pressed={barcodeFormat === option.format} onPressedChange={() => setBarcodeFormat(option.format)}>

@@ -56,18 +56,33 @@ public final class AlphaSuitePolicyTest {
             ThinNotesObservation.offer(wallet, sections).controls().get(2));
         assertNull(ThinNotesObservation.offer(wallet, sections.replace("Add pass", "Send")));
         assertNull(ThinNotesObservation.offer(wallet, sections.replace(close, id)));
+        String issuer = "c54c40df-7eb4-4cfe-ad11-6095294b63c6";
+        String subtitle = "c54c40df-7eb4-4cfe-ad11-6095294b63c7";
         var draft = """
             {"protocol":"ai.alphacompute.screen.v1","view":"wallet","layer":"wallet-add-pass","revision":5,
              "controls":[{"role":"button","label":"Close add pass","id":"%s"},
-               {"role":"field","label":"Pass title","id":"%s"}]}
-            """.formatted(close, id);
+               {"role":"field","label":"Pass title","id":"%s"},{"role":"field","label":"Issuer","id":"%s"},
+               {"role":"field","label":"Subtitle","id":"%s"}]}
+            """.formatted(close, id, issuer, subtitle);
         var manual = ThinNotesObservation.offer(wallet, draft);
         assertNotNull(manual);
         assertEquals("Add to Passes", manual.publicTitle());
         assertEquals(List.of(new ThinNotesObservation.Control(close, "button", "Close add pass", null, false),
-            new ThinNotesObservation.Control(id, "field", "Pass title", null, false)), manual.controls());
+            new ThinNotesObservation.Control(id, "field", "Pass title", null, false),
+            new ThinNotesObservation.Control(issuer, "field", "Issuer", null, false),
+            new ThinNotesObservation.Control(subtitle, "field", "Subtitle", null, false)), manual.controls());
+        for (var field : Map.of("Pass title", 120, "Issuer", 100, "Subtitle", 140).entrySet()) {
+            assertTrue(ThinNotesObservation.acceptsInput(wallet, manual.layer(), "field", field.getKey(), "A".repeat(field.getValue())));
+            assertFalse(ThinNotesObservation.acceptsInput(wallet, manual.layer(), "field", field.getKey(), "A".repeat(field.getValue() + 1)));
+            assertFalse(ThinNotesObservation.acceptsInput(wallet, manual.layer(), "field", field.getKey(), "A\nB"));
+            assertFalse(ThinNotesObservation.acceptsInput(wallet, manual.layer(), "field", field.getKey(), "   "));
+        }
         assertNull(ThinNotesObservation.offer(wallet, draft.replace("Close add pass", "Save pass")));
         assertNull(ThinNotesObservation.offer(wallet, draft.replace("Pass title", "Barcode or member code")));
+        assertNull(ThinNotesObservation.offer(wallet, draft.replace("Issuer", "NFC tap payload (optional)")));
+        assertNull(ThinNotesObservation.offer(wallet, draft.replace("Subtitle", "Issuer")));
+        assertNull(ThinNotesObservation.offer(wallet, draft.replace(subtitle, issuer)));
+        assertNull(ThinNotesObservation.offer(wallet, draft.replace("\"label\":\"Subtitle\"", "\"label\":\"Subtitle\",\"value\":\"Private subtitle\"")));
         assertNull(ThinNotesObservation.offer(wallet, draft.replace("\"label\":\"Pass title\"", "\"label\":\"Pass title\",\"value\":\"Private title\"")));
         assertNull(ThinNotesObservation.offer(notes, draft.replace("\"view\":\"wallet\"", "\"view\":\"notes\"")));
         var blank = draft.substring(0, draft.indexOf("\"controls\"")) + "\"controls\":[]}";

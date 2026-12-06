@@ -21,6 +21,7 @@ export interface SeenScreen {
 
 export const walletSectionsLayer = "wallet-sections";
 export const walletPassDraftLayer = "wallet-add-pass";
+export const walletPassDraftFields = ["Pass title", "Issuer", "Subtitle"] as const;
 export const mapsCreditsLayer = "maps-credits";
 const contactsCardLayer = "contacts-detail";
 const walletTabLabels = ["Crypto", "Passes & Cards"] as const;
@@ -386,13 +387,15 @@ function walletScreen(page: Element, front: Element | undefined): SeenScreen {
     const surface = visibleSurface(front);
     const fields = [
       ['button[aria-label="Close add pass"][data-screen-press-receipt]', "button", "Close add pass"],
-      ["input[data-alpha-wallet-pass-title][data-screen-value-withheld]", "field", "Pass title"],
+      ...walletPassDraftFields.map((label) =>
+        [`input[data-alpha-wallet-pass-field="${label}"][data-alpha-thin-control][data-screen-value-withheld]`, "field", label] as const),
     ] as const;
     const controls = fields.flatMap(([selector, role, label]) => {
       const [element, duplicate] = front.querySelectorAll(selector);
       const seen = element !== undefined && duplicate === undefined ? controlOf(element, surface) : undefined;
       return seen?.near && seen.control.role === role && seen.control.label === label && seen.control.value === undefined
-        && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element) ? [seen] : [];
+        && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element)
+        && (role !== "field" || ownedFills.has(seen.element)) ? [seen] : [];
     });
     return { root: front, layer: walletPassDraftLayer, controls, text: "Add to Passes" };
   }
