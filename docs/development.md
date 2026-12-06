@@ -305,11 +305,22 @@ For a new release administrator session, use `gcloud auth application-default lo
 Terraform reads the administrator's email for Compute quota
 requests. A quota-project override on Google's identity endpoint can leave that
 contact empty and cause Google to reject the increase. Runtime authentication uses
-GitHub OIDC. The existing five secrets in the
-protected GitHub `release` environment supply both enrolled identities. They stay out of
-Terraform, service-account JSON files, VM metadata, and the host images.
-Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the reviewed
-`main` commit to verify the public fingerprints.
+GitHub OIDC. The protected GitHub `release` environment holds the existing five
+launcher and OS secrets and three secrets for the APKs inside Android system modules.
+The Pixel dispatch forwards all eight names to the compute workflow and the pinned
+signer reads them in the release environment. A normal release needs no key setup.
+
+For module-key recovery only, the release administrator uses the generation-pinned,
+GCP KMS-wrapped backup in the [signing handoff](https://github.com/AlphaPhone/alpha/issues/661)
+and its [recovery check](https://github.com/AlphaPhone/alpha/issues/672).
+`ALPHA_OS_MODULE_KEYS_PART1_B64` and `ALPHA_OS_MODULE_KEYS_PART2_B64` hold
+separately base64-encoded byte chunks of one gzip-compressed tar archive. It contains
+exactly one encrypted PKCS#8 DER file named `<role>.pk8.enc` for each of the 14
+additional module APK certificates. The independent `ALPHA_OS_MODULE_KEYS_PASSPHRASE`
+opens them in memory on the signer. Keep all private material out of logs, Terraform,
+service-account files, VM metadata and host images. Run the [custody proof](../.github/workflows/release-custody-proof.yml)
+on the reviewed main commit after recovery. Its receipt must show 26 matching key pairs
+with distinct public keys. It exposes only public fingerprints.
 
 1. Apply the release [Terraform module](../infra/pixel-release/main.tf) from either
    computer using the existing private, versioned bucket `alpha-aosp-lab-20261024-pixel-tfstate`.
