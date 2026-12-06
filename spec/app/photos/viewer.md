@@ -311,6 +311,13 @@ reports it as the video plays, and playing stops at the end. The viewer
 shows the elapsed time and total length. The owner can mute or unmute the
 video without changing its playback position.
 
+In standalone Photos, Ask Alpha can press Play video or Pause video in
+the current decoded original clip's visible controls. The phone confirms
+playback only when the same mounted player actually starts or pauses and
+shows the corresponding control. The screen description uses the fixed
+Video title and the available playback label. The owner keeps the
+clip's file details and other playback controls.
+
 In standalone Photos, Ask Alpha can press Preview trim or Pause preview
 on the current loaded video edit. The press is confirmed only when the
 same player and trim show the requested playback state. Previewing leaves

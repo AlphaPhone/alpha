@@ -685,6 +685,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["photos", new Map([
     ["photos-crop", "Crop photo"],
+    ["photos-clip-viewer", "Video"],
     ["photos-clip-editor", "Edit video"],
     ["photos-albums-tools", "Photos tools"],
     ["photos-album-tools", "Photos tools"],

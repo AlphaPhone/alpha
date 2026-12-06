@@ -782,7 +782,7 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md, "Story: Edit a photo or trim a video")', async () => {
+it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md, "Story: Look at a photo or video"; spec/app/photos/viewer.md, "Story: Edit a photo or trim a video")', async () => {
   await page.viewport(412, 915);
   const world = { ...scene(), phone: true };
   clipIn(world, new URL("./fakes/img/clip.webm", import.meta.url).href);
@@ -817,19 +817,42 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
     await expect.poll(() => outcome === "pending" ? bridge?.status(id) : outcome).toBe("applied");
     return id;
   };
+  await expect.poll(() => offeredId("Play video")).toBeTypeOf("string");
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-clip-viewer", controls: [
     { label: "Back from photo", role: "button", id: expect.any(String) },
+    { label: "Play video", role: "button", id: expect.any(String) },
     { label: "Edit video", role: "button", id: expect.any(String) },
     { label: "Video info", role: "button", id: expect.any(String) },
   ] });
+  expect(JSON.stringify(offer())).not.toMatch(/Clip\.mp4|Replay video|Video position|Mute video/u);
   const original = document.querySelector("video");
+  if (!original) throw new Error("The original Photos player did not mount");
   const before = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+  const playedOriginal = await apply("Play video");
+  const pause = page.getByRole("button", { name: "Pause video", exact: true });
+  await expect.element(pause).toBeEnabled();
+  const pauseOriginal = offeredId("Pause video") ?? "";
+  const playingFrom = original.currentTime;
+  expect(original.paused).toBe(false);
+  await expect.poll(() => original.currentTime).toBeGreaterThan(playingFrom + 0.15);
+  expect(bridge?.perform(pauseOriginal)).toBe("pending");
+  await expect.poll(() => bridge?.status(pauseOriginal)).toBe("applied");
+  await expect.element(page.getByRole("button", { name: "Play video", exact: true })).toBeEnabled();
+  const pausedOriginal = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+  expect([document.querySelector("video") === original, original.paused, pausedOriginal.open, pausedOriginal.read.ticket,
+    pausedOriginal.revision, pausedOriginal.playing, pausedOriginal.editing, saved])
+    .toEqual([true, true, before.open, before.read.ticket, before.revision, false, false, 0]);
+  expect(original.currentTime).toBeGreaterThan(playingFrom);
+  expect(bridge?.perform(playedOriginal)).toBe("refused");
+  expect(bridge?.perform(pauseOriginal)).toBe("refused");
+  const retiredPlay = offeredId("Play video") ?? "";
   const close = page.getByRole("button", { name: "Close video editor", exact: true });
   let retiredClose: string;
   try {
     await edit.click();
     await requested.promise;
     await expect.element(close).toBeEnabled();
+    expect(bridge?.perform(retiredPlay)).toBe("refused");
     const pending = bridge?.read();
     expect(pending?.offer).toMatchObject({ view: "photos", layer: "photos-clip-editor",
       controls: [{ label: "Close video editor", role: "button", id: expect.any(String) }] });

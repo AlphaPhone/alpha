@@ -233,6 +233,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_fill", label: "Phone", value: phone },
       },
       {
+        text: "Press Play video", view: "photos", layer: "photos-clip-viewer",
+        controls: [{ role: "button", label: "Play video" }],
+        operation: { type: "screen_press", label: "Play video" },
+      },
+      {
+        text: "Press Pause video", view: "photos", layer: "photos-clip-viewer",
+        controls: [{ role: "button", label: "Pause video" }],
+        operation: { type: "screen_press", label: "Pause video" },
+      },
+      {
         text: "Press Preview trim", view: "photos", layer: "photos-clip-editor",
         controls: [{ role: "button", label: "Preview trim" }],
         operation: { type: "screen_press", label: "Preview trim" },
@@ -564,6 +574,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Rename album is open in Photos. I can see Cancel." },
         { view: "photos", layer: "photos-rename-album", title: "Fixture private album", button: "Cancel",
           reply: "In Photos, I can see Cancel." },
+        { view: "photos", layer: "photos-clip-viewer", title: "Video", button: "Play video",
+          reply: "Video is open in Photos. I can see Play video." },
+        { view: "photos", layer: "photos-clip-viewer", title: "Fixture private video", button: "Pause video",
+          reply: "In Photos, I can see Pause video." },
         { view: "photos", layer: "photos-clip-editor", title: "Edit video", button: "Preview trim",
           reply: "Edit video is open in Photos. I can see Preview trim." },
         { view: "photos", layer: "photos-clip-editor", title: "Fixture private video", button: "Pause preview",

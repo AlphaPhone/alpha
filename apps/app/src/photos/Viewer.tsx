@@ -312,22 +312,29 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
     };
     return { player, viewer, read };
   };
-  const canPreview = canEditClip && (allows({ type: "play" }) || allows({ type: "pause" }) || replay);
-  const previewWitness = ordinaryOwnerClip && thinOpeningReady && canPreview ? JSON.stringify([
-    clipEditVisit, state.edit.start, state.edit.end, state.playing, state.playing ? null : state.position,
+  const canPlayOrPause = allows({ type: "play" }) || allows({ type: "pause" });
+  const canPreview = canEditClip && (canPlayOrPause || replay);
+  const originalPlayback = thinClip === "photos-clip-viewer" && chrome && !state.info && decoding?.loaded === true && canPlayOrPause;
+  const playbackRange = originalPlayback ? { start: 0, end: state.duration } : thinOpeningReady && canPreview ? state.edit : undefined;
+  const playbackWitness = ordinaryOwnerClip && playbackRange !== undefined ? JSON.stringify([
+    clipEditVisit, state.editing, playbackRange.start, playbackRange.end, state.playing, state.playing ? null : state.position,
   ]) : undefined;
-  const bindPreview = (button: HTMLButtonElement | null) => {
-    if (!button || previewWitness === undefined) return undefined;
-    return thinScreenConfirmation(button, previewWitness, async (press, here) => {
+  const bindPlayback = (button: HTMLButtonElement | null) => {
+    if (!button || playbackWitness === undefined || playbackRange === undefined) return undefined;
+    return thinScreenConfirmation(button, playbackWitness, async (press, here) => {
       const mounted = mountedClip(button);
       if (!mounted) return false;
       const exact = (playing: boolean) => {
         const live = mounted.read();
         const player = mounted.player;
-        return live !== undefined && live.editing && live.preview.revision === state.preview.revision && live.preview.showing
-          && live.preview.shown === state.preview.shown && live.edit.start === state.edit.start && live.edit.end === state.edit.end
-          && live.playing === playing && player.paused !== playing
-          && (!playing || (player.currentTime >= live.edit.start / 10 && player.currentTime < live.edit.end / 10));
+        if (live === undefined || live.editing !== state.editing || live.preview.revision !== state.preview.revision
+          || live.playing !== playing || player.paused === playing) return false;
+        if (originalPlayback) {
+          if (!live.chrome || live.info || live.duration !== playbackRange.end
+            || button.getAttribute("aria-label") !== (playing ? "Pause video" : "Play video")) return false;
+        } else if (!live.preview.showing || live.preview.shown !== state.preview.shown
+          || live.edit.start !== playbackRange.start || live.edit.end !== playbackRange.end) return false;
+        return !playing || (player.currentTime >= playbackRange.start / 10 && player.currentTime < playbackRange.end / 10);
       };
       if (!exact(state.playing)) return false;
       let finished: Promise<boolean> | undefined;
@@ -439,9 +446,11 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
       </>}
     </div>
   );
+  const originalPlaybackRef = originalPlayback && playbackWitness !== undefined ? bindPlayback : undefined;
   const playOverlay = showing && state.kind === "Clip" && !state.editing ? (
-    <Button variant="ghost" size="icon" className={cn("absolute top-1/2 left-1/2 z-20 size-18 -translate-1/2 rounded-full bg-background/70 font-normal text-foreground hover:bg-background/80 motion-safe:transition-opacity", state.playing && !chrome && hiddenChrome)}
-      disabled={!allows({ type: "pause" }) && !allows({ type: "play" }) && !replay} aria-label={state.playing ? "Pause video" : replay ? "Replay video" : "Play video"} onClick={ownerPlayback}>
+    <Button ref={originalPlaybackRef} data-alpha-thin-control={originalPlaybackRef === undefined ? undefined : ""}
+      variant="ghost" size="icon" className={cn("absolute top-1/2 left-1/2 z-20 size-18 -translate-1/2 rounded-full bg-background/70 font-normal text-foreground hover:bg-background/80 motion-safe:transition-opacity", state.playing && !chrome && hiddenChrome)}
+      disabled={!canPlayOrPause && !replay} aria-label={state.playing ? "Pause video" : replay ? "Replay video" : "Play video"} onClick={ownerPlayback}>
       {state.playing ? <Pause className="size-7" /> : <Play className="size-7 fill-current" />}
     </Button>
   ) : undefined;
@@ -486,7 +495,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
         }} />
       {clipEditor && <AtPosition runtime={runtime}>{(position) => <ClipEditor key={state.read.ticket} duration={state.duration} edit={state.edit} position={position} playing={state.playing} status={editStatus}
         thinRevision={thinEditReady ? `${state.read.ticket}:${state.preview.revision}` : undefined}
-        onPreview={canPreview ? ownerPlayback : undefined} previewControl={previewWitness === undefined ? undefined : bindPreview}
+        onPreview={canPreview ? ownerPlayback : undefined} previewControl={playbackWitness === undefined ? undefined : bindPlayback}
         onTrim={canEditClip ? (start, end) => {
           const clip = videoRef.current;
           const event = { type: "trim", start, end } satisfies Event;
