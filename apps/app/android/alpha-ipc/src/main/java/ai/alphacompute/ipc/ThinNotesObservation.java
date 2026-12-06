@@ -329,6 +329,7 @@ public final class ThinNotesObservation {
             boolean workflowsClock = "workflows-clock-alarms".equals(layer);
             boolean workflowsInput = "workflows-step-input-options".equals(layer);
             boolean workflowsOperation = "workflows-step-operation-options".equals(layer);
+            boolean workflowsReview = "workflows-save-review".equals(layer);
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
             boolean digestList = "workflows-digests".equals(layer);
@@ -363,6 +364,7 @@ public final class ThinNotesObservation {
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
             if (workflowsClock && (!workflows || controls.length() != 1)) return null;
             if ((workflowsInput || workflowsOperation) && !workflows) return null;
+            if (workflowsReview && (!workflows || controls.length() != 1)) return null;
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
@@ -448,6 +450,7 @@ public final class ThinNotesObservation {
                 case "workflows-clock-alarms" -> "Clock alarms";
                 case "workflows-step-input-options" -> "Input from";
                 case "workflows-step-operation-options" -> "Step";
+                case "workflows-save-review" -> "Review workflow";
                 case "workflows-run-details" -> "Run details";
                 case "workflows-digests" -> "Scheduled digests";
                 case "workflows-digest-draft" -> "Schedule digest";
@@ -492,6 +495,9 @@ public final class ThinNotesObservation {
                 String id = control.opt(ID) instanceof String value ? value : null;
                 if ("Input from".equals(label) && (!workflows || !"workflows-step-draft".equals(layer)
                     || !"field".equals(role) || disabled || consequence != null || id == null)) return null;
+                if ((workflowsReview || "Review workflow".equals(label)) && (!workflows || !"button".equals(role)
+                    || disabled || consequence != null || id == null
+                    || (workflowsReview ? !"Cancel".equals(label) : !"workflows-step-draft".equals(layer)))) return null;
                 if (workflows) {
                     boolean stepOrdinal = WORKFLOW_STEP_ORDINAL.matcher(label).matches();
                     if (workflowsInput ? !stepOrdinal || !"option".equals(role) || disabled || consequence != null || id == null : stepOrdinal) return null;

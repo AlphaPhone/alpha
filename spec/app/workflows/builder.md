@@ -39,7 +39,7 @@ It can press Supplied text or Compose text in the empty editable draft
 when the Step field could select them. The same editor shows the chosen
 operation after the picker closes. Editing the draft retires those presses.
 Back keeps both steps in the local draft. The offer carries control names
-only. The review, its Save, and generation remain with the owner.
+only. Generation remains with the owner.
 
 ### The builder holds the owner, the workflow being written and its version, the agent's offer, the draft, its name, steps and schedule, the phone's list to choose from, the review and the save
 
@@ -394,6 +394,12 @@ pure def sometimesTheDraftConflicts(b: Builder): bool = b.draft.sync == D::Confl
 > As the owner, I want to see exactly what will be saved and confirm it,
 > the agent to apply my save once, on the version I edited, and to be told
 > when Alpha cannot tell whether it did.
+
+When the kept workflow draft can be reviewed, Ask Alpha can press
+Review workflow to open its normal save review. The agent can describe
+that review by its fixed title and press Cancel to return to the same
+kept draft. The draft's name and schedule stay private, and only the owner
+can press Save workflow or review and send an unconfirmed request again.
 
 ### Saving is reviewed on a named draft kept on the phone, with steps all offered, while no run of it is unfinished
 

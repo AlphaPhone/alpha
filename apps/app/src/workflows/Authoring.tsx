@@ -5,11 +5,11 @@ import { ListChecks, Plus, Sparkles } from "lucide-react";
 import { type RefObject, useRef, useState, useSyncExternalStore } from "react";
 import { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
-import { type Builder, type Event, canSetPreset, canSetTime, maxName, unlocked } from "../../gen/app__workflows__builder.ts";
+import { type Builder, type Event, canReviewSave, canSetPreset, canSetTime, maxName, unlocked } from "../../gen/app__workflows__builder.ts";
 import type { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
 import { useMachine as useGenerate } from "../../gen/app__workflows__generate.react.ts";
 import { maxDescription } from "../../gen/app__workflows__generate.ts";
-import type { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
+import { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
 import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
 import type { Preset } from "../../gen/app__workflows__schedule.ts";
@@ -37,6 +37,7 @@ const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frida
 const builderLayer = "workflows-step-draft";
 const inputChoicesLayer = "workflows-step-input-options";
 const operationChoicesLayer = "workflows-step-operation-options";
+const saveReviewLayer = "workflows-save-review";
 const defaultOperations = new Set<DraftOperation>(["supplied_text", "compose_draft"]);
 
 function scheduleTime(value: string): Extract<Event, { type: "setTime" }> | undefined {
@@ -315,6 +316,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const builderRef = useRef<HTMLElement>(null);
   const stepsRef = useRef<HTMLOListElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
+  const reviewRef = useRef<HTMLDivElement>(null);
   const state = builder.state;
   const model = generate.state;
   if (!state || state.owner !== owner) return <Spinner aria-label="Opening Workflows" />;
@@ -339,6 +341,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         && (layer === describeLayer ? anchor === promptRef.current : anchor.contains(currentBuilder));
     });
   const review = { type: "reviewSave", unfinished } as const;
+  const cancelReview = { type: "cancelSave" } as const;
   const confirm: Event = state.save.offered ? { type: "confirmResend" } : { type: "confirmSave", unfinished };
   const clock = `${String(state.when.hour).padStart(2, "0")}:${String(state.when.minute).padStart(2, "0")}`;
   const options = draft.catalog ? available(draft.catalog, draft.device)
@@ -353,6 +356,36 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const canEditTime = builder.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
   const thinSchedule = mayOfferPrompt && state.schedules;
   const readBuilder = () => runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get()));
+  const keptForReview = (current: Builder) => current.open && draftStamp(current) === draftRevision
+    && current.draft.sync === "Kept" && !current.save.offered && !current.save.live;
+  const showingReview = (current: Builder) => keptForReview(current) && current.review.showing
+    && current.shown === current.draft.edits && current.review.shown === current.review.revision;
+  const mayReview = mayOfferPrompt && !state.save.offered && builder.can(review);
+  const pendingReview = showingReview(state);
+  const bindReview = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      const editor = builderRef.current;
+      const before = readBuilder();
+      const run = runtime.runSync(Effect.flatMap(RunsMachine, (machine) => machine.get()));
+      const busy = before.workflow > 0 && run.workflow === before.workflow && isRunActive(run);
+      if (!editor?.contains(button) || reviewRef.current || !keptForReview(before) || !canReviewSave(before, busy)) return undefined;
+      return (anchor) => builderRef.current === editor && reviewRef.current === anchor && showingReview(readBuilder());
+    }, draftRevision);
+  };
+  const bindCancelReview = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      const editor = builderRef.current;
+      const dialog = reviewRef.current;
+      if (!editor || !dialog?.contains(button) || !showingReview(readBuilder())) return undefined;
+      return (anchor) => {
+        const after = readBuilder();
+        return !dialog.isConnected && anchor.contains(editor) && builderRef.current === editor
+          && keptForReview(after) && !after.review.showing;
+      };
+    }, draftRevision);
+  };
   const stepScreen: StepScreen | undefined = mayOfferPrompt ? {
     draft: draftRevision,
     current: () => {
@@ -481,7 +514,8 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         </label>}
       </fieldset>}
       <div className="flex flex-wrap gap-2">
-        {builder.can(review) && <Button onClick={() => tell(review)}>Review workflow</Button>}
+        {builder.can(review) && <Button data-alpha-thin-control={mayReview ? saveReviewLayer : undefined}
+          ref={mayReview ? bindReview : undefined} onClick={() => tell(review)}>Review workflow</Button>}
         {builder.can({ type: "discard" }) && <Button variant="ghost" onClick={() => void runtime.runPromiseExit(discardDraft())}>
           {state.discarding ? "Confirm discard" : "Discard draft"}
         </Button>}
@@ -499,8 +533,11 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         </div>
       )}
       {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Not saved</Alert>}
-      <ConfirmDialog withheld open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
-        confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)} onCancel={() => tell({ type: "cancelSave" })}>
+      <ConfirmDialog {...(pendingReview ? {
+        screenReview: { layer: saveReviewLayer, title: "Review workflow", ref: reviewRef, cancel: { layer: builderLayer, ref: bindCancelReview } },
+      } : { withheld: true })}
+        open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
+        confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)} onCancel={() => tell(cancelReview)}>
         {state.when.preset === "Manual" ? "Runs only when you start it." : `${clock} · ${draft.zone}.`} It starts turned off.
       </ConfirmDialog>
       <Sheet open={model?.describing ?? false} onOpenChange={(open) => { if (!open && generate.can(closePrompt)) void generate.send(closePrompt); }}>
