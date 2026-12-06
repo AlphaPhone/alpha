@@ -736,8 +736,14 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const world = { ...scene(), phone: true };
   const savedChecklist = () => world.notes.notes.find(({ id }) => id === "groceries");
   const original = structuredClone(savedChecklist());
+  const initialItems = Array.isArray(original?.format?.data.items) ? original.format.data.items : [];
   const revision = world.notes.revision;
-  const { close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  const { agent } = services(world);
+  let editsSent = 0;
+  const { alpha, close } = await openOver(fakeWorld(world, { agent: (request) => {
+    if (request.method === "POST" && new URL(request.url).pathname === "/api/notes/interact") editsSent += 1;
+    return agent(request);
+  } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
   const opener = page.getByRole("button", { name: "Open Groceries", exact: true });
   await opener.click();
   const field = page.getByRole("textbox", { name: "New item", exact: true });
@@ -774,7 +780,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(field.element()).toBe(input);
   expect(document.activeElement).toBe(holdFocus);
   expect(host.alphaThinScreen?.perform(current, "Replay")).toBe("refused");
-  expect(JSON.stringify(read())).not.toMatch(/Groceries|Oat milk|local peaches|Add item|Turn into text/u);
+  expect(JSON.stringify(read())).not.toMatch(/Groceries|Oat milk|local peaches|Turn into text/u);
   expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
 
   const trigger = more.element();
@@ -813,27 +819,69 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   await expect.element(field).toHaveValue(item);
   expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
 
+  const add = page.getByRole("button", { name: "Add item", exact: true });
+  await expect.element(add).toBeEnabled();
+  const addOffer = () => offered()?.controls.find(({ label }) => label === "Add item");
+  const addHandle = () => addOffer()?.id ?? "";
+  expect(addOffer()).toMatchObject({
+    id: expect.any(String), role: "button", consequence: "destructive",
+  });
+  const staleAdd = addHandle();
+  await field.fill("Pending item changed while awaiting approval");
+  await field.fill(item);
+  expect(host.alphaThinScreen?.perform(staleAdd, undefined, true)).toBe("refused");
+  expect(host.alphaThinScreen?.perform(addHandle())).toBe("refused");
+  expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
+  const editor = input.closest("section");
+  const renderedItems = () => Array.from(editor?.querySelectorAll<HTMLInputElement>('input[aria-label="Item"]') ?? [], ({ value }) => value);
+  const originalRows = renderedItems();
+  const approved = addHandle();
+  expect(approved).not.toBe("");
+  const release = Promise.withResolvers<void>();
+  world.notes.interactGate = release.promise;
+  try {
+    const added = host.alphaThinScreen?.perform(approved, undefined, true);
+    await expect.poll(() => added === "pending" ? host.alphaThinScreen?.status(approved) : added).toBe("applied");
+    expect(field.element()).toBe(input);
+    await expect.element(field).toHaveValue("");
+    expect(renderedItems()).toEqual([...originalRows, item]);
+    expect(editsSent).toBe(0);
+    await later(alpha, 1_000);
+    await expect.poll(() => editsSent).toBe(1);
+    expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
+    expect(host.alphaThinScreen?.perform(approved, undefined, true)).toBe("refused");
+  } finally {
+    delete world.notes.interactGate;
+    release.resolve();
+  }
+  await expect.poll(() => savedChecklist()?.format?.data.items).toEqual([
+    ...initialItems, expect.objectContaining({ t: item, done: false }),
+  ]);
+  expect(world.notes.revision).toBe(revision + 1);
+  const afterAdd = structuredClone(savedChecklist());
+  const doneItem = "Add another checklist item on Done";
+  await field.fill(doneItem);
+  await expect.poll(() => offered()?.controls.some(({ label }) => label === "Done")).toBe(true);
+
   const doneHandle = () => offered()?.controls.find(({ label }) => label === "Done")?.id ?? "";
   const earlierDone = doneHandle();
   expect(earlierDone).not.toBe("");
   await field.fill("Owner edit while Done was awaiting approval");
-  await field.fill(item);
+  await field.fill(doneItem);
   expect(host.alphaThinScreen?.perform(earlierDone, undefined, true)).toBe("refused");
   const reviewedDone = doneHandle();
   expect(reviewedDone).not.toBe("");
   expect(host.alphaThinScreen?.perform(reviewedDone)).toBe("refused");
-  expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
+  expect([world.notes.revision, savedChecklist()]).toEqual([revision + 1, afterAdd]);
   const finished = host.alphaThinScreen?.perform(reviewedDone, undefined, true);
   await expect.poll(() => finished === "pending" ? host.alphaThinScreen?.status(reviewedDone) : finished).toBe("applied");
   await expect.element(opener).toBeVisible();
   await expect.element(field).not.toBeInTheDocument();
   expect(read()?.offer?.layer).toBe("notes-list");
-  const initialItems = original?.format?.data.items;
-  expect(Array.isArray(initialItems)).toBe(true);
   await expect.poll(() => savedChecklist()?.format?.data.items).toEqual([
-    ...(Array.isArray(initialItems) ? initialItems : []), expect.objectContaining({ t: item, done: false }),
+    ...initialItems, expect.objectContaining({ t: item, done: false }), expect.objectContaining({ t: doneItem, done: false }),
   ]);
-  expect(world.notes.revision).toBe(revision + 1);
+  expect(world.notes.revision).toBe(revision + 2);
   expect(host.alphaThinScreen?.perform(reviewedDone, undefined, true)).toBe("refused");
   await opener.click();
   await expect.element(field).toHaveValue("");
@@ -844,7 +892,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   await expect.poll(() => {
     const text = body.query();
     return text instanceof HTMLTextAreaElement ? text.value : "";
-  }).toContain(`${item}\n${ownerItem}`);
+  }).toContain(`${item}\n${doneItem}\n${ownerItem}`);
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await expect.poll(() => savedChecklist()?.body).toContain(ownerItem);
   await close();

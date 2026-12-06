@@ -561,6 +561,9 @@ Done in a saved text note or checklist requires approval because closing
 can save changes. The approved action uses the editor's own Done button
 and confirms the return to the same Notes list. It does not report the
 outcome of a save.
+Add item on a saved checklist requires approval for the exact pending item.
+The receipt confirms the new row and empty New item field in the same editor.
+The normal Notes writer reports any storage failure separately.
 Note titles, contents, privately entered values, recording, linked
 editors, deletion, and review surfaces stay on the phone.
 In the current saved plain-text editor, Ask Alpha can press More and
