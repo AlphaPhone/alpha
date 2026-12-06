@@ -15,7 +15,7 @@ import { useMachineSelector as useCanvas } from "../../gen/app__shell__keyboard.
 import { reportScreenPress } from "../assistant/screen-dom.ts";
 import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
-import { homeEditFrame, landscapeHomeInput } from "../shell/index.vibe";
+import { homeAddFrame, homeEditFrame, landscapeHomeInput } from "../shell/index.vibe";
 import { feel } from "../shell/index.vibe";
 import { views } from "../shell/views.tsx";
 import { currentSurface, drawnView } from "../surface.ts";
@@ -33,10 +33,10 @@ const noop = () => undefined;
 const noSnapshot = () => null;
 
 /** What Home reads of the canvas: the frame's width and height above the keyboard only while Home is being edited, where they scope the tiles' gestures. */
-type HomeFrame = { readonly landscapeInput: boolean; readonly editFrame: boolean; readonly width?: number; readonly visible?: number };
+type HomeFrame = { readonly landscapeInput: boolean; readonly editFrame: boolean; readonly addFrame: boolean; readonly width?: number; readonly visible?: number };
 
-const frameAtRest = (canvas: Canvas | undefined): HomeFrame => ({ landscapeInput: landscapeHomeInput(canvas), editFrame: homeEditFrame(canvas) });
-const frameEditing = (canvas: Canvas | undefined): HomeFrame => ({ ...frameAtRest(canvas), width: canvas?.width, visible: canvas?.visible });
+const frameAtRest = (canvas: Canvas | undefined): HomeFrame => ({ landscapeInput: landscapeHomeInput(canvas), editFrame: homeEditFrame(canvas), addFrame: false });
+const frameEditing = (canvas: Canvas | undefined): HomeFrame => ({ ...frameAtRest(canvas), addFrame: homeAddFrame(canvas), width: canvas?.width, visible: canvas?.visible });
 
 /** What Home reads of the layers: whether the page under them takes no touch, and the layers themselves only while Add to Home is open. */
 type HomeLayers = { readonly inert: boolean; readonly adding?: Layers } | undefined;
@@ -162,8 +162,11 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const notice = inline && inline.place === Home.noticeAt(h, s, alongside) ? inline.notice : undefined;
   const beginEditing = { type: "beginEditing", shell: s, beside: alongside } as const;
   const mayEdit = editing && !saving(h.tiles);
-  const addLayer = layers?.adding && h.adding && Home.editSite(s, alongside) && canvas.editFrame
-    && (!alongside || mount !== undefined) ? addLayerAt(layers.adding, s.route, alongside) : undefined;
+  const addBeside = layers?.adding && h.adding && alongside && canvas.editFrame && mount
+    ? addLayerAt(layers.adding, s.route, true) : undefined;
+  const addModal = layers?.adding && h.adding && canvas.addFrame && Home.addSite(s, false)
+    ? addLayerAt(layers.adding, s.route, false) : undefined;
+  const addLayer = addBeside ?? addModal;
   const add = { type: "showHidden", shell: s, beside: alongside } as const;
   const onShowHidden = editVisible && mount && can(add) ? (control: HTMLButtonElement) => {
     const before = mountedTileOrder(mount.frame);
@@ -259,7 +262,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
       notice={notice}
       adding={addLayer !== undefined}
       addVisit={addLayer}
-      addInFrame={alongside ? mount?.frame : undefined}
+      addInFrame={addBeside === undefined ? undefined : mount?.frame}
       hidden={Home.hiddenApps(h, s).map((view) => tileItem({ tag: "Own", view }, known.apps))}
       onAddToHome={onAddToHome}
       onCloseAdding={addLayer === undefined ? undefined : () => { void runtime.runPromise(actOnAddHome(addLayer)); }}

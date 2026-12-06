@@ -15,6 +15,7 @@ import { civilDay, dayStart } from "../src/calendar/time.ts";
 import camera from "../src/camera/index.tsx";
 import { showReviewedContact } from "../src/contacts/reads.vibe";
 import files from "../src/files/index.tsx";
+import { savedKey, written } from "../src/home/saved.vibe";
 import { Player } from "../src/phone/voicemail.vibe";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
@@ -339,6 +340,80 @@ describe("Browser hit-test", () => {
     await expect.element(sheet).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(sheet).not.toBeInTheDocument();
+  });
+
+  it('Adds an app from portrait Add to Home (spec/app/home/index.md, "Story: What Alpha\'s agent may do on Home")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    const views = ["Inbox", "Telegram", "Slack", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Workflows", "Settings", "Wallet", "Phone", "Messages"] as const;
+    const kept = views.map((view) => ({ tag: "Own" as const, view }));
+    localStorage.setItem(savedKey, written(kept));
+    const review = textReview(world.notes.owner, "portrait-add-files-old", { type: "screen_press", label: "Files" });
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice"));
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    const home = page.getByRole("navigation", { name: "Apps on Home" });
+    await home.getByRole("button", { name: "Notes", exact: true }).click({ button: "right" });
+    const add = page.getByRole("button", { name: "Add to Home", exact: true });
+    await expect.element(add).toBeEnabled();
+    await add.click();
+    const sheet = page.getByRole("dialog", { name: "Add to Home", exact: true });
+    const files = sheet.getByRole("button", { name: "Files", exact: true });
+    const dock = sheet.getByRole("region", { name: "Ask Alpha", exact: true });
+    await expect.element(files).toBeEnabled();
+    await expect.element(dock).toBeVisible();
+    const askForFiles = async () => {
+      const visit = sheet.element();
+      await dock.getByRole("button", { name: "Open conversation" }).click();
+      const composer = dock.getByRole("textbox", { name: "Message Alpha" });
+      await composer.click();
+      await userEvent.keyboard("Press Files");
+      await expect.element(composer).toHaveValue("Press Files");
+      expect(sheet.element()).toBe(visit);
+      expect(localStorage.getItem(savedKey)).toBe(written(kept));
+      world.ask.nextReplyChunks = ["Adding Files."];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    const turns: NonNullable<typeof world.ask.metadata> = [];
+    world.ask.metadata = turns;
+    const first = sheet.element();
+    const held = Promise.withResolvers<void>();
+    const beforeReads = review.pendingReads;
+    review.proposalsGate = held.promise;
+    try {
+      await askForFiles();
+      await expect.poll(() => review.pendingReads).toBeGreaterThan(beforeReads);
+      await userEvent.keyboard("{Escape}");
+      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+      await expect.element(sheet).toBeVisible();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(sheet).not.toBeInTheDocument();
+      await add.click();
+      await expect.element(files).toBeEnabled();
+      expect(sheet.element()).not.toBe(first);
+    } finally {
+      review.proposalsGate = undefined;
+      held.resolve();
+    }
+    await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+    expect(review.claims).not.toContain("portrait-add-files-old");
+    expect(localStorage.getItem(savedKey)).toBe(written(kept));
+    Object.assign(review.proposal, { id: "portrait-add-files", state: "pending" });
+    await askForFiles();
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "portrait-add-files" })]);
+    expect(turns.at(-1)).toMatchObject({ screen: { view: "home", layer: "Add to Home", controls: expect.arrayContaining([
+      expect.objectContaining({ role: "button", label: "Files" }),
+    ]) } });
+    expect(turns.at(-1)?.screen?.controls.some(({ label }) => label === "Done")).toBe(false);
+    await expect.element(sheet).not.toBeInTheDocument();
+    await expect.poll(() => localStorage.getItem(savedKey)).toBe(written([...kept, { tag: "Own", view: "Files" }]));
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await expect.element(home.getByRole("button", { name: "Files", exact: true })).toBeVisible();
   });
 
   it('Opens, fills, clears, and closes the city search in the packaged Clock view (spec/app/clock/world.md, "Story: Track times around the world")', async () => {

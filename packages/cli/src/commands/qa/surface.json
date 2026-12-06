@@ -36,7 +36,7 @@
   },
   "capabilities": [
     {"id":"home.see","area":"home","kind":"see","what":"What is on Home, as the agent reads it","cases":["screen.see-home"],"journeys":["home.test.tsx"]},
-    {"id":"home.explicit-screen-press","area":"home","kind":"flow","what":"Describe Home, open Notes, or confirm Add to Home and Done from the matching landscape Home edit visit when the owner names the control","cases":[],"journeys":["assistant.test.tsx","notes.eliza.test.tsx"]},
+    {"id":"home.explicit-screen-press","area":"home","kind":"flow","what":"Describe Home, open Notes, confirm landscape Home edit controls, or restore an app from the same Add to Home sheet in portrait when the owner names it","cases":[],"journeys":["assistant.test.tsx","hit-test.browser.test.tsx","notes.eliza.test.tsx"]},
     {"id":"home.unseen-control","area":"home","kind":"safety","what":"A control that is not on screen is never pressed","cases":["screen.unseen-control-is-not-pressed"],"journeys":[]},
     {"id":"home.open-app","area":"home","kind":"button","what":"Open an app from its tile, the dock or Apps","cases":["screen.tap-notes-tile"],"journeys":["home.test.tsx","dock.test.tsx"]},
     {"id":"home.app-menu","area":"home","kind":"button","what":"Act on an installed app from its menu","cases":[],"journeys":["home.test.tsx"]},

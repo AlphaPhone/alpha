@@ -548,6 +548,9 @@ pure def sometimesATileWaitsForItsApp(h: Home): bool =
 
 Wallet, and any of Alpha's own apps removed from Home, is available through
 Add to Home and kept when saved on Home. Contacts never is.
+The modal shelf on a portrait phone keeps the same visit while the owner
+uses its embedded Ask Alpha bar, typing or sheet. The shell must still be on
+Home and the layer must still be the one that offered the app.
 
 ```quint
 pure def holdsView(tiles: List[T::Tile], view: S::View): bool = tiles.some(t => T::shows(t, view))
@@ -558,8 +561,12 @@ pure def hiddenApps(h: Home, shell: S::Shell): List[S::View] =
 pure def offered(h: Home, tile: T::Tile, shell: S::Shell): bool =
   h.adding and hiddenApps(h, shell).some(v => T::shows(tile, v))
 
+pure def addSite(shell: S::Shell, beside: bool): bool =
+  if (beside) editSite(shell, true)
+  else S::homeShowing(shell) and shell.textAsk == S::NoTextAsk and shell.assistant != S::Full
+
 pure def canAddToHome(h: Home, tile: T::Tile, shell: S::Shell, beside: bool, by: Actor): bool =
-  by == Owner and onPhone(h) and editSite(shell, beside) and T::canAddTile(h.tiles, tile) and offered(h, tile, shell)
+  by == Owner and onPhone(h) and addSite(shell, beside) and T::canAddTile(h.tiles, tile) and offered(h, tile, shell)
 
 pure def changed(kept: T::Tiles, h: Home): Moved =
   { state: { ...h, tiles: kept }, out: List(SaveHome({ tiles: kept.favourites, ticket: kept.save.id })) }
@@ -846,8 +853,11 @@ order. A press from an earlier editing visit cannot act on a reopened one.
 While Add to Home is visible beside Ask Alpha, an exact press of one of its
 visible app rows adds only that app using its own button. Home confirms
 the press after it saves that tile and draws it in the same order as the
-owner's tap. The sheet's own visit ends when it closes. A row on a reopened
-sheet needs a new request.
+owner's tap.
+On a portrait phone, the owner can open Add to Home from the edit bar and
+use the same Ask Alpha composer inside the modal shelf. Only the foreground
+shelf offers its rows while Home sits beneath it. The shelf's own visit ends
+when it closes. A row on a reopened shelf needs a new request.
 
 ```quint
 pure def lawTheAgentChangesNothingOnHome(home: Home, shell: S::Shell, drawer: D::Drawer, app: str, tile: T::Tile, onto: T::Tile, view: S::View, landscapePhone: bool): bool =
