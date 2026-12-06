@@ -478,16 +478,18 @@ it('Confirms the Home edit buttons from the landscape Ask sheet when Home perfor
     await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
     await press("Send");
   };
-  const askToPress = async (id: string, label: string) => {
+  const askToPress = async (id: string, label: string, outcome: "applied" | "failed" = "applied") => {
     await submitPress(id, label);
     await vi.waitFor(() => expect(review.claims).toContain(id));
-    await later(alpha, 600);
+    await vi.waitFor(async () => {
+      await later(alpha, 50);
+      expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: id, outcome }));
+    }, { timeout: 10_000 });
     await until(alpha, runtime, Conversation, (state) => state.turn.reply === "Complete");
   };
-  await askToPress("home-add-unavailable", "Add to Home");
+  await askToPress("home-add-unavailable", "Add to Home", "failed");
   expect(lostForeground).toBe(true);
   expect((await homes.runPromise(Home.use((machine) => machine.get()))).adding).toBe(false);
-  expect(review.receipts).not.toContainEqual(expect.objectContaining({ operationId: "home-add-unavailable", outcome: "applied" }));
   visibility.mockRestore();
 
   const tileOrder = () => [...document.querySelectorAll("nav[aria-label='Apps on Home'] [data-home-tile]")].map((tile) => tile.getAttribute("data-home-tile"));
@@ -496,7 +498,6 @@ it('Confirms the Home edit buttons from the landscape Ask sheet when Home perfor
   await askToPress("home-add-open", "Add to Home");
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe("Add to Home"));
   expect(localStorage.getItem(savedKey)).toBe(saved);
-  expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "home-add-open", outcome: "applied" }));
   const addVisit = () => button("Files")?.closest('[role="dialog"]')?.getAttribute("data-home-add-visit");
   const firstVisit = addVisit();
   expect(firstVisit).toBeTruthy();
@@ -524,13 +525,11 @@ it('Confirms the Home edit buttons from the landscape Ask sheet when Home perfor
   const withFiles = [{ tag: "Own", view: "Notes" }, { tag: "Own", view: "Files" }] as const;
   await until(alpha, homes, Home, (state) => state.tiles.save.outcome === "Confirmed");
   expect([tileOrder(), localStorage.getItem(savedKey)]).toEqual([[...original, "view:Files"], written(withFiles)]);
-  expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "home-add-files", outcome: "applied" }));
   await hardware("back");
   await until(alpha, homes, Home, (state) => state.editing && !state.adding);
   await askToPress("home-done", "Done");
   await until(alpha, homes, Home, (state) => !state.editing);
   expect([button("Done"), tileOrder(), localStorage.getItem(savedKey)]).toEqual([undefined, [...original, "view:Files"], written(withFiles)]);
-  expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "home-done", outcome: "applied" }));
 });
 
 it('Works the labeled controls of foreground native apps through Ask Alpha (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
