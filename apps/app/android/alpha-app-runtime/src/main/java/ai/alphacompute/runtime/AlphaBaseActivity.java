@@ -327,6 +327,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String label = target.label();
         boolean longerReadback = needsFocus || "camera".equals(profile.app().id())
             || ThinNotesObservation.fillsWalletPassField(profile, layer, role, label)
+            || ThinNotesObservation.handlesFilesScan(profile, layer, role, label)
             || (reviewed && ThinNotesObservation.finishesNotesEditor(profile, layer, role, label))
             || (reviewed && ThinNotesObservation.ticksNotesChecklistItem(profile, layer, role, label))
             || ThinNotesObservation.stopsNotesRecording(profile, layer, role, label)

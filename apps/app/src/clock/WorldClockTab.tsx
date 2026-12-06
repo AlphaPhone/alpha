@@ -9,7 +9,7 @@ import type { ClockView } from "../../gen/app__clock.ts";
 import { Machine as WorldMachine } from "../../gen/app__clock__world.effect.vibe";
 import { useMachine as useWorld } from "../../gen/app__clock__world.react.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
-import { bindScreenPressVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { StandaloneView } from "../surface.ts";
 import { type CityClockReading, type HostClockReference, WORLD_CITIES, cityById, formatCityClock, hostClockReference, localTimeZone, searchCities } from "./cities.ts";
 import type { ClockResident } from "./sync.vibe";
@@ -124,7 +124,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
       const receipt = captureClose(button);
       guardedClose = receipt?.current;
       return receipt?.arrived;
-    }, visit) : bindScreenPressVisit(button, closeReady ? visit : false);
+    }, visit) : bindScreenControlVisit(button, closeReady ? visit : false);
     return () => { release(); if (closeRef.current === button) closeRef.current = null; };
   };
   const bindClear = (button: HTMLButtonElement | null) => {

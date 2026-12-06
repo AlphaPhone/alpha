@@ -9,7 +9,7 @@ import { pageLimit } from "../../gen/app__files__scanDraft.ts";
 import type { Page } from "../../gen/app__files__scanDraft.ts";
 import { canStartSearch, currentSearch, type Event, type Scan as Scanner } from "../../gen/app__files__scan.ts";
 import { Machine } from "../../gen/app__files__scan.effect.vibe";
-import { bindScreenPressVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { scanNoteLimit } from "./entries.vibe";
@@ -140,7 +140,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
   };
   const bindSearch = (button: HTMLButtonElement | null) => {
     if (!button || !searchable) return;
-    const disposeVisit = bindScreenPressVisit(button, searchVisit);
+    const disposeVisit = bindScreenControlVisit(button, searchVisit);
     const disposeDestination = thinScreenDestination(button, () => captureSearch(button)?.arrived, searchVisit, "read");
     return () => { disposeVisit(); disposeDestination(); };
   };

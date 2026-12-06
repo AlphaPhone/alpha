@@ -1081,6 +1081,16 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, searchable.replace("\"button\"", "\"field\"")));
         assertNull(ThinNotesObservation.offer(files, searchable.replace("files-scan-searchable-review", "files-scan-document")));
         assertNull(ThinNotesObservation.offer(notes, searchable.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+        String lines = searchable.replace("}]", "},{\"role\":\"field\",\"label\":\"Page 2 line 7\",\"id\":\"b6f02767-5af6-4c56-8c31-4c483cec5859\"}]");
+        var lineOffer = ThinNotesObservation.offer(files, lines);
+        assertNotNull(lineOffer);
+        assertEquals("Page 2 line 7", lineOffer.controls().getLast().label());
+        assertNull(lineOffer.controls().getLast().value());
+        assertTrue(ThinNotesObservation.acceptsInput(files, lineOffer.layer(), "field", "Page 2 line 7", "One\tline"));
+        assertFalse(ThinNotesObservation.acceptsInput(files, lineOffer.layer(), "field", "Page 2 line 7", "Two\nlines"));
+        assertFalse(ThinNotesObservation.acceptsInput(files, lineOffer.layer(), "field", "Page 2 line 7", "x".repeat(4_001)));
+        assertNull(ThinNotesObservation.offer(files, lines.replace("Page 2 line 7", "Page 21 line 7")));
+        assertNull(ThinNotesObservation.offer(files, lines.replace("\"label\":\"Page 2 line 7\"", "\"label\":\"Page 2 line 7\",\"value\":\"Private OCR text\"")));
 
         String nestedDraft = offered.replace("files-preview-options", "files-destination-folder-draft").replace("[]",
             "[{\"role\":\"field\",\"label\":\"Name\",\"id\":\"" + handle + "\"},"

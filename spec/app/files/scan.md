@@ -517,8 +517,12 @@ Ask Alpha confirms the press when that review and its Cancel searchable PDF
 button are shown over the same scanner and ordered pages. The same owner
 Cancel handler retires that review. Ask Alpha confirms it when the review
 closes and the same scanner and ordered pages are shown again.
-The page images, recognized text, draft text fields, and save controls stay
-in the owner's view.
+When a reviewed line is visible, Ask Alpha can fill its exact Page and
+line label with one line of text. It confirms the value only in the same
+rendered line of the same review. Editing or replacing that review retires
+an earlier offer. Page images, recognized and corrected words, and
+storage controls remain in the owner’s view. Only the owner can Keep text
+or save the PDF.
 
 ```quint
 pure def pdfAvailable(s: Scan): bool =

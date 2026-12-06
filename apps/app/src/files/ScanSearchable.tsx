@@ -2,10 +2,10 @@
 import { Alert, Button, Dialog, DialogContent, DialogTitle, Textarea, cn, focusRing } from "@repo/ui";
 import { Exit, type Layer } from "effect";
 import { X } from "lucide-react";
-import { useState, type RefObject } from "react";
+import { useMemo, useState, type RefObject } from "react";
 import { Machine } from "../../gen/app__files__scan.effect.vibe";
 import { canCancelSearch, currentSearch, type Scan } from "../../gen/app__files__scan.ts";
-import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, fillElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { native } from "../platform/index.vibe";
 import { From } from "../runtime/index.vibe";
@@ -57,6 +57,8 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
   const saving = search.stage === "SearchSaving";
   const offersCancel = !saving && canCancelSearch(state, search.ticket, "Owner") && currentSearch(state, search.ticket);
   const visit = `${search.ticket}:${draft.revision}`;
+  const pages = scanPageVersions(state.pages);
+  const fillVisit = useMemo(() => ({ visit, pages }), [visit, pages]);
   const saveLabel = native() ? "Save" : "Download";
   const ready = search.stage === "SearchReview";
   const problem = saveProblems[state.problem];
@@ -79,11 +81,39 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
     if (!button || !offersCancel) return;
     return thinScreenDestination(button, () => captureCancel(button, review, runtime)?.arrived, visit);
   };
+  const bindDraftLine = (field: HTMLTextAreaElement | null, before: string) => {
+    if (!field || !offersCancel || !ready) return;
+    const dialog = field.closest(`[role='dialog'][data-alpha-thin-layer='${searchableReviewLayer}']`);
+    if (dialog === null) return;
+    const read = () => runtime.runSync(Machine.use((machine) => machine.get()));
+    const stillShows = (revision: number, value: string) => {
+      const latest = read();
+      const screen = seeScreen(field.ownerDocument);
+      return latest.search.stage === "SearchReview" && currentSearch(latest, search.ticket)
+        && scanPageVersions(latest.pages) === pages && screen?.root === dialog
+        && dialog.getAttribute("data-alpha-search-ticket") === String(search.ticket)
+        && dialog.getAttribute("data-alpha-search-revision") === String(revision)
+        && screen.controls.some(({ element }) => element === field) && field.value === value;
+    };
+    const disposeVisit = bindScreenControlVisit(field, fillVisit);
+    const disposeFill = bindScreenFill(field, (value) => {
+      if (!value.isWellFormed() || value.length > field.maxLength || /[^\P{Cc}\t]|[\u2028\u2029]/u.test(value)
+        || !stillShows(draft.revision, before)) return undefined;
+      let entered = false;
+      return {
+        apply: () => { entered = value === before || fillElement(field, value); },
+        confirmed: () => entered && stillShows(draft.revision + (value === before ? 0 : 1), value),
+        retainedField: true, acceptsTab: true,
+      };
+    });
+    return () => { disposeVisit(); disposeFill(); };
+  };
   return (
     <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
       <DialogContent aria-label="Review searchable PDF" aria-describedby={undefined} withAskAlpha={offersCancel}
         data-alpha-thin-layer={offersCancel ? searchableReviewLayer : undefined} data-screen-withheld={offersCancel ? undefined : ""}
         data-alpha-search-ticket={offersCancel ? search.ticket : undefined}
+        data-alpha-search-revision={offersCancel ? draft.revision : undefined}
         className={cn(scanPanel, "inset-x-0 w-[calc(100%_-_38px)] max-w-[35rem] shrink-0 overflow-hidden bg-background text-foreground")}>
         <div className="mt-4 flex shrink-0 items-center justify-between gap-3">
           <DialogTitle className={scanTitle}>Review text</DialogTitle>
@@ -91,13 +121,13 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
             data-alpha-thin-control={offersCancel ? layer : undefined} data-screen-press-receipt={offersCancel ? "" : undefined}
             onClick={(event) => close(event.currentTarget)}><X aria-hidden /></Button>
         </div>
-        <div role="region" aria-label="Review details" tabIndex={0} data-screen-withheld="" className={cn("min-h-0 space-y-4 overflow-y-auto overscroll-contain", focusRing)}>
-          <p className="text-sm leading-details text-muted-foreground"><span className="inline-block rounded-full bg-secondary px-2.5 py-0.5 text-meta leading-details font-semibold">On device</span></p>
-          {search.stage === "SearchReading" && <p role="status">Reading page {current + 1} of {search.pages.length}…</p>}
-          {search.stage === "SearchFailed" && <Alert variant="destructive">Couldn't read text</Alert>}
-          {saving && <p role="status">Saving searchable PDF…</p>}
-          {ready && search.tried && problem !== undefined && <Alert variant="destructive">{problem}</Alert>}
-          {ready && search.tried && state.pdf.outcome === "Refused" && <Alert variant="destructive">PDF not saved</Alert>}
+        <div role="region" aria-label="Review details" tabIndex={0} data-screen-scrollport="" className={cn("min-h-0 space-y-4 overflow-y-auto overscroll-contain", focusRing)}>
+          <p data-screen-withheld="" className="text-sm leading-details text-muted-foreground"><span className="inline-block rounded-full bg-secondary px-2.5 py-0.5 text-meta leading-details font-semibold">On device</span></p>
+          {search.stage === "SearchReading" && <p data-screen-withheld="" role="status">Reading page {current + 1} of {search.pages.length}…</p>}
+          {search.stage === "SearchFailed" && <Alert data-screen-withheld="" variant="destructive">Couldn't read text</Alert>}
+          {saving && <p data-screen-withheld="" role="status">Saving searchable PDF…</p>}
+          {ready && search.tried && problem !== undefined && <Alert data-screen-withheld="" variant="destructive">{problem}</Alert>}
+          {ready && search.tried && state.pdf.outcome === "Refused" && <Alert data-screen-withheld="" variant="destructive">PDF not saved</Alert>}
           {search.pages.map((page, index) => {
             const number = index + 1;
             const picture = runtime.runSync(assets.read(page.image));
@@ -105,15 +135,20 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
             if (picture === undefined || words === undefined) return null;
             return (
               <section key={page.image} aria-label={`Page ${number}`} className="rounded-lg border border-border p-3">
-                <h3 className="mb-3 font-semibold">Page {number}</h3>
-                <img alt={`Scanned page ${number}`} src={picture.uri} className="mb-3 block max-h-[30dvh] w-full object-contain" loading="lazy" />
-                {words.lines.length === 0 && <p className="mb-4">No text</p>}
+                <h3 data-screen-withheld="" className="mb-3 font-semibold">Page {number}</h3>
+                <img data-screen-withheld="" alt={`Scanned page ${number}`} src={picture.uri} className="mb-3 block max-h-[30dvh] w-full object-contain" loading="lazy" />
+                {words.lines.length === 0 && <p data-screen-withheld="" className="mb-4">No text</p>}
                 {words.lines.map((line, position) => {
                   const key = `${page.image}:${position}`;
+                  const label = `Page ${number} line ${position + 1}`;
+                  const text = draft.lines.get(key)?.text ?? line.text;
                   return (
                     <label key={key} className="block">
-                      <span>Page {number} line {position + 1}</span>
-                      <Textarea rows={2} className={cn(scanText, "mt-1.5 mb-3 field-sizing-fixed")} maxLength={4000} value={draft.lines.get(key)?.text ?? line.text} disabled={!ready}
+                      <span data-screen-withheld="">{label}</span>
+                      <Textarea ref={(field) => bindDraftLine(field, text)} rows={2} className={cn(scanText, "mt-1.5 mb-3 field-sizing-fixed")}
+                        data-screen-label={label} data-screen-value-withheld="" data-screen-viewport-only=""
+                        data-screen-withheld={ready ? undefined : ""} data-alpha-thin-control={ready ? "" : undefined}
+                        maxLength={4_000} value={text} disabled={!ready}
                         onChange={(event) => {
                           const text = event.currentTarget.value;
                           setDraft((prior) => ({ revision: prior.revision + 1, lines: new Map(prior.lines).set(key, { image: page.image, line: position, text }) }));
@@ -124,7 +159,7 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
               </section>
             );
           })}
-          <div className="flex flex-wrap gap-2">
+          <div data-screen-withheld="" className="flex flex-wrap gap-2">
             <Button variant="secondary" className={scanButton} aria-label="Keep reviewed text" disabled={!ready} onClick={() => submit(false)}>Keep text</Button>
           </div>
         </div>

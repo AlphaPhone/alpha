@@ -19,6 +19,8 @@ import org.json.JSONObject;
 public final class ThinNotesObservation {
     private static final Pattern CHECKLIST_ROW_FIELD = Pattern.compile("Item(?: \\((?:[2-9]|[1-9][0-9]{1,8})\\))?");
     private static final Pattern CHECKLIST_ROW_TICK = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
+    private static final String SEARCHABLE_PDF = "files-scan-searchable-review";
+    private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
     public static final String LABELS = "labels";
@@ -172,6 +174,17 @@ public final class ThinNotesObservation {
             && ("files-options".equals(layer) && "Refresh".equals(label) || "files-library".equals(layer) && "Retry".equals(label));
     }
 
+    public static boolean handlesFilesScan(Profile profile, String layer, String role, String label) {
+        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && (scannerLine(layer, role, label) || "button".equals(role) && ("Searchable PDF".equals(label)
+                && ("files-scan-document".equals(layer) || "files-scan-text".equals(layer))
+                || SEARCHABLE_PDF.equals(layer) && "Cancel searchable PDF".equals(label)));
+    }
+
+    private static boolean scannerLine(String layer, String role, String label) {
+        return SEARCHABLE_PDF.equals(layer) && "field".equals(role) && label != null && SCAN_LINE_LABEL.matcher(label).matches();
+    }
+
     public static boolean retriesCalendarDay(Profile profile, String layer, String role, String label) {
         return profile != null && APP_ACTION.equals(profile.carrier()) && "calendar".equals(profile.app().id())
             && "calendar-day".equals(layer) && "button".equals(role) && "Retry".equals(label);
@@ -306,7 +319,7 @@ public final class ThinNotesObservation {
                 case "files-scan-text" -> "Scan text";
                 default -> null;
             };
-            boolean fileSearchableReview = "files-scan-searchable-review".equals(layer);
+            boolean fileSearchableReview = SEARCHABLE_PDF.equals(layer);
             boolean browser = "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean browserAddress = "browser-address".equals(layer) || "browser-loaded-address".equals(layer);
             boolean browserSwitcher = "browser-switcher".equals(layer);
@@ -398,7 +411,7 @@ public final class ThinNotesObservation {
             if (fileTrashCancel && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (fileDestinationFolderDraft && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 2)) return null;
             if ((scannerTitle != null || fileSearchableReview) && (!files || !APP_ACTION.equals(profile.carrier())
-                || (fileSearchableReview ? controls.length() != 1 : controls.length() > 1))) return null;
+                || (fileSearchableReview ? controls.length() < 1 : controls.length() > 1))) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if (browserSwitcher && (!browser || controls.length() > 2)) return null;
             if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
@@ -692,7 +705,8 @@ public final class ThinNotesObservation {
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
                     || (scannerTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Searchable PDF".equals(label)))
-                    || (fileSearchableReview && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel searchable PDF".equals(label)))
+                    || (fileSearchableReview && (id == null || disabled || consequence != null
+                        || !(index == 0 ? "button".equals(role) && "Cancel searchable PDF".equals(label) : scannerLine(layer, role, label))))
                     || (fileDestinationFolderDraft && (id == null || disabled || consequence != null
                         || !(index == 0 && "field".equals(role) && "Name".equals(label) || index == 1 && "button".equals(role) && "Cancel".equals(label))))
                     || (files && ("Cancel selection".equals(label) || "Select all".equals(label)) && !fileSelection)
@@ -952,7 +966,8 @@ public final class ThinNotesObservation {
         boolean startingPoint = maps(profile) && "maps-directions".equals(layer) && "field".equals(role) && "Starting point".equals(label);
         boolean recipientQuery = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "messages-new".equals(layer) && "field".equals(role) && "To".equals(label);
-        boolean lines = "field".equals(role) && !walletPassField && !albumName && !startingPoint && !recipientQuery && !checklistItem && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
+        boolean scanLine = scannerLine(layer, role, label) && handlesFilesScan(profile, layer, role, label);
+        boolean lines = "field".equals(role) && !walletPassField && !SEARCHABLE_PDF.equals(layer) && !albumName && !startingPoint && !recipientQuery && !checklistItem && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
             && !readsTelegramList(profile, layer, role, label) && !"telegram-new-chat".equals(layer) && !"notes-folder-rename".equals(layer) && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
@@ -961,7 +976,7 @@ public final class ThinNotesObservation {
             : recipientQuery ? 230 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
         return value.length() <= limit && (!recipientQuery || (value.indexOf(',') < 0 && value.indexOf(';') < 0))
             && (!(walletPassField || messageDraftField(profile, layer, role, label)) || !value.isBlank())
-            && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !(lines && (code == '\t' || code == '\n')))
+            && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !(lines && (code == '\t' || code == '\n')) && !(scanLine && code == '\t'))
                 || code == 0x2028 || code == 0x2029);
     }
 

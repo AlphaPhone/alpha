@@ -313,6 +313,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Cancel" },
       },
       {
+        text: "Press Searchable PDF", view: "files", layer: "files-scan-document",
+        controls: [{ role: "button", label: "Searchable PDF" }],
+        operation: { type: "screen_press", label: "Searchable PDF" },
+      },
+      {
+        text: "Fill Page 2 line 7 with Corrected text", view: "files", layer: "files-scan-searchable-review",
+        controls: [{ role: "button", label: "Cancel searchable PDF" }, { role: "field", label: "Page 2 line 7" }],
+        operation: { type: "screen_fill", label: "Page 2 line 7", value: "Corrected text" },
+      },
+      {
         text: "Press Clear filter", view: "photos", layer: "photos-sections",
         controls: [{ role: "button", label: "Clear filter" }],
         operation: { type: "screen_press", label: "Clear filter" },
@@ -884,6 +894,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Scan document is open in Files. I can see Searchable PDF." },
         { view: "files", layer: "files-scan-searchable-review", title: "Review text", button: "Cancel searchable PDF",
           reply: "Review text is open in Files. I can see Cancel searchable PDF." },
+        { view: "files", layer: "files-scan-searchable-review", title: "Review text", button: "Cancel searchable PDF", field: "Page 2 line 7",
+          reply: "Review text is open in Files. I can see Cancel searchable PDF and Page 2 line 7." },
         { view: "files", layer: "files-scan-searchable-review", title: "Private scan OCR text", button: "Cancel searchable PDF",
           reply: "In Files, I can see Cancel searchable PDF." },
         { view: "inbox", layer: "inbox-message", title: "Message details", button: "Back to the list",

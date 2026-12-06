@@ -5,7 +5,7 @@ import { Machine as Conversation, type Showing } from "../../gen/app__assistant.
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenObserveOnly, screenPressVisit, screenSpot, screenWithheld, seeScreen, walletPassDraftLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenObserveOnly, screenControlVisit, screenSpot, screenWithheld, seeScreen, walletPassDraftLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -34,7 +34,7 @@ export type ConfirmedPress = (setting: string, press: () => boolean) => Promise<
 
 interface ExposedControl {
   readonly control: ScreenControl
-  readonly pressVisit: object | false | undefined
+  readonly controlVisit: object | false | undefined
 }
 
 interface DomScreenPlace {
@@ -118,7 +118,7 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
   if (layer !== undefined && open === undefined) return { description, place: undefined }
   const described = new Set(description.controls)
   const exposed = new Map<HTMLElement, ExposedControl>()
-  for (const { element, control } of seen.controls) if (described.has(control)) exposed.set(element, { control, pressVisit: screenPressVisit(element) })
+  for (const { element, control } of seen.controls) if (described.has(control)) exposed.set(element, { control, controlVisit: screenControlVisit(element) })
   return { description, place: { kind: "dom", root, layer, tab, heading, exposed, layerVisit: open,
     homeAddVisit: view === "home" && layer !== undefined ? homeAddVisitOf(root) : undefined } }
 }
@@ -159,11 +159,11 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   if (choice.kind !== "one" || choice.control.label !== operation.label) return undefined
   const { one: target, label, role } = choice.control
   const exposed = place.exposed.get(target.element)
-  const pressVisit = screenPressVisit(target.element)
+  const controlVisit = screenControlVisit(target.element)
   if (visit.view === "wallet" && role === "tab" && target.control.value === "selected") return undefined
   const insideHome = homeAdd ? target.element.hasAttribute("data-home-add-row") && place.root.contains(target.element)
     : home?.contains(target.element) === true
-  return exposed?.control.label === label && exposed.control.role === role && pressVisit !== false && exposed.pressVisit === pressVisit
+  return exposed?.control.label === label && exposed.control.role === role && controlVisit !== false && exposed.controlVisit === controlVisit
     && !screenObserveOnly(target.element) && (!atHome || (label === visit.homeLabel && insideHome))
     ? { seen, target } : undefined
 }
@@ -232,7 +232,8 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       const after = try conversation.get()
       if (after.context.revision !== visit.revision || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
       const place = visit.place
-      if (owned.retainedField && place.layer === walletPassDraftLayer) {
+      if (owned.retainedField && (place.layer === walletPassDraftLayer
+        || target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review']") === place.root)) {
         const latest = seeScreen(target.element.ownerDocument)
         const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
         if (latest?.root !== place.root || latest.layer !== place.layer || layerVisit(place.root) !== place.layerVisit

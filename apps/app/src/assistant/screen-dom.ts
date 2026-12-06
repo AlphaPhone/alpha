@@ -121,6 +121,8 @@ function inViewport(element: Element): boolean {
   const view = element.ownerDocument.defaultView;
   const box = element.getBoundingClientRect();
   if (view === null || (box.width === 0 && box.height === 0)) return true;
+  const scroll = element.closest("[data-screen-scrollport]")?.getBoundingClientRect();
+  if (scroll !== undefined && (box.bottom <= scroll.top || box.top >= scroll.bottom || box.right <= scroll.left || box.left >= scroll.right)) return false;
   return box.bottom > 0 && box.right > 0 && box.top < view.innerHeight && box.left < view.innerWidth;
 }
 
@@ -296,8 +298,10 @@ function controlOf(element: Element, surface: VisibleSurface): SeenControl | und
   if (label === "") return undefined;
   const value = valueOf(element, role, surface);
   const consequence = consequenceOf(element, role, label);
+  const near = inViewport(element);
+  if (!near && element.hasAttribute("data-screen-viewport-only")) return undefined;
   return {
-    element, near: inViewport(element),
+    element, near,
     control: {
       role, label,
       ...(value === undefined ? {} : { value }),
@@ -562,18 +566,18 @@ export function pressElement(element: HTMLElement): void {
 type ScreenPressReceipt = false | (() => boolean);
 type PressReceiptSlot = { result?: Promise<ScreenPressReceipt> };
 const pressReceipts = new WeakMap<HTMLElement, PressReceiptSlot>();
-const pressVisits = new WeakMap<HTMLElement, { readonly visit: object | false }>();
+const controlVisits = new WeakMap<HTMLElement, { readonly visit: object | false }>();
 
-/** Binds an owned press to its mounted visit, or keeps it owner-only while its view is settling. */
-export function bindScreenPressVisit(element: HTMLButtonElement, visit: object | false): () => void {
+/** Binds an owned control to its mounted visit, or keeps it owner-only while its view is settling. */
+export function bindScreenControlVisit(element: HTMLElement, visit: object | false): () => void {
   const binding = { visit };
-  pressVisits.set(element, binding);
-  return () => { if (pressVisits.get(element) === binding) pressVisits.delete(element); };
+  controlVisits.set(element, binding);
+  return () => { if (controlVisits.get(element) === binding) controlVisits.delete(element); };
 }
 
-/** The current app-owned visit of this press, when the app binds one. */
-export function screenPressVisit(element: HTMLElement): object | false | undefined {
-  return pressVisits.get(element)?.visit;
+/** The current app-owned visit of this control, when the app binds one. */
+export function screenControlVisit(element: HTMLElement): object | false | undefined {
+  return controlVisits.get(element)?.visit;
 }
 
 /** Supplies the exact result of the owner handler reached by the current synthetic press. @throws {never} */
@@ -604,6 +608,7 @@ interface OwnedScreenFill {
   readonly apply: () => void;
   readonly confirmed: () => boolean;
   readonly retainedField?: true;
+  readonly acceptsTab?: true;
 }
 
 type PrepareScreenFill = (value: string) => OwnedScreenFill | undefined;

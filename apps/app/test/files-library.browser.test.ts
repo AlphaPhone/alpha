@@ -554,11 +554,12 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it.each(["Launcher", "standalone Files"] as const)('Opens and cancels a searchable PDF review in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
+it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a searchable PDF review in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
   await page.viewport(390, 844);
   const standalone = surface === "standalone Files";
   const retained = "Private recognized scan text";
   const changed = "Private pending scan line";
+  const correction = standalone ? "Updated\tline" : "Updated line";
   const prior = await Effect.runPromise(readDraft());
   if (prior === "damaged") throw new Error("The scanner fixture cannot read its initial draft");
   const saved = await changeDraft(prior?.revision ?? 0, [{ blob: await scannedPage(60), width: 60, height: 50,
@@ -571,6 +572,7 @@ it.each(["Launcher", "standalone Files"] as const)('Opens and cancels a searchab
   world.files.scanSaves = "confirmed";
   const review = textReview(world.notes.owner, "cancel-searchable-pdf", { type: "screen_press", label: "Cancel searchable PDF" });
   const start = textReview(world.notes.owner, "open-searchable-pdf", { type: "screen_press", label: "Searchable PDF" });
+  const edit = textReview(world.notes.owner, "fill-searchable-pdf-line", { type: "screen_fill", label: "Page 1 line 1", value: correction });
   world.telephony.textReview = start;
   const { alpha } = standalone
     ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
@@ -628,29 +630,49 @@ it.each(["Launcher", "standalone Files"] as const)('Opens and cancels a searchab
     const text = dialog.getByRole("textbox", { name: "Page 1 line 1", exact: true });
     await expect.element(text).toHaveValue(retained);
     await expect.element(dialog.getByRole("button", { name: /reviewed searchable PDF/u })).toBeEnabled();
+    text.element().scrollIntoView({ block: "nearest" });
     const shown = dialog.element();
     if (standalone) {
       const offer = () => bridge?.read()?.offer;
       const initial = offer();
-      expect(initial).toMatchObject({ layer: "files-scan-searchable-review", controls: [{ role: "button", label: "Cancel searchable PDF", id: expect.any(String) }] });
+      expect(initial).toMatchObject({ layer: "files-scan-searchable-review", controls: [
+        { role: "button", label: "Cancel searchable PDF", id: expect.any(String) },
+        { role: "field", label: "Page 1 line 1", id: expect.any(String) },
+      ] });
       await text.fill(changed);
-      expect(bridge?.perform(initial?.controls[0]?.id ?? "")).toBe("refused");
+      expect(bridge?.perform(initial?.controls[1]?.id ?? "", correction)).toBe("refused");
+      await expect.element(text).toHaveValue(changed);
+      const lineId = () => offer()?.controls.find(({ label }) => label === "Page 1 line 1")?.id ?? "";
+      expect(bridge?.perform(lineId(), "paragraph\nnot one line")).toBe("refused");
+      const fillId = lineId();
+      expect(fillId).not.toBe("");
+      const filled = bridge?.perform(fillId, correction);
+      await expect.poll(() => filled === "pending" ? bridge?.status(fillId) : filled).toBe("applied");
+      await expect.element(text).toHaveValue(correction);
       const live = offer();
-      expect(JSON.stringify(live)).not.toMatch(/Private|Page 1 line 1|Keep reviewed text|Save reviewed/u);
+      expect(JSON.stringify(live)).not.toMatch(/Private|Updated|Keep reviewed text|Save reviewed/u);
       const id = live?.controls[0]?.id ?? "";
       expect(id).not.toBe("");
       const started = bridge?.perform(id);
       await expect.poll(() => started === "pending" ? bridge?.status(id) : started).toBe("applied");
       expect(offer()?.controls.map(({ label }) => label)).toEqual(["Searchable PDF"]);
     } else {
-      await text.fill(changed);
+      await ask(dialog, "Fill Page 1 line 1 with Updated line", edit);
+      await deviceReceipts(alpha, edit).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-searchable-pdf-line" })]);
+      await expect.element(text).toHaveValue(correction);
+      expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Review text", controls: [
+        expect.objectContaining({ label: "Cancel searchable PDF", role: "button" }),
+        expect.objectContaining({ label: "Page 1 line 1", role: "field" }),
+      ] } });
+      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/Private|Keep reviewed text|Save reviewed/u);
       await ask(dialog, "Press Cancel searchable PDF", review);
       await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "cancel-searchable-pdf" })]);
       const metadata = world.ask.metadata.at(-1);
       expect(metadata).toMatchObject({ screen: { view: "files", layer: "Review text", controls: [
         expect.objectContaining({ label: "Cancel searchable PDF", role: "button" }),
+        expect.objectContaining({ label: "Page 1 line 1", role: "field" }),
       ] } });
-      expect(JSON.stringify(metadata)).not.toMatch(/Private|Page 1 line 1|Keep reviewed text|Save reviewed|Message Alpha/u);
+      expect(JSON.stringify(metadata)).not.toMatch(/Private|Updated|Keep reviewed text|Save reviewed|Message Alpha/u);
     }
     await expect.element(dialog).not.toBeInTheDocument();
     await expect.element(scanner).toBeVisible();

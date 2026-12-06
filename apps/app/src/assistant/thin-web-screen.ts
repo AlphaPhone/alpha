@@ -2,7 +2,7 @@
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
-import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDraftLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenControlVisit, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDraftLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -27,7 +27,7 @@ type Destination = {
 };
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
-type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"] } | Press
+type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"]; readonly visit?: object } | Press
   | { readonly kind: "confirmation"; readonly binding: Confirmation };
 type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action; readonly ownerReview: boolean };
 type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SeenControl[] };
@@ -112,7 +112,8 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
 function actionOf({ control, element }: SeenControl, ownerReview: boolean): Action | undefined {
   if (screenObserveOnly(element) || screenControlRun(control, ownerReview) !== "ControlRunsNow") return undefined;
   if (control.role === "field") {
-    return element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill", value: control.value } : undefined;
+    const visit = screenControlVisit(element);
+    return visit !== false && element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill", value: control.value, visit } : undefined;
   }
   const binding = confirmations.get(element);
   if (binding !== undefined || cameraSettingOf(element) !== null) {
@@ -143,7 +144,7 @@ function sameAction(one: Action, other: Action): boolean {
       : previous?.capture === current?.capture;
   }
   if (one.kind === "selection") return other.kind === one.kind && other.element === one.element && other.value === one.value;
-  return other.kind === one.kind && other.value === one.value;
+  return other.kind === one.kind && other.value === one.value && other.visit === one.visit;
 }
 
 function pressedOn(screen: Displayed, press: Press, from: Displayed): boolean {
@@ -339,7 +340,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         const hasLineFeedOrTab = /[\t\n]/u.test(value);
         if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return "refused";
         const owned = prepareOwnedScreenFill(live.element, value);
-        if (owned === null || (hasLineFeedOrTab && owned !== undefined)) return "refused";
+        if (owned === null || (hasLineFeedOrTab && owned !== undefined && (!owned.acceptsTab || value.includes("\n")))) return "refused";
         if (wireView === "messages" && target.ownerReview && !owned?.retainedField) return "refused";
         const fieldIsCurrent = (latest: Displayed) => sameVisit(latest, capture)
           && latest.controls.some(({ element }) => element === live.element);
