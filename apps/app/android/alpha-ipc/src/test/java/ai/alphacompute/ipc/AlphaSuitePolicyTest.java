@@ -472,6 +472,29 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"option\"", "\"role\":\"button\"")));
     }
 
+    @Test public void opensAndCancelsOnlyTheSignedWorkflowSaveReview() {
+        var policy = AlphaSuitePolicy.defaults();
+        var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-save-review","revision":12,"controls":[
+            {"role":"button","label":"Cancel","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        var offer = ThinNotesObservation.offer(workflows, offered);
+        assertNotNull(offer);
+        assertEquals("Review workflow", offer.publicTitle());
+        assertEquals(List.of("Cancel"), offer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        String opening = offered.replace("workflows-save-review", "workflows-step-draft").replace("Cancel", "Review workflow");
+        assertNotNull(ThinNotesObservation.offer(workflows, opening));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, opening));
+        assertNull(ThinNotesObservation.offer(workflows, opening.replace("workflows-step-draft", "workflows-add")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("Cancel", "Save workflow")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("Cancel", "Send again")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"id\"", "\"title\"")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+    }
+
     @Test public void admitsOnlyTheSignedInboxAttachmentClose() {
         var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);

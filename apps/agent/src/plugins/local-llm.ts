@@ -755,6 +755,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["workflows-clock-alarms", "Clock alarms"],
     ["workflows-step-input-options", "Input from"],
     ["workflows-step-operation-options", "Step"],
+    ["workflows-save-review", "Review workflow"],
   ])],
 ]);
 

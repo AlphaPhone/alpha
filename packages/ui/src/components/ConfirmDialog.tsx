@@ -1,9 +1,16 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
 import { cn } from "../lib/cn.ts";
 import { useLayerRef, usePortalContainer } from "../lib/layers.tsx";
 import { aboveDock, overlay, sheetHandle, sheetKeyboard, sheetPanel, surfaceTitle } from "../lib/styles.ts";
 import { Button } from "./Button.tsx";
+
+type ScreenReview = {
+  readonly layer: string;
+  readonly title: string;
+  readonly ref: Ref<HTMLDivElement>;
+  readonly cancel: { readonly layer: string; readonly ref: Ref<HTMLButtonElement> };
+};
 
 export type ConfirmDialogProps = {
   /** Whether the question is being asked; the parent keeps it. */
@@ -26,29 +33,38 @@ export type ConfirmDialogProps = {
   onCancel: () => void;
   /** An enclosing container for the dialog's portal. */
   container?: HTMLElement;
+} & ({
   /** Marks the dialog as the owner's review of what the agent proposed, which the agent is never shown and never presses. */
   withheld?: boolean;
-};
+  screenReview?: never;
+} | {
+  withheld?: never;
+  /** Makes only the public title and the actual cancel control available to the agent. */
+  screenReview: ScreenReview;
+});
 
 const confirmOverlay = cn(overlay, "z-alert", aboveDock);
 const confirmPanel = cn(sheetPanel, sheetKeyboard, aboveDock, sheetHandle, "z-alert overflow-y-auto border-t border-border/60 bg-popover px-6 pt-7.5 pb-[max(--spacing(11),var(--alpha-safe-bottom))] text-popover-foreground before:bg-muted-foreground/45 in-data-[alpha-covered]:pt-6 in-data-[alpha-covered]:pb-5 in-data-[alpha-native-keyboard=true]:pt-6 in-data-[alpha-native-keyboard=true]:pb-5 dark:border-border");
 
 /** A question asked before something that matters is done, as an alert dialog in a bottom sheet: one button goes ahead, the other, focused first, backs out. */
-export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel = "Cancel", destructive = false, loading = false, onConfirm, onCancel, container, withheld = false }: ConfirmDialogProps) {
+export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel = "Cancel", destructive = false, loading = false, onConfirm, onCancel, container, withheld, screenReview }: ConfirmDialogProps) {
   const defaultContainer = usePortalContainer();
-  const layerRef = useLayerRef("DialogLayer");
+  const layerRef = useLayerRef("DialogLayer", screenReview?.ref);
+  const privateReview = screenReview ? "" : undefined;
   return (
     <AlertDialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next && !loading) onCancel(); }}>
       <AlertDialogPrimitive.Portal container={container ?? defaultContainer}>
         <AlertDialogPrimitive.Overlay className={confirmOverlay} />
-        <AlertDialogPrimitive.Content ref={layerRef} className={confirmPanel} data-screen-withheld={withheld ? "" : undefined} {...(children ? {} : { "aria-describedby": undefined })}>
-          <AlertDialogPrimitive.Title className={surfaceTitle}>{title}</AlertDialogPrimitive.Title>
-          {children ? <AlertDialogPrimitive.Description asChild><div className="mt-1.5 text-sm text-muted-foreground wrap-anywhere">{children}</div></AlertDialogPrimitive.Description> : null}
+        <AlertDialogPrimitive.Content ref={layerRef} className={confirmPanel} data-screen-withheld={withheld ? "" : undefined}
+          aria-label={screenReview?.title} data-alpha-thin-layer={screenReview?.layer} {...(children ? {} : { "aria-describedby": undefined })}>
+          <AlertDialogPrimitive.Title className={surfaceTitle} data-screen-withheld={privateReview}>{title}</AlertDialogPrimitive.Title>
+          {children ? <AlertDialogPrimitive.Description asChild><div data-screen-withheld={privateReview} className="mt-1.5 text-sm text-muted-foreground wrap-anywhere">{children}</div></AlertDialogPrimitive.Description> : null}
           <div className="mt-6 flex gap-2.5 *:h-13 *:flex-1">
             <AlertDialogPrimitive.Cancel asChild>
-              <Button variant="secondary" disabled={loading}>{cancelLabel}</Button>
+              <Button variant="secondary" disabled={loading} data-alpha-thin-control={screenReview?.cancel.layer} ref={screenReview?.cancel.ref}>{cancelLabel}</Button>
             </AlertDialogPrimitive.Cancel>
-            <Button className={destructive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : undefined} consequence={destructive ? "destructive" : "outward"} loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
+            <Button data-screen-withheld={privateReview} className={destructive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : undefined}
+              consequence={destructive ? "destructive" : "outward"} loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
           </div>
         </AlertDialogPrimitive.Content>
       </AlertDialogPrimitive.Portal>
