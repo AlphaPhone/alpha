@@ -31,12 +31,18 @@ dependencies are used in the native UI layer.
 
 ## Image staging
 
-The entries in `Android.bp` describe six prebuilt APKs under `apks/`. The
-`--with-native-ui` switch belonged to the experimental cutover. The current
-`pnpm aosp suite stage` command packages the apps listed in
-[`android/suite/apps.json`](../../android/suite/apps.json). Alpha's launcher
-holds the Home, Assistant, Dialer and SMS roles. The suite's Browser and Notes
-apps hold their respective roles.
+The entries in `Android.bp` describe six prebuilt APKs under `apks/`. Enable
+pure-native staging with `--with-native-ui` on `pnpm aosp suite validate` and
+`pnpm aosp suite stage` (optionally passing `--native-apks-dir DIR` when the
+six native APKs live in a separate directory from the thin suite APKs). When
+`--with-native-ui` is enabled, `pnpm aosp suite stage` verifies that every
+native APK matches Alpha Core's APK signing certificate for `AGENT_IPC` parity,
+skips the four overlapping legacy thin apps (`phone`, `messages`, `notes`,
+`settings`), removes conflicting stock `overrides` on remaining thin apps,
+updates `config_defaultNotes` to `ai.alphacompute.native.notes`, and rewrites
+Launcher3's `partner_default_layout.xml` to pin the native flagship activities.
+Without `--with-native-ui`, `pnpm aosp suite stage` continues to package all
+apps listed in [`android/suite/apps.json`](../../android/suite/apps.json).
 
 ## Verification
 

@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaAgentBroker;
@@ -15,6 +16,7 @@ import ai.eliza.os.agent.ChannelPolicy.Outcome;
 import ai.eliza.os.agent.ChannelPolicy.OutcomeKind;
 import ai.eliza.os.agent.ChannelPolicy.Topic;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Binder;
 import android.os.IBinder;
@@ -44,6 +46,96 @@ public final class AlphaAgentBrokerService extends Service {
         return suitePolicy != null
             && callingPkg != null
             && (suitePolicy.isLifecycleCommandAllowed(callingPkg) || OS_SETTINGS_PACKAGE.equals(callingPkg));
+    }
+
+    /** True when {@code callingPkg} may manage the opt-in AVF Linux loopback bridge and read its token. */
+    public static boolean isLinuxBridgeControlAllowed(AlphaSuitePolicy suitePolicy, String callingPkg) {
+        return isLocalLlmEvictAllowed(suitePolicy, callingPkg);
+    }
+
+    /** Executes an owner/settings-restricted AVF Linux loopback bridge control command. */
+    public static String executeLinuxBridgeCommand(
+        Context context,
+        AlphaSuitePolicy suitePolicy,
+        String callingPkg,
+        String command
+    ) {
+        return executeLinuxBridgeCommand(
+            context,
+            suitePolicy,
+            callingPkg,
+            command,
+            name -> context.getApplicationContext().getAssets().open(name)
+        );
+    }
+
+    /** Executes an owner/settings-restricted AVF Linux loopback bridge control command with an explicit asset opener. */
+    public static String executeLinuxBridgeCommand(
+        Context context,
+        AlphaSuitePolicy suitePolicy,
+        String callingPkg,
+        String command,
+        AlphaLinuxLoopbackBridge.AssetOpener cliAssets
+    ) {
+        if (!isLinuxBridgeControlAllowed(suitePolicy, callingPkg)) {
+            throw new SecurityException("Linux bridge control not permitted for " + callingPkg);
+        }
+        AlphaLinuxLoopbackBridge bridge = AlphaLinuxLoopbackBridge.shared(context);
+        try {
+            return switch (command) {
+                case "linuxBridgeStatus" -> bridge.statusJson(cliAssets).toString();
+                case "linuxBridgeStart" -> {
+                    AlphaLinuxLoopbackBridge.BridgeSession session = bridge.startSession();
+                    yield new JSONObject()
+                        .put("ok", true)
+                        .put("running", true)
+                        .put("port", session.port())
+                        .put("baseUrl", session.baseUrl())
+                        .put("bearerToken", session.bearerToken())
+                        .toString();
+                }
+                case "linuxBridgeStop" -> {
+                    AlphaLinuxLoopbackBridge.stopIfRunning();
+                    yield bridge.statusJson(cliAssets).toString();
+                }
+                case "linuxBridgeRotateToken" -> {
+                    try {
+                        AlphaLinuxLoopbackBridge.BridgeSession session = bridge.rotateSession();
+                        yield new JSONObject()
+                            .put("ok", true)
+                            .put("running", true)
+                            .put("port", session.port())
+                            .put("baseUrl", session.baseUrl())
+                            .put("bearerToken", session.bearerToken())
+                            .toString();
+                    } catch (IllegalStateException stopped) {
+                        yield new JSONObject()
+                            .put("ok", false)
+                            .put("code", "NOT_RUNNING")
+                            .put("error", "Linux loopback bridge is not running")
+                            .toString();
+                    }
+                }
+                case "linuxBridgeCliScript" -> new JSONObject()
+                    .put("ok", true)
+                    .put("asset", AlphaLinuxLoopbackBridge.CLI_ASSET_NAME)
+                    .put("script", AlphaLinuxLoopbackBridge.readBundledCliScript(cliAssets))
+                    .toString();
+                default -> throw new IllegalArgumentException("Unsupported Linux bridge command: " + command);
+            };
+        } catch (IOException failed) {
+            try {
+                return new JSONObject()
+                    .put("ok", false)
+                    .put("code", "BRIDGE_IO_ERROR")
+                    .put("error", failed.getMessage() == null ? "Linux bridge I/O error" : failed.getMessage())
+                    .toString();
+            } catch (JSONException impossible) {
+                return "{\"ok\":false,\"code\":\"BRIDGE_IO_ERROR\"}";
+            }
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
     }
 
     private record ActiveHandle(
@@ -94,6 +186,13 @@ public final class AlphaAgentBrokerService extends Service {
                 } catch (JSONException impossible) {
                     return "{\"ok\":true,\"evicted\":" + evicted + "}";
                 }
+            }
+            if ("linuxBridgeStatus".equals(command)
+                || "linuxBridgeStart".equals(command)
+                || "linuxBridgeStop".equals(command)
+                || "linuxBridgeRotateToken".equals(command)
+                || "linuxBridgeCliScript".equals(command)) {
+                return executeLinuxBridgeCommand(AlphaAgentBrokerService.this, policy, callingPkg, command);
             }
             if (!policy.isLifecycleCommandAllowed(callingPkg)) {
                 throw new SecurityException("Lifecycle command not permitted for " + callingPkg);
