@@ -302,27 +302,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String dispatch = "window.alphaThinScreen?.perform(" + handle + input + ") ?? null";
         String readback = "window.alphaThinScreen?.status(" + handle + ") ?? null";
         boolean needsFocus = ThinNotesObservation.needsActionFocus(offered.profile(), offered.offer().layer(), target.role(), target.label());
-        boolean longerReadback = needsFocus || "camera".equals(offered.profile().app().id())
-            || (reviewed && ThinNotesObservation.finishesNotesEditor(offered.profile(), offered.offer().layer(), target.role(), target.label()))
-            || (reviewed && ThinNotesObservation.ticksNotesChecklistItem(offered.profile(), offered.offer().layer(), target.role(), target.label()))
-            || ThinNotesObservation.stopsNotesRecording(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.opensLocalMessageDraft(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.savesNewMessageBody(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.loadsMoreMessageContacts(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.loadsOlderConversations(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.clearsMessagesSearch(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.retriesMessagesThreads(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.loadsMoreInbox(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.readsInboxFolder(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.refreshesInbox(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.retriesCalendarDay(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.readsContactsList(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.retriesWorkflowRun(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.clearsPhotoFilter(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.readsSlackSearch(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.readsTelegramList(offered.profile(), offered.offer().layer(), target.role(), target.label())
-            || ThinNotesObservation.refreshesFiles(offered.profile(), offered.offer().layer(), target.role(), target.label());
-        long expires = SystemClock.uptimeMillis() + (longerReadback ? SCREEN_FOCUSED_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS);
+        long expires = SystemClock.uptimeMillis() + screenReadbackDuration(offered.profile(), offered.offer(), target, needsFocus, reviewed);
         if (needsFocus) {
             long request = thinScreenRequest;
             boolean startsMedia = ThinNotesObservation.startsMediaPlayback(offered.profile(), offered.offer().layer(),
@@ -338,6 +318,35 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         } else {
             checkThinScreenResult(offered, dispatch, readback, expires, signal, false, complete);
         }
+    }
+
+    static long screenReadbackDuration(ThinNotesObservation.Profile profile, ThinNotesObservation.Offer offer,
+        ThinNotesObservation.Control target, boolean needsFocus, boolean reviewed) {
+        String layer = offer.layer();
+        String role = target.role();
+        String label = target.label();
+        boolean longerReadback = needsFocus || "camera".equals(profile.app().id())
+            || ThinNotesObservation.fillsWalletPassTitle(profile, layer, role, label)
+            || (reviewed && ThinNotesObservation.finishesNotesEditor(profile, layer, role, label))
+            || (reviewed && ThinNotesObservation.ticksNotesChecklistItem(profile, layer, role, label))
+            || ThinNotesObservation.stopsNotesRecording(profile, layer, role, label)
+            || ThinNotesObservation.opensLocalMessageDraft(profile, layer, role, label)
+            || ThinNotesObservation.savesNewMessageBody(profile, layer, role, label)
+            || ThinNotesObservation.loadsMoreMessageContacts(profile, layer, role, label)
+            || ThinNotesObservation.loadsOlderConversations(profile, layer, role, label)
+            || ThinNotesObservation.clearsMessagesSearch(profile, layer, role, label)
+            || ThinNotesObservation.retriesMessagesThreads(profile, layer, role, label)
+            || ThinNotesObservation.loadsMoreInbox(profile, layer, role, label)
+            || ThinNotesObservation.readsInboxFolder(profile, layer, role, label)
+            || ThinNotesObservation.refreshesInbox(profile, layer, role, label)
+            || ThinNotesObservation.retriesCalendarDay(profile, layer, role, label)
+            || ThinNotesObservation.readsContactsList(profile, layer, role, label)
+            || ThinNotesObservation.retriesWorkflowRun(profile, layer, role, label)
+            || ThinNotesObservation.clearsPhotoFilter(profile, layer, role, label)
+            || ThinNotesObservation.readsSlackSearch(profile, layer, role, label)
+            || ThinNotesObservation.readsTelegramList(profile, layer, role, label)
+            || ThinNotesObservation.refreshesFiles(profile, layer, role, label);
+        return longerReadback ? SCREEN_FOCUSED_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS;
     }
 
     private boolean thinOfferCurrent(ThinScreenOffer offered, CancellationSignal signal) {

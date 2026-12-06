@@ -181,6 +181,11 @@ public final class ThinNotesObservation {
             && "contacts-list".equals(layer) && "button".equals(role) && label != null && CONTACTS_LIST_READS.contains(label);
     }
 
+    public static boolean fillsWalletPassTitle(Profile profile, String layer, String role, String label) {
+        return "wallet".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && WALLET_ADD_PASS.equals(layer)
+            && "field".equals(role) && "Pass title".equals(label);
+    }
+
     public static boolean retriesWorkflowRun(Profile profile, String layer, String role, String label) {
         return profile != null && APP_ACTION.equals(profile.carrier()) && "workflows".equals(profile.app().id())
             && "workflows-run-details".equals(layer) && "button".equals(role) && "Retry".equals(label);
