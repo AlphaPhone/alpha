@@ -726,7 +726,8 @@ describe("Browser hit-test", () => {
     const monthly = rows.getByText("Monthly statement", { exact: true });
     await expect.element(monthly).toBeVisible();
     const back = page.getByRole("button", { name: "Back", exact: true });
-    await back.click();
+    await expect.element(back).not.toBeInTheDocument();
+    await opened.alpha.back();
     await expect.poll(() => workflows.launcher.finishedTasks).toBe(1);
     await actThin("Filter workflows");
     const filters = page.getByRole("dialog", { name: "Filter workflows", exact: true });
