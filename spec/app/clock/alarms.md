@@ -9,11 +9,15 @@ sync with the resident agent.
 > As the owner, I want to create, edit, enable, disable, and undoably delete
 > alarms, with valid wall times, repeat days, and snooze durations.
 
-In the packaged Clock, Ask Alpha can open Alarms and its new-alarm draft,
-fill Alarm label, Alarm sound and Snooze duration, and select a visible
-option from the open sound or snooze picker. A selection returns to the
-same draft and shows the chosen value. It can cancel the draft. The owner
-previews the sound, saves the alarm and grants permissions.
+In the packaged Clock, Ask Alpha can open Alarms and describe the new
+draft by its fixed New alarm title. It can fill Alarm label, Alarm sound
+and Snooze duration, and select a visible option from the open sound or
+snooze picker. A selection returns to the same draft and shows the chosen
+value. The draft lets Ask Alpha toggle individual repeat days or apply
+Weekdays, Weekends, Every day or One-time. Ask Alpha confirms the change
+when the same draft shows the chosen preset or the new state of the day.
+Any change to the selected days retires the earlier offer. Ask Alpha can cancel the draft.
+The owner previews the sound, saves the alarm and grants permissions.
 On an unchanged, loaded saved alarm, Ask Alpha can press Cancel and return
 to the same Alarms tab. Changes to the draft withhold that action, and the
 saved alarm's details and other controls stay private to the owner.

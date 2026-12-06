@@ -423,6 +423,25 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(browser, directions.replace("\"maps\"", "\"browser\"")));
     }
 
+    @Test public void describesTheClockAlarmDraftAndItsToggleWithoutTheSavedAlarm() {
+        var policy = AlphaSuitePolicy.defaults();
+        var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
+        var defaultCarrier = new ThinNotesObservation.Profile(clock.app(), ThinNotesObservation.ACTION);
+        var contacts = new ThinNotesObservation.Profile(policy.ruleForView("Contacts"), ThinNotesObservation.APP_ACTION);
+        String draft = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-alarm-draft","revision":9,
+             "controls":[{"role":"toggle","label":"Monday","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},{"role":"toggle","label":"One-time","disabled":true}]}
+            """;
+        var offered = ThinNotesObservation.offer(clock, draft);
+        assertNotNull(offered);
+        assertEquals("New alarm", offered.publicTitle());
+        assertEquals(List.of("Monday", "One-time"), offered.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(offered.controls().get(1).id());
+        assertNull(ThinNotesObservation.offer(defaultCarrier, draft));
+        assertNull(ThinNotesObservation.offer(contacts, draft.replace("\"clock\"", "\"contacts\"")));
+        assertNull(ThinNotesObservation.offer(clock, draft.replace("\"revision\":9", "\"revision\":9,\"title\":\"Private alarm\"")));
+    }
+
     @Test public void admitsOnlyBackFromAnInboxMessage() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

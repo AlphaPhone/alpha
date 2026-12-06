@@ -327,6 +327,7 @@
     {"id":"clock.alarm-list","area":"clock","kind":"crud-read","resource":"alarm","what":"List alarms","cases":["clock-reminders.alarm-list","clock-reminders.alarm-gone","clock-reminders.alarm-jog-gone","clock-reminders.alarm-past-gone"],"journeys":[]},
     {"id":"clock.alarm-edit","area":"clock","kind":"crud-update","resource":"alarm","what":"Change an alarm's time","cases":["clock-reminders.alarm-move"],"journeys":["clock.test.tsx"]},
     {"id":"clock.alarm-cancel-saved-edit","area":"clock","kind":"button","what":"Cancel the current unchanged saved alarm edit and return to the same Alarms list","cases":[],"journeys":["hit-test.browser.test.tsx"]},
+    {"id":"clock.alarm-repeat-choice","area":"clock","kind":"button","what":"Select repeat days or presets in the new packaged Clock alarm draft","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"clock.alarm-snooze-choice","area":"clock","kind":"button","what":"Choose a named Snooze duration through Ask Alpha in the alarm draft","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"clock.alarm-toggle","area":"clock","kind":"crud-update","resource":"alarm","what":"Turn an alarm off or on","cases":["clock-reminders.alarm-off"],"journeys":["clock.test.tsx"]},
     {"id":"clock.alarm-delete","area":"clock","kind":"crud-delete","resource":"alarm","what":"Delete an alarm","cases":["clock-reminders.alarm-delete","clock-reminders.alarm-delete-past","clock-reminders.alarm-delete-jog","clock-reminders.alarm-delete-ring-check"],"journeys":["clock.test.tsx"]},

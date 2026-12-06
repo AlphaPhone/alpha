@@ -56,6 +56,13 @@ interface AlarmEditorFormProps {
   readonly returnTabs?: AlarmEditorSheetProps["returnTabs"];
 }
 
+const repeatPresets = [
+  { label: "Weekdays", mask: DAYS_MASK_WEEKDAYS },
+  { label: "Weekends", mask: DAYS_MASK_WEEKENDS },
+  { label: "Every day", mask: DAYS_MASK_EVERY_DAY },
+  { label: "One-time", mask: 0 },
+] as const;
+
 const presetChip = "text-xs [&_button]:px-2.5";
 
 function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, returnTabs }: AlarmEditorFormProps) {
@@ -84,6 +91,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     : alarms.can({ type: "create", hour, minute, daysMask, snoozeMinutes, vibrate, fireAt: 1 });
   const canDelete = existing !== undefined && alarms.can({ type: "requestDelete", id: existing.id, now: untimed });
   const thinDraft = existing === undefined && !saving ? "clock-alarm-draft" : undefined;
+  const repeatControl = standalone && thinDraft !== undefined ? "" : undefined;
   const draft: AlarmDraft = { hour, minute, daysMask, label, sound, snoozeMinutes, vibrate };
   const pristine = existing !== undefined && existing.phase === "Idle" && hour === existing.hour && minute === existing.minute
     && daysMask === existing.daysMask && label === (existingMeta?.label ?? "") && sound === (existingMeta?.sound ?? "radar")
@@ -206,13 +214,14 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
             )}
           </div>
 
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2" data-alpha-draft-revision={repeatControl === undefined ? undefined : daysMask}>
             <div className="flex justify-between gap-1" role="group" aria-label="Repeat days">
               {DAY_INITIALS.map((initial, idx) => (
                 <Chip
                   key={DAY_FULL_NAMES[idx]}
                   pressed={hasDayBit(daysMask, idx)}
                   aria-label={DAY_FULL_NAMES[idx]}
+                  data-alpha-thin-control={repeatControl}
                   onPressedChange={() => setDaysMask((prev) => toggleDayBit(prev, idx))}
                 >
                   {initial}
@@ -220,10 +229,9 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
               ))}
             </div>
             <div className="flex flex-wrap gap-1.5">
-              <Chip className={presetChip} pressed={daysMask === DAYS_MASK_WEEKDAYS} onPressedChange={() => setDaysMask(DAYS_MASK_WEEKDAYS)}>Weekdays</Chip>
-              <Chip className={presetChip} pressed={daysMask === DAYS_MASK_WEEKENDS} onPressedChange={() => setDaysMask(DAYS_MASK_WEEKENDS)}>Weekends</Chip>
-              <Chip className={presetChip} pressed={daysMask === DAYS_MASK_EVERY_DAY} onPressedChange={() => setDaysMask(DAYS_MASK_EVERY_DAY)}>Every day</Chip>
-              <Chip className={presetChip} pressed={daysMask === 0} onPressedChange={() => setDaysMask(0)}>One-time</Chip>
+              {repeatPresets.map(({ label, mask }) => <Chip key={mask} className={presetChip} pressed={daysMask === mask}
+                aria-disabled={daysMask === mask} data-alpha-thin-control={repeatControl}
+                onPressedChange={() => setDaysMask(mask)}>{label}</Chip>)}
             </div>
           </div>
 

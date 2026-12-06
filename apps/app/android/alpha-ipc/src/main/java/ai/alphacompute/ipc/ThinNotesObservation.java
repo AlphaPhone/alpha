@@ -113,6 +113,7 @@ public final class ThinNotesObservation {
                 default -> null;
             };
             boolean savedAlarm = "clock-alarm-edit".equals(layer);
+            boolean alarmDraft = "clock-alarm-draft".equals(layer);
             boolean activity = "settings-activity".equals(layer);
             boolean appPermissions = "settings-app-permissions".equals(layer);
             String settingsTitle = appPermissions ? "App permissions" : activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
@@ -133,7 +134,8 @@ public final class ThinNotesObservation {
             if (inboxMessage && (!inbox || controls.length() != 1)) return null;
             if (directions && (!maps(profile) || controls.length() > 3)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 2)) return null;
-            if (savedAlarm && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if ((alarmDraft || savedAlarm) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if (savedAlarm && controls.length() != 1) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() != (appPermissions ? 0 : 1))) return null;
             if (contactsTitle != null && (!"contacts".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -157,6 +159,7 @@ public final class ThinNotesObservation {
                 case "browser-menu" -> "Browser menu";
                 case "browser-find" -> "Find in page";
                 case "clock-alarm-edit" -> "Edit alarm";
+                case "clock-alarm-draft" -> "New alarm";
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
                 case "maps-directions" -> "Directions";

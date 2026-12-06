@@ -421,6 +421,37 @@ describe("Browser hit-test", () => {
     ]) });
     expect(offered?.controls.find(({ label }) => label === "Save")?.id).toBeUndefined();
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+
+    const repeat = draft.getByRole("group", { name: "Repeat days", exact: true });
+    const activeDays = () => Array.from(repeat.element().querySelectorAll('button[aria-pressed="true"]'), (day) => day.getAttribute("aria-label"));
+    const weekdays = draft.getByRole("button", { name: "Weekdays", exact: true });
+    await expect.element(weekdays).toBeEnabled();
+    weekdays.element().scrollIntoView({ block: "nearest" });
+    expect(thinOffer()?.controls.find(({ label }) => label === "Weekdays")).toMatchObject({ role: "toggle", id: expect.any(String) });
+    await actThin("Weekdays");
+    expect(activeDays()).toEqual(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
+    const selectedPreset = thinOffer()?.controls.find(({ label }) => label === "Weekdays");
+    expect(selectedPreset).toEqual({ role: "toggle", label: "Weekdays", disabled: true });
+
+    const olderWeekends = thinOffer()?.controls.find(({ label }) => label === "Weekends")?.id ?? "";
+    expect(olderWeekends).not.toBe("");
+    await repeat.getByRole("button", { name: "Monday", exact: true }).click();
+    expect(thinBridge()?.perform(olderWeekends)).toBe("refused");
+    expect(activeDays()).toEqual(["Tuesday", "Wednesday", "Thursday", "Friday"]);
+    await actThin("Weekends");
+    expect(activeDays()).toEqual(["Sunday", "Saturday"]);
+    await actThin("Every day");
+    const allDays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    expect(activeDays()).toEqual(allDays);
+    await actThin("One-time");
+    expect(activeDays()).toEqual([]);
+    for (const day of allDays) await actThin(day);
+    expect(activeDays()).toEqual(allDays);
+    await actThin("Sunday");
+    expect(activeDays()).toEqual(allDays.slice(1));
+    await actThin("One-time");
+    expect([activeDays(), world.clock.alarms, clockWrites]).toEqual([[], [savedAlarm, otherAlarm], []]);
+
     await actThin("Alarm label", "Morning walk");
     await expect.element(label).toHaveValue("Morning walk");
     expect(JSON.stringify(thinOffer())).not.toContain("Morning walk");

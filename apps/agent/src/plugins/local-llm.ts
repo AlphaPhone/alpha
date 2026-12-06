@@ -666,7 +666,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["browser-menu", "Browser menu"],
     ["browser-find", "Find in page"],
   ])],
-  ["clock", new Map([["clock-alarm-edit", "Edit alarm"]])],
+  ["clock", new Map([["clock-alarm-edit", "Edit alarm"], ["clock-alarm-draft", "New alarm"]])],
   ["contacts", new Map([
     ["contacts-detail", "Contact details"],
     ["contacts-new", "New contact"],
