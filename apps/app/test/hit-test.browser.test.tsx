@@ -2715,6 +2715,13 @@ describe("Browser hit-test", () => {
 
     const settings = { ...scene(), phone: true };
     settings.settings.channels = [{ id: "opaque-standalone-channel", name: "Fixture private channel", importance: 3, blocked: false, groupBlocked: false }];
+    settings.inbox.googleAccounts = [{
+      email: "calendar-fixture@example.invalid", connection: "settings-calendar-connection",
+      capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"],
+    }];
+    const { cloud } = services(settings);
+    let settingsConnection: Promise<void> | undefined;
+    let settingsConnectionReads = 0;
     const androidOpened = Promise.withResolvers<void>();
     const permissionsOpened = Promise.withResolvers<void>();
     const ElizaSystem: Faked = (emit, onUnplug) => ({
@@ -2739,7 +2746,13 @@ describe("Browser hit-test", () => {
         return { ok };
       },
     });
-    await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences, ElizaSystem } }), only("view:Settings", "notice"), {
+    await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences, ElizaSystem }, cloud: async (request) => {
+      if (request.method === "GET" && new URL(request.url).pathname === "/api/v1/eliza/google/accounts") {
+        settingsConnectionReads += 1;
+        await settingsConnection;
+      }
+      return cloud(request);
+    } }), only("view:Settings", "notice"), {
       world: settings, surface: { mode: "app", view: "Settings" },
     });
     const general = page.getByRole("heading", { name: "General", exact: true });
@@ -2948,6 +2961,44 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
     await expect.element(privacyRow).toHaveFocus();
     expect([settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions]).toEqual([["privacy"], grantsBefore]);
+
+    await actThin("Privacy");
+    const calendarRow = page.getByRole("button", { name: "Calendar", exact: true });
+    const calendarBack = page.getByRole("button", { name: "Back to Privacy", exact: true });
+    const calendarHeading = page.getByRole("heading", { name: "Calendar", exact: true });
+    const calendarOffer = {
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-privacy-calendar", revision: expect.any(Number),
+      controls: [{ role: "button", label: "Back to Privacy", id: expect.any(String) }],
+    };
+    const readingCalendar = Promise.withResolvers<void>();
+    const previousReads = settingsConnectionReads;
+    settingsConnection = readingCalendar.promise;
+    let calendarBackId: string;
+    try {
+      await calendarRow.click();
+      await expect.element(calendarHeading).toBeVisible();
+      await expect.poll(() => settingsConnectionReads).toBe(previousReads + 1);
+      await expect.element(page.getByRole("button", { name: /^Google Calendar\b/ })).toBeEnabled();
+      await expect.element(page.getByRole("button", { name: "Permissions Opens in Android settings", exact: true })).toBeEnabled();
+      await expect.element(calendarBack).toBeEnabled();
+      await expect.poll(thinOffer).toEqual(calendarOffer);
+      calendarBackId = await actThin("Back to Privacy");
+      await expect.element(privacyScreen).toBeVisible();
+      await expect.element(calendarRow).toHaveFocus();
+      expect(settingsConnectionReads).toBe(previousReads + 1);
+    } finally {
+      settingsConnection = undefined;
+      readingCalendar.resolve();
+    }
+    await calendarRow.click();
+    await expect.element(calendarHeading).toBeVisible();
+    await expect.element(page.getByText("Connected", { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(calendarBackId)).toBe("refused");
+    await expect.poll(thinOffer).toEqual(calendarOffer);
+    await actThin("Back to Privacy");
+    await expect.element(calendarRow).toHaveFocus();
+    expect([settingsConnectionReads, settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions])
+      .toEqual([previousReads + 2, ["privacy"], grantsBefore]);
   }, 30_000);
 
   // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

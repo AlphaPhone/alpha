@@ -41,6 +41,8 @@ public final class ThinNotesObservation {
     private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
     private static final Map<String, String> SETTINGS_GENERAL_CHILD_TITLES = Map.of(
         "settings-sound", "Sound", "settings-battery", "Battery", "settings-notifications", "Notifications");
+    private static final Map<String, String> SETTINGS_PRIVACY_CHILD_TITLES = Map.of(
+        "settings-privacy-calendar", "Calendar", "settings-privacy-notifications", "Notifications");
     private static final Map<String, String> CONTACTS_TITLES = Map.of(
         "contacts-list", "Contacts", "contacts-detail", "Contact details",
         "contacts-new", "New contact", "contacts-edit", "Edit contact");
@@ -134,11 +136,11 @@ public final class ThinNotesObservation {
             boolean alarmDraft = "clock-alarm-draft".equals(layer);
             boolean activity = "settings-activity".equals(layer);
             boolean appPermissions = "settings-app-permissions".equals(layer);
-            boolean privacyNotifications = "settings-privacy-notifications".equals(layer);
+            String privacyChildTitle = SETTINGS_PRIVACY_CHILD_TITLES.get(layer);
             boolean privacy = "settings-privacy".equals(layer);
-            String settingsTitle = appPermissions ? "App permissions" : privacy ? "Privacy" : privacyNotifications ? "Notifications"
+            String settingsTitle = appPermissions ? "App permissions" : privacy ? "Privacy" : privacyChildTitle != null ? privacyChildTitle
                 : activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
-            String settingsBack = appPermissions || privacyNotifications ? "Back to Privacy" : privacy ? "Back to Settings" : activity ? "Back to About" : "Back to General";
+            String settingsBack = appPermissions || privacyChildTitle != null ? "Back to Privacy" : privacy ? "Back to Settings" : activity ? "Back to About" : "Back to General";
             String settingsForward = appPermissions ? "Notifications" : privacy ? "Permissions" : null;
             int maxSettingsControls = settingsForward == null ? 1 : 2;
             String contactsTitle = CONTACTS_TITLES.get(layer);

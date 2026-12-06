@@ -147,6 +147,7 @@ const privacyPanels: Readonly<Partial<Record<Page, { readonly layer: string; rea
   Top: { layer: "settings-top", title: "Settings" },
   Permissions: { layer: "settings-app-permissions", title: "App permissions" },
   PrivacyNotifications: { layer: privacyNotificationsLayer, title: "Notifications" },
+  CalendarApp: { layer: "settings-privacy-calendar", title: "Calendar" },
   Privacy: { layer: privacyLayer, title: "Privacy" },
 };
 
@@ -531,6 +532,8 @@ function App({ runtime, alpha, common, app }: PageProps & { app: SettingsAppPage
     <SettingsAppPage
       {...common}
       app={app}
+      backLayer={common.privacyBack ? privacyLayer : undefined}
+      backRef={common.privacyBack}
       onPhone={phone}
       showAndroidRows={!isIOS()}
       calendarStatus={app === "calendar" ? calendarStatuses[status] : undefined}

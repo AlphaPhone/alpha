@@ -342,6 +342,11 @@ pure def sometimesCarrierOnALauncher(s: Settings): bool = s.page == CarrierPage 
 
 ### Each page links to what another area owns there
 
+While Calendar is open in standalone Settings, Ask Alpha can describe its
+fixed title and press Back to Privacy. That press returns to Privacy at the
+remembered row even while the connection read is pending. Settings shows
+the connection status, Google Calendar and Android Permissions to the owner.
+
 Account and plan is on the first page. Google and email is on the Inbox
 page, and Google Calendar and its saved events on the Calendar page. Collecting other apps' notifications, with its
 history, is on Notifications. The listener is on Privacy on an Alpha

@@ -214,6 +214,16 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(settings, privacyLayer.replace("Back to Settings", "Back to Privacy")));
         assertNull(ThinNotesObservation.offer(settings, privacyLayer.replace("\"Permissions\"", "\"Password manager\"")));
         assertNull(ThinNotesObservation.offer(settings, privacyLayer.replace("\"button\"", "\"field\"")));
+        String calendarLayer = back.replace("settings-app-permissions", "settings-privacy-calendar");
+        var calendar = ThinNotesObservation.offer(settings, calendarLayer);
+        assertNotNull(calendar);
+        assertEquals("Calendar", calendar.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Back to Privacy", null, false)), calendar.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, calendarLayer));
+        assertNull(ThinNotesObservation.offer(files, calendarLayer.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(settings, calendarLayer.replace("Back to Privacy", "Google Calendar")));
+        assertNull(ThinNotesObservation.offer(settings, calendarLayer.replace("Back to Privacy", "Permissions")));
+        assertNull(ThinNotesObservation.offer(settings, calendarLayer.replace("\"revision\":8", "\"revision\":8,\"text\":\"Connected\"")));
     }
 
     @Test public void describesOrdinaryTrashWithOnlyItsFilesBackControl() {
