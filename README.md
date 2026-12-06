@@ -158,6 +158,14 @@ they replace the prior view.
 [Android suite catalog](apps/app/android/suite/apps.json) ·
 [Compose module list](apps/app/android/alpha-native/settings.gradle.kts)
 
+With signed Core and native Settings from `c174bb45c9` on Android 35, Ask
+Alpha described the visible choices after the owner scrolled **Themes &
+navigation**. It named the four visible theme cards and both navigation
+choices with their selected states. In a fresh conversation, **Press Tokyo
+Night** changed the local palette and Core showed **Done.** The selected
+card appeared in the same view, and the Settings hub still showed **Tokyo
+Night** after restarting Settings.
+
 All 18 companion APKs built from `3d3f22a0b9` passed signature and manifest
 checks. In the isolated Android 35 lab, each installed APK matched its
 lab-signed copy and its activity rendered the expected app in the foreground.
