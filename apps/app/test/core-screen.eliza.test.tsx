@@ -22,10 +22,13 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     if (retireOnProposalRead && new URL(request.url).pathname === "/api/client-devices/proposals" && response.ok) lease = "";
     return response;
   };
-  const created = await agent(new Request("http://agent.phone/api/conversations", {
-    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-  }));
-  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
+  const createConversation = async () => {
+    const created = await agent(new Request("http://agent.phone/api/conversations", {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+    }));
+    return Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json()).conversation;
+  };
+  const conversation = await createConversation();
   let sendEvent: ((name: string, value: unknown) => void) | undefined;
   let approve: ((value: { approved: boolean }) => void) | undefined;
   let lease = "";
@@ -121,11 +124,11 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   });
   try {
     await attachCoreScreen();
-    const prompt = async (id: string, text: string, operation: { type: "screen_press" | "screen_fill"; label: string; value?: string }, reply = "I can do that.") => {
+    const prompt = async (id: string, text: string, operation: { type: "screen_press" | "screen_fill"; label: string; value?: string }, reply = "I can do that.", scope = conversation) => {
       lease = crypto.randomUUID();
       await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, text);
       await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, text);
-      sendEvent?.("turn", { id, text, conversation });
+      sendEvent?.("turn", { id, text, conversation: scope });
     };
     await prompt("first", "Press Grid view", { type: "screen_press", label: "Grid view" });
     await onScreen(() => expect(replies.find((reply) => reply.id === "first" && reply.kind === "finished")?.text).toBe("Done."), 60_000);
@@ -256,14 +259,22 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(workflowTurn?.asked).toContain("workflows-describe-draft");
     expect(workflowTurn?.asked).not.toContain(privatePrompt);
 
+    const otherConversation = await createConversation();
+    view = "notes";
+    notesEditor = false;
     retireOnProposalRead = true;
+    const beforeLate = exchanges.length;
     const completed = actions.length;
-    const late = "A name that must stay out of the draft";
-    await prompt("expired-visit", `Fill ${workflowPromptLabel} with ${late}`, { type: "screen_fill", label: workflowPromptLabel, value: late }, "I’ve prepared that action.");
+    await prompt("expired-visit", "Fill Search your notes with Wellington", { type: "screen_fill", label: "Search your notes", value: "Wellington" }, "I can do that.", otherConversation);
     const expired = () => replies.find(({ id, kind }) => id === "expired-visit" && kind !== "preview");
     await onScreen(() => expect(expired()).toBeDefined(), 60_000);
+    const lateExchanges = exchanges.slice(beforeLate);
+    const proposalListRead = lateExchanges.some(({ path, status }) => path === "/api/client-devices/proposals" && status === 200);
+    expect(proposalListRead, JSON.stringify(lateExchanges.map(({ path, status, ended, answered }) => ({
+      route: path.split("/").at(-1), status, ended, streamEvents: [...answered.matchAll(/"type":"(token|done|error|action_result)"/gu)].map((match) => match[1]),
+    })))).toBe(true);
     expect(expired()).toMatchObject({ kind: "finished", text: "I couldn’t start that action because the screen changed or expired." });
-    expect([actions.length, workflowPrompt]).toEqual([completed, description]);
+    expect([actions.length, search]).toEqual([completed, "Tokyo"]);
   } finally {
     unplug();
   }
