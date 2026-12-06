@@ -597,6 +597,56 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   await pressNamed("Review transcript");
   await expect.element(transcriptDialog.getByText(transcriptWords)).toBeVisible();
   await pressNamed("Cancel");
+  await pressNamed("Play recording");
+  await expect.element(page.getByRole("button", { name: "Stop recording playback", exact: true })).toBeEnabled();
+  await expect.element(reviewTranscript).toBeEnabled();
+  expect(world.notes.playing).toEqual({ audioId: reviewClip.audioId, noteId: reviewClip.noteId, offsetMs: 0 });
+  expect(read()?.offer).toMatchObject({ layer: "notes-voice-playback", controls: [
+    { id: expect.any(String), role: "button", label: "Stop recording playback" },
+    { id: expect.any(String), role: "button", label: "Review transcript" },
+  ] });
+  const playingReview = world.notes.playing;
+  await pressNamed("Review transcript");
+  await expect.element(transcriptDialog.getByText(transcriptWords)).toBeVisible();
+  await pressNamed("Cancel");
+  await expect.element(page.getByRole("button", { name: "Stop recording playback", exact: true })).toBeEnabled();
+  expect(world.notes.playing).toBe(playingReview);
+  await pressNamed("Review transcript");
+  const activeCancel = findReviewControl("Cancel")?.id ?? "";
+  expect(activeCancel).not.toBe("");
+  world.notes.endPlaying?.();
+  await expect.element(cancelReview).toHaveAttribute("data-alpha-thin-control", "notes-voice-note");
+  expect(host.alphaThinScreen?.perform(activeCancel)).toBe("refused");
+  await pressNamed("Cancel");
+  await expect.element(page.getByRole("button", { name: "Play recording", exact: true })).toBeEnabled();
+  await expect.element(reviewTranscript).toBeEnabled();
+  await pressNamed("Review transcript");
+  await expect.element(transcriptDialog.getByText(transcriptWords)).toBeVisible();
+  await pressNamed("Cancel");
+  await pressNamed("Play recording");
+  await pressNamed("Review transcript");
+  const closingTranscript = transcriptDialog.element();
+  const exitTranscript = closingTranscript.ownerDocument.createElement("style");
+  exitTranscript.textContent = `@keyframes held-transcript-exit { from { opacity: 1; } to { opacity: 0; } }
+    [data-test-transcript-exit][data-state="closed"] { animation: held-transcript-exit 1s paused !important; }`;
+  closingTranscript.setAttribute("data-test-transcript-exit", "");
+  closingTranscript.ownerDocument.head.append(exitTranscript);
+  try {
+    const exactCancel = findReviewControl("Cancel")?.id ?? "";
+    expect(host.alphaThinScreen?.perform(exactCancel)).toBe("pending");
+    expect(closingTranscript.isConnected).toBe(true);
+    world.notes.endPlaying?.();
+    await expect.poll(() => retainedPane.querySelector('button[aria-label="Play recording"]:not([disabled])') !== null).toBe(true);
+    const [animation] = closingTranscript.getAnimations();
+    expect(animation).toBeDefined();
+    animation?.finish();
+    await expect.poll(() => host.alphaThinScreen?.status(exactCancel)).toBe("applied");
+  } finally {
+    exitTranscript.remove();
+  }
+  await expect.element(transcriptDialog).not.toBeInTheDocument();
+  await expect.element(reviewTranscript).toBeEnabled();
+  expect(page.getByRole("region", { name: reviewClip.title, exact: true }).element()).toBe(retainedPane);
   expect({ revision: world.notes.revision, mutations, transcribedWindows, playing: world.notes.playing, copied: world.settings.copied })
     .toEqual({ revision: revisionBefore, mutations: [], transcribedWindows: [0], playing: undefined, copied: [] });
   await close();

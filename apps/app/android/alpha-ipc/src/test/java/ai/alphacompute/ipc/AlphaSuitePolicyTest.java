@@ -2186,7 +2186,17 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(staged);
         assertEquals(List.of("Back to notes", "More", "Play recording", "Review transcript"),
             staged.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        var playingReview = ThinNotesObservation.offer(notes, shape.formatted(entry + "," + reviewOpener));
+        assertNotNull(playingReview);
+        assertEquals(List.of("Stop recording playback", "Review transcript"),
+            playingReview.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        var finishedReview = ThinNotesObservation.offer(notes, detail.formatted(playButton + "," + reviewOpener));
+        assertNotNull(finishedReview);
+        assertEquals(List.of("Play recording", "Review transcript"),
+            finishedReview.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(reviewOpener)));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(entry + "," + reviewOpener.replace("Review transcript", "Add to note"))));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(entry + "," + reviewOpener.replace("Review transcript", "Stop recording playback"))));
         assertNull(ThinNotesObservation.offer(notes, detail.formatted(reviewOpener)));
         assertNull(ThinNotesObservation.offer(wrongCarrier, fullDetail.replace(playButton, playButton + "," + reviewOpener)));
         String reviewShape = shape.replace("notes-voice-playback", "notes-voice-transcript-review");

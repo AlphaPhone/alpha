@@ -908,25 +908,32 @@ function VoiceNote(props: NoteDetailProps) {
   const sameClip = (live: VoiceNoteState) => live.showing && live.owner === state.owner && live.note === state.note
     && live.opened === state.opened && live.revision === state.revision
     && runtime.runSync(NoteContent).snapshot().collection === collection;
+  const transcriptReturnLayer = canStop ? voicePlaybackLayer
+    : state.play.status === "Idle" || (state.play.status === "Loaded" && canPlay) ? voiceNoteLayer : undefined;
+  const transcriptPlaying = transcriptReturnLayer === voicePlaybackLayer;
+  const transcriptPlaybackReady = () => !transcriptPlaying || runtime.runSync(device.playbackStarted(voicePlaybackRequest(state, state.play.ticket)));
+  const naturallyFinished = (live: VoiceNoteState) => transcriptPlaying && live.play.ticket === state.play.ticket && live.play.status === "Loaded";
   const samePending = (live: VoiceNoteState) => sameClip(live) && pending !== undefined && review.match(live) === pending
     && live.heard === state.heard && live.added === state.added && live.listen === state.listen && live.writing === state.writing
-    && live.handoff === state.handoff && live.play === state.play && !live.sharing && !live.halting && !live.unconfirmed;
+    && live.handoff === state.handoff && (live.play === state.play || naturallyFinished(live))
+    && !live.sharing && !live.halting && !live.unconfirmed;
   const transcriptVisit = props.captureNotesReturn !== undefined && pending !== undefined && current && note !== undefined
-    && state.owner > 0 && state.play.status === "Idle" && settledVoice(state) && !state.sharing && !state.halting && !state.unconfirmed;
+    && state.owner > 0 && transcriptReturnLayer !== undefined && settledVoice(state) && !state.sharing && !state.halting && !state.unconfirmed;
   const canShowReview = pending !== undefined && voice.can(showTranscript, "Owner");
   const openReview = transcriptVisit && canShowReview;
   const shownReview = transcriptVisit && state.review.showing && state.review.shown === state.review.revision && voice.can(back, "Owner");
   const bindTranscriptReview = (button: HTMLButtonElement | null) => {
     reviewButtonRef.current = button;
-    if (!button || !openReview) return;
+    if (!button || !openReview || !transcriptReturnLayer) return;
     const cleanup = thinScreenDestination(button, () => {
-      const pane = button.closest(`[data-alpha-thin-layer="${voiceNoteLayer}"]`);
+      const pane = button.closest(`[data-alpha-thin-layer="${transcriptReturnLayer}"]`);
       const before = readVoice();
-      if (!pane || transcriptRef.current !== null || before !== state || !samePending(before) || before.review.showing) return undefined;
+      if (!pane || transcriptRef.current !== null || before !== state || !samePending(before)
+        || before.review.showing || !transcriptPlaybackReady()) return undefined;
       return (anchor) => {
         const after = readVoice();
         return pane.isConnected && anchor === transcriptRef.current && anchor.getAttribute("data-state") === "open"
-          && anchor.querySelector(`button[data-alpha-thin-control="${voiceNoteLayer}"]`) !== null
+          && anchor.querySelector(`button[data-alpha-thin-control="${naturallyFinished(after) ? voiceNoteLayer : transcriptReturnLayer}"]`) !== null
           && after.review.showing && after.review.revision === before.review.revision
           && after.review.shown === before.review.revision && samePending(after);
       };
@@ -937,14 +944,14 @@ function VoiceNote(props: NoteDetailProps) {
     };
   };
   const bindDismissTranscript = (button: HTMLButtonElement | null) => {
-    if (!button || !shownReview) return;
+    if (!button || !shownReview || !transcriptReturnLayer) return;
     return thinScreenDestination(button, () => {
       const dialog = transcriptRef.current;
       const trigger = moreRef.current;
       const pane = trigger?.closest("section");
       const before = readVoice();
       if (!dialog?.contains(button) || dialog.getAttribute("data-state") !== "open" || !pane || !trigger || before !== state
-        || !before.review.showing || before.review.shown !== before.review.revision || !samePending(before)) return undefined;
+        || !before.review.showing || before.review.shown !== before.review.revision || !samePending(before) || !transcriptPlaybackReady()) return undefined;
       return (anchor) => {
         const after = readVoice();
         const opener = reviewButtonRef.current;
@@ -952,7 +959,7 @@ function VoiceNote(props: NoteDetailProps) {
           && opener !== null && pane.contains(opener) && !opener.disabled && samePending(after)
           && !after.review.showing && after.review.revision === before.review.revision;
       };
-    }, state);
+    }, state, undefined, transcriptPlaying ? voiceNoteLayer : undefined);
   };
   const restingLayer = canPlay || (close && state.play.status === "Idle") ? voiceNoteLayer : undefined;
   const shareReturnLayer = props.captureNotesReturn !== undefined && ordinary && !state.unconfirmed && voice.can(closeShare, "Owner")
@@ -1078,7 +1085,7 @@ function VoiceNote(props: NoteDetailProps) {
           description={<span data-screen-withheld="">Check the generated transcript before adding it to this note.</span>}
           actions={<>
             {voice.can(back, "Owner") && <Button ref={shownReview ? bindDismissTranscript : undefined}
-              data-alpha-thin-control={shownReview ? voiceNoteLayer : undefined} variant="secondary" size="lg"
+              data-alpha-thin-control={shownReview ? transcriptReturnLayer : undefined} variant="secondary" size="lg"
               onClick={() => void voice.send(back, From.owner)}>Cancel</Button>}
             {voice.can(addTranscript, "Owner") && <Button data-screen-withheld="" size="lg" onClick={() => void voice.send(addTranscript, From.owner)}>Add to note</Button>}
           </>}

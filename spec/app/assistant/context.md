@@ -604,10 +604,12 @@ Ask Alpha can see the fixed Voice note title and press Play recording or
 Stop recording playback for the current saved voice note. The receipt waits
 for the phone to confirm that the same recording has started or stopped and
 then for the note to display the corresponding Stop or Play control.
-When an idle voice note already has an unadded transcript, Ask Alpha can
-press Review transcript and Cancel. The Notes APK shares the review title
-and Cancel. The receipt confirms the same note and the same staged
-transcript after dismissal, keeping the contents with the owner.
+When a saved voice note already has an unadded transcript, Ask Alpha can
+press Review transcript and Cancel whether the same recording is at rest or
+playing. The Notes APK shares the review title and Cancel. The receipt
+confirms the same note and staged transcript after dismissal, keeping the
+contents with the owner. Playback continues on the same request or finishes
+on its own.
 The packaged WebView Clock app can offer Add city from World Clock and
 Search cities from the open city picker. Filling the field filters the
 picker without adding a city or sharing the search value.

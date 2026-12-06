@@ -248,10 +248,10 @@ public final class ThinNotesObservation {
             };
             if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesShare || notesVoicePlayback || notesTranscriptReview)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                    || controls.length() > (notesOptions || notesVoice ? 4 : notesFolderRename || notesDetail ? 2 : 1))) return null;
+                    || controls.length() > (notesOptions || notesVoice ? 4 : notesFolderRename || notesDetail || notesVoicePlayback ? 2 : 1))) return null;
             if (notesChecklist && !notesChecklistView(profile, layer)) return null;
-            if (((notesSelection || notesShare || notesVoicePlayback || notesTranscriptReview) && controls.length() != 1)
-                || (notesDetail && controls.length() == 0)) return null;
+            if (((notesSelection || notesShare || notesTranscriptReview) && controls.length() != 1)
+                || ((notesDetail || notesVoicePlayback) && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
@@ -579,7 +579,7 @@ public final class ThinNotesObservation {
                 boolean checklistFormat = convertsNotesChecklist(profile, layer, role, label);
                 boolean textFormat = convertsNotesText(profile, layer, role, label);
                 boolean notesPlay = startsNotesRecording(profile, layer, role, label) && id != null && !disabled && consequence == null;
-                boolean notesOpenTranscript = notesVoice && "button".equals(role) && "Review transcript".equals(label)
+                boolean notesOpenTranscript = (notesVoice || notesVoicePlayback) && "button".equals(role) && "Review transcript".equals(label)
                     && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
@@ -588,7 +588,7 @@ public final class ThinNotesObservation {
                     || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
                     || ((notesShare || (VIEW.equals(profile.app().id()) && "Close share".equals(label)))
                         && (!notesShare || id == null || disabled || consequence != null || !"button".equals(role) || !"Close share".equals(label)))
-                    || ((notesVoicePlayback || (VIEW.equals(profile.app().id()) && "Stop recording playback".equals(label)))
+                    || (((notesVoicePlayback && !notesOpenTranscript) || (VIEW.equals(profile.app().id()) && "Stop recording playback".equals(label)))
                         && (id == null || disabled || consequence != null || !stopsNotesRecording(profile, layer, role, label)))
                     || (notesTranscriptReview && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (((notesChecklist && !notesMore && !notesDone && !notesAdd && !notesTitle && !notesItemField && !notesItemTick && !checklistBack && !checklistFormat)
@@ -725,8 +725,11 @@ public final class ThinNotesObservation {
             }
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
-            boolean voicePlayOnly = notesVoice && allowed.size() == 1 && "Play recording".equals(allowed.getFirst().label());
+            boolean voicePlayOnly = notesVoice && allowed.stream().anyMatch(control -> "Play recording".equals(control.label()))
+                && allowed.stream().allMatch(control -> "Play recording".equals(control.label()) || "Review transcript".equals(control.label()));
             if (notesDetail && ((!voicePlayOnly && allowed.stream().noneMatch(control -> "Back to notes".equals(control.label())))
+                || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
+            if (notesVoicePlayback && (allowed.stream().noneMatch(control -> "Stop recording playback".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
             if ((notesChecklist || notesEditor(profile, layer))
                 && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
