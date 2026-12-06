@@ -415,6 +415,22 @@ function PlayClipButton({ state, chrome, replay, allows, toggle }: {
   );
 }
 
+function bindViewerInfo(
+  button: HTMLButtonElement | null,
+  infoScope: { readonly item: string } | undefined,
+  viewerRef: RefObject<HTMLDivElement | null>,
+  infoRef: RefObject<HTMLDivElement | null>,
+  destination: "sheet" | "viewer",
+) {
+  return button === null || infoScope === undefined ? undefined : thinScreenDestination(button, () => {
+    const viewed = viewerRef.current;
+    if (viewed === null || viewed.dataset.alphaPhotoItem !== infoScope.item) return undefined;
+    return (anchor) => viewerRef.current === viewed && viewed.dataset.alphaPhotoItem === infoScope.item
+      && (destination === "viewer" ? anchor === viewed
+        : anchor === infoRef.current && anchor.getAttribute("data-state") === "open" && anchor.getAttribute("data-alpha-photo-item") === infoScope.item);
+  });
+}
+
 /** The photo or video shown at full size, with its metadata, owner actions and preview. */
 export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenAllowed, albumNamesFor, onBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete }: Props) {
   const { state, can, send } = useMachine(runtime, wholeView, samePlaying);
@@ -585,13 +601,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
       closeLayer: state.kind === "Clip" ? "photos-clip-viewer" : "photos-still-viewer",
     } : undefined;
   const bindInfo = (button: HTMLButtonElement | null, destination: "sheet" | "viewer") =>
-    button === null || infoScope === undefined ? undefined : thinScreenDestination(button, () => {
-      const viewed = viewerRef.current;
-      if (viewed === null || viewed.dataset.alphaPhotoItem !== infoScope.item) return undefined;
-      return (anchor) => viewerRef.current === viewed && viewed.dataset.alphaPhotoItem === infoScope.item
-        && (destination === "viewer" ? anchor === viewed
-          : anchor === infoRef.current && anchor.getAttribute("data-state") === "open" && anchor.getAttribute("data-alpha-photo-item") === infoScope.item);
-    });
+    bindViewerInfo(button, infoScope, viewerRef, infoRef, destination);
   const openInfoLayer = chrome && !state.info ? infoScope?.layer : undefined;
   const keepInfoButton = (button: HTMLButtonElement | null) => {
     infoButtonRef.current = button;
