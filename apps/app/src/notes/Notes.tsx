@@ -980,9 +980,13 @@ function VoiceNote(props: NoteDetailProps) {
   const sameClip = (live: VoiceNoteState) => live.showing && live.owner === state.owner && live.note === state.note
     && live.opened === state.opened && live.revision === state.revision
     && runtime.runSync(NoteContent).snapshot().collection === collection;
+  const transcriptReturnLayer = canStop ? voicePlaybackLayer
+    : state.play.status === "Idle" || (state.play.status === "Loaded" && canPlay) ? voiceNoteLayer : undefined;
+  const transcriptPlaying = transcriptReturnLayer === voicePlaybackLayer;
+  const naturallyFinished = (live: VoiceNoteState) => transcriptPlaying && live.play.ticket === state.play.ticket && live.play.status === "Loaded";
   const canCancelTranscription = voice.can(cancel, "Owner");
   const transcribing = props.captureNotesReturn !== undefined && state.owner > 0 && note !== undefined && current
-    && audio && canRecognize && canCancelTranscription && state.play.status === "Idle" && !state.review.showing
+    && audio && canRecognize && canCancelTranscription && transcriptReturnLayer !== undefined && !state.review.showing
     && !state.sharing && !state.halting && !state.unconfirmed
     && state.writing.outcome !== "Sent" && state.handoff.status !== "Loading";
   const offersTranscription = props.captureNotesReturn !== undefined && quiet && audio && !state.halting && !state.unconfirmed
@@ -1032,10 +1036,12 @@ function VoiceNote(props: NoteDetailProps) {
   const showsCancelled = (pane: Element, button: HTMLButtonElement) => {
     const after = readVoice();
     const retryButton = retryRef.current;
+    const finished = naturallyFinished(after);
     return pane.isConnected && !button.isConnected && retryButton !== null && pane.contains(retryButton) && !retryButton.disabled
+      && pane.getAttribute("data-alpha-thin-layer") === (finished ? voiceNoteLayer : transcriptReturnLayer)
       && sameClip(after) && after.listen.ticket === state.listen.ticket && after.listen.status === "Idle" && after.quiet
       && after.asked === state.asked && after.heard === state.heard && after.added === state.added
-      && after.play === state.play && after.review === state.review && review.snapshot() === staged
+      && (after.play === state.play || finished) && after.review === state.review && review.snapshot() === staged
       && after.writing === state.writing && after.handoff === state.handoff && !after.sharing && !after.halting && !after.unconfirmed;
   };
   const cancelTranscription = (button: HTMLButtonElement) => {
@@ -1048,13 +1054,9 @@ function VoiceNote(props: NoteDetailProps) {
     return thinScreenDestination(button, () => {
       const pane = retainRecognitionPane(button, voiceTranscribingLayer);
       return pane && ((anchor) => anchor === pane && showsCancelled(pane, button));
-    }, state);
+    }, state, undefined, transcriptPlaying ? voiceNoteLayer : undefined);
   };
-  const transcriptReturnLayer = canStop ? voicePlaybackLayer
-    : state.play.status === "Idle" || (state.play.status === "Loaded" && canPlay) ? voiceNoteLayer : undefined;
-  const transcriptPlaying = transcriptReturnLayer === voicePlaybackLayer;
   const transcriptPlaybackReady = () => !transcriptPlaying || runtime.runSync(device.playbackStarted(voicePlaybackRequest(state, state.play.ticket)));
-  const naturallyFinished = (live: VoiceNoteState) => transcriptPlaying && live.play.ticket === state.play.ticket && live.play.status === "Loaded";
   const samePending = (live: VoiceNoteState) => sameClip(live) && pending !== undefined && review.match(live) === pending
     && live.heard === state.heard && live.added === state.added && live.listen === state.listen && live.writing === state.writing
     && live.handoff === state.handoff && (live.play === state.play || naturallyFinished(live))
@@ -1248,7 +1250,7 @@ function VoiceNote(props: NoteDetailProps) {
         <Spinner label={native() ? "Transcribing on this phone" : "Transcribing on this computer"} />
         <span className="text-sm text-muted-foreground">Transcribing…</span>
         {canCancelTranscription && <Button ref={transcribing ? bindCancelTranscription : undefined}
-          data-alpha-thin-control={transcribing ? voiceNoteLayer : undefined}
+          data-alpha-thin-control={transcribing ? transcriptReturnLayer : undefined}
           data-screen-press-receipt={transcribing ? "" : undefined} data-screen-observe-only={transcribing ? undefined : ""}
           variant="ghost" size="sm" aria-label="Cancel transcription" onClick={(event) => cancelTranscription(event.currentTarget)}>Cancel</Button>}
       </div>}
