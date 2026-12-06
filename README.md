@@ -216,6 +216,12 @@ Home tiles. The new order was in Home storage and remained after restarting
 the Launcher. The verified debug APK's SHA-256 is
 `f07a367973eb8a1be68fb1190b5e141e1ff19e12da95935bd5758f910cfbe9b9`.
 
+With the signed `979b37c124` Launcher and `--view-tasks`, Ask Alpha opened
+the actual portrait Add to Home sheet when asked to press **Add to Home**
+from the edit bar. After the owner dismissed the sheet, **Press Done**
+closed the edit bar. Home still showed the same 14 tiles in order, and
+the saved configuration still ended in Files.
+
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
 returned without starting the timer, edited an existing Calendar draft, and
@@ -237,6 +243,14 @@ loaded HTTPS page. It also opened the address editor, filled Address, cleared
 it and cancelled back to the loaded page. The resident received the menu,
 Library and address-editor control labels. These journeys check the rendered
 control or view after each action.
+
+With signed Core from `979b37c124` and standalone Notes from `1297ad9bb7`,
+the elected Assistant described the open saved checklist and named
+**New item**. The first fill was refused. A fresh Assistant session
+filled **New item** with the synthetic text `Pick up peaches` and
+confirmed it. The same editor still showed its one original item. After
+restarting Notes and reopening the checklist, **New item** was blank and
+the original item was still the only saved item.
 
 With signed Core from `2e37b73c1e` and Calendar from `c752c22ef8`, Ask Alpha
 pressed **10 min** in an open Phone-calendar draft in the Android 35 lab.
