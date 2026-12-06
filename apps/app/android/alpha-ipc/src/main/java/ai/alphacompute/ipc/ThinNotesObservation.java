@@ -260,6 +260,7 @@ public final class ThinNotesObservation {
             boolean telegramMenu = "telegram-chat-options".equals(layer);
             boolean telegramSearch = "telegram-chat-search".equals(layer);
             boolean telegramList = "telegram-chat-filters".equals(layer);
+            boolean telegramNewChat = "telegram-new-chat".equals(layer);
             boolean slackApp = "slack".equals(profile.app().id());
             boolean slackSections = "slack-sections".equals(layer);
             boolean slackThread = "slack-thread".equals(layer);
@@ -317,6 +318,7 @@ public final class ThinNotesObservation {
             if ((telegramChat || telegramMenu) && (!telegram || controls.length() != 1)) return null;
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 7)) return null;
+            if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
             if ((alarmDraft || savedAlarm || cityPicker) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (savedAlarm && controls.length() != 1) return null;
             if (cityPicker && controls.length() > 3) return null;
@@ -384,6 +386,7 @@ public final class ThinNotesObservation {
                 case "telegram-chat" -> "Chat";
                 case "telegram-chat-options" -> "Chat options";
                 case "telegram-chat-search" -> "Search in chat";
+                case "telegram-new-chat" -> "New chat";
                 case "workflows-run-history" -> "Run history";
                 case "workflows-run-details" -> "Run details";
                 case "workflows-digests" -> "Scheduled digests";
@@ -436,6 +439,10 @@ public final class ThinNotesObservation {
                     && ("All".equals(label) || "Channels".equals(label) || "DMs".equals(label));
                 boolean telegramListSearch = id != null && !disabled && consequence == null && readsTelegramListSearch(profile, layer, role, label);
                 boolean telegramListFilter = "tab".equals(role) && !disabled && consequence == null && TELEGRAM_LIST_FILTERS.contains(label);
+                boolean opensTelegramChat = telegram && telegramList && id != null && !disabled && consequence == null
+                    && "button".equals(role) && "New chat".equals(label);
+                boolean telegramChatDraft = telegram && telegramNewChat && id != null && !disabled && consequence == null
+                    && ("field".equals(role) && "Username or phone number".equals(label) || "button".equals(role) && "Close new chat".equals(label));
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
@@ -493,7 +500,10 @@ public final class ThinNotesObservation {
                     || (telegramMenu && (id == null || !"button".equals(role) || !"Search in chat".equals(label)))
                     || (telegramSearch && (id == null || !("button".equals(role) && ("Close chat search".equals(label) || "Clear chat search".equals(label))
                         || "field".equals(role) && "Search in chat".equals(label))))
-                    || (telegramList && !(telegramListFilter || telegramListSearch))
+                    || (telegramList && !(telegramListFilter || telegramListSearch || opensTelegramChat))
+                    || (telegramNewChat && !telegramChatDraft)
+                    || (telegramApp && (("New chat".equals(label) && !opensTelegramChat)
+                        || (("Username or phone number".equals(label) || "Close new chat".equals(label)) && !telegramChatDraft)))
                     || (telegramApp && ("Search Telegram".equals(label) || "Clear search".equals(label)) && !telegramListSearch)
                     || (telegramApp && (("Chat options".equals(label) && !chatTools)
                         || (("Close chat search".equals(label) || "Clear chat search".equals(label)) && !telegramSearch)
@@ -603,7 +613,7 @@ public final class ThinNotesObservation {
         boolean recipientQuery = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "messages-new".equals(layer) && "field".equals(role) && "To".equals(label);
         boolean lines = "field".equals(role) && !albumName && !startingPoint && !recipientQuery && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
-            && !readsTelegramListSearch(profile, layer, role, label) && !"notes-folder-rename".equals(layer) && (!editor
+            && !readsTelegramListSearch(profile, layer, role, label) && !"telegram-new-chat".equals(layer) && !"notes-folder-rename".equals(layer) && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
         int limit = albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300

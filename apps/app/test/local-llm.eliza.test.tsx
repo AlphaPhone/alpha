@@ -394,6 +394,21 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Clear search" },
       },
       {
+        text: "Press New chat", view: "telegram", layer: "telegram-chat-filters",
+        controls: [{ role: "button", label: "New chat" }, { role: "field", label: "Search Telegram" }],
+        operation: { type: "screen_press", label: "New chat" },
+      },
+      {
+        text: `Fill Username or phone number with ${phone}`, view: "telegram", layer: "telegram-new-chat",
+        controls: [{ role: "button", label: "Close new chat" }, { role: "field", label: "Username or phone number" }],
+        operation: { type: "screen_fill", label: "Username or phone number", value: phone },
+      },
+      {
+        text: "Press Close new chat", view: "telegram", layer: "telegram-new-chat",
+        controls: [{ role: "button", label: "Close new chat" }, { role: "field", label: "Username or phone number" }],
+        operation: { type: "screen_press", label: "Close new chat" },
+      },
+      {
         text: "Press Close chat search", view: "telegram", layer: "telegram-chat-search",
         controls: [{ role: "field", label: "Search in chat" }, { role: "button", label: "Close chat search" }],
         operation: { type: "screen_press", label: "Close chat search" },
@@ -860,6 +875,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Search in chat is open in Telegram. I can see Close chat search." },
         { view: "telegram", layer: "telegram-chat-search", title: "Private Telegram Query", button: "Close chat search",
           reply: "In Telegram, I can see Close chat search." },
+        { view: "telegram", layer: "telegram-new-chat", title: "New chat", button: "Close new chat",
+          reply: "New chat is open in Telegram. I can see Close new chat." },
+        { view: "telegram", layer: "telegram-new-chat", title: "Fixture private contact", button: "Close new chat",
+          reply: "In Telegram, I can see Close new chat." },
         { view: "settings", layer: "settings-sound", title: "Sound", button: "Back to General",
           reply: "Sound is open in Settings. I can see Back to General." },
         { view: "settings", layer: "settings-battery", title: "Battery", button: "Back to General",

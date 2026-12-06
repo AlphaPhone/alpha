@@ -322,6 +322,32 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(telegram, wire.replace("\"role\":\"button\"", "\"role\":\"field\"")));
     }
 
+    @Test public void admitsOnlyTheSignedTelegramNewChatDraftAndClose() {
+        var policy = AlphaSuitePolicy.defaults();
+        var telegram = new ThinNotesObservation.Profile(policy.ruleForView("Telegram"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(telegram.app(), ThinNotesObservation.ACTION);
+        String opener = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"telegram","layer":"telegram-chat-filters","revision":8,"controls":[
+             {"role":"button","label":"New chat","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        String sheet = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"telegram","layer":"telegram-new-chat","revision":9,"controls":[
+             {"role":"button","label":"Close new chat","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+             {"role":"field","label":"Username or phone number","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        assertNotNull(ThinNotesObservation.offer(telegram, opener));
+        var offered = ThinNotesObservation.offer(telegram, sheet);
+        assertNotNull(offered);
+        assertEquals("New chat", offered.publicTitle());
+        assertTrue(ThinNotesObservation.acceptsInput(telegram, offered.layer(), "field", "Username or phone number", "+1 415 555 0102"));
+        assertFalse(ThinNotesObservation.acceptsInput(telegram, offered.layer(), "field", "Username or phone number", "first\nsecond"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, sheet));
+        assertNull(ThinNotesObservation.offer(telegram, opener.replace("telegram-chat-filters", "telegram-chat")));
+        assertNull(ThinNotesObservation.offer(telegram, sheet.replace("Close new chat", "Open")));
+        assertNull(ThinNotesObservation.offer(telegram, sheet.replace("Username or phone number", "Password")));
+        assertNull(ThinNotesObservation.offer(telegram, sheet.replace("\"label\":\"Username or phone number\"", "\"label\":\"Username or phone number\",\"value\":\"+1 415 555 0102\"")));
+    }
+
     @Test public void admitsOnlyTheSignedInboxSearchDraftAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

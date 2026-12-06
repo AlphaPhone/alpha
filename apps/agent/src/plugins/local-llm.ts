@@ -736,6 +736,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["telegram-chat", "Chat"],
     ["telegram-chat-options", "Chat options"],
     ["telegram-chat-search", "Search in chat"],
+    ["telegram-new-chat", "New chat"],
   ])],
   ["workflows", new Map([
     ["workflows-digests", "Scheduled digests"],

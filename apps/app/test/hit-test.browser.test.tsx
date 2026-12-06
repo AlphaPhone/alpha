@@ -4716,10 +4716,12 @@ describe("Browser hit-test", () => {
     const clearedList = Promise.withResolvers<void>();
     const listSearches: string[] = [];
     const clearFilters: string[] = [];
+    const contactLookups: string[] = [];
     let holdClearList = false;
     const telegramApp = await openOver(fakeWorld(telegram, { agent: async (request) => {
       const url = new URL(request.url);
       const query = url.searchParams.get("query") ?? "";
+      if (url.pathname === "/api/telegram/account/resolve") contactLookups.push(url.searchParams.get("name") ?? "");
       if (url.pathname === "/api/telegram/account/search" && !url.searchParams.get("chat")) {
         listSearches.push(query);
         if (query === title) {
@@ -4809,6 +4811,54 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(beforeSwitch, "Old account draft")).toBe("refused");
     await expect.element(listSearch).toHaveValue("");
     await switchTelegramAccount(701067);
+    const newChatButton = page.getByRole("button", { name: "New chat", exact: true });
+    await expect.element(newChatButton).toBeEnabled();
+    const finderParent = newChatButton.element().closest("[data-alpha-telegram-list]");
+    await actThin("New chat");
+    const newChatSheet = page.getByRole("dialog", { name: "New chat", exact: true });
+    const newChatName = newChatSheet.getByRole("textbox", { name: "Username or phone number", exact: true });
+    const closeNewChat = newChatSheet.getByRole("button", { name: "Close new chat", exact: true });
+    await expect.element(newChatName).toBeEnabled();
+    await expect.element(closeNewChat).toBeEnabled();
+    const submitNewChat = newChatSheet.getByRole("button", { name: "Open", exact: true });
+    await expect.element(submitNewChat).toBeDisabled();
+    const mountedFinder = newChatSheet.element();
+    const mountedName = newChatName.element();
+    const newChatOffer = thinOffer();
+    expect(newChatOffer).toMatchObject({ layer: "telegram-new-chat", controls: [
+      { role: "button", label: "Close new chat", id: expect.any(String) },
+      { role: "field", label: "Username or phone number", id: expect.any(String) },
+    ] });
+    const oldName = newChatOffer?.controls.find(({ role }) => role === "field")?.id ?? "";
+    await newChatName.fill("@owner_fixture_contact");
+    await newChatName.fill("");
+    expect(thinBridge()?.perform(oldName, "@old_fixture_contact")).toBe("refused");
+    const privateName = "+1 415 555 0102";
+    await actThin("Username or phone number", privateName);
+    await expect.element(newChatName).toHaveValue(privateName);
+    await expect.element(submitNewChat).toBeEnabled();
+    expect(newChatSheet.element()).toBe(mountedFinder);
+    expect(newChatName.element()).toBe(mountedName);
+    const typedFinder = thinOffer();
+    expect(JSON.stringify(typedFinder)).not.toMatch(/415 555 0102|701067|701073|Fixture confidential|"label":"Open"/u);
+    const drawnFinder = seeScreen(document)?.controls.map(({ control }) => control);
+    expect(drawnFinder?.map(({ label }) => label)).toEqual(["Close new chat", "Username or phone number"]);
+    expect(drawnFinder?.find(({ role }) => role === "field")?.value).toBeUndefined();
+    const oldCloseFinder = typedFinder?.controls.find(({ label }) => label === "Close new chat")?.id ?? "";
+    expect(oldCloseFinder).not.toBe("");
+    await closeNewChat.click();
+    await expect.element(newChatSheet).not.toBeInTheDocument();
+    await expect.element(contact).toBeVisible();
+    await newChatButton.click();
+    await expect.element(newChatName).toHaveValue("");
+    expect(newChatSheet.element()).not.toBe(mountedFinder);
+    expect(thinBridge()?.perform(oldCloseFinder)).toBe("refused");
+    await actThin("Username or phone number", privateName);
+    await actThin("Close new chat");
+    await expect.element(newChatSheet).not.toBeInTheDocument();
+    await expect.element(contact).toBeVisible();
+    expect(newChatButton.element().closest("[data-alpha-telegram-list]")).toBe(finderParent);
+    expect([contactLookups, tg.read, tg.sent]).toEqual([[], [], []]);
     const unread = page.getByRole("tab", { name: "Unread", exact: true });
     expect(JSON.stringify(thinOffer())).not.toContain(title);
     await actThin("Unread");

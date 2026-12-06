@@ -346,6 +346,7 @@
     {"id":"telegram.standalone-chat-search","area":"telegram","kind":"flow","what":"Search within the current authenticated standalone chat and close back to its timeline","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"telegram.standalone-clear-chat-search","area":"telegram","kind":"button","what":"Clear the running query in the same authenticated Telegram chat search","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"telegram.standalone-list-search","area":"telegram","kind":"flow","what":"Fill Search Telegram or clear it in the same linked chat list and filter","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
+    {"id":"telegram.standalone-new-chat","area":"telegram","kind":"flow","what":"Open New chat, fill the local recipient draft and close back to the same linked list","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"telegram.send","area":"telegram","kind":"crud-create","resource":"telegram message","what":"Send a message after a review","cases":["chat-apps.telegram-send"],"journeys":["telegram.test.tsx"]},
     {"id":"telegram.today","area":"telegram","kind":"crud-read","resource":"telegram message","what":"Say who messaged me today","cases":["chat-apps.telegram-today"],"journeys":[]},
     {"id":"telegram.summarize","area":"telegram","kind":"crud-read","resource":"telegram message","what":"Summarize a chat","cases":["chat-apps.telegram-summarize"],"journeys":[]},

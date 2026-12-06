@@ -20,6 +20,13 @@ This spec holds only what the phone decides beyond them.
 
 ### The chats show only while the agent says the account is signed in, and sign-in shows otherwise
 
+From the ordinary signed-in list in standalone Telegram, Ask Alpha can
+press New chat, fill Username or phone number in that sheet, and press
+Close new chat. Closing clears the unsubmitted draft and returns to
+the same mounted list and filter. Only the owner's Open starts a contact
+lookup. The screen offer uses the fixed labels and keeps account identity,
+the draft and chat rows private.
+
 ```quint
 pure def telegramShowsChats(stage: str): bool = stage == "Authenticated"
 pure def lawTelegramChatsNeedTheSignIn(stage: str): bool = telegramShowsChats(stage) implies stage == "Authenticated"

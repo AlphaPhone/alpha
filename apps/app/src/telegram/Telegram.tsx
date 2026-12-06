@@ -106,6 +106,7 @@ export interface TelegramScreenProps {
 type Desk = TelegramDesk.Shape;
 type Filter = TelegramShown["list"]["state"]["selected"]["tab"];
 type ChatState = TelegramShown["conversation"]["state"];
+type NewChatDraft = { readonly listOwner: string | undefined; readonly name: string; readonly revision: number };
 
 const PRIMARY_FILTERS: ReadonlyArray<{ readonly value: Exclude<Filter, "ArchivedChats" | "FolderChats">; readonly label: string }> = [
   { value: "AllChats", label: "All" },
@@ -523,10 +524,14 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
 }) {
   const standalone = use(StandaloneView) === "Telegram";
   const bindList = useMessagingListVisit(thinList);
+  const listFrame = useRef<HTMLDivElement>(null);
+  const attachList = useCallback((element: HTMLDivElement | null) => {
+    listFrame.current = element;
+    return bindList(element);
+  }, [bindList]);
   const [{ query, revision: queryRevision }, setDraftQuery] = useState<ChatSearch>({ query: "", revision: 0 });
-  const [finding, setFinding] = useState(false);
+  const [newChat, setNewChat] = useState<NewChatDraft>();
   const [editingMe, setEditingMe] = useState(false);
-  const [name, setName] = useState("");
   const { toast, notify } = useCopyToast(runtime);
   const { list } = shown;
   const { state } = list;
@@ -545,9 +550,10 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   }, [ownerPeer, runtime, shown.meAbout]);
   const searching = state.selected.query !== "";
   const identity = telegramListIdentity(shown);
+  const listOwner = identity === undefined ? undefined : JSON.stringify(identity);
   const searchOwner = identity === undefined ? undefined : JSON.stringify(identity.slice(0, 3));
   const searchScope = standalone && identity !== undefined && shown.proposal === undefined && shown.conversation.state.chat === ""
-    && !finding && !editingMe ? JSON.stringify(identity) : undefined;
+    && newChat === undefined && !editingMe ? listOwner : undefined;
   const searchVisit = (ticket: number, revision: number) => `${ticket}:${revision}`;
   const searchRevision = searchScope === undefined ? undefined : searchVisit(state.list.ticket, queryRevision);
   const readTicket = state.list.status === "Loaded" ? String(state.list.ticket) : undefined;
@@ -602,6 +608,49 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
       return (shown) => shown === pending.panel && !button.isConnected && pending.confirmed();
     }, JSON.stringify([searchScope, searchRevision]), "read");
   };
+  const name = newChat?.name ?? "";
+  const openNewChat = () => setNewChat({ listOwner, name: "", revision: 0 });
+  const typeNewChat = (next: string) => setNewChat((draft) => draft && { ...draft, name: next, revision: draft.revision + 1 });
+  const finderVisit = standalone && thinList !== undefined && query === "" && listOwner !== undefined
+    && !editingMe && shown.proposal === undefined && shown.conversation.state.chat === "" ? thinList : undefined;
+  const finderRevision = newChat !== undefined && newChat.listOwner === listOwner && finderVisit !== undefined
+    ? `${state.list.ticket}:${newChat.revision}` : undefined;
+  const sameChats = (list: Element, visit: string) => {
+    const latest = desk.shown.get();
+    return listFrame.current === list && list.isConnected && hasMessagingListVisit(list, visit)
+      && telegramListVisit(latest) === visit && latest.proposal === undefined && latest.conversation.state.chat === "";
+  };
+  const bindOpenNewChat = (button: HTMLButtonElement | null) => {
+    if (!button || finderVisit === undefined) return undefined;
+    return thinScreenDestination(button, () => {
+      const list = listFrame.current;
+      if (!list || !list.contains(button) || !sameChats(list, finderVisit) || newChat !== undefined) return undefined;
+      return (sheet) => sameChats(list, finderVisit) && sheet.hasAttribute("data-alpha-telegram-new-chat")
+        && sheet.getAttribute("data-state") === "open" && sheet.querySelector<HTMLInputElement>("#telegram-person")?.value === ""
+        && sheet.querySelector("[data-alpha-thin-control='telegram-chat-filters']") !== null;
+    }, finderVisit);
+  };
+  const currentFinder = (element: HTMLElement) => {
+    const list = listFrame.current;
+    const sheet = element.closest("[data-alpha-telegram-new-chat]");
+    if (!list || !sheet || !sheet.isConnected || finderVisit === undefined || finderRevision === undefined || !sameChats(list, finderVisit)
+      || sheet.getAttribute("data-state") !== "open" || sheet.getAttribute("data-alpha-draft-revision") !== finderRevision) return undefined;
+    return { list, sheet, visit: finderVisit, ticket: state.list.ticket };
+  };
+  const bindNewChatName = (input: HTMLInputElement | null) => input === null ? undefined : bindScreenFill(input, (next) => {
+    const held = currentFinder(input);
+    if (!held || newChat === undefined || input.value !== name || next.length > 4_000) return undefined;
+    return { apply: () => typeNewChat(next), confirmed: () => sameChats(held.list, held.visit) && held.sheet.contains(input)
+      && input.value === next && held.sheet.getAttribute("data-alpha-draft-revision") === `${held.ticket}:${newChat.revision + 1}` };
+  });
+  const bindCloseNewChat = (button: HTMLButtonElement | null) => {
+    if (!button) return undefined;
+    return thinScreenDestination(button, () => {
+      const held = currentFinder(button);
+      if (!held || held.sheet.querySelector<HTMLInputElement>("#telegram-person")?.value !== name) return undefined;
+      return (anchor) => anchor === held.list && sameChats(held.list, held.visit) && !held.sheet.isConnected;
+    }, finderRevision);
+  };
   const conversation = shown.conversation.state;
   const entries = useMemo(() => chats.map((chat): ChatListEntry => {
     const saved = isSavedMessages(chat.chat, selfUserId);
@@ -627,7 +676,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   }, [runtime, desk]);
   return (
     <Screen
-      ref={bindList}
+      ref={attachList}
       as="div"
       title="Telegram"
       leading={backButton(onBack)}
@@ -643,10 +692,12 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
               <Avatar name={ownerLabel} src={ownerAvatarSrc} size="sm" aria-hidden />
             </button>
           ) : null}
-          <Button variant="ghost" size="icon" aria-label="New chat" onClick={() => setFinding(true)}>
+          <Button variant="ghost" size="icon" aria-label="New chat" onClick={openNewChat}
+            ref={finderVisit !== undefined && newChat === undefined ? bindOpenNewChat : undefined}
+            data-alpha-thin-control={finderVisit !== undefined && newChat === undefined ? "telegram-new-chat" : undefined}>
             <SquarePen aria-hidden />
           </Button>
-          <AccountMenu owner={owner} avatarSrc={ownerAvatarSrc} onEditProfile={openEditProfile} onNewChat={() => setFinding(true)} onSignOut={onSignOut} />
+          <AccountMenu owner={owner} avatarSrc={ownerAvatarSrc} onEditProfile={openEditProfile} onNewChat={openNewChat} onSignOut={onSignOut} />
         </div>
       )}
       className={launcherTop}
@@ -719,18 +770,22 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
           <Button variant="secondary" onClick={() => run(runtime, (d) => d.list({ type: "loadMore" }))}>Load more</Button>
         </div>
       ) : null}
-      <Sheet open={finding} onOpenChange={(open) => { setFinding(open); if (!open) setName(""); }}>
+      <Sheet open={newChat !== undefined} onOpenChange={(open) => { if (open) openNewChat(); else setNewChat(undefined); }}>
         <SheetContent
           title="New chat"
           closeLabel="Close new chat"
+          data-alpha-telegram-new-chat=""
+          data-alpha-thin-layer={finderRevision === undefined ? undefined : "telegram-new-chat"}
+          data-alpha-draft-revision={finderRevision}
+          closeButtonProps={finderRevision === undefined ? undefined : { ref: bindCloseNewChat, "data-alpha-thin-control": "telegram-chat-filters" }}
           actions={(
             <Button
               variant="primary"
               disabled={name.trim() === ""}
+              data-screen-withheld=""
               onClick={() => {
-                setFinding(false);
+                setNewChat(undefined);
                 run(runtime, (d) => d.findPerson(name));
-                setName("");
               }}
             >
               Open
@@ -738,7 +793,9 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
           )}
         >
           <Field id="telegram-person" label="Username or phone number">
-            <Input id="telegram-person" aria-label="Username or phone number" placeholder="@username" value={name} onChange={(event) => setName(event.target.value)} />
+            <Input id="telegram-person" aria-label="Username or phone number" placeholder="@username" value={name}
+              ref={finderRevision === undefined ? undefined : bindNewChatName} data-alpha-thin-control={finderRevision === undefined ? undefined : ""}
+              data-screen-value-withheld="" onChange={(event) => typeNewChat(event.target.value)} />
           </Field>
         </SheetContent>
       </Sheet>
