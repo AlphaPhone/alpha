@@ -464,6 +464,9 @@ pure val fair_noteFound = "weak"
 The question appears above the recorder controls. Keep closes it without
 interrupting the recording. Pause and Resume still control the recording
 under review. Stop closes the question and saves.
+When the owner opens the question on an active take, Ask Alpha can see it
+and press Keep. The same recorder and take stay in view after the question
+closes. The permanent Discard choice stays with the owner.
 
 ### The owner reviews the current take before discarding it
 

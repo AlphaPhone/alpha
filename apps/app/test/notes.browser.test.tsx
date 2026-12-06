@@ -391,6 +391,7 @@ it('Launcher Notes details (spec/app/notes/linkNote.md, "Story: Leave a link not
   await close();
 });
 
+// spec/app/notes/recording.md, "Story: Discard a recording"
 it('Launcher recorder commands (spec/app/notes/recording.md, "Story: Record a voice note")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
@@ -415,7 +416,7 @@ it('Launcher recorder commands (spec/app/notes/recording.md, "Story: Record a vo
   const native = world.notes.tape.recordingId;
   const revision = world.notes.revision;
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const send = async (label: "Pause" | "Resume", id: string) => {
+  const send = async (label: "Pause" | "Resume" | "Keep", id: string) => {
     const open = ask.getByRole("button", { name: "Open conversation", exact: true });
     if (open.query() !== null) await open.click();
     await ask.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
@@ -452,6 +453,37 @@ it('Launcher recorder commands (spec/app/notes/recording.md, "Story: Record a vo
   expect(world.notes.tape.state).toBe("paused");
   await check("Resume", "resume-launcher-tape", "paused", "Recording", true);
   expect(world.notes.tape.state).toBe("recording");
+  const discard = recorder.getByRole("button", { name: "Discard recording", exact: true });
+  const warning = recorder.getByRole("group", { name: "Discard this recording?", exact: true });
+  const minimize = ask.getByRole("button", { name: "Minimize chat", exact: true });
+  if (minimize.query() !== null) await minimize.click();
+  await discard.click();
+  await expect.element(warning.getByRole("button", { name: "Keep", exact: true })).toBeEnabled();
+  const held = retained.ownerDocument.createElement("style");
+  held.textContent = '[data-test-held-recorder][data-alpha-thin-layer="notes-recording-active"] { display: none !important; }';
+  retained.setAttribute("data-test-held-recorder", "");
+  retained.ownerDocument.head.append(held);
+  try {
+    await send("Keep", "hidden-recorder-return");
+    await expect.element(warning).not.toBeInTheDocument();
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "hidden-recorder-return", outcome: "unknown" }));
+  } finally {
+    held.remove();
+    retained.removeAttribute("data-test-held-recorder");
+  }
+  if (minimize.query() !== null) await minimize.click();
+  await discard.click();
+  await expect.element(warning.getByRole("button", { name: "Keep", exact: true })).toBeEnabled();
+  world.notes.tape.durationMs = 4_300;
+  world.notes.tapeChanged();
+  await send("Keep", "keep-launcher-tape");
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", controls: [{ role: "button", label: "Keep" }],
+    text: expect.stringContaining("Discard?") } });
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "keep-launcher-tape", outcome: "applied" }));
+  await expect.element(warning).not.toBeInTheDocument();
+  expect(recorder.element()).toBe(retained);
+  expect({ requests: world.notes.told, recording: world.notes.tape.recordingId, state: world.notes.tape.state })
+    .toEqual({ requests: ["Start", "Pause", "Resume"], recording: native, state: "recording" });
   await check("Pause", "unacknowledged-launcher-pause", "recording", "Paused", false);
   // spec/app/notes/recording.md, "A microphone error, or the microphone taken away, stops the recording and keeps every segment already written"
   await expect.poll(() => world.notes.tape.state).toBe("stopped");
@@ -460,6 +492,7 @@ it('Launcher recorder commands (spec/app/notes/recording.md, "Story: Record a vo
   await close();
 });
 
+// spec/app/notes/recording.md, "Story: Discard a recording"
 it('Standalone recorder commands (spec/app/notes/recording.md, "Story: Record a voice note")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
@@ -493,6 +526,23 @@ it('Standalone recorder commands (spec/app/notes/recording.md, "Story: Record a 
   expect(world.notes.tape.state).toBe("paused");
   expect(host.alphaThinScreen?.perform(id)).toBe("refused");
   await pressNamed("Resume");
+  const discard = recorder.getByRole("button", { name: "Discard recording", exact: true });
+  const warning = recorder.getByRole("group", { name: "Discard this recording?", exact: true });
+  const originalDiscard = discard.element();
+  await discard.click();
+  await expect.element(warning.getByRole("button", { name: "Keep", exact: true })).toBeEnabled();
+  const discardOffer = read()?.offer;
+  expect(discardOffer).toMatchObject({ layer: "notes-recording-discard-review", controls: [{ role: "button", label: "Keep", id: expect.any(String) }] });
+  const oldKeep = discardOffer?.controls[0]?.id ?? "";
+  await userEvent.keyboard("{Escape}");
+  await expect.element(warning).not.toBeInTheDocument();
+  await discard.click();
+  await expect.element(warning).toBeVisible();
+  expect(host.alphaThinScreen?.perform(oldKeep)).toBe("refused");
+  await pressNamed("Keep");
+  await expect.element(warning).not.toBeInTheDocument();
+  expect(discard.element()).toBe(originalDiscard);
+  await expect.poll(() => originalDiscard.ownerDocument.activeElement === originalDiscard).toBe(true);
   expect({ motion: world.notes.tape.state, recording: world.notes.tape.recordingId, requests: world.notes.told })
     .toEqual({ motion: "recording", recording: tape, requests: ["Start", "Pause", "Resume"] });
   expect(recorder.element()).toBe(retained);

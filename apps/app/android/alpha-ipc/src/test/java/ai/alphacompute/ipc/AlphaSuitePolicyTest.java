@@ -2268,7 +2268,7 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
-    @Test public void admitsOnlyPauseOrResumeForTheSignedActiveNotesRecording() {
+    @Test public void admitsPauseResumeAndKeepInTheExactSignedNotesRecordingViews() {
         var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
         String screen = """
@@ -2285,6 +2285,15 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, screen.replace("Pause", "Stop recording")));
         assertNull(ThinNotesObservation.offer(notes, screen.replace("Pause", "Discard recording")));
         assertNull(ThinNotesObservation.offer(notes, screen.replace("\"button\"", "\"field\"")));
+
+        String review = screen.replace("notes-recording-active", "notes-recording-discard-review").replace("Pause", "Keep");
+        var question = ThinNotesObservation.offer(notes, review);
+        assertNotNull(question);
+        assertEquals("Discard this recording?", question.publicTitle());
+        assertEquals(List.of("Keep"), question.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, review));
+        assertNull(ThinNotesObservation.offer(notes, review.replace("Keep", "Discard")));
+        assertNull(ThinNotesObservation.offer(notes, review.replace("Keep", "Pause")));
     }
 
     @Test public void admitsExactSignedNotesVoicePlaybackControls() {
