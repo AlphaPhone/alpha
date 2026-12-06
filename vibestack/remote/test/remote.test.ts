@@ -764,8 +764,10 @@ describe("run links", () => {
         const owner: JobState | null = fs.existsSync(job) ? JSON.parse(fs.readFileSync(job, "utf8")) : null;
         const live = isLive(runId, owner);
         if (label === "suspend" && live && owner?.s === "live") process.kill(owner.pid, "SIGCONT");
-        const last = run.frames().at(-1)?.frame.t;
-        throw new Error(`${label} owner ${owner?.s}, live ${live}, last frame ${last}, link exit ${run.child.exitCode ?? run.child.signalCode}, stdout ${text(run.frames())}, stderr ${text(run.frames(), "err")}`, { cause });
+        const last = run.lines.at(-1);
+        const record = records(home).find((item) => item.runId === runId);
+        const evidence = { owner: owner?.s, live, recorded: record?.outcome, exitCode: record?.exitCode, last: last && ("frame" in last ? last.frame.t : last.t), linkExit: run.child.exitCode ?? run.child.signalCode, stdout: text(run.frames()), stderr: text(run.frames(), "err") };
+        throw new Error(`${label} exit frame missing: ${JSON.stringify(evidence)}`, { cause });
       });
       run.send({ t: "bye" }, 2);
       await run.closed;
@@ -779,7 +781,8 @@ describe("run links", () => {
       owner=$(node -p 'require(process.env.HOME + "/.vibestack/runs/" + process.env.VIBESTACK_REMOTE_RUN + "/job.json").pid')
       command=$$
       echo started
-      (sleep 20; kill -CONT "$command" "$owner") &
+      kill -0 "$command"
+      (sleep 20; kill -CONT "$owner" || :; kill -CONT "$command" || :) &
       kill -STOP "$owner" "$command"
       for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; done
       echo finished
@@ -819,6 +822,10 @@ describe("run links", () => {
     expect(exit.frame.t === "exit" && exit.frame.record).toMatchObject({ outcome: "failed", exitCode: 127 });
     first.send({ t: "bye" }, 2);
     await first.closed;
+    const args = ["$$", "${VSR_FIXTURE_VARIABLE}", "two words", ""];
+    const next = await finish(home, `args-${path.basename(home)}`, { ...request, argv: ["node", "-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", ...args], env: { VSR_FIXTURE_VARIABLE: "expanded" } });
+    expect(next.record).toMatchObject({ outcome: "exited", exitCode: 0 });
+    expect(JSON.parse(next.out)).toEqual(args);
   }, 300_000);
 
   /** One of the box agent's one-shot commands (`adopt`, `seal`), as the client runs them over ssh. */
