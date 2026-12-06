@@ -2,12 +2,14 @@
 import { describe, expect, it } from "vitest";
 import {
   AlphaControlCoordinator,
+  BLOCKED_PACKAGES,
   CONTROL_ACTION_NAME,
   type DiscoveredAppFunction,
   type ObservedUiNode,
   controlActions,
   controlProvider,
   controlRoutes,
+  isBlockedTarget,
 } from "../src/plugins/control.ts";
 import type { AgentAction, AgentRoute, AgentRuntimeLike } from "../src/plugins/types.ts";
 
@@ -302,5 +304,31 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       takeover: "TakeoverNone",
       needsReconcile: false,
     });
+  });
+
+  it("blocks expanded security packages and matches restricted activity substrings case-insensitively", () => {
+    const expandedBlocked = [
+      "com.android.credentialmanager",
+      "com.android.vpndialogs",
+      "com.android.certinstaller",
+      "com.android.keychain",
+      "com.android.managedprovisioning",
+      "org.keepassxc.android",
+      "com.kunzisoft.keepass.free",
+      "com.kunzisoft.keepass.libre",
+      "com.lastpass.lpandroid",
+      "com.dashlane",
+      "com.nordpass.android.app.password.manager",
+      "com.azure.authenticator",
+      "com.yubico.yubioath",
+      "com.beemdevelopment.aegis",
+    ];
+    for (const pkg of expandedBlocked) {
+      expect(BLOCKED_PACKAGES.has(pkg)).toBe(true);
+      expect(isBlockedTarget(pkg)).toBe(true);
+    }
+    expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.purchaseactivity")).toBe(true);
+    expect(isBlockedTarget("com.google.android.gms", "com.google.android.gms.AUTH.loginactivity")).toBe(true);
+    expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
   });
 });

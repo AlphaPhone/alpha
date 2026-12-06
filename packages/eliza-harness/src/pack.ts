@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Effect, Schema } from "effect";
-import { alone, alphaCacheDir, checkout, checkoutSource, headCommit, repository, run } from "./checkout.ts";
+import { alone, alphaCacheDir, checkout, checkoutSource, headCommit, repository, run, runWithEnv } from "./checkout.ts";
 
 /**
  * A private clone of the pinned eliza that the agent pack is built from, as Alpha's old phone build prepared its own
@@ -69,13 +69,51 @@ function workspace(root: string): Map<string, string> {
   return found;
 }
 
-async function install(root: string) {
+async function install(root: string, skipPrepare = false) {
   const args = ["install", "--frozen-lockfile", "--package-import-method=copy"];
+  const env = skipPrepare ? { VIBESTACK_SKIP_PREPARE: "1" } : {};
   try {
-    await run(root, "pnpm", ...args, "--offline");
+    await runWithEnv(root, env, "pnpm", ...args, "--offline");
   } catch {
-    await run(root, "pnpm", ...args, "--prefer-offline");
+    await runWithEnv(root, env, "pnpm", ...args, "--prefer-offline");
   }
+}
+
+function copyTreeIfPresent(from: string, to: string): boolean {
+  if (!fs.existsSync(from)) return false;
+  fs.rmSync(to, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.cpSync(from, to, { recursive: true, force: true });
+  return true;
+}
+
+export function seedPreparedArtifacts(shared: string, root: string, commit: string): boolean {
+  if (path.resolve(shared) === path.resolve(root)) return false;
+  const readyFile = path.join(shared, ".alpha/ready.json");
+  if (!fs.existsSync(readyFile) || !fs.existsSync(path.join(shared, "dist/spec.js")) || !fs.existsSync(path.join(shared, "gen"))) {
+    return false;
+  }
+  let readyCommit: string | undefined;
+  try {
+    readyCommit = (JSON.parse(fs.readFileSync(readyFile, "utf8")) as { commit?: string }).commit;
+  } catch {
+    return false;
+  }
+  if (readyCommit !== commit || headCommit(shared) !== commit) return false;
+  copyTreeIfPresent(path.join(shared, "dist"), path.join(root, "dist"));
+  copyTreeIfPresent(path.join(shared, "gen"), path.join(root, "gen"));
+  copyTreeIfPresent(path.join(shared, "vibestack/studio/gen"), path.join(root, "vibestack/studio/gen"));
+  copyTreeIfPresent(path.join(shared, "vibestack/studio/dist"), path.join(root, "vibestack/studio/dist"));
+  copyTreeIfPresent(path.join(shared, "packages/design-system/generated"), path.join(root, "packages/design-system/generated"));
+  for (const scope of ["packages", "apps"]) {
+    const scopeDir = path.join(shared, scope);
+    if (!fs.existsSync(scopeDir)) continue;
+    for (const entry of fs.readdirSync(scopeDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      copyTreeIfPresent(path.join(scopeDir, entry.name, "gen"), path.join(root, scope, entry.name, "gen"));
+    }
+  }
+  return true;
 }
 
 function seedSpecCache(shared: string, root: string) {
@@ -97,8 +135,9 @@ async function prepare(root: string, commit: string, plugins: readonly string[])
   await checkoutSource({ root, commit }, source);
   const before = stamped(root);
   if (before.commit !== commit) {
-    seedSpecCache(shared, root);
-    await install(root);
+    const seeded = seedPreparedArtifacts(shared, root, commit);
+    if (!seeded) seedSpecCache(shared, root);
+    await install(root, seeded);
   }
   const names = workspace(root);
   const unknown = plugins.filter((name) => !names.has(name));

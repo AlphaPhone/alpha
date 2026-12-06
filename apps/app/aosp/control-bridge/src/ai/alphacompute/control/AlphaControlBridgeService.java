@@ -45,6 +45,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -153,6 +154,11 @@ public final class AlphaControlBridgeService extends Service {
         blocked.add("com.google.android.permissioncontroller");
         blocked.add("com.android.packageinstaller");
         blocked.add("com.google.android.packageinstaller");
+        blocked.add("com.android.credentialmanager");
+        blocked.add("com.android.vpndialogs");
+        blocked.add("com.android.certinstaller");
+        blocked.add("com.android.keychain");
+        blocked.add("com.android.managedprovisioning");
         blocked.add("com.android.systemui");
         blocked.add("com.android.settings");
         blocked.add("com.google.android.apps.walletnfcrel");
@@ -161,8 +167,17 @@ public final class AlphaControlBridgeService extends Service {
         blocked.add("com.onepassword.android");
         blocked.add("com.agilebits.onepassword");
         blocked.add("keepass2android.keepass2android");
+        blocked.add("org.keepassxc.android");
+        blocked.add("com.kunzisoft.keepass.free");
+        blocked.add("com.kunzisoft.keepass.libre");
+        blocked.add("com.lastpass.lpandroid");
+        blocked.add("com.dashlane");
+        blocked.add("com.nordpass.android.app.password.manager");
         blocked.add("com.google.android.apps.authenticator2");
         blocked.add("com.authy.authy");
+        blocked.add("com.azure.authenticator");
+        blocked.add("com.yubico.yubioath");
+        blocked.add("com.beemdevelopment.aegis");
         blocked.add("ai.alphacompute.alphaphone");
         blocked.add("ai.alphacompute.calendar");
         blocked.add("ai.alphacompute.workflows");
@@ -831,12 +846,12 @@ public final class AlphaControlBridgeService extends Service {
         if (markers == null || activityName == null) {
             return false;
         }
-        final String activity = activityName.trim();
+        final String activity = activityName.trim().toLowerCase(Locale.ROOT);
         if (activity.isEmpty()) {
             return false;
         }
         for (String marker : markers) {
-            if (activity.contains(marker)) {
+            if (activity.contains(marker.toLowerCase(Locale.ROOT))) {
                 return true;
             }
         }
