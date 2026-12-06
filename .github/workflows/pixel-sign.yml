@@ -105,11 +105,14 @@ jobs:
           ALPHA_OS_RELEASE_KEYS_PART1_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART1_B64 }}
           ALPHA_OS_RELEASE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART2_B64 }}
           ALPHA_OS_RELEASE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PASSPHRASE }}
+          ALPHA_OS_MODULE_KEYS_PART1_B64: ${{ secrets.ALPHA_OS_MODULE_KEYS_PART1_B64 }}
+          ALPHA_OS_MODULE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_MODULE_KEYS_PART2_B64 }}
+          ALPHA_OS_MODULE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_MODULE_KEYS_PASSPHRASE }}
         run: |
           set -euo pipefail
           set +x
           ulimit -c 0
-          names=(ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD ALPHA_OS_RELEASE_KEYS_PART1_B64 ALPHA_OS_RELEASE_KEYS_PART2_B64 ALPHA_OS_RELEASE_KEYS_PASSPHRASE)
+          names=(ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD ALPHA_OS_RELEASE_KEYS_PART1_B64 ALPHA_OS_RELEASE_KEYS_PART2_B64 ALPHA_OS_RELEASE_KEYS_PASSPHRASE ALPHA_OS_MODULE_KEYS_PART1_B64 ALPHA_OS_MODULE_KEYS_PART2_B64 ALPHA_OS_MODULE_KEYS_PASSPHRASE)
           node -e 'const keys=process.argv.slice(1);if(keys.some(k=>!process.env[k]))process.exit(1);process.stdout.write(JSON.stringify(Object.fromEntries(keys.map(k=>[k,process.env[k]]))))' "${names[@]}" | (unset "${names[@]}"; bash "$VM" sign)
       - id: signed
         run: |
