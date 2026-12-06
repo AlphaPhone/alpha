@@ -272,13 +272,14 @@ private fun SettingsDetail(
     val isCovered by rememberUpdatedState(covered)
     val back = remember(navController) { { navController.popBackStack() } }
     val visit = remember(entry, navController) {
+        val resumed = {
+            navController.currentBackStackEntry === entry && entry.lifecycle.currentState == Lifecycle.State.RESUMED
+        }
         SettingsDetailVisit(
             section,
-            current = {
-                navController.currentBackStackEntry === entry &&
-                    entry.lifecycle.currentState == Lifecycle.State.RESUMED && !isCovered
-            },
+            current = { resumed() && !isCovered },
             readChoices = readChoices,
+            resumed = resumed,
             back = back,
         )
     }

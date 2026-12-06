@@ -40,7 +40,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun setAccessibilityEnabled(enabled: Boolean) = client.setAccessibilityEnabled(enabled)
 
-    fun previewProfile(profileId: String) = client.previewProfile(profileId)
+    fun previewProfile(profileId: String, onlyWhenClosed: Boolean) = client.previewProfile(profileId, onlyWhenClosed)
 
     fun dismissProfilePreview() = client.dismissProfilePreview()
 

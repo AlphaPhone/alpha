@@ -42,7 +42,7 @@ internal fun NotificationsScreen(
     onAppToggle: (String, Boolean) -> Unit,
     choices: VisibleSettingsChoices,
 ) {
-    val bundles = VisibleSettingsChoices.Change(!state.smartBundlesEnabled) { onSmartBundlesToggle(!state.smartBundlesEnabled) }
+    val bundles = VisibleSettingsChoices.Change.Select(!state.smartBundlesEnabled) { onSmartBundlesToggle(!state.smartBundlesEnabled) }
     AndroidSettingsScaffold(
         title = NativeSettingsScreen.Panel.NOTIFICATIONS.title,
         onNavigateBack = onBack,

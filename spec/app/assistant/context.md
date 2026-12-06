@@ -665,9 +665,15 @@ and summarization modes with their drawn state. Ask Alpha can press Smart
 bundles and confirms after the same switch shows the new setting. The
 owner controls summarization, model routing and per-app notification access.
 Phone Use reports its visible accessibility switch and execution display
-choices with their drawn state. Sandboxed Play reports its visible install
+choices with their drawn state. Ask Alpha can open the visible **Preview
+diff for Focus Mode** or **Preview diff for Recording Mode** through the
+same handler as the owner's button. The phone confirms only when the
+matching preview heading is visible on the same Phone Use page. The
+preview's contents and Apply, Cancel and restore controls stay with the
+owner. Sandboxed Play reports its visible install
 or removal controls and the state shown on the install button. These
-controls stay with the owner. Ask Alpha can use Back from both pages.
+installation and removal controls stay with the owner. Ask Alpha can use
+Back from either uncovered page.
 Private setting values, package audit details and installation errors stay
 in native Settings.
 In packaged Files, Create on an open

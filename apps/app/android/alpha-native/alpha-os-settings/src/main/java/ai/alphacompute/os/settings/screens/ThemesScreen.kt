@@ -71,7 +71,7 @@ internal fun ThemesScreen(
 
     @Composable
     fun trackTheme(itemKey: String, mode: AlphaThemeMode): Modifier {
-        val select = VisibleSettingsChoices.Change(true) { onSelectTheme(mode, true) }
+        val select = VisibleSettingsChoices.Change.Select(true) { onSelectTheme(mode, true) }
         return choices.track(itemKey, mode.displayName, state.activeThemeMode == mode, select.takeUnless { state.osOverlaysSupported })
     }
 
