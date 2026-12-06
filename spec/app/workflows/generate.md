@@ -18,6 +18,12 @@ is what the agent offers ([Steps](./steps.md)).
 > steps, and to cancel, discard or ask again, without the draft I was
 > writing changing under me.
 
+In standalone Workflows, Ask Alpha can describe the generated suggestion
+by its fixed title and press Discard. It returns to the same description
+field with its words intact and leaves the kept workflow draft unchanged.
+The description and suggested steps stay private. The owner can still
+choose Use draft.
+
 ### Generate holds the description, the generation and its ticket, the steps drafted, the draft's edit count when it was asked for, and how the last generation ended
 
 ```quint

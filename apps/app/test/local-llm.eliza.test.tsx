@@ -289,6 +289,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Cancel" },
       },
       {
+        text: "Press Discard", view: "workflows", layer: "workflows-generated-draft",
+        controls: [{ role: "button", label: "Discard" }],
+        operation: { type: "screen_press", label: "Discard" },
+      },
+      {
         text: "Press Save workflow", view: "workflows", layer: "workflows-save-review", ownerApproval: true,
         controls: [{ role: "button", label: "Cancel" }, { role: "button", label: "Save workflow", consequence: "outward" }],
         operation: { type: "screen_press", label: "Save workflow" },
@@ -1141,6 +1146,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Step is open in Workflows. I can see Check for text and Compose text." },
         { view: "workflows", layer: "workflows-save-review", title: "Review workflow", button: "Cancel",
           reply: "Review workflow is open in Workflows. I can see Cancel." },
+        { view: "workflows", layer: "workflows-generated-draft", title: "Generated workflow draft", button: "Discard",
+          reply: "Generated workflow draft is open in Workflows. I can see Discard." },
+        { view: "workflows", layer: "workflows-generated-draft", title: "Private generated suggestion", button: "Discard",
+          reply: "In Workflows, I can see Discard." },
         { view: "workflows", layer: "workflows-filters", title: "Filter workflows", button: "Refresh list",
           reply: "Filter workflows is open in Workflows. I can see Refresh list." },
         { view: "workflows", layer: "workflows-save-review", title: "Save Private workflow?", button: "Cancel",

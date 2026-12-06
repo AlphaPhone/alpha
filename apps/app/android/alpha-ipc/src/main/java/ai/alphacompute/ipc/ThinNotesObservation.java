@@ -345,6 +345,7 @@ public final class ThinNotesObservation {
             boolean workflowsInput = "workflows-step-input-options".equals(layer);
             boolean workflowsOperation = "workflows-step-operation-options".equals(layer);
             boolean workflowsReview = "workflows-save-review".equals(layer);
+            boolean workflowsGenerated = "workflows-generated-draft".equals(layer);
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
             boolean digestList = "workflows-digests".equals(layer);
@@ -380,6 +381,7 @@ public final class ThinNotesObservation {
             if (workflowsClock && (!workflows || controls.length() != 1)) return null;
             if ((workflowsInput || workflowsOperation) && !workflows) return null;
             if (workflowsReview && (!workflows || controls.length() < 1 || controls.length() > 2)) return null;
+            if (workflowsGenerated && (!workflows || controls.length() > 1)) return null;
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
@@ -467,6 +469,7 @@ public final class ThinNotesObservation {
                 case "workflows-step-input-options" -> "Input from";
                 case "workflows-step-operation-options" -> "Step";
                 case "workflows-save-review" -> "Review workflow";
+                case "workflows-generated-draft" -> "Generated workflow draft";
                 case "workflows-run-details" -> "Run details";
                 case "workflows-digests" -> "Scheduled digests";
                 case "workflows-digest-draft" -> "Schedule digest";
@@ -519,6 +522,8 @@ public final class ThinNotesObservation {
                     default -> true;
                 })) return null;
                 if ("Save workflow".equals(label) && !workflowsReview) return null;
+                if (workflowsGenerated && (!"button".equals(role) || !"Discard".equals(label) || consequence != null
+                    || (id != null && disabled))) return null;
                 String workflowReadLayer = switch (label) {
                     case "Refresh list" -> "workflows-filters";
                     case "Retry workflows" -> "workflows-list";

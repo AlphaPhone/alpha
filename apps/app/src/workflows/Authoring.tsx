@@ -6,9 +6,9 @@ import { type RefObject, useRef, useState, useSyncExternalStore } from "react";
 import { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
 import { type Builder, type Event, canReviewSave, canSetPreset, canSetTime, maxName, unlocked } from "../../gen/app__workflows__builder.ts";
-import type { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
+import { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
 import { useMachine as useGenerate } from "../../gen/app__workflows__generate.react.ts";
-import { maxDescription } from "../../gen/app__workflows__generate.ts";
+import { type Generate, maxDescription } from "../../gen/app__workflows__generate.ts";
 import { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
 import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
@@ -329,9 +329,15 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const editable = unlocked(state);
   const describe = { type: "describe", unlocked: editable, generates: state.generates } as const;
   const closePrompt = { type: "cancelGeneration" } as const;
+  const discardSuggestion = { type: "discardGenerated" } as const;
   const describeLayer = "workflows-describe-draft";
+  const generatedLayer = "workflows-generated-draft";
   const mayOfferPrompt = editable && !activeRun && !state.review.showing;
   const thinPrompt = mayOfferPrompt && model?.describing && model.generation.status !== "Loading" && model.drafted.length === 0;
+  const suggestion = model !== undefined && model.drafted.length > 0;
+  const thinGenerated = mayOfferPrompt && suggestion && model.describing && model.generation.status === "Loaded"
+    && draft.generated !== undefined && draft.owner === state.owner;
+  const offersDiscard = thinGenerated && model.baseline === state.draft.edits && generate.can(discardSuggestion);
   const draftRevision = draftStamp(state);
   const bindDestination = (element: HTMLButtonElement | null, layer: typeof describeLayer | typeof builderLayer) => element === null ? undefined
     : thinScreenDestination(element, () => {
@@ -356,6 +362,42 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const canEditTime = builder.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
   const thinSchedule = mayOfferPrompt && state.schedules;
   const readBuilder = () => runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get()));
+  let discardCurrent: ((current: Generate) => boolean) | undefined;
+  const discardGenerated = () => {
+    const current = discardCurrent;
+    discardCurrent = undefined;
+    if (generate.can(discardSuggestion)) void runtime.runPromiseExit(Effect.flatMap(GenerateMachine, (machine) => machine.send(discardSuggestion, current)));
+  };
+  const bindDiscardGenerated = (button: HTMLButtonElement | null) => {
+    if (!button || !offersDiscard) return;
+    const readGeneration = () => runtime.runSync(Effect.flatMap(GenerateMachine, (machine) => machine.get()));
+    const visit = `${draftRevision}/${model.generation.ticket}/${model.baseline}`;
+    return thinScreenDestination(button, () => {
+      const editor = builderRef.current;
+      const sheet = promptRef.current;
+      const input = sheet?.querySelector("textarea");
+      const steps = sheet?.querySelector("[data-alpha-generated-steps]");
+      if (!editor || !sheet?.contains(button) || !input || !steps) return undefined;
+      const supplied = input.value;
+      const sameDraft = () => {
+        const current = readBuilder();
+        return builderRef.current === editor && draftWords.snapshot() === draft
+          && draftStamp(current) === draftRevision && unlocked(current) && !current.review.showing;
+      };
+      const samePrompt = () => promptRef.current === sheet && sheet.contains(input) && input.value === supplied;
+      const sameVisit = (current: Generate) => current.describing && current.generation.ticket === model.generation.ticket
+        && current.baseline === model.baseline && current.generation.status === "Loaded";
+      const current = (source: Generate) => sameVisit(source) && source.ending === "Drafted" && source.drafted.length === model.drafted.length
+        && sameDraft() && samePrompt() && sheet.contains(button) && sheet.contains(steps);
+      if (!current(readGeneration())) return undefined;
+      discardCurrent = current;
+      return (anchor) => {
+        const after = readGeneration();
+        return anchor === sheet && sameDraft() && samePrompt() && !steps.isConnected
+          && sameVisit(after) && after.ending === "Discarded" && after.drafted.length === 0;
+      };
+    }, visit, "local-draft");
+  };
   const keptForReview = (current: Builder) => current.open && draftStamp(current) === draftRevision
     && current.draft.sync === "Kept" && !current.save.offered && !current.save.live;
   const showingReview = (current: Builder) => keptForReview(current) && current.review.showing
@@ -560,12 +602,15 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         {state.when.preset === "Manual" ? "Runs only when you start it." : `${clock} · ${draft.zone}.`} It starts turned off.
       </ConfirmDialog>
       <Sheet open={model?.describing ?? false} onOpenChange={(open) => { if (!open && generate.can(closePrompt)) void generate.send(closePrompt); }}>
-        <SheetContent ref={promptRef} title="Describe a workflow" data-alpha-thin-layer={thinPrompt ? describeLayer : undefined}
-          data-screen-withheld={model?.drafted.length ? "" : undefined} actions={model?.drafted.length ? (
+        <SheetContent ref={promptRef} title="Describe a workflow" data-alpha-thin-layer={thinGenerated ? generatedLayer : thinPrompt ? describeLayer : undefined}
+          data-alpha-thin-describe={thinGenerated ? "" : undefined}
+          data-screen-withheld={suggestion && !thinGenerated ? "" : undefined} actions={suggestion ? (
           <>
-            <Button variant="secondary" disabled={!generate.can({ type: "discardGenerated" })}
-              onClick={() => { if (generate.can({ type: "discardGenerated" })) void generate.send({ type: "discardGenerated" }); }}>Discard</Button>
-            <Button disabled={!canUseGenerated} onClick={() => void runtime.runPromiseExit(adoptGeneratedDraft())}>Use draft</Button>
+            <Button variant="secondary" disabled={!generate.can(discardSuggestion)}
+              data-alpha-thin-control={thinGenerated ? offersDiscard ? describeLayer : "" : undefined}
+              data-screen-observe-only={offersDiscard ? undefined : ""} ref={offersDiscard ? bindDiscardGenerated : undefined}
+              onClick={discardGenerated}>Discard</Button>
+            <Button data-screen-withheld="" disabled={!canUseGenerated} onClick={() => void runtime.runPromiseExit(adoptGeneratedDraft())}>Use draft</Button>
           </>
         ) : (
           <>
@@ -576,14 +621,14 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
             <Button disabled={!canGenerateNow || prompt.trim() === "" || model?.generation.status === "Loading"} onClick={() => void runtime.runPromiseExit(describeDraft(prompt))}>Draft workflow</Button>
           </>
         )}>
-          <div className="flex flex-col gap-3 py-2">
+          <div className="flex flex-col gap-3 py-2" data-screen-withheld={suggestion ? "" : undefined}>
             <label className="grid gap-1 text-sm">What should it do?
               <Textarea data-alpha-thin-control={thinPrompt ? "" : undefined} data-screen-value-withheld=""
                 value={prompt} maxLength={maxDescription} onChange={(event) => setPrompt(event.currentTarget.value)} />
             </label>
             {model?.generation.status === "Loading" && <Spinner aria-label="Drafting workflow" />}
             {model?.generation.status === "Failed" && <Alert variant="warn" role="status">Couldn’t draft</Alert>}
-            {model?.drafted.length ? <ol className="list-inside list-decimal">
+            {suggestion ? <ol className="list-inside list-decimal" data-alpha-generated-steps="">
               {draft.generated?.steps.map((step) => <li key={step.id}>{titles[step.operation]}</li>)}
             </ol> : null}
           </div>
