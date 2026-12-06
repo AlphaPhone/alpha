@@ -188,6 +188,10 @@ the build records.
 The same artifact checks passed for all 18 companion debug APKs built at
 `9bda640037`, which includes the reviewed Notes editor, Inbox attachment
 dismissal, Map credits and Reminders list-editor dismissal.
+All 18 lab-signed copies reached their own foreground activity on Android
+35 with verified installed digests. Notes required a lab-only version
+downgrade from the earlier debug package. Files reached the foreground on
+its second launch after the first timed out.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
@@ -262,7 +266,8 @@ ended before showing its approval. On a fresh request, Core showed the
 owner that **Done** closes the editor and can save its changes. After the
 owner approved, Core confirmed the press and the Notes list returned.
 Reopening the fixture showed the original item and the one approved
-addition, with **New item** blank.
+addition, with **New item** blank. The same two items remained after
+restarting Notes.
 
 With signed Core from `979b37c124` and Workflows from `810c921a25`, **Press Close
 Clock** dismissed the Clock alarms dialog and returned to the same Add to
