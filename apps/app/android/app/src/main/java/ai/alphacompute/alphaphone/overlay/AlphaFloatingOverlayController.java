@@ -144,6 +144,7 @@ public final class AlphaFloatingOverlayController implements
 
     private FrameLayout sheetScrim;
     private LinearLayout sheetCard;
+    private TextView hideSheetControl;
     private TextView seeScreenChip;
     private TextView voiceStatusView;
     private LinearLayout leaseBar;
@@ -607,6 +608,7 @@ public final class AlphaFloatingOverlayController implements
         pillCancelButton = null;
         sheetScrim = null;
         sheetCard = null;
+        hideSheetControl = null;
         seeScreenChip = null;
         voiceStatusView = null;
         leaseBar = null;
@@ -805,13 +807,14 @@ public final class AlphaFloatingOverlayController implements
         seeScreenChip = seeChip;
 
         TextView collapseBtn = new TextView(hostContext);
-        collapseBtn.setContentDescription("Collapse Ask Alpha");
+        collapseBtn.setContentDescription("Hide Ask Alpha");
         collapseBtn.setText("Hide");
         collapseBtn.setTextColor(COLOR_SECONDARY);
         collapseBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         collapseBtn.setPadding(dp(10), dp(6), dp(6), dp(6));
-        collapseBtn.setOnClickListener(view -> collapseToPill());
+        collapseBtn.setOnClickListener(view -> collapseSheet());
         header.addView(collapseBtn);
+        hideSheetControl = collapseBtn;
         card.addView(header);
 
         LinearLayout lease = new LinearLayout(hostContext);
@@ -988,6 +991,16 @@ public final class AlphaFloatingOverlayController implements
         if (inputField == null || turnInFlight) return;
         String text = inputField.getText() == null ? "" : inputField.getText().toString().trim();
         if (text.isEmpty()) return;
+        if ("Hide Ask Alpha".equalsIgnoreCase(text) || "Press Hide Ask Alpha".equalsIgnoreCase(text)) {
+            if (mode == Mode.SHEET && pendingScreenReview == null && screenFocusYield == null
+                && !keyguardHidden && !sensitiveHidden && !isDeviceLocked()
+                && hideSheetControl != null && hideSheetControl.isAttachedToWindow() && hideSheetControl.isShown()
+                && hideSheetControl.isEnabled() && inputField.isShown()) {
+                inputField.setText("");
+                hideSheetControl.performClick();
+            }
+            return;
+        }
         turnInFlight = true;
         inputField.setText("");
         appendMessageBubble(true, text);

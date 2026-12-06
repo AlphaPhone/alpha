@@ -796,7 +796,12 @@ that cannot open that session still opens ordinary chat. The same
 rule applies to native Phone navigation, search and new contact drafts. Core
 reads the offer when the owner sends and gives the resident the same
 view and revision in both the observation and the description. Closing
-the sheet or turning See screen off ends that permission. The launcher and
+the sheet or turning See screen off ends that permission. The complete
+owner request **Hide Ask Alpha** or **Press Hide Ask Alpha** uses the
+visible Hide control of the current floating sheet when it is idle and
+unlocked. It closes that sheet through the same handler as tapping Hide.
+This local command adds no chat turn and reads nothing from the app behind
+the sheet. The launcher and
 Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
