@@ -154,6 +154,9 @@ Core, Launcher and all 18 companion debug APKs built again at `594cd87c87`.
 The downloaded artifacts matched their manifests and passed signature
 verification. The app and site browser exploration and the automated
 repository checks passed before owner review at that revision.
+At `34d5792d53`, Core, Launcher and all 18 companion debug APKs built again.
+The Android IPC and app runtime tests passed. The companion package names,
+signatures and checksums were verified from those artifacts.
 
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
@@ -207,6 +210,11 @@ same three entries and no saved album. An earlier fill received its
 proposal after the original screen offer expired and left the draft blank.
 An earlier Cancel reached the turn deadline before dispatch. Reopening the
 Assistant from Photos obtained a fresh offer for the confirmed Cancel.
+With Core and Photos from `30986ab473`, a lab probe held Core's first
+foreground check for 128 seconds after the turn began. Core then used the
+original Photos offer, received a fresh resident proposal and confirmed the
+fill. The mounted field held the exact synthetic value, and no album was
+saved. The test used signed debug APKs on Android 35.
 With Core and Contacts from `d7b506`, Ask Alpha opened **New contact**,
 pressed **Add phone** and filled the newly visible **Phone 2** field with
 a synthetic number. **Cancel** returned to the original five-entry list
