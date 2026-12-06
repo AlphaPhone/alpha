@@ -561,7 +561,7 @@ effect function check() {
   const pin = try pinned()
   const at = places()
   const manifest = try admittedManifest(at.bundle, pin.commit)
-  const worker = try tryPromise({ try: packagedWorkflowWorker, catch: (cause) => new Refused({ message: `the packaged workflow worker could not be read: ${String(cause)}` }) })
+  const worker = try tryPromise({ try: () => packagedWorkflowWorker(), catch: (cause) => new Refused({ message: `the packaged workflow worker could not be read: ${String(cause)}` }) })
   if (worker.sha256 !== manifest.workflowWorkerSha256) throw new Refused({ message: "the packaged workflow worker differs from the bundle's pin" })
   const host = try admittedHost(at.host, manifest.actions.map(({ name }) => name))
   const fs = try FileSystem.FileSystem

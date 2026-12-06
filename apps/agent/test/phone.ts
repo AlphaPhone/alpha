@@ -62,7 +62,7 @@ export function pinnedWorker() {
 export async function readWorkerWithExtra(runtimeDir: string) {
   const copy = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-worker-extra-"));
   try {
-    const relative = path.relative(path.join(import.meta.dirname, "../dist"), runtimeDir);
+    const relative = path.relative(pack, runtimeDir);
     const generation = path.join(copy, relative);
     fs.mkdirSync(path.dirname(generation), { recursive: true });
     fs.copyFileSync(path.join(path.dirname(runtimeDir), "manifest.json"), path.join(path.dirname(generation), "manifest.json"));
