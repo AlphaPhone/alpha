@@ -111,6 +111,12 @@ Wallet and Core from `f199482033`, Ask Alpha read both tabs and their
 selection on Android 35. In the same conversation, **Press Passes &
 Cards** returned **Done.** Android showed that tab selected and opened
 its pass deck.
+With signed Wallet from `385581dea5` and Core from `15db902b0e`, **Press
+Add pass** opened the manual pass form on Android 35. Ask Alpha named
+**Close add pass** and **Pass title**. In a fresh conversation, **Fill
+Pass title with Alpha Prototype Pass** set the exact value in the same
+unsaved draft. Core reported that it could not confirm the action. A
+read of the mounted field verified the value.
 `pnpm cli qa surface` lists which capabilities have journeys and model
 matrix cases. A model matrix run needs a model or a queued inference
 fixture that generates the expected tool calls. The default scripted
