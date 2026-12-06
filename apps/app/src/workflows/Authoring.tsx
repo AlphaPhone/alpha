@@ -8,7 +8,7 @@ import { useMachine as useBuilder } from "../../gen/app__workflows__builder.reac
 import { type Builder, type Event, canReviewSave, canSetPreset, canSetTime, maxName, unlocked } from "../../gen/app__workflows__builder.ts";
 import { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
 import { useMachine as useGenerate } from "../../gen/app__workflows__generate.react.ts";
-import { type Generate, maxDescription } from "../../gen/app__workflows__generate.ts";
+import { type Event as GenerateEvent, type Generate, maxDescription } from "../../gen/app__workflows__generate.ts";
 import { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
 import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
@@ -55,6 +55,17 @@ interface ComposeStepDraft {
   readonly prefix: string;
   readonly suffix: string;
   readonly revision: number;
+}
+
+type PromptAction = Extract<GenerateEvent, { readonly type: "cancelGeneration" | "discardGenerated" }>;
+
+interface PromptPress {
+  readonly button: HTMLButtonElement;
+  readonly action: PromptAction;
+  readonly editor: HTMLElement;
+  readonly sheet: HTMLDivElement;
+  readonly current: (state: Generate) => boolean;
+  readonly confirmed: () => boolean;
 }
 
 interface StepScreen {
@@ -317,6 +328,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const stepsRef = useRef<HTMLOListElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
+  const pendingPromptPressRef = useRef<PromptPress | null>(null);
   const reviewRef = useRef<HTMLDivElement>(null);
   const state = builder.state;
   const model = generate.state;
@@ -367,8 +379,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const thinSchedule = mayOfferPrompt && state.schedules;
   const readBuilder = () => runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get()));
   const readGeneration = () => runtime.runSync(Effect.flatMap(GenerateMachine, (machine) => machine.get()));
-  type PromptAction = typeof closePrompt | typeof discardSuggestion;
-  const capturePromptPress = (button: HTMLButtonElement, action: PromptAction) => {
+  const capturePromptPress = (button: HTMLButtonElement, action: PromptAction): PromptPress | undefined => {
     const discarding = action.type === "discardGenerated";
     if (model === undefined || !(discarding ? offersDiscard : thinDrafting)) return undefined;
     const editor = builderRef.current;
@@ -396,12 +407,11 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
     };
     return { button, action, editor, sheet, current, confirmed };
   };
-  let pendingPromptPress: ReturnType<typeof capturePromptPress>;
   const pressPrompt = (action: PromptAction, button?: HTMLButtonElement) => {
-    const offered = pendingPromptPress;
-    pendingPromptPress = undefined;
+    const offered = pendingPromptPressRef.current;
+    pendingPromptPressRef.current = null;
     const requiresReceipt = button?.hasAttribute("data-screen-press-receipt") === true;
-    const press = offered?.button === button && offered?.action === action ? offered
+    const press = offered?.button === button && offered?.action.type === action.type ? offered
       : button && requiresReceipt ? capturePromptPress(button, action) : undefined;
     if ((requiresReceipt && !press) || !generate.can(action)) return;
     const answer = runtime.runPromiseExit(Effect.flatMap(GenerateMachine, (machine) => machine.send(action, press?.current)));
@@ -412,7 +422,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
     return thinScreenDestination(button, () => {
       const press = capturePromptPress(button, action);
       if (!press) return undefined;
-      pendingPromptPress = press;
+      pendingPromptPressRef.current = press;
       return (anchor) => press.confirmed() && (action.type === "discardGenerated" ? anchor === press.sheet : anchor.contains(press.editor));
     }, `${draftRevision}/${model.generation.ticket}/${model.baseline}`, "local-draft");
   };
