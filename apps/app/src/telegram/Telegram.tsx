@@ -546,10 +546,11 @@ function sameTelegramListSurface(latest: TelegramShown, searchScope: string | un
     && panel.ownerDocument.visibilityState === "visible" && panel.closest("[hidden],[inert],[aria-hidden='true']") === null;
 }
 
-function buildTelegramChatsThinBindings({
-  desk, state, chats, query, queryRevision, searchScope, searchRevision, readTicket, offersSearch, offersLoadMore,
-  loadMore, finderVisit, finderRevision, newChat, name, listFrame, clearReadRef, pageReadRef, changeSearch, typeNewChat,
+function useTelegramChatsThinBindings({
+  runtime, desk, state, chats, query, queryRevision, searchScope, searchRevision, readTicket, offersSearch, offersLoadMore,
+  loadMore, finderVisit, finderRevision, newChat, name, listFrameRef, typeQuery, typeNewChat,
 }: {
+  readonly runtime: TelegramRuntime;
   readonly desk: Desk;
   readonly state: TelegramShown["list"]["state"];
   readonly chats: ReadonlyArray<TelegramChat>;
@@ -565,12 +566,22 @@ function buildTelegramChatsThinBindings({
   readonly finderRevision: string | undefined;
   readonly newChat: NewChatDraft | undefined;
   readonly name: string;
-  readonly listFrame: RefObject<HTMLDivElement | null>;
-  readonly clearReadRef: { current: TelegramListRead | undefined };
-  readonly pageReadRef: { current: TelegramListRead | undefined };
-  readonly changeSearch: (next: string, read?: TelegramListRead) => void;
+  readonly listFrameRef: RefObject<HTMLDivElement | null>;
+  readonly typeQuery: (next: string) => void;
   readonly typeNewChat: (next: string) => void;
 }) {
+  const clearReadRef = useRef<TelegramListRead | undefined>(undefined);
+  const pageReadRef = useRef<TelegramListRead | undefined>(undefined);
+  const changeSearch = (next: string, read = clearReadRef.current) => {
+    clearReadRef.current = undefined;
+    typeQuery(next);
+    run(runtime, (d) => d.search(next, read));
+  };
+  const loadNextPage = () => {
+    const read = pageReadRef.current;
+    pageReadRef.current = undefined;
+    run(runtime, (d) => d.list(loadMore, read));
+  };
   const searchVisit = (ticket: number, revision: number) => `${ticket}:${revision}`;
   const prepareSearch = (input: HTMLInputElement, next: string) => {
     const panel = input.closest("[data-alpha-telegram-list]");
@@ -655,13 +666,13 @@ function buildTelegramChatsThinBindings({
   };
   const sameChats = (list: Element, visit: string) => {
     const latest = desk.shown.get();
-    return listFrame.current === list && list.isConnected && hasMessagingListVisit(list, visit)
+    return listFrameRef.current === list && list.isConnected && hasMessagingListVisit(list, visit)
       && telegramListVisit(latest) === visit && latest.proposal === undefined && latest.conversation.state.chat === "";
   };
   const bindOpenNewChat = (button: HTMLButtonElement | null) => {
     if (!button || finderVisit === undefined) return undefined;
     return thinScreenDestination(button, () => {
-      const list = listFrame.current;
+      const list = listFrameRef.current;
       if (!list || !list.contains(button) || !sameChats(list, finderVisit) || newChat !== undefined) return undefined;
       return (sheet) => sameChats(list, finderVisit) && sheet.hasAttribute("data-alpha-telegram-new-chat")
         && sheet.getAttribute("data-state") === "open" && sheet.querySelector<HTMLInputElement>("#telegram-person")?.value === ""
@@ -669,7 +680,7 @@ function buildTelegramChatsThinBindings({
     }, finderVisit);
   };
   const currentFinder = (element: HTMLElement) => {
-    const list = listFrame.current;
+    const list = listFrameRef.current;
     const sheet = element.closest("[data-alpha-telegram-new-chat]");
     if (!list || !sheet || !sheet.isConnected || finderVisit === undefined || finderRevision === undefined || !sameChats(list, finderVisit)
       || sheet.getAttribute("data-state") !== "open" || sheet.getAttribute("data-alpha-draft-revision") !== finderRevision) return undefined;
@@ -689,7 +700,7 @@ function buildTelegramChatsThinBindings({
       return (anchor) => anchor === held.list && sameChats(held.list, held.visit) && !held.sheet.isConnected;
     }, finderRevision);
   };
-  return { bindSearch, bindClearSearch, bindLoadMore, bindOpenNewChat, bindNewChatName, bindCloseNewChat };
+  return { changeSearch, loadNextPage, bindSearch, bindClearSearch, bindLoadMore, bindOpenNewChat, bindNewChatName, bindCloseNewChat };
 }
 
 function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
@@ -697,14 +708,13 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
 }) {
   const standalone = use(StandaloneView) === "Telegram";
   const bindList = useMessagingListVisit(thinList);
-  const listFrame = useRef<HTMLDivElement>(null);
-  const clearReadRef = useRef<TelegramListRead | undefined>(undefined);
-  const pageReadRef = useRef<TelegramListRead | undefined>(undefined);
+  const listFrameRef = useRef<HTMLDivElement>(null);
   const attachList = useCallback((element: HTMLDivElement | null) => {
-    listFrame.current = element;
+    listFrameRef.current = element;
     return bindList(element);
   }, [bindList]);
-  const [{ query, revision: queryRevision }, setDraftQuery] = useState<ChatSearch>({ query: "", revision: 0 });
+  const [draftQuery, setDraftQuery] = useState<ChatSearch>({ query: "", revision: 0 });
+  const { query, revision: queryRevision } = draftQuery;
   const [newChat, setNewChat] = useState<NewChatDraft>();
   const [editingMe, setEditingMe] = useState(false);
   const { toast, notify } = useCopyToast(runtime);
@@ -717,12 +727,12 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   const ownerPeer = owner === undefined ? "" : `user:${owner.id}`;
   const ownerAvatarSrc = photoSrc(photos, ownerPeer, photoVersionOf(shown, ownerPeer));
   const ownerLabel = owner === undefined ? "Account" : personName(owner);
-  const openEditProfile = useCallback(() => {
+  const openEditProfile = () => {
     setEditingMe(true);
     if (ownerPeer !== "" && shown.meAbout === undefined) {
       run(runtime, (d) => d.loadProfile(ownerPeer));
     }
-  }, [ownerPeer, runtime, shown.meAbout]);
+  };
   const searching = state.selected.query !== "";
   const identity = telegramListIdentity(shown);
   const listOwner = identity === undefined ? undefined : JSON.stringify(identity);
@@ -734,20 +744,10 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   const readTicket = state.list.status === "Loaded" ? String(state.list.ticket) : undefined;
   const offersSearch = searchScope !== undefined && readTicket !== undefined && query.trim() === state.selected.query;
   const typeQuery = (next: string) => setDraftQuery((draft) => ({ query: next, revision: draft.revision + 1 }));
-  const changeSearch = (next: string, read = clearReadRef.current) => {
-    clearReadRef.current = undefined;
-    typeQuery(next);
-    run(runtime, (d) => d.search(next, read));
-  };
   const loadMore = { type: "loadMore" } as const;
   const canLoadMore = desk.listCan(loadMore);
   const offersLoadMore = canLoadMore && searchScope !== undefined && readTicket !== undefined
     && query === "" && !searching && state.cursor !== "" && chats.length > 0;
-  const loadNextPage = () => {
-    const read = pageReadRef.current;
-    pageReadRef.current = undefined;
-    run(runtime, (d) => d.list(loadMore, read));
-  };
   const name = newChat?.name ?? "";
   const openNewChat = () => setNewChat({ listOwner, name: "", revision: 0 });
   const typeNewChat = (next: string) => setNewChat((draft) => draft && { ...draft, name: next, revision: draft.revision + 1 });
@@ -755,9 +755,9 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
     && !editingMe && shown.proposal === undefined && shown.conversation.state.chat === "" ? thinList : undefined;
   const finderRevision = newChat !== undefined && newChat.listOwner === listOwner && finderVisit !== undefined
     ? `${state.list.ticket}:${newChat.revision}` : undefined;
-  const { bindSearch, bindClearSearch, bindLoadMore, bindOpenNewChat, bindNewChatName, bindCloseNewChat } = buildTelegramChatsThinBindings({
-    desk, state, chats, query, queryRevision, searchScope, searchRevision, readTicket, offersSearch, offersLoadMore,
-    loadMore, finderVisit, finderRevision, newChat, name, listFrame, clearReadRef, pageReadRef, changeSearch, typeNewChat,
+  const { changeSearch, loadNextPage, bindSearch, bindClearSearch, bindLoadMore, bindOpenNewChat, bindNewChatName, bindCloseNewChat } = useTelegramChatsThinBindings({
+    runtime, desk, state, chats, query, queryRevision, searchScope, searchRevision, readTicket, offersSearch, offersLoadMore,
+    loadMore, finderVisit, finderRevision, newChat, name, listFrameRef, typeQuery, typeNewChat,
   });
   const conversation = shown.conversation.state;
   const entries = useMemo(() => chats.map((chat): ChatListEntry => {
@@ -2052,10 +2052,9 @@ function bindTelegramBack(desk: Desk, state: TelegramShown["conversation"]["stat
 
 type ChatSearchStage = "chat" | "menu" | "search";
 
-function buildTelegramChatThinBindings({
+function useTelegramChatThinBindings({
   desk, shown, state, standalone, ordinaryChat, unobstructed, composable, saved,
-  profile, openedDocument, draft, searchingInChat, chatSearch, pinBusy,
-  chatRef, menuRef, searchRef, searchChat,
+  profile, openedDocument, draft, searchingInChat, chatSearch, pinBusy, searchChat,
 }: {
   readonly desk: Desk;
   readonly shown: TelegramShown;
@@ -2071,11 +2070,11 @@ function buildTelegramChatThinBindings({
   readonly searchingInChat: boolean;
   readonly chatSearch: ChatSearch | undefined;
   readonly pinBusy: boolean;
-  readonly chatRef: RefObject<HTMLDivElement | null>;
-  readonly menuRef: RefObject<HTMLDivElement | null>;
-  readonly searchRef: RefObject<HTMLDivElement | null>;
   readonly searchChat: (query: string) => void;
 }) {
+  const chatRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLDivElement>(null);
   const searchVisit = standalone && unobstructed && draft === "" && !pinBusy ? telegramChatVisit(shown) : undefined;
   const profileVisit = standalone && ordinaryChat && composable && state.kind === "DirectMessage" && !saved
     && openedDocument === undefined && profile?.kind === "chat" && profile.peer === state.chat
@@ -2168,7 +2167,7 @@ function buildTelegramChatThinBindings({
       };
     }, JSON.stringify([searchVisit, revision]));
   };
-  return { searchVisit, profileVisit, bindProfileClose, fileVisit, bindFileClose, bindSearchStage, bindChatQuery, bindClearChatQuery };
+  return { chatRef, menuRef, searchRef, searchVisit, profileVisit, bindProfileClose, fileVisit, bindFileClose, bindSearchStage, bindChatQuery, bindClearChatQuery };
 }
 
 function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
@@ -2181,9 +2180,6 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
   const [forwarding, setForwarding] = useState<TelegramMessage | undefined>(undefined);
   const [attaching, setAttaching] = useState(false);
   const [chatSearch, setChatSearch] = useState<ChatSearch>();
-  const chatRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const searchRef = useRef<HTMLDivElement>(null);
   const searchingInChat = chatSearch !== undefined;
   const { toast, notify, copy } = useCopyToast(runtime);
   const { conversation, list } = shown;
@@ -2258,10 +2254,9 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
   const canOfferDraft = shown.status?.auth.stage === "Authenticated" && composable && state.kind !== "BroadcastChannel" && unobstructed;
   const thinDraft = canOfferDraft && !searchingInChat;
   const chatLayer = canOfferDraft ? "telegram-composer" : "telegram-chat";
-  const { searchVisit, profileVisit, bindProfileClose, fileVisit, bindFileClose, bindSearchStage, bindChatQuery, bindClearChatQuery } = buildTelegramChatThinBindings({
+  const { chatRef, menuRef, searchRef, searchVisit, profileVisit, bindProfileClose, fileVisit, bindFileClose, bindSearchStage, bindChatQuery, bindClearChatQuery } = useTelegramChatThinBindings({
     desk, shown, state, standalone, ordinaryChat, unobstructed, composable, saved,
-    profile, openedDocument, draft, searchingInChat, chatSearch, pinBusy,
-    chatRef, menuRef, searchRef, searchChat,
+    profile, openedDocument, draft, searchingInChat, chatSearch, pinBusy, searchChat,
   });
   const close = { type: "closeChat" } as const;
   const canClose = desk.chatCan(close);
@@ -2379,67 +2374,21 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
         </div>
         {messages.length > 0 ? <JumpToLatestButton onClick={jumpToBottom} onBlur={handleJumpBlur} /> : null}
       </div>
-      <ChatFooter
-        runtime={runtime}
-        desk={desk}
-        state={state}
-        title={title}
-        avatarSrc={avatarSrc}
-        composable={composable}
-        muted={muted}
-        muting={muting}
-        draft={draft}
-        editing={editing}
-        replying={replying}
-        thinDraft={thinDraft}
-        botCommands={state.chat === TELEGRAM_SERVICE_ACCOUNT ? [] : shown.botCommands}
-        replyKeyboard={stage3.activeReplyKeyboard}
-        replyPlaceholder={stage3.replyPlaceholder}
-        commandsOpen={stage3.commandsOpen}
-        onCommandsOpenChange={stage3.setCommandsOpen}
-        onSendQuickText={stage3.sendQuickText}
-        onDismissReplyKeyboard={stage3.dismissReplyKeyboard}
-        onDraftChange={setDraft}
-        onClearEdit={() => setEditing(undefined)}
-        onOpenAlpha={openAlpha}
-        onOpenAttach={() => setAttaching(true)}
-      />
-      <ChatOverlays
-        runtime={runtime}
-        desk={desk}
-        shown={shown}
-        photos={photos}
-        media={media}
-        title={title}
-        selfUserId={selfUserId}
-        ownerPeer={ownerPeer}
-        muted={muted}
-        muting={muting}
-        profile={profile}
-        canMessageProfile={canMessageProfile}
-        forwarding={forwarding}
-        attaching={attaching}
-        replying={replying}
-        toast={toast}
-        photoPreview={photoPreview}
-        openedDocument={openedDocument}
-        webAppLaunch={stage3.webAppLaunch}
-        callbackAlert={stage3.callbackAlert}
-        closeDocumentForAlpha={fileVisit === undefined ? undefined : bindFileClose}
-        onCloseProfile={closeProfile}
-        closeProfileForAlpha={profileVisit === undefined ? undefined : bindProfileClose}
-        onOpenPeerDm={openPeerDm}
-        onCopyHandle={copyHandle}
-        onCopyUrl={copyUrl}
-        onForward={handleForwardTo}
-        onCloseForward={() => setForwarding(undefined)}
-        onSendMedia={handleSendMedia}
-        onCloseAttach={() => setAttaching(false)}
-        onClosePhotoPreview={() => setPhotoPreview(undefined)}
-        onCloseDocument={() => setOpenedDocument(undefined)}
-        onCloseWebApp={stage3.closeWebApp}
-        onCloseCallbackAlert={stage3.closeCallbackAlert}
-      />
+      <ChatFooter runtime={runtime} desk={desk} state={state} title={title} avatarSrc={avatarSrc} composable={composable}
+        muted={muted} muting={muting} draft={draft} editing={editing} replying={replying} thinDraft={thinDraft}
+        botCommands={state.chat === TELEGRAM_SERVICE_ACCOUNT ? [] : shown.botCommands} replyKeyboard={stage3.activeReplyKeyboard}
+        replyPlaceholder={stage3.replyPlaceholder} commandsOpen={stage3.commandsOpen} onCommandsOpenChange={stage3.setCommandsOpen}
+        onSendQuickText={stage3.sendQuickText} onDismissReplyKeyboard={stage3.dismissReplyKeyboard} onDraftChange={setDraft}
+        onClearEdit={() => setEditing(undefined)} onOpenAlpha={openAlpha} onOpenAttach={() => setAttaching(true)} />
+      <ChatOverlays runtime={runtime} desk={desk} shown={shown} photos={photos} media={media} title={title} selfUserId={selfUserId}
+        ownerPeer={ownerPeer} muted={muted} muting={muting} profile={profile} canMessageProfile={canMessageProfile} forwarding={forwarding}
+        attaching={attaching} replying={replying} toast={toast} photoPreview={photoPreview} openedDocument={openedDocument}
+        webAppLaunch={stage3.webAppLaunch} callbackAlert={stage3.callbackAlert}
+        closeDocumentForAlpha={fileVisit === undefined ? undefined : bindFileClose} onCloseProfile={closeProfile}
+        closeProfileForAlpha={profileVisit === undefined ? undefined : bindProfileClose} onOpenPeerDm={openPeerDm}
+        onCopyHandle={copyHandle} onCopyUrl={copyUrl} onForward={handleForwardTo} onCloseForward={() => setForwarding(undefined)}
+        onSendMedia={handleSendMedia} onCloseAttach={() => setAttaching(false)} onClosePhotoPreview={() => setPhotoPreview(undefined)}
+        onCloseDocument={() => setOpenedDocument(undefined)} onCloseWebApp={stage3.closeWebApp} onCloseCallbackAlert={stage3.closeCallbackAlert} />
     </div>
   );
 }

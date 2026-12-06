@@ -125,10 +125,14 @@ export async function askOnPhone(mine: Awaited<ReturnType<typeof owned>>) {
 }
 
 /** Open a resident conversation against `mine`'s real agent server on an enrolled phone fixture. */
-export async function createResidentConversation(mine: Awaited<ReturnType<typeof owned>>) {
+export async function createResidentConversation(
+  mine: Awaited<ReturnType<typeof owned>>,
+  wrapAgent?: (route: ReturnType<typeof forward>) => ReturnType<typeof forward>,
+) {
   const { world, enrollment } = enrolledPhone();
   const exchanges: Exchange[] = [];
-  const agent = forward(mine.agent.origin, mine.agent.token, exchanges);
+  const route = forward(mine.agent.origin, mine.agent.token, exchanges);
+  const agent = wrapAgent ? wrapAgent(route) : route;
   const created = await agent(new Request("http://agent.phone/api/conversations", {
     method: "POST", headers: { "content-type": "application/json" }, body: "{}",
   }));
@@ -160,14 +164,7 @@ export async function mountCoreScreen(
     readonly performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) => { applied: boolean };
   },
 ) {
-  const { world } = enrolledPhone();
-  const exchanges: Exchange[] = [];
-  const route = forward(mine.agent.origin, mine.agent.token, exchanges);
-  const agent = options.wrapAgent ? options.wrapAgent(route) : route;
-  const created = await agent(new Request("http://agent.phone/api/conversations", {
-    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-  }));
-  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
+  const { world, exchanges, agent, conversation } = await createResidentConversation(mine, options.wrapAgent);
   let emitEvent: ((name: string, value: unknown) => void) | undefined;
   let reviewCard: CoreScreenCard | undefined;
   let decideReview: ((result: { approved: boolean }) => void) | undefined;

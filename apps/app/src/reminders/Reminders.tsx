@@ -941,6 +941,15 @@ function buildRemindersListEditorReturn({
   };
 }
 
+function canCompleteReminderItem(state: RemindersState, store: ReturnType<typeof useRemindersShelves>["store"], nowMs: number, item: ReminderItemRecord): boolean {
+  const specId = store.specIdForItem(item.id);
+  if (specId <= 0) return false;
+  const recurring = !item.completed && item.recurrence !== "none" && item.dueDate !== null;
+  const nextDueDate = recurring && item.dueDate !== null ? advanceDueDate(item.dueDate, item.recurrence) : item.dueDate;
+  const nextDueDay = civilDayFromString(nextDueDate) ?? (civilDayFromString(item.dueDate) ?? civilDayNumber(nowMs)) + 1;
+  return offersToggleComplete(state, specId, nextDueDay);
+}
+
 /** Main Reminders screen: Smart Lists overview, Custom Lists, live search, quick add, sort/filter, and the editor page in their place while it is open. */
 export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines>) {
   const { state, can, send } = useTimed(runtime, useRemindersMachine);
@@ -1028,15 +1037,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     const specId = store.specIdForList(list.id);
     return !list.isDefault && specId > 1 && can({ type: "deleteList", listId: specId, mode: "ReassignToDefault" });
   };
-  const canCompleteItem = (item: ReminderItemRecord): boolean => {
-    const specId = store.specIdForItem(item.id);
-    if (specId <= 0) return false;
-    const recurring = !item.completed && item.recurrence !== "none" && item.dueDate !== null;
-    const nextDueDate = recurring && item.dueDate !== null ? advanceDueDate(item.dueDate, item.recurrence) : item.dueDate;
-    const nextDueDay = civilDayFromString(nextDueDate) ?? (civilDayFromString(item.dueDate) ?? civilDayNumber(nowMs)) + 1;
-    return offersToggleComplete(state, specId, nextDueDay);
-  };
-
+  const canCompleteItem = (item: ReminderItemRecord): boolean => canCompleteReminderItem(state, store, nowMs, item);
   const runVoid = (work: Effect.Effect<unknown, unknown, Resident | RemindersMachines>) => { void runtime.runPromise(work); };
   const openSmart = (view: SmartView) => { if (can({ type: "selectSmartView", view })) void send({ type: "selectSmartView", view }); };
   const openCustomList = (list: ReminderListRecord) => {
@@ -1044,42 +1045,19 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     if (specId > 0 && can({ type: "selectCustomList", listId: specId })) void send({ type: "selectCustomList", listId: specId });
   };
   const showLists = () => { if (can({ type: "showLists" })) void send({ type: "showLists" }); };
-  const openNewEditor = () => {
-    if (!canCreateItem) return;
-    const presetDue = activeView.tag === "Smart" && (activeView.view === "TodayView" || activeView.view === "ScheduledView") ? todayStr : null;
-    runVoid(beginNewReminder(activeListId, { dueDate: presetDue }));
-  };
+  const defaultQuickDue = activeView.tag === "Smart" && (activeView.view === "TodayView" || activeView.view === "ScheduledView") ? todayStr : null;
+  const openNewEditor = () => { if (canCreateItem) runVoid(beginNewReminder(activeListId, { dueDate: defaultQuickDue })); };
   const handleSaveDraft = () => { runVoid(saveReminderDraft()); };
-  const handleDeleteItem = (id: string): Promise<void> =>
-    runtime.runPromise(deleteReminderItem(id, store.findItem(id)?.revision)).then(() => undefined, () => undefined);
-  const handleQuickAdd = (title: string, dueDate: string | null): Promise<boolean> => {
-    return runtime.runPromise(createReminderItem({ listId: activeListId, title, dueDate }))
-      .then((created) => created !== undefined, () => false);
-  };
+  const handleDeleteItem = (id: string): Promise<void> => runtime.runPromise(deleteReminderItem(id, store.findItem(id)?.revision)).then(() => undefined, () => undefined);
+  const handleQuickAdd = (title: string, dueDate: string | null): Promise<boolean> =>
+    runtime.runPromise(createReminderItem({ listId: activeListId, title, dueDate })).then((created) => created !== undefined, () => false);
   const handleListSubmit = (name: string, color: ReminderListColor, icon: ReminderListIcon): Promise<boolean> =>
-    runtime.runPromise(listDialog.editing ? updateReminderList(listDialog.editing.id, name, color, icon) : createReminderList(name, color, icon))
-      .then((saved) => saved !== undefined, () => false);
+    runtime.runPromise(listDialog.editing ? updateReminderList(listDialog.editing.id, name, color, icon) : createReminderList(name, color, icon)).then((saved) => saved !== undefined, () => false);
   const handleDeleteList = (listId: string, mode: DeleteMode) => { runVoid(deleteReminderList(listId, mode)); };
-
-  const wireFilter = {
-    showCompleted: state.filter.showCompleted,
-    priority: specToPriority(state.filter.priority),
-  };
-
+  const wireFilter = { showCompleted: state.filter.showCompleted, priority: specToPriority(state.filter.priority) };
   const detailItems = activeView.tag !== "Overview" && !searchingShown
-    ? selectViewItems(
-        snapshot.items,
-        activeView.tag === "Smart" ? { kind: "smart", view: activeView.view } : { kind: "list", listId: activeListId },
-        wireFilter,
-        state.sort,
-        hiddenIds,
-        nowMs,
-      )
+    ? selectViewItems(snapshot.items, activeView.tag === "Smart" ? { kind: "smart", view: activeView.view } : { kind: "list", listId: activeListId }, wireFilter, state.sort, hiddenIds, nowMs)
     : [];
-
-  const defaultQuickDue = activeView.tag === "Smart" && (activeView.view === "TodayView" || activeView.view === "ScheduledView")
-    ? todayStr
-    : null;
 
   if (editing) {
     return (

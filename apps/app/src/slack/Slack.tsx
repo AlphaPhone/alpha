@@ -1137,17 +1137,24 @@ function WorkspacesSheet({
   );
 }
 
-function buildSlackSearchBindings({
-  desk, screen, account, query, offersSearch, clearReadRef, changeSearch,
+function useSlackSearchBindings({
+  runtime, desk, screen, account, query, offersSearch, setDraftQuery,
 }: {
+  readonly runtime: SlackRuntime;
   readonly desk: Desk;
   readonly screen: SlackScreen;
   readonly account: ReturnType<Desk["accountShown"]>;
   readonly query: string;
   readonly offersSearch: boolean;
-  readonly clearReadRef: { current: SlackSearchRead | undefined };
-  readonly changeSearch: (next: string, read?: SlackSearchRead) => void;
+  readonly setDraftQuery: (next: { readonly text: string; readonly expected: string; readonly fromTicket: number; readonly fromQuery: string }) => void;
 }) {
+  const clearReadRef = useRef<SlackSearchRead | undefined>(undefined);
+  const changeSearch = (next: string, read = clearReadRef.current) => {
+    clearReadRef.current = undefined;
+    const expected = next.trim();
+    setDraftQuery({ text: next, expected, fromTicket: screen.listTicket, fromQuery: screen.query });
+    if (desk.can({ type: "search", query: expected })) run(runtime, (d) => d.search(expected, read));
+  };
   const prepareSearch = (input: HTMLInputElement, next: string) => {
     const workspace = input.closest("[data-alpha-slack-list]");
     if (!workspace) return undefined;
@@ -1179,6 +1186,7 @@ function buildSlackSearchBindings({
     return { workspace, read, confirmed };
   };
   return {
+    changeSearch,
     bindSearch: (input: HTMLInputElement | null) => input === null ? undefined : bindScreenFill(input, (next) => {
       const pending = prepareSearch(input, next);
       if (!pending) return undefined;
@@ -1211,7 +1219,6 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
   const [switching, setSwitching] = useState(false);
   const [writing, setWriting] = useState(false);
   const [leaving, setLeaving] = useState<string | undefined>(undefined);
-  const clearReadRef = useRef<SlackSearchRead | undefined>(undefined);
   const [draftQuery, setDraftQuery] = useState<{
     readonly text: string;
     readonly expected: string;
@@ -1254,13 +1261,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
   const loaded = !screen.listing && shown.loadedListTicket === screen.listTicket;
   const offersSearch = standalone && loaded && account !== undefined && screen.workspace > 0 && !shown.joining
     && shown.trouble === undefined && !switching && !writing && leaving === undefined;
-  const changeSearch = (next: string, read = clearReadRef.current) => {
-    clearReadRef.current = undefined;
-    const expected = next.trim();
-    setDraftQuery({ text: next, expected, fromTicket: screen.listTicket, fromQuery: screen.query });
-    if (desk.can({ type: "search", query: expected })) run(runtime, (d) => d.search(expected, read));
-  };
-  const { bindSearch, bindClear } = buildSlackSearchBindings({ desk, screen, account, query, offersSearch, clearReadRef, changeSearch });
+  const { changeSearch, bindSearch, bindClear } = useSlackSearchBindings({ runtime, desk, screen, account, query, offersSearch, setDraftQuery });
   const openConversation = useCallback((id: string) => {
     const channel = desk.numberShown("channel", id);
     const opens: SlackScreenEvent | undefined = channel === undefined ? undefined : { type: "openConversation", channel };

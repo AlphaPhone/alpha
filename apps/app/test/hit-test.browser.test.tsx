@@ -463,7 +463,7 @@ describe("Browser hit-test", () => {
     const kept = views.map((view) => ({ tag: "Own" as const, view }));
     localStorage.setItem(savedKey, written(kept));
     const review = textReview(world.notes.owner, "portrait-add-files-old", { type: "screen_press", label: "Files" });
-    const { alpha, add } = await openHomeEditBar(world, review);
+    const { alpha, home, add } = await openHomeEditBar(world, review);
     await expect.element(add).toBeEnabled();
     await add.click();
     const sheet = page.getByRole("dialog", { name: "Add to Home", exact: true });

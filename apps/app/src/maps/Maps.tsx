@@ -335,10 +335,10 @@ function mapsFloatLayout(now: ReturnType<typeof mode>, state: State, spot: Spot 
       ? (state.sheet === "Full" ? sheetHeights.Full : state.sheet === "Peek" ? 250 : 300 + 50 * alternativeCount)
       : 0;
   const numericFloat = now === "Search" ? (state.sheet === "Peek" ? 250 : 520) : typeof cardHeight === "number" && cardHeight > 0 ? cardHeight : 110;
-  return { cardHeight, floatBottom: numericFloat + 14 };
+  return { cardHeight, numericFloat, floatBottom: numericFloat + 14 };
 }
 
-function spotInsideCoverage(spot: Spot | undefined, coverage: { readonly available: boolean; readonly regions: ReadonlyArray<{ readonly bounds: readonly [number, number, number, number] }> } | undefined): boolean {
+function spotInsideCoverage(spot: Spot | undefined, coverage: Coverage | undefined): boolean {
   return spot === undefined || !coverage?.available || coverage.regions.some(({ bounds: [west, south, east, north] }) => {
     const at = degreesOf(spot.at);
     const lng = normalizeLng(at.lng);
@@ -359,7 +359,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const seen = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const [field, setField] = useState<Field>({ text: "", query: "" });
   const [recentered, setRecentered] = useState(0);
-  const creditsPanel = useId();
+  const creditsPanelId = useId();
   const { launcher, visible } = useCanvas(alpha.runtime, canvasOf, shallow).state;
   const { state, can, send } = screen;
   const setTyped = (text: string) => setField({ text, query: state?.query ?? "" });
@@ -401,7 +401,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     void send({ type: "goBack" }).then(() => send({ type: "search", query: "", chars: 0 }));
   };
   const alternatives = seen.ways.get(state.trip.route) ?? [];
-  const { cardHeight, floatBottom } = mapsFloatLayout(now, state, spot, alternatives.length);
+  const { cardHeight, numericFloat, floatBottom } = mapsFloatLayout(now, state, spot, alternatives.length);
   const goBack = offer(screen, { type: "goBack" });
   const back = info.infoOpen && credits.can({ type: "closeInfo" })
     ? () => void credits.send({ type: "closeInfo" })
@@ -578,12 +578,12 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
             <div data-alpha-thin-layer={creditsLayer} data-alpha-thin-describe={creditsLayer === undefined ? undefined : ""}
               className="pointer-events-auto relative -order-1 shrink-0">
               <MapsRoundButton tone="float" size="md" aria-label="Map credits" aria-expanded={info.infoOpen}
-                aria-controls={info.infoOpen ? creditsPanel : undefined}
+                aria-controls={info.infoOpen ? creditsPanelId : undefined}
                 data-alpha-thin-control={thinCredits ? info.infoOpen ? "maps-browse" : "maps-credits" : undefined}
                 ref={thinCredits ? (button) => bindMapCredits(button, runtime, state, info.infoOpen) : undefined}
                 onClick={() => void credits.send({ type: info.infoOpen ? "closeInfo" : "openInfo" })}><Info className="size-5" /></MapsRoundButton>
               {info.infoOpen && (
-                <div id={creditsPanel} role="dialog" aria-label="Map credits" data-screen-withheld={creditsLayer === undefined ? undefined : ""}
+                <div id={creditsPanelId} role="dialog" aria-label="Map credits" data-screen-withheld={creditsLayer === undefined ? undefined : ""}
                   className="absolute bottom-[calc(100%+10px)] left-0 z-dialog grid max-h-60 w-[min(300px,calc(100vw-32px))] gap-2.5 overflow-y-auto rounded-xl bg-background px-4 py-3.5 text-sm leading-snug wrap-anywhere text-foreground shadow-float ring-1 ring-border dark:shadow-float-dark">
                   <p className="flex items-center gap-2"><Lock aria-hidden className="size-4 shrink-0" />Routes share selected points</p>
                   <p>{`${coverage.disclosure.recipients.map((r) => `${r.name} (${r.operator})`).join(", ")} receive searches and route points through Alpha Cloud, which keeps only the kind of each request and its result.`}</p>
@@ -847,7 +847,8 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
 
 /** The card over the top of the map in directions: where from, where to, and how to travel. */
 function DirectionsCard({ screen, state, seen, store, spot, kept, saved, coverage, back, locate, onScreen, backVisit }: { screen: Screen; state: State; seen: Seen; store: AtlasStore; spot: Spot; kept: Kept | undefined; saved: Kept[]; coverage: Coverage | undefined; back: (() => void) | undefined; locate: (() => void) | undefined; onScreen: boolean; backVisit: string | undefined }) {
-  const [{ text: start, revision }, setDraft] = useState({ text: "", revision: 0 });
+  const [draft, setDraft] = useState({ text: "", revision: 0 });
+  const { text: start, revision } = draft;
   const setStart = (text: string) => setDraft((previous) => ({ text, revision: previous.revision + 1 }));
   const { can, send } = screen;
   const serving = coverage?.available ? coverage.providerId : "";

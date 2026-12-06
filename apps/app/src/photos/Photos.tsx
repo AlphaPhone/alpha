@@ -515,10 +515,10 @@ function buildPhotosTools({ selection, inTrash, favourites, album, albumList, br
   return { actions, menu, chooseImage };
 }
 
-function buildPhotosThinBindings({
+function usePhotosThinBindings({
   runtime, state, album, albumList, rows, selection, selected, selectedVisit, standalone,
   plainLibrary, ordinaryLibrarySurface, ordinaryLibrary, opened, albumOutcome, dialog,
-  hasSections, canStart, owner, catalogShelf, gridRef, toolsRef, toolsMenuRef, albumDraftRef, albumChooserRef,
+  hasSections, canStart, owner, catalogShelf, gridRef, toolsRef,
 }: {
   readonly runtime: PhotosProps["runtime"];
   readonly state: PhotosState;
@@ -541,10 +541,10 @@ function buildPhotosThinBindings({
   readonly catalogShelf: { snapshot(): CatalogView };
   readonly gridRef: RefObject<HTMLDivElement | null>;
   readonly toolsRef: RefObject<HTMLButtonElement | null>;
-  readonly toolsMenuRef: RefObject<HTMLDivElement | null>;
-  readonly albumDraftRef: RefObject<HTMLDivElement | null>;
-  readonly albumChooserRef: RefObject<HTMLDivElement | null>;
 }) {
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
+  const albumDraftRef = useRef<HTMLDivElement>(null);
+  const albumChooserRef = useRef<HTMLDivElement>(null);
   const albumNameSurface = standalone && ordinaryLibrarySurface && state.tab === "Albums" && opened === 0 && albumOutcome === undefined;
   const albumNameOrigin: AlbumDraftOrigin | undefined = !albumNameSurface ? undefined
     : albumList ? { kind: "new", number: 0 }
@@ -670,7 +670,7 @@ function buildPhotosThinBindings({
     }, selectedVisit);
   };
   const offerSelect = selectionSurface && canStart;
-  const cancelStage = selectionSurface && owner({ type: "endSelect" }) ? selected.length === 0 ? "selection" : "selected" : undefined;
+  const cancelStage = selectionSurface && owner({ type: "endSelect" }) ? (selected.length === 0 ? "selection" as const : "selected" as const) : undefined;
   const selectionStageLayer = (stage: SelectionStage) =>
     stage === "grid" ? photosGridLayer : stage === "tools" && albumTools !== undefined ? albumTools.tools : selectionLayers[stage];
   const selectionStageRoot = (stage: SelectionStage) => stage === "tools" ? toolsMenuRef.current : gridRef.current;
@@ -700,6 +700,7 @@ function buildPhotosThinBindings({
   };
   const toolsLayer = albumTools?.tools ?? (offerSelect ? selectionLayers.tools : undefined);
   return {
+    toolsMenuRef, albumChooserRef,
     albumTools, thinAlbumName, gridShowing, photosGridLayer, clearFilterSurface, offersClearFilter, bindClearFilter,
     albumLayer, closeAlbumEvent, bindAlbumBack, offersAlbumChoice, offersChooserCancel, bindAlbumChooser,
     offerSelect, cancelStage, bindAlbumStage, bindSelectionStage, attachTools, toolsLayer,
@@ -731,9 +732,6 @@ export function Photos({ runtime, alpha }: PhotosProps) {
     if (input && runtime.runSync(Effect.flatMap(PhotoChooser, (picker) => picker.begin()))) input.click();
   }, [runtime]);
   const toolsRef = useRef<HTMLButtonElement>(null);
-  const toolsMenuRef = useRef<HTMLDivElement>(null);
-  const albumDraftRef = useRef<HTMLDivElement>(null);
-  const albumChooserRef = useRef<HTMLDivElement>(null);
   const catalogShelf = useMemo(() => runtime.runSync(Effect.flatMap(Catalog, (catalog) => catalog.view())), [runtime]);
   const content = useStore(catalogShelf);
   const state = library.state;
@@ -764,6 +762,53 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   if (!state || !bin) return <section aria-label="Photos" aria-busy className={cn("relative flex min-h-0 flex-1 flex-col bg-background", launcherTop)}>
     <AppHeader title="Photos" className={cn("shrink-0", launcherFirstHeader)} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />} />
   </section>;
+  return <PhotosReady runtime={runtime} alpha={alpha} standalone={standalone} library={library} trash={trash} viewer={viewer}
+    fromCamera={fromCamera} agent={agent} scan={scan} photoGraph={photoGraph} gridRef={gridRef} origin={origin}
+    scanPicker={scanPicker} openScanPicker={openScanPicker} toolsRef={toolsRef} catalogShelf={catalogShelf} content={content}
+    state={state} bin={bin} inTrash={inTrash} ids={ids} rows={rows} selection={selection} selected={selected}
+    selectedSet={selectedSet} selectedVisit={selectedVisit} secure={secure} talk={talk} binTalk={binTalk}
+    startSelect={startSelect} startWith={startWith} more={more} resize={resize} openFromGrid={openFromGrid} />;
+}
+
+function PhotosReady({
+  runtime, alpha, standalone, library, trash, viewer, fromCamera, agent, scan, photoGraph, gridRef, origin,
+  scanPicker, openScanPicker, toolsRef, catalogShelf, content,
+  state, bin, inTrash, ids, rows, selection, selected, selectedSet, selectedVisit, secure, talk, binTalk,
+  startSelect, startWith, more, resize, openFromGrid,
+}: PhotosProps & {
+  readonly standalone: boolean;
+  readonly library: ReturnType<typeof useLibrary>;
+  readonly trash: ReturnType<typeof useTrash>;
+  readonly viewer: ReturnType<typeof useViewer<unknown, ReturnType<typeof viewerOver>>>;
+  readonly fromCamera: boolean | undefined;
+  readonly agent: ReturnType<typeof useAgent>;
+  readonly scan: ReturnType<typeof useScan>;
+  readonly photoGraph: ReturnType<typeof useMemoryGraph>;
+  readonly gridRef: RefObject<HTMLDivElement | null>;
+  readonly origin: { readonly grid: HTMLDivElement; readonly tab: Tab; readonly album: number } | undefined;
+  readonly scanPicker: RefCallback<HTMLInputElement>;
+  readonly openScanPicker: () => void;
+  readonly toolsRef: RefObject<HTMLButtonElement | null>;
+  readonly catalogShelf: { snapshot(): CatalogView };
+  readonly content: CatalogView;
+  readonly state: PhotosState;
+  readonly bin: NonNullable<ReturnType<typeof useTrash>["state"]>;
+  readonly inTrash: boolean;
+  readonly ids: ReadonlyArray<number>;
+  readonly rows: ReadonlyArray<{ readonly number: number; readonly row: NonNullable<ReturnType<CatalogView["rows"]["get"]>> }>;
+  readonly selection: boolean;
+  readonly selected: ReadonlyArray<number>;
+  readonly selectedSet: ReadonlySet<number>;
+  readonly selectedVisit: object;
+  readonly secure: boolean;
+  readonly talk: ReturnType<typeof useGridActions>["talk"];
+  readonly binTalk: ReturnType<typeof useGridActions>["binTalk"];
+  readonly startSelect: ReturnType<typeof useGridActions>["startSelect"];
+  readonly startWith: ReturnType<typeof useGridActions>["startWith"];
+  readonly more: ReturnType<typeof useGridActions>["more"];
+  readonly resize: ReturnType<typeof useGridActions>["resize"];
+  readonly openFromGrid: (photo: number) => void;
+}) {
   const opened = viewer.state?.open ?? 0;
   const graphAvailable = isIOS() && photoGraph.state?.available === true;
   const memoryAvailable = graphAvailable && !state.secure && !state.locked;
@@ -774,7 +819,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const offPageCamera = opened > 0 && opened === state.cameraItem && !ids.includes(opened);
   const canAddCamera = offPageCamera && viewer.state?.status === "Loaded" && !viewer.state.gone && !viewer.state.editing;
   const cameraAlbum = { type: "chooseCameraAlbum", photo: opened, revision: viewer.state?.revision ?? 0 } as const;
-  const backToCamera = viewer.state?.cameraBack === true && fromCamera;
+  const backToCamera = viewer.state?.cameraBack === true && fromCamera === true;
   const starred = new Set(state.starred);
   const favourites = selected.length > 0 && selected.every((number) => starred.has(number));
   const allSelected = ids.length > 0 && selected.length === ids.length;
@@ -827,13 +872,14 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const ordinaryLibrarySurface = plainLibrary && !selection;
   const ordinaryLibrary = ordinaryLibrarySurface && dialog === "NoDialog";
   const {
+    toolsMenuRef, albumChooserRef,
     albumTools, thinAlbumName, gridShowing, photosGridLayer, clearFilterSurface, offersClearFilter, bindClearFilter,
     albumLayer, closeAlbumEvent, bindAlbumBack, offersAlbumChoice, offersChooserCancel, bindAlbumChooser,
     offerSelect, cancelStage, bindAlbumStage, bindSelectionStage, attachTools, toolsLayer,
-  } = buildPhotosThinBindings({
+  } = usePhotosThinBindings({
     runtime, state, album, albumList, rows, selection, selected, selectedVisit, standalone,
     plainLibrary, ordinaryLibrarySurface, ordinaryLibrary, opened, albumOutcome, dialog,
-    hasSections, canStart, owner, catalogShelf, gridRef, toolsRef, toolsMenuRef, albumDraftRef, albumChooserRef,
+    hasSections, canStart, owner, catalogShelf, gridRef, toolsRef,
   });
   const albumVisit = standalone && ordinaryLibrary && (albumLayer !== undefined || (albumList && sectionsLayer !== undefined))
     ? [state.album, state.library.ticket].join("/") : undefined;

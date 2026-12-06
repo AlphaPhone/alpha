@@ -81,7 +81,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const [relative, setRelative] = useState(false);
   const [days, setDays] = useState("1");
   const [revision, setRevision] = useState(0);
-  const stepForm = useRef<HTMLFormElement>(null);
+  const stepFormRef = useRef<HTMLFormElement>(null);
   const revised = () => setRevision((current) => current + 1);
   const selected = options.find((item) => item === operation) ?? options[0];
   if (selected === undefined) return null;
@@ -123,19 +123,19 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const bindStep = (button: HTMLButtonElement | null) => {
     if (!button || !screen || !offersStep) return;
     return bindScreenFill(button, (value) => {
-      const form = stepForm.current;
+      const form = stepFormRef.current;
       const chosen = options.find((item) => (item === "compose_draft" || item === "supplied_text") && titles[item] === value);
       if (chosen === undefined || !form?.contains(button) || form.dataset.alphaDraftRevision !== String(revision)
         || button.getAttribute("aria-expanded") !== "false" || !screen.current()) return undefined;
       return {
         apply: () => chooseStep(chosen),
-        confirmed: () => stepForm.current === form && form.contains(button) && screen.current()
+        confirmed: () => stepFormRef.current === form && form.contains(button) && screen.current()
           && button.getAttribute("aria-expanded") === "false" && button.textContent?.trim() === value,
       };
     });
   };
   return (
-    <form ref={stepForm} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
+    <form ref={stepFormRef} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
       event.preventDefault();
       void submit();
     }}>

@@ -714,6 +714,89 @@ function FilesSearchResults({ runtime, state, looked, day, clearFilter, clearBut
   );
 }
 
+function FilesToolsMenu({
+  atTop, toolsRef, state, grid, sorted, listingRows, canScan, canPick, makeFolder, canChoose, showFilter, refresh, showStorage,
+  changeLayout, layoutVisit, sortVisit, chooseVisit, refreshVisit, browseStorageVisit,
+  owner, tell, sortTo, onScan, onPickFile, onNewFolder, onStartChoosing, onOpenFilter,
+  bindDisplayDestination, bindStartSelection, filterDestination, bindRefreshMenu, browseStorageRef,
+}: {
+  readonly atTop: boolean;
+  readonly toolsRef: RefObject<HTMLButtonElement | null>;
+  readonly state: FilesState;
+  readonly grid: boolean;
+  readonly sorted: ReadonlyArray<Item>;
+  readonly listingRows: number;
+  readonly canScan: boolean;
+  readonly canPick: boolean;
+  readonly makeFolder: boolean;
+  readonly canChoose: boolean;
+  readonly showFilter: boolean;
+  readonly refresh: boolean;
+  readonly showStorage: boolean;
+  readonly changeLayout: { readonly type: "showAs"; readonly layout: "Rows" | "Grid" };
+  readonly layoutVisit: string | undefined;
+  readonly sortVisit: string | undefined;
+  readonly chooseVisit: string | undefined;
+  readonly refreshVisit: string | undefined;
+  readonly browseStorageVisit: string | undefined;
+  readonly owner: (event: FilesEvent) => boolean;
+  readonly tell: (event: FilesEvent) => void;
+  readonly sortTo: (order: Order, reversed: boolean) => void;
+  readonly onScan: () => void;
+  readonly onPickFile: () => void;
+  readonly onNewFolder: () => void;
+  readonly onStartChoosing: () => void;
+  readonly onOpenFilter: () => void;
+  readonly bindDisplayDestination: (element: HTMLDivElement | null, visit: string | undefined, change: ListingChange) => (() => void) | undefined;
+  readonly bindStartSelection: RefCallback<HTMLDivElement>;
+  readonly filterDestination: (element: HTMLElement | null, target: "form" | "library") => (() => void) | undefined;
+  readonly bindRefreshMenu: RefCallback<HTMLDivElement>;
+  readonly browseStorageRef: RefCallback<HTMLDivElement>;
+}) {
+  return (
+    <Menu>
+      <MenuTrigger asChild><Button ref={toolsRef} variant="ghost" size="icon" aria-label={atTop ? "Files tools" : "Files options"} data-alpha-thin-control="files-options" className={atTop ? "size-11! min-w-11!" : undefined}><Ellipsis /></Button></MenuTrigger>
+      <MenuContent data-alpha-thin-layer="files-options" {...(atTop ? { className: "w-max min-w-0" } : { sideOffset: 44, alignOffset: 4, className: optionsPanel })}>
+        {canScan && <MenuItem className={topRow} onSelect={onScan}>Scan document</MenuItem>}
+        {canPick && <MenuItem className={topRow} onSelect={onPickFile}>Open and remember a file</MenuItem>}
+        {makeFolder && <MenuItem className={atTop ? topRow : optionRow} data-alpha-thin-control="files-new-folder" onSelect={onNewFolder}>{!atTop && <Plus />}New folder</MenuItem>}
+        {!atTop && owner(changeLayout) && (
+          <MenuItem className={optionRow} onSelect={() => tell(changeLayout)}
+            ref={layoutVisit === undefined ? undefined : (element) => bindDisplayDestination(element, layoutVisit, { kind: "layout", layout: changeLayout.layout, rows: listingRows })}
+            data-alpha-thin-control={layoutVisit === undefined ? undefined : "files-library"}>
+            {grid ? <Rows /> : <LayoutGrid />}{grid ? "List view" : "Grid view"}
+          </MenuItem>
+        )}
+        {!atTop && sorts.map(([order, reversed, name, Icon]) => {
+          if (!owner({ type: "sortBy", order })) return null;
+          const selected = state.order === order && state.reversed === reversed;
+          const canOffer = sortVisit !== undefined && !selected;
+          return (
+            <MenuItem key={name} aria-checked={selected} className={sortRow} onSelect={() => sortTo(order, reversed)}
+              ref={canOffer ? (element) => bindDisplayDestination(element, sortVisit, { kind: "sort", sort: { order, reversed }, rows: sorted }) : undefined}
+              data-alpha-thin-control={canOffer ? "files-library" : undefined}>
+              <Icon className="size-5" />{reversed ? <ArrowUp className="-ml-2.25 size-3" /> : <ArrowDown className="-ml-2.25 size-3" />}
+              <span className="min-w-0 flex-1">{name}</span>
+              {selected && <Check className="size-4.5 text-alpha" />}
+            </MenuItem>
+          );
+        })}
+        {!atTop && canChoose && <MenuItem className={sortRow} onSelect={onStartChoosing}
+          ref={chooseVisit === undefined ? undefined : bindStartSelection} data-alpha-thin-control={chooseVisit === undefined ? undefined : emptySelectionLayer}>
+          <Check className="size-5" /><span className="min-w-0 flex-1">Select</span></MenuItem>}
+        {showFilter && <MenuItem ref={(element) => filterDestination(element, "form")} className={atTop ? topRow : optionRow} data-alpha-thin-control="files-filter"
+          onSelect={onOpenFilter}>{!atTop && <Search />}Filter files</MenuItem>}
+        {refresh && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => tell(refreshEvent)}
+          ref={refreshVisit === undefined ? undefined : bindRefreshMenu}
+          data-alpha-thin-control={refreshVisit === undefined ? undefined : "files-library"}>{!atTop && <RefreshCw />}Refresh</MenuItem>}
+        {showStorage && <MenuItem className={optionRow} onSelect={() => tell(openTopEvent)}
+          ref={browseStorageVisit === undefined ? undefined : browseStorageRef}
+          data-alpha-thin-control={browseStorageVisit === undefined ? undefined : "files-library"}><HardDrive />Browse storage</MenuItem>}
+      </MenuContent>
+    </Menu>
+  );
+}
+
 /**
  * Files: the top with its volumes and categories, a folder with its path, what it lists and the filter, a selection
  * and one change, each control offered exactly when the rules take it from the owner.
@@ -869,21 +952,12 @@ export function Files({ runtime, alpha }: FilesProps) {
   const allSelectedLayer = state.items.length === 1 ? singleSelectionLayer : "files-selection";
   const destinationLayer = destinationLayers[destination];
   const returnVisit = ordinaryFolder ? destinationReturnVisit(state) : undefined;
-  const bindStartSelection: RefCallback<HTMLDivElement> = (item) =>
-    bindFilesStartSelection({ item, libraryRef, toolsRef, runtime, state, navigationVisit, chooseVisit, firstListed });
-  const bindCancelSelection: RefCallback<HTMLButtonElement> = (element) =>
-    bindFilesCancelSelection({ element, libraryRef, runtime, state, cancelSelectionVisit, emptySelectionVisit, selectionLayer, filterVisit });
-  const bindSelectAll: RefCallback<HTMLButtonElement> = (button) =>
-    bindFilesSelectAll({ button, libraryRef, runtime, state, selectAllVisit, emptySelectionVisit, selectionLayer });
-  const bindCancelDestination: RefCallback<HTMLButtonElement> = (button) =>
-    bindFilesCancelDestination({ button, libraryRef, runtime, state, destinationLayer, returnVisit, filterVisit });
-  const destinationCancel = returnVisit === undefined ? undefined : {
-    layer: destinationLayer, destination: markedLayer, ref: bindCancelDestination,
-  };
-  const selectionCancel = <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing}
-    ref={cancelSelectionVisit === undefined ? undefined : bindCancelSelection}
-    data-screen-label={cancelSelectionVisit === undefined ? undefined : "Cancel selection"}
-    data-alpha-thin-control={cancelSelectionVisit === undefined ? undefined : "files-library"}><X /></Button>;
+  const bindStartSelection: RefCallback<HTMLDivElement> = (item) => bindFilesStartSelection({ item, libraryRef, toolsRef, runtime, state, navigationVisit, chooseVisit, firstListed });
+  const bindCancelSelection: RefCallback<HTMLButtonElement> = (element) => bindFilesCancelSelection({ element, libraryRef, runtime, state, cancelSelectionVisit, emptySelectionVisit, selectionLayer, filterVisit });
+  const bindSelectAll: RefCallback<HTMLButtonElement> = (button) => bindFilesSelectAll({ button, libraryRef, runtime, state, selectAllVisit, emptySelectionVisit, selectionLayer });
+  const bindCancelDestination: RefCallback<HTMLButtonElement> = (button) => bindFilesCancelDestination({ button, libraryRef, runtime, state, destinationLayer, returnVisit, filterVisit });
+  const destinationCancel = returnVisit === undefined ? undefined : { layer: destinationLayer, destination: markedLayer, ref: bindCancelDestination };
+  const selectionCancel = <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing} ref={cancelSelectionVisit === undefined ? undefined : bindCancelSelection} data-screen-label={cancelSelectionVisit === undefined ? undefined : "Cancel selection"} data-alpha-thin-control={cancelSelectionVisit === undefined ? undefined : "files-library"}><X /></Button>;
   const selectionActions = actionsOf({ owner, tell, chosenCount: marks.size, setDestination, rename: () => setNaming({ work: "Rename", name: firstPicked?.name ?? "", place: currentPlace }) });
   const detailsEvent = firstPicked !== undefined && picked.length === 1 ? { type: "showDetails", target: firstPicked.id } as const : undefined;
   const canDetails = detailsEvent !== undefined && owner(detailsEvent);
@@ -901,48 +975,7 @@ export function Files({ runtime, alpha }: FilesProps) {
           {selecting && owner(selectAllEvent) && <Button variant="ghost" className="h-11 px-3" onClick={() => tell(selectAllEvent)}
             ref={selectAllVisit === undefined ? undefined : bindSelectAll}
             data-alpha-thin-control={selectAllVisit === undefined ? undefined : allSelectedLayer}>Select all</Button>}
-          {!selecting && showTools && (
-            <Menu>
-              <MenuTrigger asChild><Button ref={toolsRef} variant="ghost" size="icon" aria-label={atTop ? "Files tools" : "Files options"} data-alpha-thin-control="files-options" className={atTop ? "size-11! min-w-11!" : undefined}><Ellipsis /></Button></MenuTrigger>
-              <MenuContent data-alpha-thin-layer="files-options" {...(atTop ? { className: "w-max min-w-0" } : { sideOffset: 44, alignOffset: 4, className: optionsPanel })}>
-                {canScan && <MenuItem className={topRow} onSelect={() => void runtime.runPromise(startScan())}>Scan document</MenuItem>}
-                {canPick && <MenuItem className={topRow} onSelect={() => void recent.send(pickFile, From.owner)}>Open and remember a file</MenuItem>}
-                {makeFolder && <MenuItem className={atTop ? topRow : optionRow} data-alpha-thin-control="files-new-folder" onSelect={newFolder}>{!atTop && <Plus />}New folder</MenuItem>}
-                {!atTop && owner(changeLayout) && (
-                  <MenuItem className={optionRow} onSelect={() => tell(changeLayout)}
-                    ref={layoutVisit === undefined ? undefined : (element) => bindDisplayDestination(element, layoutVisit, { kind: "layout", layout: changeLayout.layout, rows: listingRows })}
-                    data-alpha-thin-control={layoutVisit === undefined ? undefined : "files-library"}>
-                    {grid ? <Rows /> : <LayoutGrid />}{grid ? "List view" : "Grid view"}
-                  </MenuItem>
-                )}
-                {!atTop && sorts.map(([order, reversed, name, Icon]) => {
-                  if (!owner({ type: "sortBy", order })) return null;
-                  const selected = state.order === order && state.reversed === reversed;
-                  const canOffer = sortVisit !== undefined && !selected;
-                  return (
-                    <MenuItem key={name} aria-checked={selected} className={sortRow} onSelect={() => sortTo(order, reversed)}
-                      ref={canOffer ? (element) => bindDisplayDestination(element, sortVisit, { kind: "sort", sort: { order, reversed }, rows: sorted }) : undefined}
-                      data-alpha-thin-control={canOffer ? "files-library" : undefined}>
-                      <Icon className="size-5" />{reversed ? <ArrowUp className="-ml-2.25 size-3" /> : <ArrowDown className="-ml-2.25 size-3" />}
-                      <span className="min-w-0 flex-1">{name}</span>
-                      {selected && <Check className="size-4.5 text-alpha" />}
-                    </MenuItem>
-                  );
-                })}
-                {!atTop && canChoose && <MenuItem className={sortRow} onSelect={() => setChoosingAt(here)}
-                  ref={chooseVisit === undefined ? undefined : bindStartSelection} data-alpha-thin-control={chooseVisit === undefined ? undefined : emptySelectionLayer}>
-                  <Check className="size-5" /><span className="min-w-0 flex-1">Select</span></MenuItem>}
-                {showFilter && <MenuItem ref={(element) => filterDestination(element, "form")} className={atTop ? topRow : optionRow} data-alpha-thin-control="files-filter"
-                  onSelect={() => { setDraft((was) => ({ text: state.search.filter.text, kind: state.search.filter.anyKind ? undefined : state.search.filter.kind, from: was.from + 1, visit: filterVisit })); setFiltering(true); }}>{!atTop && <Search />}Filter files</MenuItem>}
-                {refresh && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => tell(refreshEvent)}
-                  ref={refreshVisit === undefined ? undefined : (element) => bindFilesRefresh({ element, kind: "menu", visit: refreshVisit, libraryRef, toolsRef, runtime })}
-                  data-alpha-thin-control={refreshVisit === undefined ? undefined : "files-library"}>{!atTop && <RefreshCw />}Refresh</MenuItem>}
-                {showStorage && <MenuItem className={optionRow} onSelect={() => tell(openTopEvent)}
-                  ref={browseStorageVisit === undefined ? undefined : browseStorageRef}
-                  data-alpha-thin-control={browseStorageVisit === undefined ? undefined : "files-library"}><HardDrive />Browse storage</MenuItem>}
-              </MenuContent>
-            </Menu>
-          )}
+          {!selecting && showTools && <FilesToolsMenu atTop={atTop} toolsRef={toolsRef} state={state} grid={grid} sorted={sorted} listingRows={listingRows} canScan={canScan} canPick={canPick} makeFolder={makeFolder} canChoose={canChoose} showFilter={showFilter} refresh={refresh} showStorage={showStorage} changeLayout={changeLayout} layoutVisit={layoutVisit} sortVisit={sortVisit} chooseVisit={chooseVisit} refreshVisit={refreshVisit} browseStorageVisit={browseStorageVisit} owner={owner} tell={tell} sortTo={sortTo} onScan={() => void runtime.runPromise(startScan())} onPickFile={() => void recent.send(pickFile, From.owner)} onNewFolder={newFolder} onStartChoosing={() => setChoosingAt(here)} onOpenFilter={() => { setDraft((was) => ({ text: state.search.filter.text, kind: state.search.filter.anyKind ? undefined : state.search.filter.kind, from: was.from + 1, visit: filterVisit })); setFiltering(true); }} bindDisplayDestination={bindDisplayDestination} bindStartSelection={bindStartSelection} filterDestination={filterDestination} bindRefreshMenu={(element) => refreshVisit === undefined ? undefined : bindFilesRefresh({ element, kind: "menu", visit: refreshVisit, libraryRef, toolsRef, runtime })} browseStorageRef={browseStorageRef} />}
         </AppHeader>
         {!atTop && !state.inCategory && (
           <nav aria-label="Folder path" className="flex shrink-0 items-center gap-0.5 overflow-x-auto px-4.5 pb-1.5 text-meta whitespace-nowrap text-muted-foreground">

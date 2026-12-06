@@ -434,7 +434,7 @@ function bindViewerInfo(
   });
 }
 
-function buildClipThinBindings({
+function useClipThinBindings({
   runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera,
   canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded, allows, replay, toggle,
 }: {
@@ -465,7 +465,10 @@ function buildClipThinBindings({
     && state.preview.showing && state.preview.shown === state.preview.revision;
   const ordinaryOwnerClip = standalone && stillScreenAllowed && !state.secure && current.uri !== ""
     && state.openedBy === "Owner" && state.origin === "LibraryItem";
-  const clipEditVisit = JSON.stringify([state.open, state.read.ticket, state.revision, state.preview.revision, current.uri]);
+  const clipEditVisit = useMemo(
+    () => JSON.stringify([state.open, state.read.ticket, state.revision, state.preview.revision, current.uri]),
+    [state.open, state.read.ticket, state.revision, state.preview.revision, current.uri],
+  );
   const mountedClip = (button: HTMLButtonElement) => {
     const player = videoRef.current;
     const viewer = viewerRef.current;
@@ -570,6 +573,49 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const current = useStore(shelves.media);
   const preview = useStore(shelves.preview);
   if (!state || state.open === 0) return null;
+  return <MediaViewerOpen runtime={runtime} before={before} after={after} row={row} inTrash={inTrash}
+    stillScreenAllowed={stillScreenAllowed} albumNamesFor={albumNamesFor} onBack={onBack} backToCamera={backToCamera}
+    gridBack={gridBack} onAddToAlbum={onAddToAlbum} onRecover={onRecover} onDelete={onDelete}
+    state={state} can={can} send={send} positionId={positionId} decodedClip={decodedClip} setDecodedClip={setDecodedClip}
+    decodedStill={decodedStill} setDecodedStill={setDecodedStill} decodedCrop={decodedCrop} setDecodedCrop={setDecodedCrop}
+    dismissedRefusal={dismissedRefusal} setDismissedRefusal={setDismissedRefusal} videoRef={videoRef} viewerRef={viewerRef}
+    infoRef={infoRef} standalone={standalone} scrub={scrub} attachVideo={attachVideo} syncVideoPlaying={syncVideoPlaying}
+    returnCropFocusRef={returnCropFocusRef} infoButtonRef={infoButtonRef} cropButton={cropButton}
+    mediaShelf={shelves.media} current={current} preview={preview} />;
+}
+
+function MediaViewerOpen({
+  runtime, before, after, row, inTrash, stillScreenAllowed, albumNamesFor, onBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete,
+  state, can, send, positionId, decodedClip, setDecodedClip, decodedStill, setDecodedStill, decodedCrop, setDecodedCrop,
+  dismissedRefusal, setDismissedRefusal, videoRef, viewerRef, infoRef, standalone, scrub, attachVideo, syncVideoPlaying,
+  returnCropFocusRef, infoButtonRef, cropButton, mediaShelf, current, preview,
+}: Props & {
+  readonly state: ViewerState;
+  readonly can: ReturnType<typeof useMachine>["can"];
+  readonly send: ReturnType<typeof useMachine>["send"];
+  readonly positionId: string;
+  readonly decodedClip: { readonly readTicket: number; readonly uri: string; readonly loaded: boolean } | undefined;
+  readonly setDecodedClip: (value: { readonly readTicket: number; readonly uri: string; readonly loaded: boolean }) => void;
+  readonly decodedStill: { readonly readTicket: number; readonly uri: string; readonly loaded: boolean; readonly revision: number } | undefined;
+  readonly setDecodedStill: (value: { readonly readTicket: number; readonly uri: string; readonly loaded: boolean; readonly revision: number }) => void;
+  readonly decodedCrop: EditView | undefined;
+  readonly setDecodedCrop: (value: EditView | undefined) => void;
+  readonly dismissedRefusal: string | undefined;
+  readonly setDismissedRefusal: (value: string | undefined) => void;
+  readonly videoRef: RefObject<HTMLVideoElement | null>;
+  readonly viewerRef: RefObject<HTMLDivElement | null>;
+  readonly infoRef: RefObject<HTMLDivElement | null>;
+  readonly standalone: boolean;
+  readonly scrub: ReturnType<typeof useScrub>;
+  readonly attachVideo: RefCallback<HTMLVideoElement>;
+  readonly syncVideoPlaying: RefCallback<HTMLDivElement>;
+  readonly returnCropFocusRef: RefObject<number>;
+  readonly infoButtonRef: RefObject<HTMLButtonElement | null>;
+  readonly cropButton: RefCallback<HTMLButtonElement>;
+  readonly mediaShelf: { snapshot(): MediaView };
+  readonly current: MediaView;
+  readonly preview: EditView | undefined;
+}) {
   const decoding = decodedClip?.readTicket === state.read.ticket && decodedClip.uri === current.uri ? decodedClip : undefined;
   const clipEditor = state.kind === "Clip" && state.editing;
   const showing = state.visible && state.read.status === "Loaded" && current.photo === state.open && !state.gone;
@@ -666,8 +712,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const {
     thinClip, thinEditReady, thinOpeningReady, canPlayOrPause, canPreview,
     originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel,
-  } = buildClipThinBindings({
-    runtime, state, current, mediaShelf: shelves.media, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera,
+  } = useClipThinBindings({
+    runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera,
     canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded: decoding?.loaded === true, allows, replay, toggle,
   });
   const clipOpening = `${state.open}:${state.read.ticket}:${state.preview.revision + (clipEditor ? 0 : 1)}`;

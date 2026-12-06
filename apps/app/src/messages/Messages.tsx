@@ -1143,21 +1143,19 @@ function PicturePicker({ runtime, messages: { state, can, send } }: MessagesProp
 }
 
 function bindNewMessageMore({
-  button, runtime, inputRef, saves, fresh, state, kept, choices, rows, thinMore, draftWitness, readNewDraft, isUnaddressedTextDraft, readyPicker,
+  button, runtime, inputRef, saves, state, kept, choices, rows, thinMore, draftWitness, readNewDraft, readyPicker,
 }: {
   readonly button: HTMLButtonElement | null;
   readonly runtime: MessagesProps["runtime"];
   readonly inputRef: { readonly current: HTMLInputElement | null };
   readonly saves: { snapshot(): NewTextSave | undefined };
-  readonly fresh: MessagesState["newDraft"];
   readonly state: MessagesState;
-  readonly kept: ReturnType<() => { readonly revision: number; readonly body: string; readonly recipients: string; readonly pictures: ReadonlyArray<unknown> }>;
+  readonly kept: { readonly revision: number; readonly body: string; readonly recipients: string; readonly pictures: ReadonlyArray<unknown> };
   readonly choices: ReadonlyArray<unknown>;
   readonly rows: ReadonlyArray<{ readonly contact: { readonly id: string }; readonly phone: string }>;
   readonly thinMore: boolean;
   readonly draftWitness: string | undefined;
   readonly readNewDraft: () => { readonly revision: number; readonly body: string; readonly recipients: string; readonly pictures: ReadonlyArray<unknown> };
-  readonly isUnaddressedTextDraft: (draft: { readonly recipients: string; readonly pictures: ReadonlyArray<unknown> }) => boolean;
   readonly readyPicker: (page: MessagesState) => boolean;
 }) {
   if (!button || !thinMore || draftWitness === undefined) return;
@@ -1170,7 +1168,7 @@ function bindNewMessageMore({
     const retainsDraft = () => {
       const draft = readNewDraft();
       return inputRef.current === to && panel.contains(to) && to.value === "" && saves.snapshot() === undefined
-        && panel.getAttribute("data-alpha-draft-revision") === draftWitness && isUnaddressedTextDraft(draft)
+        && panel.getAttribute("data-alpha-draft-revision") === draftWitness && draft.recipients === "" && draft.pictures.length === 0
         && draft.revision === kept.revision && draft.body === kept.body;
     };
     const before = currentMessages(runtime);
@@ -1228,8 +1226,9 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const composer = useComposer(runtime);
   const texts = useTexts(runtime);
   const standalone = use(StandaloneView) === "Messages";
-  const [{ text: query, revision: queryRevision }, changeQuery] = useState(() => ({ text: typedOf(texts.snapshot()), revision: 0 }));
-  const setQuery = (text: string) => changeQuery((old) => old.text === text ? old : { text, revision: old.revision + 1 });
+  const [queryDraft, setQueryDraft] = useState(() => ({ text: typedOf(texts.snapshot()), revision: 0 }));
+  const { text: query, revision: queryRevision } = queryDraft;
+  const setQuery = (text: string) => setQueryDraft((old) => old.text === text ? old : { text, revision: old.revision + 1 });
   const [selected, setSelected] = useState<string>();
   const [saves] = useState(() => externalStore<NewTextSave | undefined>(undefined));
   const textSave = useStore(saves);
@@ -1384,7 +1383,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     return () => { detach(); if (messageRef.current === field) messageRef.current = null; };
   };
   const bindMore: RefCallback<HTMLButtonElement> = (button) => bindNewMessageMore({
-    button, runtime, inputRef, saves, fresh, state, kept, choices, rows, thinMore, draftWitness, readNewDraft, isUnaddressedTextDraft, readyPicker,
+    button, runtime, inputRef, saves, state, kept, choices, rows, thinMore, draftWitness, readNewDraft, readyPicker,
   });
   const bindBack: RefCallback<HTMLButtonElement> = (button) => bindNewMessageBack({
     button, runtime, saves, fresh, draftWitness, sameDraft,
