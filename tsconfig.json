@@ -8,7 +8,8 @@
   },
   "include": [
     "vibestack",
-    "gen/*.ts"
+    "gen/*.ts",
+    "test"
   ],
   "exclude": [
     "vibestack/examples",
