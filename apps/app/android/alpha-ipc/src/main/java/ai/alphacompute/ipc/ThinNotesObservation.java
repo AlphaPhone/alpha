@@ -481,6 +481,8 @@ public final class ThinNotesObservation {
                         || !stepsBrowserFind(profile, layer, role, label)))
                     || (files && ("Refresh".equals(label) || "Retry".equals(label))
                         && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
+                    || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
+                        || !"button".equals(role) || id == null || disabled || consequence != null))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (files && "Select".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (fileDestinationTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
@@ -612,6 +614,8 @@ public final class ThinNotesObservation {
 
     private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
+            case "maps-browse" -> maps(profile) && "button".equals(role)
+                && ("Search".equals(label) || "Retry map".equals(label));
             case "maps-search" -> maps(profile) && (("field".equals(role) && "Search Maps".equals(label))
                 || ("button".equals(role) && ("Back".equals(label) || "Clear search".equals(label))));
             case "maps-place" -> maps(profile) && "button".equals(role)

@@ -1543,6 +1543,25 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(maps, displayed.replace("\"label\":\"Search Maps\"", "\"label\":\"Search Maps\",\"value\":\"private query\"")));
     }
 
+    @Test public void admitsOnlyTheSignedBrowseMapRetry() {
+        var policy = AlphaSuitePolicy.defaults();
+        var maps = new ThinNotesObservation.Profile(policy.ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(maps.app(), ThinNotesObservation.ACTION);
+        String retry = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-browse","revision":2,
+             "controls":[{"role":"button","label":"Search","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Retry map","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
+            """;
+        var shown = ThinNotesObservation.offer(maps, retry);
+        assertNotNull(shown);
+        assertEquals(List.of("Search", "Retry map"), shown.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, retry));
+        assertNull(ThinNotesObservation.offer(maps, retry.replace("maps-browse", "maps-place")));
+        assertNull(ThinNotesObservation.offer(maps, retry.replace("Retry map", "Retry connection")));
+        assertNull(ThinNotesObservation.offer(maps, retry.replace("\"label\":\"Retry map\"", "\"label\":\"Retry map\",\"consequence\":\"outward\"")));
+        assertNull(ThinNotesObservation.offer(maps, retry.replace("\"label\":\"Retry map\"", "\"label\":\"Retry map\",\"disabled\":true")));
+    }
+
     @Test public void admitsOnlyTheExactSignedVoicemailPlaybackButton() {
         var policy = AlphaSuitePolicy.defaults();
         var phone = new ThinNotesObservation.Profile(policy.ruleForView("Phone"), ThinNotesObservation.APP_ACTION);

@@ -4038,6 +4038,92 @@ describe("Browser hit-test", () => {
     expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
   }, 30_000);
 
+  it('Confirm Retry map after the replacement draws (spec/app/maps/connection.md, "Story: See the map")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    const unavailable = () => new Response(null, { status: 503 });
+    const mapStyle = () => Response.json({
+      version: 8, sources: {}, layers: [{ id: "land", type: "background", paint: { "background-color": "#cbe0c0" } }],
+    });
+    const ownerRetry = Promise.withResolvers<Response>();
+    const failed = Promise.withResolvers<Response>();
+    const drawn = Promise.withResolvers<Response>();
+    let answer = () => Promise.resolve(unavailable());
+    let styles = 0;
+    const fetchFromPage = window.fetch;
+    window.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url !== "https://tiles.openfreemap.org/styles/bright") return fetchFromPage.call(window, input, init);
+      styles += 1;
+      return answer();
+    };
+    try {
+      await openOver(fakeWorld(world), only("view:Maps", "notice"), { world, surface: { mode: "app", view: "Maps" } });
+      const parent = page.getByRole("region", { name: "Maps", exact: true });
+      const map = page.getByRole("application", { name: "Map", exact: true });
+      const retry = page.getByRole("button", { name: "Retry map", exact: true });
+      const handle = () => thinOffer()?.controls.find(({ label }) => label === "Retry map")?.id;
+      await expect.element(retry).toBeEnabled();
+      await expect.poll(() => styles).toBeGreaterThan(0);
+      await expect.poll(handle, { timeout: 4_000 }).toBeDefined();
+      const before = () => ({ coverage: world.maps.coverageReads, asked: [...world.maps.asked], location: [...world.maps.watches] });
+      const activity = before();
+      const section = parent.element();
+      const mounted = map.element();
+      answer = () => ownerRetry.promise;
+      const held = handle() ?? "";
+      const ownerRequested = styles;
+      await retry.click();
+      await expect.poll(() => styles).toBeGreaterThan(ownerRequested);
+      await expect.element(retry).not.toBeInTheDocument();
+      ownerRetry.resolve(unavailable());
+      await expect.element(retry).toBeEnabled();
+      expect(handle()).toBeDefined();
+      expect(thinBridge()?.perform(held)).toBe("refused");
+
+      answer = () => failed.promise;
+      const offered = thinOffer();
+      const unsuccessful = offered?.controls.find(({ label }) => label === "Retry map")?.id ?? "";
+      const started = styles;
+      expect(offered).toMatchObject({ view: "maps", layer: "maps-browse" });
+      expect(thinBridge()?.perform(unsuccessful)).toBe("pending");
+      await expect.poll(() => styles).toBeGreaterThan(started);
+      expect(thinBridge()?.status(unsuccessful)).toBe("pending");
+      failed.resolve(unavailable());
+      await expect.element(retry).toBeEnabled();
+      await expect.poll(() => thinBridge()?.status(unsuccessful), { timeout: 5_000 }).toBe("uncertain");
+      expect(thinBridge()?.perform(unsuccessful)).toBe("refused");
+
+      answer = () => drawn.promise;
+      const previous = mounted.querySelector("canvas.maplibregl-canvas");
+      const success = handle() ?? "";
+      const requested = styles;
+      expect(previous).toBeInstanceOf(HTMLCanvasElement);
+      expect(thinBridge()?.perform(success)).toBe("pending");
+      await expect.poll(() => styles).toBeGreaterThan(requested);
+      await expect.poll(() => {
+        const canvas = mounted.querySelector("canvas.maplibregl-canvas");
+        return canvas !== null && canvas !== previous;
+      }).toBe(true);
+      expect(thinBridge()?.status(success)).toBe("pending");
+      drawn.resolve(mapStyle());
+      await expect.poll(() => thinBridge()?.status(success)).toBe("applied");
+      await expect.element(retry).not.toBeInTheDocument();
+      expect(parent.element()).toBe(section);
+      expect(map.element()).toBe(mounted);
+      expect(previous?.isConnected).toBe(false);
+      const replacement = mounted.querySelector<HTMLCanvasElement>("canvas.maplibregl-canvas");
+      expect(replacement?.width).toBeGreaterThan(0);
+      expect(replacement?.height).toBeGreaterThan(0);
+      expect(before()).toEqual(activity);
+    } finally {
+      ownerRetry.resolve(unavailable());
+      failed.resolve(unavailable());
+      drawn.resolve(mapStyle());
+      window.fetch = fetchFromPage;
+    }
+  });
+
   it('Thin Camera controls (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };

@@ -11,7 +11,7 @@ import { untimed } from "../runtime/index.vibe";
 import { AppBack, SharePanel } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { useMachine as useScreen } from "../../gen/app__maps.react.ts";
-import { canContinueDisclosure, canSearch, followsThePhone, goBack as backState, googleShown, mode, panPixels, saysOutsideCoverage, search as searchState } from "../../gen/app__maps.ts";
+import { canContinueDisclosure, canSearch, followsThePhone, goBack as backState, googleShown, mode, panPixels, retryMap as retryMapState, saysOutsideCoverage, search as searchState } from "../../gen/app__maps.ts";
 import type { CopyNotice, GuideNotice, Maps as State, SavedNotice, Sheet } from "../../gen/app__maps.ts";
 import { Machine as ScreenMachine } from "../../gen/app__maps.effect.vibe";
 import { useMachine as useCredits } from "../../gen/app__maps__credits.react.ts";
@@ -409,6 +409,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it": Recenter stays whenever Maps is neither guiding nor showing directions, as on v119 (prototype/maps-adapter.ts:455, `showSearch` in ui/maps/maps-screen.ts), and does nothing while Maps is locating or Android's prompt is open
   const locate = () => myLocation?.();
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
+  const thinRetry = standalone && retryMap && !googleMapMissing && !info.infoOpen && ordinaryMapRetry(state);
   const thinClear = standalone && typed !== "" && !info.infoOpen && ordinarySearch(state)
     ? { layer: "maps-search" as const, ref: (button: HTMLButtonElement | null) => bindClearSearch(button, runtime, state, typed) } : undefined;
   const placeReturnLayer = disclosing || info.infoOpen || holding(state.link) || state.waitingProvider
@@ -443,7 +444,9 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     disclosing && <MapsPillButton key="continue" className="text-sm font-normal" onClick={() => void send({ type: "continueDisclosure" })}>Continue</MapsPillButton>,
     signedOut && <MapsPillButton key="signIn" className="text-sm font-normal" onClick={() => void alpha.runtime.runPromise(openAccount("Inbox"))}>Sign in</MapsPillButton>,
     (retryMap || refused) && myLocation && <MapsPillButton key="here" className="text-sm font-normal" data-screen-withheld={needsLocationOwner ? "" : undefined} onClick={myLocation}>My location</MapsPillButton>,
-    retryMap && <MapsPillButton key="map" tone="fill" aria-label="Retry map" className="gap-1.5 px-3 text-sm font-normal [&_svg]:size-4.5" onClick={retryMap}><RotateCw aria-hidden />Retry</MapsPillButton>,
+    retryMap && <MapsPillButton key="map" tone="fill" aria-label="Retry map" data-alpha-thin-control={thinRetry ? "maps-browse" : undefined}
+      ref={thinRetry ? (button) => bindMapRetry(button, runtime, state) : undefined}
+      className="gap-1.5 px-3 text-sm font-normal [&_svg]:size-4.5" onClick={retryMap}><RotateCw aria-hidden />Retry</MapsPillButton>,
     retryConnect && <MapsPillButton key="connect" tone="fill" className="gap-1.5 px-3 text-sm font-normal [&_svg]:size-4.5" onClick={() => void send({ type: "connect" })}><RotateCw aria-hidden />Retry</MapsPillButton>,
   ].filter(Boolean);
   const compactSignInCard = signedOut && !disclosing && said.length === 1 && statusActions.length === 1;
@@ -590,18 +593,55 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   );
 }
 
-function ordinarySearch(state: State): boolean {
-  return canSearch(state, "", 0) && state.link.known && state.link.locator === "Nobody" && !holding(state.link)
+function ordinaryMaps(state: State): boolean {
+  return state.link.known && state.link.locator === "Nobody" && !holding(state.link)
     && !canContinueDisclosure(state) && !state.explaining && !state.handedOver && state.fromEvent === 0 && state.question === "NoQuestion";
+}
+
+function ordinarySearch(state: State): boolean {
+  return ordinaryMaps(state) && canSearch(state, "", 0);
+}
+
+function ordinaryMapRetry(state: State): boolean {
+  return ordinaryMaps(state) && mode(state) === "Browse" && state.link.coverage.status !== "Loading";
+}
+
+const mapRetryVisit = ({ link }: State) => JSON.stringify([link.account, link.basemap, link.coverage.ticket, link.coverage.status, link.plane]);
+
+function readMapScreen(runtime: MapsRuntime) {
+  return runtime.runSync(Effect.all([
+    Effect.flatMap(ScreenMachine, (machine) => machine.get()), Effect.flatMap(CreditsMachine, (machine) => machine.get()),
+  ]));
+}
+
+// spec/app/maps/connection.md, "Retry draws a broken map again on a new surface"
+function bindMapRetry(button: HTMLButtonElement | null, runtime: MapsRuntime, state: State) {
+  if (button === null) return undefined;
+  const visit = mapRetryVisit(state);
+  return thinScreenDestination(button, () => {
+    const root = button.closest("[data-alpha-thin-layer='maps-browse']");
+    const map = root?.querySelector('[role="application"][aria-label="Map"]');
+    const [before, info] = readMapScreen(runtime);
+    if (!root || !map || info.infoOpen || !ordinaryMapRetry(before) || before.link.surface !== "Broken"
+      || mapRetryVisit(before) !== visit) return undefined;
+    const expected = mapRetryVisit(retryMapState(before).state);
+    const oldCanvas = map.querySelector("canvas.maplibregl-canvas");
+    return (anchor) => {
+      const [after, credits] = readMapScreen(runtime);
+      const canvas = map.querySelector<HTMLCanvasElement>("canvas.maplibregl-canvas");
+      return anchor === root && root.contains(map) && !button.isConnected && !credits.infoOpen
+        && ordinaryMapRetry(after) && mapRetryVisit(after) === expected && after.link.surface === "Drawn"
+        && !oldCanvas?.isConnected && canvas !== null && canvas !== oldCanvas
+        && canvas.width > 0 && canvas.height > 0 && canvas.getClientRects().length > 0;
+    };
+  }, visit, "read");
 }
 
 const searchVisit = (state: State) => JSON.stringify([state.link.account, state.search.ticket, state.search.status, state.types, state.sheet]);
 
 function bindClearSearch(button: HTMLButtonElement | null, runtime: Shown<ScreenMachine | CreditsMachine | Atlas | Resident>["runtime"], state: State, typed: string) {
   if (button === null) return undefined;
-  const current = () => runtime.runSync(Effect.all([
-    Effect.flatMap(ScreenMachine, (machine) => machine.get()), Effect.flatMap(CreditsMachine, (machine) => machine.get()),
-  ]));
+  const current = () => readMapScreen(runtime);
   return thinScreenDestination(button, () => {
     const root = button.closest("[data-alpha-thin-layer='maps-search']");
     const input = button.closest("form")?.querySelector<HTMLInputElement>("input[type='search']");
