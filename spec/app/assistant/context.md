@@ -573,6 +573,9 @@ normal writer handles saving the new format.
 Filling Title on a saved checklist also needs approval for the exact
 replacement. The receipt checks the same Title field while the items stay
 in place. The title value stays out of screen descriptions.
+An approved fill of an existing checklist Item changes that row's text while
+keeping its tick and the neighboring rows. The Item labels distinguish the
+rows by order without carrying the previous text in the description.
 Note titles, contents, privately entered values, recording, linked
 editors, deletion, and review surfaces stay on the phone.
 In the current saved plain-text editor, Ask Alpha can press More and

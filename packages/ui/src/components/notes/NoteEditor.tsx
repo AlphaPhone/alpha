@@ -48,6 +48,7 @@ export type NoteChecklistProps = {
   locked?: boolean;
   onItem?: (index: number, item: NoteEditorItem) => void;
   onRemoveItem?: (index: number) => void;
+  itemFieldRef?: (field: HTMLInputElement | null, index: number, item: NoteEditorItem) => void | (() => void);
   onNext?: (text: string) => void;
   nextInputProps?: ComponentProps<"input"> & { readonly [name: `data-${string}`]: string | number | undefined };
   /** Adds what is typed as the next item. */
@@ -68,7 +69,7 @@ export function NoteBody({ className, ...props }: ComponentProps<"textarea">) {
   return <textarea aria-label="Note" placeholder="Note" className={cn(launcherRing, dockClearance, "mx-auto min-h-0 w-full max-w-3xl grow touch-pan-y resize-none rounded-sm border-0 bg-transparent px-6 pt-2.5 text-lg leading-message text-foreground", className)} {...props} />;
 }
 
-type ChecklistRowProps = Pick<NoteChecklistProps, "onItem" | "onRemoveItem"> & {
+type ChecklistRowProps = Pick<NoteChecklistProps, "onItem" | "onRemoveItem" | "itemFieldRef"> & {
   readonly id: string;
   readonly index: number;
   readonly text: string;
@@ -77,15 +78,17 @@ type ChecklistRowProps = Pick<NoteChecklistProps, "onItem" | "onRemoveItem"> & {
 };
 
 /** One item of a checklist, drawn again only when what it says or holds changes. */
-const ChecklistRow = memo(function ChecklistRow({ id, index, text, done, locked, onItem, onRemoveItem }: ChecklistRowProps) {
+const ChecklistRow = memo(function ChecklistRow({ id, index, text, done, locked, onItem, onRemoveItem, itemFieldRef }: ChecklistRowProps) {
   const at = { key: id, text, done };
   return (
     <div className="flex min-h-12 items-center gap-0.5">
-      <button type="button" role="checkbox" aria-checked={done} aria-label={`${done ? "Uncheck" : "Check"} ${text}`} disabled={locked} onClick={() => onItem?.(index, { ...at, done: !done })} className={cn(focusRing, "flex size-12 shrink-0 items-center justify-center rounded-full")}>
+      <button type="button" role="checkbox" aria-checked={done} aria-label={`${done ? "Uncheck" : "Check"} ${text}`} data-screen-withheld="" disabled={locked} onClick={() => onItem?.(index, { ...at, done: !done })} className={cn(focusRing, "flex size-12 shrink-0 items-center justify-center rounded-full")}>
         <span className={box(done)}><Check aria-hidden className="size-3.75" /></span>
       </button>
-      <input aria-label="Item" value={text} readOnly={locked} onChange={(event) => onItem?.(index, { ...at, text: event.currentTarget.value })} className={cn(launcherRing, "h-11.5 min-w-0 grow rounded-sm border-0 bg-transparent px-0.5 text-lg text-foreground", done && "text-muted-foreground line-through")} />
-      <button type="button" aria-label={`Remove ${text}`} disabled={locked} onClick={() => onRemoveItem?.(index)} className={cn(focusRing, "flex size-12 shrink-0 items-center justify-center rounded-full text-muted-foreground")}>
+      <input ref={itemFieldRef ? (field) => itemFieldRef(field, index, at) : undefined} aria-label="Item"
+        data-alpha-thin-control={itemFieldRef ? "" : undefined} data-screen-value-withheld=""
+        value={text} readOnly={locked} onChange={(event) => onItem?.(index, { ...at, text: event.currentTarget.value })} className={cn(launcherRing, "h-11.5 min-w-0 grow rounded-sm border-0 bg-transparent px-0.5 text-lg text-foreground", done && "text-muted-foreground line-through")} />
+      <button type="button" aria-label={`Remove ${text}`} data-screen-withheld="" disabled={locked} onClick={() => onRemoveItem?.(index)} className={cn(focusRing, "flex size-12 shrink-0 items-center justify-center rounded-full text-muted-foreground")}>
         <X aria-hidden className="size-4.5" />
       </button>
     </div>
@@ -93,11 +96,11 @@ const ChecklistRow = memo(function ChecklistRow({ id, index, text, done, locked,
 });
 
 /** A checklist's items in a `NoteEditor`, and the field for the next one. */
-export function NoteChecklist({ items, next, locked = false, onItem, onRemoveItem, onNext, nextInputProps, onAddItem, addButtonProps }: NoteChecklistProps) {
+export function NoteChecklist({ items, next, locked = false, onItem, onRemoveItem, itemFieldRef, onNext, nextInputProps, onAddItem, addButtonProps }: NoteChecklistProps) {
   return (
     <div className={cn(dockClearance, "mx-auto min-h-0 w-full max-w-3xl grow touch-pan-y overflow-y-auto px-3 pt-2")}>
       {items.map((item, index) => (
-        <ChecklistRow key={item.key} id={item.key} index={index} text={item.text} done={item.done} locked={locked} onItem={onItem} onRemoveItem={onRemoveItem} />
+        <ChecklistRow key={item.key} id={item.key} index={index} text={item.text} done={item.done} locked={locked} onItem={onItem} onRemoveItem={onRemoveItem} itemFieldRef={itemFieldRef} />
       ))}
       <div className="flex min-h-12 items-center gap-0.5">
         <button {...addButtonProps} type="button" aria-label="Add item" disabled={locked} onClick={onAddItem} className={cn(focusRing, "flex size-12 shrink-0 items-center justify-center rounded-full text-muted-foreground")}>

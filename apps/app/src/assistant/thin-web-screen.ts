@@ -48,6 +48,7 @@ const notesScopeBoundary = `[${layerMarker}],[${descriptionMarker}],[${readiness
 const actionTurnLimitMillis = 180_000;
 const maxOfferBytes = 8_192;
 const maxControls = 60;
+const checklistItemLabel = /^Item(?: \((?:[2-9]|[1-9][0-9]{1,8})\))?$/u;
 const reviews = new WeakMap<Element, ReviewBinding>();
 const confirmations = new WeakMap<Element, Confirmation>();
 const destinations = new WeakMap<Element, Destination>();
@@ -155,7 +156,8 @@ function ownerDraftConsequence(view: string, layer: string, { role, label }: Scr
   if (view === "notes" && (layer === "notes-editor" || layer === "notes-checklist-draft") && role === "button" && label === "Done") return "destructive";
   if (view === "notes" && layer === "notes-checklist-draft" && role === "button"
     && (label === "Back to notes" || label === "Turn into text")) return "destructive";
-  if (view === "notes" && layer === "notes-checklist-draft" && role === "field" && label === "Title") return "outward";
+  if (view === "notes" && layer === "notes-checklist-draft" && role === "field"
+    && (label === "Title" || checklistItemLabel.test(label))) return "outward";
   if (view === "notes" && layer === "notes-editor") {
     if (role === "field" && (label === "Title" || label === "Note")) return "outward";
     if (role === "button" && label === "Back to notes") return "destructive";

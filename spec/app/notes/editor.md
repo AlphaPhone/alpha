@@ -177,6 +177,9 @@ Back and format controls keep their existing behavior.
 Ask Alpha can replace the saved checklist's Title after the owner approves
 that value. The same title field shows the replacement while the items and
 pending New item remain as they were. The normal writer keeps the edit.
+An existing checklist Item field can also be replaced with owner approval.
+The screen distinguishes repeated Item labels by their order without giving
+away their text. Filling one preserves its tick, every other row and the pending item.
 Ask Alpha can press Add item after the owner approves the exact pending text
 on that saved checklist. Only the owner’s local review shows the checklist
 title and pending text. The same editor shows one new unticked row and an empty

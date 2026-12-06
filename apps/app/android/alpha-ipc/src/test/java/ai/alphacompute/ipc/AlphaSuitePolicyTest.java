@@ -2064,6 +2064,23 @@ public final class AlphaSuitePolicyTest {
         var full = ThinNotesObservation.offer(notes, shape.formatted(String.join(",", back, format, more, done, title, entry, add)));
         assertNotNull(full);
         assertEquals(List.of("Back to notes", "Turn into text", "More", "Done", "Title", "New item", "Add item"), full.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        String item = """
+            {"role":"field","label":"Item","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c9","consequence":"outward"}
+            """.strip();
+        String secondItem = item.replace("\"Item\"", "\"Item (2)\"").replace("b63c9", "b63d0");
+        var withRows = ThinNotesObservation.offer(notes, shape.formatted(String.join(",", back, format, more, done, title, entry, add, item, secondItem)));
+        assertNotNull(withRows);
+        assertEquals(List.of("Back to notes", "Turn into text", "More", "Done", "Title", "New item", "Add item", "Item", "Item (2)"),
+            withRows.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals("outward", ThinNotesObservation.ownerReviewConsequence(notes, full.layer(), "field", "Item (2)"));
+        assertTrue(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Item (61)", "a".repeat(500)));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Item (2)", "a".repeat(501)));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, full.layer(), "field", "Item (2)", "One\nTwo"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(item)));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(item.replace(",\"consequence\":\"outward\"", ""))));
+        for (String invalid : List.of("Item (1)", "Item (02)", "Item Oat milk")) {
+            assertNull(ThinNotesObservation.offer(notes, shape.formatted(item.replace("\"Item\"", "\"" + invalid + "\""))));
+        }
         assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(notes, full.layer(), "button", "Turn into text"));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(format.replace(",\"consequence\":\"destructive\"", ""))));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(format).replace("notes-checklist-draft", "notes-editor")));
