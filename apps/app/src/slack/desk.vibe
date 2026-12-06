@@ -630,6 +630,48 @@ effect function approveSlackDraft(
   try reread()
 }
 
+effect function rereadSlackView(
+  client: SlackAgent,
+  shown: Shelf<SlackShown>,
+  threads: ReturnType<typeof numbering>,
+  shownAccount: () => SlackAccountView | undefined,
+  openChannel: () => string | undefined,
+  show: (patch: Partial<SlackShown>) => void!!,
+): void!! {
+  const account = shownAccount()
+  const channel = openChannel()
+  if (account === undefined || channel === undefined) return
+  const history = client.history(account.accountId, channel) catch () => undefined
+  if (history !== undefined && openChannel() === channel) try show({ messages: history.messages, older: history.nextCursor })
+  const thread = threads.id(shown.get().screen.thread)
+  if (thread === undefined) return
+  const replies = client.replies(account.accountId, channel, thread) catch () => undefined
+  if (replies !== undefined && threads.id(shown.get().screen.thread) === thread) try show({ replies: replies.messages })
+}
+
+effect function connectSlackWorkspace(
+  client: SlackAgent,
+  shown: Shelf<SlackShown>,
+  workspaces: ReturnType<typeof numbering>,
+  signIns: ReturnType<typeof signInOpenings>,
+  show: (patch: Partial<SlackShown>) => void!!,
+  reload: () => void!!,
+  sent: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!,
+  carry: (out: readonly SlackScreenEffect[]) => void!!,
+): void!! {
+  if (shown.get().joining) return
+  const mine = signIns.begin()
+  try show({ joining: true, trouble: undefined })
+  const outcome = try signIn(client, mine, signIns.activeTicket)
+  if (mine.ticket !== signIns.activeTicket() || outcome.kind === "abandoned") return
+  try show({ joining: false, trouble: outcome.kind === "failed" ? outcome.trouble : undefined })
+  if (outcome.kind === "connected") {
+    try reload()
+    const choose: SlackScreenEvent = { type: "chooseWorkspace", workspace: workspaces.of(outcome.account.accountId) }
+    if (slackScreenEnabled(shown.get().screen, choose)) try carry(try sent(choose))
+  }
+}
+
 const made = effect {
   const time = try Time
   const screen = try SlackScreenMachine
@@ -712,17 +754,7 @@ const made = effect {
     try counted(synced.accounts)
   }
 
-  effect function reread(): void!! {
-    const account = shownAccount()
-    const channel = openChannel()
-    if (account === undefined || channel === undefined) return
-    const history = client.history(account.accountId, channel) catch () => undefined
-    if (history !== undefined && openChannel() === channel) try show({ messages: history.messages, older: history.nextCursor })
-    const thread = threads.id(shown.get().screen.thread)
-    if (thread === undefined) return
-    const replies = client.replies(account.accountId, channel, thread) catch () => undefined
-    if (replies !== undefined && threads.id(shown.get().screen.thread) === thread) try show({ replies: replies.messages })
-  }
+  const reread = () => rereadSlackView(client, shown, threads, shownAccount, openChannel, show)
 
   effect function carry(out: readonly SlackScreenEffect[], text = "", broadcast = false): void!! {
     const ctx: CarryContext = { time, client, shown, channels, threads, accountOf, show, sent, carry, reread }
@@ -730,19 +762,7 @@ const made = effect {
   }
 
   // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
-  effect function connect(): void!! {
-    if (shown.get().joining) return
-    const mine = signIns.begin()
-    try show({ joining: true, trouble: undefined })
-    const outcome = try signIn(client, mine, signIns.activeTicket)
-    if (mine.ticket !== signIns.activeTicket() || outcome.kind === "abandoned") return
-    try show({ joining: false, trouble: outcome.kind === "failed" ? outcome.trouble : undefined })
-    if (outcome.kind === "connected") {
-      try reload()
-      const choose: SlackScreenEvent = { type: "chooseWorkspace", workspace: workspaces.of(outcome.account.accountId) }
-      if (slackScreenEnabled(shown.get().screen, choose)) try carry(try sent(choose))
-    }
-  }
+  const connect = () => connectSlackWorkspace(client, shown, workspaces, signIns, show, reload, sent, carry)
 
   // spec/app/slack/index.md, "While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back"
   effect function look(): void!! {
