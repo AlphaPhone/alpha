@@ -1,7 +1,7 @@
 name: ci
 
 # Parallel CI pipeline for Alpha:
-# - Precomputes root Quint simulations across 2 LPT-balanced shards at t=0.
+# - Precomputes root Quint simulations across 4 LPT-balanced shards at t=0.
 # - Probes the trimmed pinned Eliza checkout cache (`eliza-checkout-v4`); warms
 #   and saves it once on branch pushes (`prepare-eliza`), skipping on warm PRs.
 # - Fans out build/typecheck/lint/analyze/non-app unit tests, 3x sharded
@@ -96,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup

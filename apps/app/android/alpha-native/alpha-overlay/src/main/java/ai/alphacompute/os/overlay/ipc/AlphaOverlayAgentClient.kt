@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.ipc
 
+import ai.alphacompute.os.overlay.model.ActiveAppContext
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -21,17 +22,27 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** Transport seam for live `/api/chat` requests from Ask Alpha to Alpha Core. */
+interface OverlayChatTransport {
+    suspend fun sendChat(
+        prompt: String,
+        activeContext: ActiveAppContext? = null,
+        sharedAttachments: List<String> = emptyList(),
+        nextSnapId: Int = 1,
+        timeoutMs: Long = AlphaOverlayAgentClient.CHAT_TIMEOUT_MS,
+    ): AlphaOverlayBrokerProtocol.BrokerChatOutcome
+}
+
 /**
  * Live Binder IPC client for `ai.alphacompute.ipc.ACTION_AGENT_BROKER` (`IAlphaAgentBroker`).
  *
  * Implements wire-exact `IAlphaAgentBroker.request(...)` + `IAlphaRequestCallback` Binder
- * transaction framing for `/api/alpha/control/{state,stop}`, `/api/alpha-control/interrupt`,
- * and `/api/alpha/notifications/status`. Falls back gracefully with zero errors when no
- * resident Alpha broker is installed on stock Android.
+ * transaction framing for `/api/chat`, `/api/alpha/control/{state,stop}`,
+ * `/api/alpha-control/interrupt`, and `/api/alpha/notifications/status`.
  */
 class AlphaOverlayAgentClient(
     context: Context,
-) {
+) : OverlayChatTransport {
     private val appContext: Context = context.applicationContext
     private val bound = AtomicBoolean(false)
     @Volatile
@@ -142,6 +153,48 @@ class AlphaOverlayAgentClient(
         return response.status in 200..299
     }
 
+    /** Dispatches a live `POST /api/chat` request over `IAlphaAgentBroker`; never fakes replies. */
+    override suspend fun sendChat(
+        prompt: String,
+        activeContext: ActiveAppContext?,
+        sharedAttachments: List<String>,
+        nextSnapId: Int,
+        timeoutMs: Long,
+    ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
+        if (remoteBroker == null) {
+            return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
+                "Alpha Core is not connected. Open Alpha Phone to chat.",
+            )
+        }
+        val frame = AlphaOverlayBrokerProtocol.buildChatRequest(
+            callId = nextCallId("chat"),
+            prompt = prompt,
+            activeContext = activeContext,
+            sharedAttachments = sharedAttachments,
+        )
+        val response = executeRequest(frame, timeoutMs)
+            ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
+                "Alpha Core did not respond before timing out.",
+            )
+        if (response.errorCode != null) {
+            val detail = response.errorMessage?.takeIf { it.isNotBlank() }
+                ?: "Alpha Core rejected the request (${response.errorCode})."
+            return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(response.status, detail)
+        }
+        if (response.status !in 200..299) {
+            return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(
+                response.status,
+                "Alpha Core returned HTTP ${response.status}.",
+            )
+        }
+        val parsed = AlphaOverlayBrokerProtocol.parseChatResponse(response.bodyUtf8, nextSnapId)
+            ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(
+                response.status,
+                "Alpha Core returned an empty response.",
+            )
+        return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success(parsed)
+    }
+
     /** Polls `GET /api/alpha/notifications/status` over Binder; returns null when broker is absent. */
     suspend fun fetchNotificationsStatus(
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
@@ -197,10 +250,17 @@ class AlphaOverlayAgentClient(
                     }
                     AlphaOverlayBrokerProtocol.CALLBACK_ON_ERROR -> {
                         data.enforceInterface(AlphaOverlayBrokerProtocol.REQUEST_CALLBACK_DESCRIPTOR)
-                        data.readString() // callId
-                        data.readString() // failCode
-                        data.readString() // message
-                        deferred.complete(null)
+                        data.readString()
+                        val failCode = data.readString().orEmpty()
+                        val message = data.readString().orEmpty()
+                        deferred.complete(
+                            BinderHttpResponse(
+                                status = 500,
+                                bodyUtf8 = "",
+                                errorCode = failCode.ifBlank { "BROKER_ERROR" },
+                                errorMessage = message,
+                            ),
+                        )
                         true
                     }
                     else -> super.onTransact(code, data, reply, flags)
@@ -276,10 +336,13 @@ class AlphaOverlayAgentClient(
     private data class BinderHttpResponse(
         val status: Int,
         val bodyUtf8: String,
+        val errorCode: String? = null,
+        val errorMessage: String? = null,
     )
 
     companion object {
         const val DEFAULT_TIMEOUT_MS: Long = 2_000L
+        const val CHAT_TIMEOUT_MS: Long = 20_000L
         private const val MAX_READ_BYTES: Int = 512 * 1024
     }
 }
