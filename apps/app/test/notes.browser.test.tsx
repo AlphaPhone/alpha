@@ -535,3 +535,66 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   expect([world.notes.revision, world.notes.notes.find((row) => row.title === "Screen draft title")]).toEqual([revision, saved]);
   await close();
 });
+
+it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story: Write a note")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  const savedChecklist = () => world.notes.notes.find(({ id }) => id === "groceries");
+  const original = structuredClone(savedChecklist());
+  const revision = world.notes.revision;
+  const { close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  const opener = page.getByRole("button", { name: "Open Groceries", exact: true });
+  await opener.click();
+  const field = page.getByRole("textbox", { name: "New item", exact: true });
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await expect.element(field).toBeVisible();
+  await expect.element(field).toHaveValue("");
+  const input = field.element();
+  const offered = () => read()?.offer;
+  const handle = () => offered()?.controls[0]?.id ?? "";
+  expect(offered()).toMatchObject({
+    layer: "notes-checklist-draft",
+    controls: [{ id: expect.any(String), role: "field", label: "New item" }],
+  });
+  const stale = handle();
+  await field.fill("The owner's unadded words");
+  await field.fill("");
+  expect(field.element()).toBe(input);
+  expect(host.alphaThinScreen?.perform(stale, "Stale replacement")).toBe("refused");
+  await title.click();
+  const holdFocus = document.activeElement;
+  expect(holdFocus).toBe(title.element());
+  const current = handle();
+  expect(current).not.toBe("");
+  const item = "Pick up a small paper bag of local peaches after visiting the hardware store";
+  const result = host.alphaThinScreen?.perform(current, item);
+  await expect.poll(() => result === "pending" ? host.alphaThinScreen?.status(current) : result).toBe("applied");
+  await expect.element(field).toHaveValue(item);
+  expect(field.element()).toBe(input);
+  expect(document.activeElement).toBe(holdFocus);
+  expect(host.alphaThinScreen?.perform(current, "Replay")).toBe("refused");
+  expect(JSON.stringify(read())).not.toMatch(/Groceries|Oat milk|local peaches|Add item|Turn into text/u);
+  expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
+
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect.element(opener).toBeVisible();
+  const initialItems = original?.format?.data.items;
+  expect(Array.isArray(initialItems)).toBe(true);
+  await expect.poll(() => savedChecklist()?.format?.data.items).toEqual([
+    ...(Array.isArray(initialItems) ? initialItems : []), expect.objectContaining({ t: item, done: false }),
+  ]);
+  await opener.click();
+  await expect.element(field).toHaveValue("");
+  const ownerItem = "Owner addition converted to text";
+  await field.fill(ownerItem);
+  await page.getByRole("button", { name: "Turn into text", exact: true }).click();
+  const body = page.getByRole("textbox", { name: "Note", exact: true });
+  await expect.poll(() => {
+    const text = body.query();
+    return text instanceof HTMLTextAreaElement ? text.value : "";
+  }).toContain(`${item}\n${ownerItem}`);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect.poll(() => savedChecklist()?.body).toContain(ownerItem);
+  await close();
+});

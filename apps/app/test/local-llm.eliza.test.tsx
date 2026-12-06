@@ -529,6 +529,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Select" },
       },
       {
+        text: "Fill New item with Pick up peaches", view: "notes", layer: "notes-checklist-draft",
+        controls: [{ role: "field", label: "New item" }],
+        operation: { type: "screen_fill", label: "New item", value: "Pick up peaches" },
+      },
+      {
         text: "Press Done", view: "notes", layer: "notes-selection-empty",
         controls: [{ role: "button", label: "Done" }],
         operation: { type: "screen_press", label: "Done" },
@@ -855,6 +860,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Note actions is open." },
         { view: "notes", layer: "notes-detail-actions", title: "Private attachment title", question: "What menu is open?",
           reply: "The current view is Notes. The menu title is unavailable." },
+        { view: "notes", layer: "notes-checklist-draft", title: "Checklist", field: "New item",
+          reply: "Checklist is open in Notes. I can see New item." },
+        { view: "notes", layer: "notes-checklist-draft", title: "Private checklist title", field: "New item",
+          reply: "In Notes, I can see New item." },
         { view: "notes", layer: "notes-options", title: "Notes options", button: "Select",
           reply: "Notes options is open in Notes. I can see Select." },
         { view: "notes", layer: "notes-selection-empty", title: "Select notes", button: "Done",

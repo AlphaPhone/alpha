@@ -57,6 +57,7 @@ const renameFolderLayer = "notes-folder-rename";
 const emptySelectionLayer = "notes-selection-empty";
 const editorActionsLayer = "notes-editor-actions";
 const detailActionsLayer = "notes-detail-actions";
+const checklistDraftLayer = "notes-checklist-draft";
 const noteActionsTitle = "Note actions";
 const noteRowNumbers = new WeakMap<HTMLButtonElement, number>();
 
@@ -105,7 +106,8 @@ function TransferNotice({ runtime }: { readonly runtime: Runtime }) {
 type Drafts = Readable<{ readonly draft: DraftWords | undefined }>;
 type Edit = (mutate: (draft: DraftWords) => DraftWords) => void;
 /** The item typed into a checklist's Add item and not added yet: kept beside the draft, so a key typed in it draws only the field. */
-type Pending = Readable<string> & { readonly set: (text: string) => void };
+type PendingValue = { readonly text: string; readonly revision: number };
+type Pending = Readable<PendingValue> & { readonly set: (text: string) => void };
 type FieldProps = { readonly drafts: Drafts; readonly edit: Edit; readonly locked: boolean };
 
 /** What `read` makes of the draft in the editor, drawn again only when that changes. */
@@ -135,8 +137,8 @@ function sameButCount(before: Editor.Editor | undefined, after: Editor.Editor | 
 }
 
 /** The title as it is typed: what a key typed in it draws again. */
-const TitleField = memo(function TitleField({ drafts, edit, locked }: FieldProps) {
-  return <NoteTitle data-alpha-thin-control="" maxLength={240} value={useDraft(drafts, titleOfDraft)} readOnly={locked} onChange={(event) => {
+const TitleField = memo(function TitleField({ drafts, edit, locked, offered }: FieldProps & { readonly offered: boolean }) {
+  return <NoteTitle data-alpha-thin-control={offered ? "" : undefined} maxLength={240} value={useDraft(drafts, titleOfDraft)} readOnly={locked} onChange={(event) => {
     const title = event.currentTarget.value.slice(0, 240);
     edit((draft) => ({ ...draft, title }));
   }} />;
@@ -151,9 +153,10 @@ const BodyField = memo(function BodyField({ drafts, edit, locked }: FieldProps) 
 });
 
 /** A checklist's items and the next one being typed: a key typed in an item draws that item again. */
-const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, creation, pending, onAddItem }: FieldProps & {
+const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, creation, pending, currentEditor, onAddItem }: FieldProps & {
   readonly creation: string;
   readonly pending: Pending;
+  readonly currentEditor?: () => boolean;
   readonly onAddItem: () => void;
 }) {
   const next = useStore(pending);
@@ -164,7 +167,23 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
     edit((draft) => ({ ...draft, items: draft.items.map((old, at) => at === index ? { ...old, t, done: item.done } : old) }));
   }, [edit]);
   const onRemoveItem = useCallback((index: number) => edit((draft) => ({ ...draft, items: draft.items.filter((_, at) => at !== index) })), [edit]);
-  return <NoteChecklist items={shown} next={next} locked={locked} onItem={onItem} onRemoveItem={onRemoveItem} onNext={pending.set} onAddItem={onAddItem} />;
+  const bindNext = (field: HTMLInputElement | null) => {
+    if (!field || !currentEditor) return;
+    return bindScreenFill(field, (value) => {
+      const editor = field.closest('[data-alpha-thin-layer="notes-checklist-draft"]');
+      const here = () => editor?.isConnected && editor.contains(field) && !field.readOnly && currentEditor();
+      if (!here() || value.length > 500 || pending.snapshot() !== next || field.value !== next.text) return undefined;
+      return {
+        apply: () => pending.set(value),
+        confirmed: () => here() === true && pending.snapshot().revision === next.revision + 1
+          && pending.snapshot().text === value && field.value === value,
+      };
+    });
+  };
+  return <NoteChecklist items={shown} next={next.text} locked={locked} onItem={onItem} onRemoveItem={onRemoveItem} onNext={pending.set}
+    nextInputProps={currentEditor && {
+      ref: bindNext, "data-alpha-thin-control": "", "data-screen-value-withheld": "", "data-alpha-draft-revision": next.revision,
+    }} onAddItem={onAddItem} />;
 });
 
 /**
@@ -198,7 +217,10 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   const transfer = useTransfer(runtime);
   const hasDocuments = runtime.runSync(NoteDocuments).available;
   const filled = useDraft(content, writing.state?.failed === true ? hasDraftContent : unasked);
-  const [pending] = useState((): Pending => externalStore(""));
+  const [pending] = useState((): Pending => {
+    const store = externalStore<PendingValue>({ text: "", revision: 0 });
+    return { ...store, set: (text) => store.set({ text, revision: store.snapshot().revision + 1 }) };
+  });
   const [unboundMenu, setUnboundMenu] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
@@ -209,7 +231,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   }, [content, runtime, writer]);
   const allows = writing.can;
   const flushPendingNext = useCallback(() => {
-    const typed = pending.snapshot().trim().slice(0, 500);
+    const typed = pending.snapshot().text.trim().slice(0, 500);
     if (typed === "" || content.snapshot().draft?.kind !== "Checklist" || !allows({ type: "edit", now: untimed }, "Owner")) return;
     edit((draft) => ({ ...draft, items: [...draft.items, { id: fresh(), t: typed, done: false }] }));
     pending.set("");
@@ -236,11 +258,21 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   const isFresh = current.fresh;
   const menuBound = !isFresh && sharing.saved && actionsState?.owner === current.owner && actionsState.note === current.note && actionsState.revision === current.draft.base;
   const reviewed = menuBound && actionsState.sharing;
+  const menuOpen = menuBound ? actionsState.open : unboundMenu;
   const thinDraft = kind === "Text" && current.link.tie === "NoLink" && !current.gone && !current.deleting
-    && current.draft.sync !== "Conflicted" && !reviewed && !(menuBound ? actionsState.open : unboundMenu);
-  const ordinarySavedText = (state: Editor.Editor) => state.showing && state.owner > 0 && state.note > 0 && !state.fresh
+    && current.draft.sync !== "Conflicted" && !reviewed && !menuOpen;
+  const ordinarySavedNote = (state: Editor.Editor) => state.showing && state.owner > 0 && state.note > 0 && !state.fresh
     && state.link.tie === "NoLink" && !state.gone && !state.deleting && !state.failed && state.draft.sync === "Kept";
-  const savedText = kind === "Text" && ordinarySavedText(current);
+  const savedText = kind === "Text" && ordinarySavedNote(current);
+  const heldChecklist = checklist && editable && !reviewed && !menuOpen && ordinarySavedNote(current) ? content.snapshot().draft : undefined;
+  const currentChecklist = heldChecklist?.creation === creation && heldChecklist.kind === "Checklist" && heldChecklist.id !== "" ? () => {
+    const latest = runtime.runSync(EditorMachine.use((machine) => machine.get()));
+    const menuState = runtime.runSync(ActionsMachine.use((machine) => machine.get()));
+    return ordinarySavedNote(latest) && latest.owner === current.owner && latest.note === current.note && latest.kind === "Checklist"
+      && latest.ticket === current.ticket && latest.draft.base === current.draft.base && latest.draft.edits === current.draft.edits
+      && content.snapshot().draft === heldChecklist && moreRef.current?.getAttribute("aria-expanded") !== "true"
+      && (menuState.owner !== latest.owner || menuState.note !== latest.note || (!menuState.open && !menuState.sharing));
+  } : undefined;
   const offerMore = savedText && thinDraft && actions.can(sharing, "Owner");
   const describeActions = savedText && menuBound && actionsState.open && !reviewed;
   const bindMore = (trigger: HTMLButtonElement | null) => {
@@ -249,7 +281,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
     if (!trigger || !offerMore || draft?.creation !== creation || draft.kind !== "Text" || draft.id === "") return;
     const exactEditor = () => {
       const latest = runtime.runSync(EditorMachine.use((machine) => machine.get()));
-      return ordinarySavedText(latest) && latest.owner === current.owner && latest.note === current.note
+      return ordinarySavedNote(latest) && latest.owner === current.owner && latest.note === current.note
         && latest.draft.base === current.draft.base && content.snapshot().draft === draft;
     };
     const readActions = () => runtime.runSync(ActionsMachine.use((machine) => machine.get()));
@@ -321,15 +353,16 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
     <NoteForm
       className="relative inset-auto min-h-0 flex-1"
       data-alpha-subview="notes-editor"
-      data-alpha-thin-layer={thinDraft ? "notes-editor" : undefined}
+      data-alpha-thin-layer={thinDraft ? "notes-editor" : currentChecklist ? checklistDraftLayer : undefined}
       backLayer={thinDraft && close ? "notes-list" : undefined}
-      title={<TitleField drafts={content} edit={edit} locked={!editable} />}
-      body={checklist ? <ChecklistField drafts={content} edit={edit} locked={!editable} creation={creation} pending={pending} onAddItem={flushPendingNext} /> : <BodyField drafts={content} edit={edit} locked={!editable} />}
+      title={<TitleField drafts={content} edit={edit} locked={!editable} offered={thinDraft} />}
+      body={checklist ? <ChecklistField drafts={content} edit={edit} locked={!editable} creation={creation}
+        pending={pending} currentEditor={currentChecklist} onAddItem={flushPendingNext} /> : <BodyField drafts={content} edit={edit} locked={!editable} />}
       kind={checklist ? "list" : "text"}
       status={status}
       menu={menu}
       onFormat={editable ? () => {
-        const trailing = pending.snapshot().trim().slice(0, 500);
+        const trailing = pending.snapshot().text.trim().slice(0, 500);
         if (checklist && trailing !== "") pending.set("");
         edit((draft) => draft.kind === "Checklist"
           ? { ...draft, kind: "Text", body: [...draft.items.map((row) => row.t), ...(trailing !== "" ? [trailing] : [])].join("\n"), items: [] }

@@ -46,6 +46,7 @@ export type NoteChecklistProps = {
   onItem?: (index: number, item: NoteEditorItem) => void;
   onRemoveItem?: (index: number) => void;
   onNext?: (text: string) => void;
+  nextInputProps?: ComponentProps<"input"> & { readonly [name: `data-${string}`]: string | number | undefined };
   /** Adds what is typed as the next item. */
   onAddItem?: () => void;
 };
@@ -88,7 +89,7 @@ const ChecklistRow = memo(function ChecklistRow({ id, index, text, done, locked,
 });
 
 /** A checklist's items in a `NoteEditor`, and the field for the next one. */
-export function NoteChecklist({ items, next, locked = false, onItem, onRemoveItem, onNext, onAddItem }: NoteChecklistProps) {
+export function NoteChecklist({ items, next, locked = false, onItem, onRemoveItem, onNext, nextInputProps, onAddItem }: NoteChecklistProps) {
   return (
     <div className={cn(dockClearance, "mx-auto min-h-0 w-full max-w-3xl grow touch-pan-y overflow-y-auto px-3 pt-2")}>
       {items.map((item, index) => (
@@ -99,6 +100,7 @@ export function NoteChecklist({ items, next, locked = false, onItem, onRemoveIte
           <Plus aria-hidden className="size-5" />
         </button>
         <input
+          {...nextInputProps}
           aria-label="New item"
           placeholder="Add item"
           value={next}

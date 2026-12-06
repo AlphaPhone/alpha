@@ -193,6 +193,7 @@ public final class ThinNotesObservation {
             boolean notesOptions = "notes-options".equals(layer);
             boolean notesActionsMenu = "notes-editor-actions".equals(layer) || "notes-detail-actions".equals(layer);
             boolean notesFolderRename = "notes-folder-rename".equals(layer);
+            boolean notesChecklist = "notes-checklist-draft".equals(layer);
             boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
             boolean notesDetail = "notes-linked-note".equals(layer) || "notes-voice-note".equals(layer);
             String notesBack = switch (layer) {
@@ -201,10 +202,10 @@ public final class ThinNotesObservation {
                 case "notes-trash", "notes-linked-note", "notes-voice-note" -> "Back to notes";
                 default -> null;
             };
-            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection)
+            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
                     || controls.length() > (notesOptions ? 4 : notesFolderRename || notesDetail ? 2 : 1))) return null;
-            if ((notesSelection && controls.length() != 1) || (notesDetail && controls.length() == 0)) return null;
+            if (((notesSelection || notesChecklist) && controls.length() != 1) || (notesDetail && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
@@ -348,6 +349,7 @@ public final class ThinNotesObservation {
                 case "notes-editor-actions", "notes-detail-actions" -> "Note actions";
                 case "notes-selection-empty", "notes-selection" -> "Select notes";
                 case "notes-folder-rename" -> "Rename folder";
+                case "notes-checklist-draft" -> "Checklist";
                 case "notes-previous-list" -> "Previous notes";
                 case "notes-previous-note" -> "Previous note";
                 case "notes-trash" -> "Recently deleted";
@@ -464,6 +466,8 @@ public final class ThinNotesObservation {
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
                         && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label) || "Select".equals(label)))))
                     || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
+                    || ((notesChecklist || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
+                        && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
                         || "button".equals(role) && "Cancel".equals(label))))
                     || (notesBack != null && !notesMore && (id == null || !"button".equals(role) || !notesBack.equals(label)
@@ -596,6 +600,11 @@ public final class ThinNotesObservation {
         return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-editor".equals(layer);
     }
 
+    private static boolean notesChecklistItem(Profile profile, String layer, String role, String label) {
+        return VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-checklist-draft".equals(layer)
+            && "field".equals(role) && "New item".equals(label);
+    }
+
     private static boolean messageComposer(Profile profile, String layer) {
         if (profile == null || !APP_ACTION.equals(profile.carrier())) return false;
         String view = profile.app().id();
@@ -632,17 +641,19 @@ public final class ThinNotesObservation {
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
         boolean note = VIEW.equals(profile.app().id());
+        boolean checklistItem = notesChecklistItem(profile, layer, role, label);
+        if (("notes-checklist-draft".equals(layer) || (note && "New item".equals(label))) && !checklistItem) return false;
         boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
         boolean albumName = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && photosAlbumNameLayer(layer)
             && "field".equals(role) && "Album name".equals(label);
         boolean startingPoint = maps(profile) && "maps-directions".equals(layer) && "field".equals(role) && "Starting point".equals(label);
         boolean recipientQuery = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "messages-new".equals(layer) && "field".equals(role) && "To".equals(label);
-        boolean lines = "field".equals(role) && !albumName && !startingPoint && !recipientQuery && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
+        boolean lines = "field".equals(role) && !albumName && !startingPoint && !recipientQuery && !checklistItem && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
             && !readsTelegramList(profile, layer, role, label) && !"telegram-new-chat".equals(layer) && !"notes-folder-rename".equals(layer) && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
-        int limit = albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300
+        int limit = checklistItem ? 500 : albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300
             : recipientQuery ? 230 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
         return value.length() <= limit && (!recipientQuery || (value.indexOf(',') < 0 && value.indexOf(';') < 0))
             && (!messageDraftField(profile, layer, role, label) || !value.isBlank())

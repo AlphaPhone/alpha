@@ -553,6 +553,10 @@ Note and Back to notes. Each requires review because filling can trigger
 autosave and going back can flush the current draft. The review applies to
 one current control and the exact requested value. A fill receipt confirms
 the draft was filled. The Notes editor still owns save and its result.
+An owner-opened saved checklist can offer New item. Filling it confirms
+only the pending field in the current checklist. It does not add a row
+or save the note. The item text and other editor controls stay with the
+owner. An owner edit to the pending field requires a new offer.
 Note titles, contents, privately entered values, recording, linked
 editors, deletion, and review surfaces stay on the phone.
 In the current saved plain-text editor, Ask Alpha can press More and
