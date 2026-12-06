@@ -45,6 +45,7 @@ import { Previous } from "./Previous.tsx";
 import { clock, dated, preview, titleOf } from "./present.ts";
 import { MicrophoneUnavailable, Recording } from "./Recording.tsx";
 import { RecentlyDeleted } from "./RecentlyDeleted.tsx";
+import { trashReadLoaded } from "./trash.vibe";
 import { VoiceReview, confirmedVoicePlayback, copyTranscript, generateTranscript, pageOf, voicePlaybackRequest, type TranscriptionRequest } from "./sides.vibe";
 import { From } from "../runtime/index.vibe";
 
@@ -1588,27 +1589,57 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
     }, opens ? selectionVisit : state);
   };
   const canOpenTrash = bin.can(openTrash, "Owner");
+  const captureTrash = (item: HTMLDivElement) => {
+    const shelf = listRef.current;
+    const trigger = optionsRef.current;
+    const menu = item.closest('[data-alpha-thin-layer="notes-options"]:is([role="menu"],[data-alpha-menu-dialog])');
+    const current = read();
+    const { owner } = current;
+    const trashNow = () => runtime.runSync(Effect.flatMap(TrashMachine, (machine) => machine.get()));
+    const before = trashNow();
+    const held = captureNotesReturn(owner);
+    const draft = runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
+    if (!shelf?.isConnected || !trigger || !shelf.contains(trigger) || !menu?.isConnected || !menu.id
+      || trigger.getAttribute("aria-controls") !== menu.id || trigger.getAttribute("aria-expanded") !== "true"
+      || owner !== state.owner || current.shelf !== state.shelf || current.filter !== state.filter
+      || before.owner !== owner || !held || !Trash.canShow(before, Editor.waiting(draft), "Owner")) return undefined;
+    const attempt: { request?: Parameters<typeof trashReadLoaded>[0] } = {};
+    return { attempt, owner, source: before.read.ticket, confirmed: (anchor: Element) => {
+      const request = attempt.request;
+      const after = trashNow();
+      return request !== undefined && !menu.isConnected && held(shelf) && anchor.matches('[data-alpha-thin-layer="notes-trash"]')
+        && anchor.getAttribute("data-alpha-trash-read") === String(request.ticket)
+        && after.owner === owner && after.showing && after.read.ticket === request.ticket
+        && after.read.status === "Loaded" && after.opened === 0 && Trash.ready(after);
+    } };
+  };
+  let proposedTrash: ReturnType<typeof captureTrash>;
   const bindTrash = (item: HTMLDivElement | null) => {
     if (item === null) return;
     return thinScreenDestination(item, () => {
-      const shelf = listRef.current;
-      const menu = item.closest('[role="menu"]');
-      const owner = read().owner;
-      const trashNow = () => runtime.runSync(Effect.flatMap(TrashMachine, (machine) => machine.get()));
-      const before = trashNow();
-      const sameShelf = () => {
-        const current = read();
-        return listRef.current === shelf && current.owner === owner && current.shelf === state.shelf && current.filter === state.filter;
+      proposedTrash = captureTrash(item);
+      return proposedTrash?.confirmed;
+    }, `${state.owner}/${state.shelf}/${state.filter}/${state.read.ticket}`, "read");
+  };
+  const showTrash = (event: Event) => {
+    const item = event.target;
+    const captured = proposedTrash ?? (item instanceof HTMLDivElement ? captureTrash(item) : undefined);
+    proposedTrash = undefined;
+    const opened = bin.send(openTrash, From.owner);
+    if (!(item instanceof HTMLDivElement)) return;
+    reportScreenPress(item, opened.then(async (result) => {
+      if (!Exit.isSuccess(result)) return false;
+      const request = result.value.out[0];
+      if (!captured || request?.tag !== "Lists" || request.owner !== captured.owner || request.ticket !== captured.source + 1) return () => false;
+      captured.attempt.request = request;
+      const loaded = await runtime.runPromise(trashReadLoaded(request));
+      return () => {
+        const root = seeScreen(item.ownerDocument)?.root;
+        const selector = '[data-alpha-thin-layer="notes-trash"]';
+        const anchor = root?.matches(selector) ? root : root?.querySelector(selector);
+        return loaded && anchor != null && anchor.getClientRects().length > 0 && captured.confirmed(anchor);
       };
-      if (!shelf?.isConnected || !menu?.isConnected || owner !== state.owner || before.owner !== owner
-        || !sameShelf() || !Trash.canShow(before, Editor.waiting(writing), "Owner")) return undefined;
-      return (anchor) => {
-        const after = trashNow();
-        return !menu.isConnected && sameShelf() && anchor.matches('[data-alpha-subview="notes-trash"]')
-          && after.owner === owner && after.showing && after.read.ticket === before.read.ticket + 1
-          && after.read.status === "Loaded" && after.opened === 0 && Trash.ready(after);
-      };
-    }, `${state.owner}/${state.shelf}/${state.filter}`, "read");
+    }));
   };
   const canShowPrevious = previous.can(showPrevious, "Owner");
   const canAddFolder = available && can(folderChange("AddFolder", 0, "New"));
@@ -1687,8 +1718,8 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
           <MenuContent align="end" sideOffset={4} alignOffset={2} className={noteMenuPanel} data-alpha-thin-layer="notes-options">
             {canSelect && <MenuItem className={notesOption} onSelect={() => listEvent(startSelection)}
               data-alpha-thin-control={offerSelect ? emptySelectionLayer : undefined} ref={offerSelect ? (item) => bindSelection(item, "select") : undefined}><ListChecks /> Select</MenuItem>}
-            {canOpenTrash && <MenuItem className={notesOption} data-alpha-thin-control="notes-trash"
-              ref={bindTrash} onSelect={() => void bin.send(openTrash, From.owner)}><Trash2 /> Recently deleted</MenuItem>}
+            {canOpenTrash && <MenuItem className={notesOption} data-alpha-thin-control="notes-trash" data-screen-press-receipt=""
+              ref={bindTrash} onSelect={showTrash}><Trash2 /> Recently deleted</MenuItem>}
             {canShowPrevious && <MenuItem className={notesOption} onSelect={() => void previous.send(showPrevious, From.owner)}><Folder /> Previous notes</MenuItem>}
             {canAddFolder && <MenuItem className={notesOption} data-alpha-thin-control="notes-folder-draft" onSelect={() => { setForm({ op: "AddFolder" }); setFolderName(""); }}><Folder /> New folder</MenuItem>}
             {rename && <MenuItem className={notesOption} data-alpha-thin-control={canOfferRename ? renameFolderLayer : undefined}
