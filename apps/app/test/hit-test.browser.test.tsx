@@ -6485,8 +6485,8 @@ describe("Browser hit-test", () => {
     expect(slack.slack.posted).toEqual([]);
   }, 30_000);
 
-  // spec/app/wallet/transfer.md, "Story: Send"
-  it('Works the public Wallet tabs and manual Add pass draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/wallet/passes.md, "The add sheet opens on the Passes tab when no pass detail is open")', async () => {
+  // spec/app/wallet/transfer.md, "Story: Send"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Works the thin Wallet pass draft (spec/app/wallet/passes.md, "The add sheet opens on the Passes tab when no pass detail is open")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     world.wallet.custody = "ready";
@@ -6561,7 +6561,7 @@ describe("Browser hit-test", () => {
     expect(world.wallet.operations).toEqual([]);
   }, 30_000);
 
-  it('Works the manual Wallet pass draft from the Launcher Ask Alpha (spec/app/wallet/passes.md, "The add sheet opens on the Passes tab when no pass detail is open")', async () => {
+  it('Works the Launcher Wallet pass draft (spec/app/wallet/passes.md, "The add sheet opens on the Passes tab when no pass detail is open")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
