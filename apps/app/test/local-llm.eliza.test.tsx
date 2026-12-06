@@ -241,6 +241,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Cancel selection" },
       },
       {
+        text: "Press Cancel", view: "files", layer: "files-copy-to",
+        controls: [{ role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
         text: "Press Add to album", view: "photos", layer: "photos-selected-items",
         controls: selectedPhotoControls,
         operation: { type: "screen_press", label: "Add to album" },
@@ -590,6 +595,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "File selection is open in Files. I can see Cancel selection." },
         { view: "files", layer: "files-selection", title: "Private receipts selection", button: "Cancel selection",
           reply: "In Files, I can see Cancel selection." },
+        { view: "files", layer: "files-copy-to", title: "Copy to", button: "Cancel",
+          reply: "Copy to is open in Files. I can see Cancel." },
+        { view: "files", layer: "files-copy-to", title: "Private destination", button: "Cancel",
+          reply: "In Files, I can see Cancel." },
         { view: "inbox", layer: "inbox-message", title: "Message details", button: "Back to the list",
           reply: "Message details is open in Inbox. I can see Back to the list." },
         { view: "inbox", layer: "inbox-search", title: "Search mail", button: "Back to inbox", field: "Search mail",

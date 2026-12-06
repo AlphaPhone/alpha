@@ -1499,6 +1499,58 @@ describe("Browser hit-test", () => {
     expect(listingBeforeSelection.children.length === rowsBeforeSelection.length
       && Array.from(listingBeforeSelection.children).every((row, index) => row === rowsBeforeSelection[index])).toBe(true);
     expect([listingBeforeSelection.querySelectorAll("button[aria-pressed]").length, library.files.calls.slice(callsBeforeSelection), paths()]).toEqual([0, [], original]);
+    await selectTwo();
+    const copyDialog = page.getByRole("dialog", { name: "Copy to", exact: true });
+    const chooseDestination = copyDialog.getByRole("button", { name: `Open ${folderName}`, exact: true });
+    const closeCopy = copyDialog.getByRole("button", { name: "Cancel", exact: true });
+    const openCopy = async () => {
+      await selectionBar.getByRole("button", { name: "Copy", exact: true }).click();
+      await expect.element(chooseDestination).toBeVisible();
+      await expect.element(copyDialog.getByRole("button", { name: "Copy here", exact: true })).toBeVisible();
+      await expect.element(closeCopy).toBeEnabled();
+    };
+    const copyHandle = () => thinOffer()?.controls.find(({ label }) => label === "Cancel")?.id;
+    const destinationPath = copyDialog.getByRole("navigation", { name: "Destination path", exact: true });
+    const destinationFolder = () => destinationPath.element().querySelector('[aria-current="location"]')?.textContent?.split(" › ").at(-1);
+    const sameRows = () => browseRows.element() === listingBeforeSelection
+      && listingBeforeSelection.children.length === rowsBeforeSelection.length
+      && Array.from(listingBeforeSelection.children).every((row, index) => row === rowsBeforeSelection[index]);
+    await openCopy();
+    const copyOffer = thinOffer();
+    expect(copyOffer).toMatchObject({ view: "files", layer: "files-copy-to", controls: [
+      { role: "button", label: "Cancel", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(copyOffer)).not.toMatch(/Private download folder|Unindexed download|lease\.pdf|Copy here|Open /u);
+    const oldDestination = copyOffer?.controls[0]?.id ?? "";
+    await chooseDestination.click();
+    await expect.poll(destinationFolder).toBe(folderName);
+    expect(thinBridge()?.perform(oldDestination)).toBe("refused");
+    await expect.poll(copyHandle).toBeDefined();
+    const previousPick = copyHandle() ?? "";
+    await closeCopy.click();
+    await otherRow.click();
+    await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
+    await openCopy();
+    expect(thinBridge()?.perform(previousPick)).toBe("refused");
+    const beforeSingleCancel = library.files.calls.length;
+    await actThin("Cancel");
+    await expect.element(copyDialog).not.toBeInTheDocument();
+    await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
+    expect([sameRows(), library.files.calls.slice(beforeSingleCancel), paths()]).toEqual([true, [], original]);
+    await otherRow.click();
+    await expect.element(selectionTitle).toBeVisible();
+    await openCopy();
+    await chooseDestination.click();
+    await expect.poll(destinationFolder).toBe(folderName);
+    await expect.poll(copyHandle).toBeDefined();
+    const beforeCancelCopy = library.files.calls.length;
+    await actThin("Cancel");
+    await expect.element(copyDialog).not.toBeInTheDocument();
+    await expect.element(selectionTitle).toBeVisible();
+    await expect.element(otherRow).toHaveAttribute("aria-pressed", "true");
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect([sameRows(), library.files.calls.slice(beforeCancelCopy), paths()]).toEqual([true, [], original]);
+    await actThin("Cancel selection");
     const nested = thinOffer();
     const staleBack = nested?.controls.find(({ label }) => label === "Back")?.id;
     expect(staleBack).toBeDefined();

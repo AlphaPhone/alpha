@@ -402,6 +402,18 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, selection.replace("\"revision\":8", "\"revision\":8,\"title\":\"Receipts.txt\"")));
         assertNull(ThinNotesObservation.offer(notes, selection.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.ACTION), selection));
+
+        String copy = selection.replace("files-selection", "files-copy-to").replace("Cancel selection", "Cancel");
+        var destination = ThinNotesObservation.offer(files, copy);
+        assertNotNull(destination);
+        assertEquals("Copy to", destination.publicTitle());
+        assertEquals(handle, destination.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, copy.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(files, copy.replace("Cancel", "Copy here")));
+        assertNull(ThinNotesObservation.offer(files, copy.replace("Cancel", "Open private folder")));
+        assertNull(ThinNotesObservation.offer(files, copy.replace("\"revision\":8", "\"revision\":8,\"title\":\"Receipts\"")));
+        assertNull(ThinNotesObservation.offer(notes, copy.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.ACTION), copy));
     }
 
     @Test public void describesTheSettingsPrivacyNotificationsRoundTripWithOnlyItsNavigation() {
