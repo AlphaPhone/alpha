@@ -755,6 +755,11 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const handle = () => offered()?.controls.find(({ label }) => label === "New item")?.id ?? "";
   const more = page.getByRole("button", { name: "More", exact: true });
   await expect.element(more).toBeEnabled();
+  const back = page.getByRole("button", { name: "Back to notes", exact: true });
+  await expect.element(back).toBeEnabled();
+  expect(offered()?.controls.find(({ label }) => label === "Back to notes")).toMatchObject({
+    id: expect.any(String), role: "button", consequence: "destructive",
+  });
   await expect.element(title).toHaveValue("Groceries");
   expect(offered()?.controls.find(({ label }) => label === "Title")).toMatchObject({
     id: expect.any(String), role: "field", consequence: "outward",
@@ -762,6 +767,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(offered()).toMatchObject({
     layer: "notes-checklist-draft",
     controls: [
+      { id: expect.any(String), role: "button", label: "Back to notes", consequence: "destructive" },
       { id: expect.any(String), role: "button", label: "More" },
       { id: expect.any(String), role: "button", label: "Done", consequence: "destructive" },
       { id: expect.any(String), role: "field", label: "Title", consequence: "outward" },
@@ -930,14 +936,41 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   await expect.poll(() => savedChecklist()?.title).toBe(renamed);
   expect(savedChecklist()?.format?.data.items).toEqual(beforeRename?.format?.data.items);
   expect(world.notes.revision).toBe(revision + 3);
+  const backHandle = () => offered()?.controls.find(({ label }) => label === "Back to notes")?.id ?? "";
+  await expect.poll(backHandle).not.toBe("");
+  const staleBack = backHandle();
+  expect(staleBack).not.toBe("");
+  await field.fill("Owner temporarily changed the item while reviewing Back");
+  await field.fill(ownerItem);
+  expect(host.alphaThinScreen?.perform(staleBack, undefined, true)).toBe("refused");
+  expect(host.alphaThinScreen?.perform(backHandle())).toBe("refused");
+  await expect.element(field).toHaveValue(ownerItem);
+  expect(world.notes.revision).toBe(revision + 3);
+  const approvedBack = backHandle();
+  expect(approvedBack).not.toBe("");
+  const returned = host.alphaThinScreen?.perform(approvedBack, undefined, true);
+  await expect.poll(() => returned === "pending" ? host.alphaThinScreen?.status(approvedBack) : returned).toBe("applied");
+  await expect.element(back).not.toBeInTheDocument();
+  expect(read()?.offer?.layer).toBe("notes-list");
+  expect(host.alphaThinScreen?.perform(approvedBack, undefined, true)).toBe("refused");
+  const reopened = page.getByRole("button", { name: `Open ${renamed}`, exact: true });
+  await reopened.click();
+  await expect.element(field).toHaveValue("");
+  await expect.poll(() => savedChecklist()?.format?.data.items).toEqual([
+    ...initialItems, expect.objectContaining({ t: item, done: false }), expect.objectContaining({ t: doneItem, done: false }),
+    expect.objectContaining({ t: ownerItem, done: false }),
+  ]);
+  expect(world.notes.revision).toBe(revision + 4);
+  const formatItem = "Another owner item converted to text";
+  await field.fill(formatItem);
   await page.getByRole("button", { name: "Turn into text", exact: true }).click();
   const body = page.getByRole("textbox", { name: "Note", exact: true });
   await expect.poll(() => {
     const text = body.query();
     return text instanceof HTMLTextAreaElement ? text.value : "";
-  }).toContain(`${item}\n${doneItem}\n${ownerItem}`);
+  }).toContain(`${item}\n${doneItem}\n${ownerItem}\n${formatItem}`);
   await page.getByRole("button", { name: "Done", exact: true }).click();
-  await expect.poll(() => savedChecklist()?.body).toContain(ownerItem);
-  await expect.element(page.getByRole("button", { name: `Open ${renamed}`, exact: true })).toBeVisible();
+  await expect.poll(() => savedChecklist()?.body).toContain(formatItem);
+  await expect.element(reopened).toBeVisible();
   await close();
 });

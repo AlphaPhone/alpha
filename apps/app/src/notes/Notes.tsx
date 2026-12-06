@@ -347,9 +347,10 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
   };
   const currentChecklist = checklist && heldDraft && editable && !reviewed && !menuOpen
     ? () => exactEditor() && noMenu() : undefined;
-  const offerDone = close !== undefined && heldDraft !== undefined && (thinDraft || currentChecklist !== undefined);
-  const bindDone = (button: HTMLButtonElement | null) => {
-    if (!button || !offerDone || !heldDraft) return;
+  const offerExit = close !== undefined && heldDraft !== undefined && (thinDraft || currentChecklist !== undefined);
+  const offerChecklistBack = offerExit && currentChecklist !== undefined;
+  const bindEditorExit = (button: HTMLButtonElement | null) => {
+    if (!button || !offerExit || !heldDraft) return;
     return thinScreenDestination(button, () => {
       const editor = button.closest('[data-alpha-subview="notes-editor"]');
       if (!editor || !exactEditor() || !noMenu() || !Editor.canClose(readEditor())) return undefined;
@@ -466,7 +467,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
       className="relative inset-auto min-h-0 flex-1"
       data-alpha-subview="notes-editor"
       data-alpha-thin-layer={thinDraft ? "notes-editor" : checklist && openSavedNote(current) && !reviewed && !menuOpen ? checklistDraftLayer : undefined}
-      backLayer={thinDraft && close ? "notes-list" : undefined}
+      backLayer={(thinDraft && close) || offerChecklistBack ? "notes-list" : undefined}
+      backRef={offerChecklistBack ? bindEditorExit : undefined}
       title={<TitleField drafts={content} edit={edit} locked={!editable} offered={thinDraft} checklist={checklist ? {
         current: currentChecklist, revision: JSON.stringify([current.ticket, current.draft.base, current.draft.edits]),
       } : undefined} />}
@@ -484,7 +486,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
       } : undefined}
       onBack={close}
       onDone={close}
-      doneButtonProps={offerDone ? { ref: bindDone, "data-alpha-thin-control": "notes-list" } : undefined}
+      doneButtonProps={offerExit ? { ref: bindEditorExit, "data-alpha-thin-control": "notes-list" } : undefined}
       feedback={<>
         <TransferNotice runtime={runtime} />
         <NoteSharePanel open={reviewed}

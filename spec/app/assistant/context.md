@@ -564,6 +564,8 @@ outcome of a save.
 Add item on a saved checklist requires approval for the exact pending item.
 The receipt confirms the new row and empty New item field in the same editor.
 The normal Notes writer reports any storage failure separately.
+Back to notes in the saved checklist also requires approval. It keeps the
+ordinary close behavior and confirms the return to that Notes list.
 Filling Title on a saved checklist also needs approval for the exact
 replacement. The receipt checks the same Title field while the items stay
 in place. The title value stays out of screen descriptions.

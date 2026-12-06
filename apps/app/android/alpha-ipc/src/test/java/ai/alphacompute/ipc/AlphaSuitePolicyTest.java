@@ -2055,10 +2055,18 @@ public final class AlphaSuitePolicyTest {
         String title = """
             {"role":"field","label":"Title","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6","consequence":"outward"}
             """.strip();
-        var full = ThinNotesObservation.offer(notes, shape.formatted(String.join(",", more, done, title, entry, add)));
+        String back = """
+            {"role":"button","label":"Back to notes","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c7","consequence":"destructive"}
+            """.strip();
+        var full = ThinNotesObservation.offer(notes, shape.formatted(String.join(",", back, more, done, title, entry, add)));
         assertNotNull(full);
-        assertEquals(List.of("More", "Done", "Title", "New item", "Add item"), full.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals(List.of("Back to notes", "More", "Done", "Title", "New item", "Add item"), full.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals("destructive", full.controls().getFirst().consequence());
         assertEquals("destructive", full.controls().getLast().consequence());
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(back.replace(",\"consequence\":\"destructive\"", ""))));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(back.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(back)));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, full.layer(), "button", "Back to notes", "unsent text"));
         assertEquals("outward", ThinNotesObservation.ownerReviewConsequence(notes, full.layer(), "field", "Title"));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(title.replace(",\"consequence\":\"outward\"", ""))));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(title.replace("field", "button"))));
