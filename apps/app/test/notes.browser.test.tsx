@@ -154,6 +154,60 @@ async function pressNamed(label: string) {
   await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
 }
 
+it('Works Launcher Notes Share (spec/app/notes/actions.md, "Story: Share a note")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const title = "Launcher share test";
+  const body = "Private draft text that stays in Notes.";
+  world.notes.notes.unshift(note("launcher-share-note", title, body, world.now));
+  const review = textReview(world.notes.owner, "open-share-actions", { type: "screen_press", label: "More" });
+  world.telephony.textReview = review;
+  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
+  const asking = assistant.runtime(alpha);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await page.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const askToPress = async (label: "More" | "Share note" | "Close share", id: string, scope = page.getByRole("region", { name: "Ask Alpha", exact: true })) => {
+    const open = scope.getByRole("button", { name: "Open conversation", exact: true });
+    if (open.query() !== null) await open.click();
+    await scope.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Opening the available Notes control."];
+    world.ask.nextActions = () => {
+      if (id === review.proposal.id) return bindDirect(world, review);
+      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
+      return [directProposal(id)];
+    };
+    await scope.getByRole("button", { name: "Send", exact: true }).click();
+    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: id, outcome: "applied" }));
+  };
+  const revision = world.notes.revision;
+  await expect.element(page.getByRole("button", { name: "More", exact: true })).toBeEnabled();
+  await askToPress("More", review.proposal.id);
+  const menu = page.getByRole("dialog", { name: "Note actions", exact: true });
+  await expect.element(menu.getByRole("menuitem", { name: "Share note", exact: true })).toBeEnabled();
+  const retained = menu.element();
+  const menuAsk = menu.getByRole("region", { name: "Ask Alpha", exact: true });
+  await askToPress("Share note", "show-launcher-share", menuAsk);
+  const share = page.getByRole("dialog", { name: "Share", exact: true });
+  await expect.element(share.getByRole("button", { name: "Close share", exact: true })).toBeEnabled();
+  const shareAsk = share.getByRole("region", { name: "Ask Alpha", exact: true });
+  await expect.element(shareAsk, { timeout: 3_000 }).toBeInTheDocument();
+  await askToPress("Close share", "dismiss-launcher-share", shareAsk);
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", layer: "Share", controls: [{ role: "button", label: "Close share" }] } });
+  expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toContain(body);
+  await expect.element(share).not.toBeInTheDocument();
+  await expect.element(menu.getByRole("menuitem", { name: "Share note", exact: true })).toBeEnabled();
+  expect(menu.element()).toBe(retained);
+  expect({ copied: world.settings.copied, revision: world.notes.revision }).toEqual({ copied: [], revision });
+  await close();
+});
+
 // spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "The owner narrows the list to a folder, and clears the filter"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Select and delete notes")', async () => {
   onTestFinished(closeAll);

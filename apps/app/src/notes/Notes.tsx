@@ -68,7 +68,10 @@ const noteActionsTitle = "Note actions";
 const noteRowNumbers = new WeakMap<HTMLButtonElement, number>();
 
 function showsNoteActions(trigger: HTMLButtonElement, menu: Element): boolean {
-  return menu.id !== "" && menu.matches('[role="menu"][data-state="open"]') && menu.getAttribute("aria-label") === noteActionsTitle
+  const companionMenu = menu.matches('[role="dialog"][data-alpha-menu-dialog]')
+    && menu.querySelector('[role="menu"][data-alpha-menu-actions]')?.getAttribute("aria-label") === noteActionsTitle;
+  return menu.id !== "" && (menu.getAttribute("role") === "menu" || companionMenu) && menu.getAttribute("data-state") === "open"
+    && menu.getAttribute("aria-label") === noteActionsTitle
     && trigger.getAttribute("aria-controls") === menu.id && trigger.getAttribute("aria-expanded") === "true";
 }
 
@@ -528,23 +531,29 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
   };
   const offerMore = heldDraft !== undefined && (thinDraft || currentChecklist !== undefined) && actions.can(sharing, "Owner");
   const describeActions = heldDraft !== undefined && (kind === "Text" || checklist) && menuBound && actionsState.open && !reviewed;
+  const captureMore = (trigger: HTMLButtonElement) => {
+    if (!offerMore) return undefined;
+    const editor = trigger.closest('[data-alpha-subview="notes-editor"]');
+    if (!editor || !exactEditor() || trigger.getAttribute("aria-expanded") !== "false" || actionsRef.current !== null
+      || !canOpenMenu(readActions(), sharing.note, sharing.revision, sharing.link, sharing.saved, "Owner")) return undefined;
+    const next = pending.snapshot();
+    const field = checklist ? pendingItemAt(editor, next) : null;
+    if (checklist && !field) return undefined;
+    return () => {
+      const opened = readActions();
+      const menu = actionsRef.current;
+      return menu && exactEditor() && editor.contains(trigger) && showsNoteActions(trigger, menu)
+        && (!field || (editor.contains(field) && pending.snapshot() === next && field.value === next.text))
+        && opened.open && !opened.sharing
+        && opened.owner === current.owner && opened.note === current.note && opened.revision === current.draft.base ? menu : undefined;
+    };
+  };
   const bindMore = (trigger: HTMLButtonElement | null) => {
     moreRef.current = trigger;
     if (!trigger || !offerMore || !heldDraft) return;
     const cleanup = thinScreenDestination(trigger, () => {
-      const editor = trigger.closest('[data-alpha-subview="notes-editor"]');
-      if (!editor || !exactEditor() || trigger.getAttribute("aria-expanded") !== "false" || actionsRef.current !== null
-        || !canOpenMenu(readActions(), sharing.note, sharing.revision, sharing.link, sharing.saved, "Owner")) return undefined;
-      const next = pending.snapshot();
-      const field = checklist ? pendingItemAt(editor, next) : null;
-      if (checklist && !field) return undefined;
-      return (anchor) => {
-        const opened = readActions();
-        return exactEditor() && editor.contains(trigger) && anchor === actionsRef.current && showsNoteActions(trigger, anchor)
-          && (!field || (editor.contains(field) && pending.snapshot() === next && field.value === next.text))
-          && opened.open && !opened.sharing
-          && opened.owner === current.owner && opened.note === current.note && opened.revision === current.draft.base;
-      };
+      const shown = captureMore(trigger);
+      return shown && ((anchor) => anchor === shown());
     }, heldDraft);
     return () => {
       cleanup();
@@ -570,29 +579,39 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
     };
     return retained(shown) ? { menu, retained } : undefined;
   };
+  const captureOpenShare = (item: HTMLDivElement) => {
+    const source = captureShareMenu(false);
+    if (!source?.menu.contains(item) || shareCloseRef.current !== null || !canReviewShare(readActions(), "Owner")) return undefined;
+    return () => {
+      const dialog = shareCloseRef.current?.closest(`[role="dialog"][data-alpha-thin-layer="${shareLayer}"]`);
+      return dialog?.getAttribute("data-state") === "open" && source.retained(true)
+        && shareRef.current === item && source.menu.contains(item) ? dialog : undefined;
+    };
+  };
   const bindOpenShare = (item: HTMLDivElement | null) => {
     shareRef.current = item;
     if (!item || !previewOffer || !heldDraft) return;
     const retire = thinScreenDestination(item, () => {
-      const source = captureShareMenu(false);
-      if (!source?.menu.contains(item) || shareCloseRef.current !== null || !canReviewShare(readActions(), "Owner")) return undefined;
-      return (anchor) => source.retained(true) && shareRef.current === item && source.menu.contains(item)
-        && anchor === shareCloseRef.current?.closest(`[role="dialog"][data-alpha-thin-layer="${shareLayer}"]`)
-        && anchor.getAttribute("data-state") === "open";
+      const shown = captureOpenShare(item);
+      return shown && ((anchor) => anchor === shown());
     }, heldDraft);
     return () => {
       retire();
       if (shareRef.current === item) shareRef.current = null;
     };
   };
+  const captureCloseShare = (button: HTMLButtonElement) => {
+    const dialog = button.closest(`[role="dialog"][data-alpha-thin-layer="${shareLayer}"]`);
+    const source = captureShareMenu(true);
+    if (!dialog || dialog.getAttribute("data-state") !== "open" || !source || shareCloseRef.current !== button) return undefined;
+    return () => !dialog.isConnected && source.retained(false) ? source.menu : undefined;
+  };
   const bindCloseShare = (button: HTMLButtonElement | null) => {
     shareCloseRef.current = button;
     if (!button || !shareOpen || !heldDraft) return;
     const retire = thinScreenDestination(button, () => {
-      const dialog = button.closest(`[role="dialog"][data-alpha-thin-layer="${shareLayer}"]`);
-      const source = captureShareMenu(true);
-      if (!dialog || dialog.getAttribute("data-state") !== "open" || !source || shareCloseRef.current !== button) return undefined;
-      return (anchor) => !dialog.isConnected && anchor === source.menu && source.retained(false);
+      const restored = captureCloseShare(button);
+      return restored && ((anchor) => anchor === restored());
     }, heldDraft);
     return () => {
       retire();
@@ -615,8 +634,16 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
   const pinAsked = current.pinning !== "Unasked";
   const pinned = isFresh ? pinnedNew : pinAsked ? current.pinning === "ToPin" : organised.pinned;
   const pinWhenSaved = !isFresh && owner({ type: "pinWhenSaved", pinned: !organised.pinned });
+  const presentShare = (event: Event) => {
+    event.preventDefault();
+    const item = shareRef.current;
+    const shown = item && event.target === item ? captureOpenShare(item) : undefined;
+    const opened = actions.send(reviewShare, From.owner);
+    if (item) reportScreenPress(item, opened.then((result) => Exit.isSuccess(result) && shown
+      ? () => shown()?.querySelector("[data-alpha-assistant-in-layer]") != null : false));
+  };
   const shareChoice = isFresh ? sharingNew ? run(writer.shareNew()) : undefined
-    : menuBound ? actions.can(reviewShare, "Owner") ? staying(() => void actions.send(reviewShare, From.owner)) : undefined
+    : menuBound ? actions.can(reviewShare, "Owner") ? presentShare : undefined
       : shareWhenSaved ? run(writer.shareWhenSaved())
         : actions.can(sharing, "Owner") ? staying(() => { setUnboundMenu(false); void runtime.runPromise(reviewSaved(sharing)); }) : undefined;
   const pinChoice = isFresh ? pinningNew ? run(writer.pinNew(!pinnedNew)) : undefined
@@ -632,12 +659,20 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
       if (!open && actions.can({ type: "closeMenu" }, "Owner")) void actions.send({ type: "closeMenu" }, From.owner);
     }}>
       <MenuTrigger ref={bindMore} aria-label="More" data-alpha-thin-control={offerMore ? editorActionsLayer : undefined}
+        data-screen-press-receipt={offerMore ? "" : undefined}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || event.ctrlKey) return;
+          const trigger = event.currentTarget;
+          const shown = captureMore(trigger);
+          reportScreenPress(trigger, Promise.resolve(shown ? () => shown()?.querySelector("[data-alpha-assistant-in-layer]") != null : false));
+        }}
         className={cn(focusRing, "flex h-13 w-11 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
       <MenuContent ref={actionsRef} data-alpha-thin-layer={describeActions ? editorActionsLayer : undefined}
         data-alpha-thin-describe={describeActions ? "" : undefined} aria-label={noteActionsTitle} aria-labelledby={undefined}
         align="end" alignOffset={-61} sideOffset={4} className={noteMenuPanel}>
         {current.link.tie === "NoLink" && <MenuItem ref={bindOpenShare} aria-label="Share note"
-          data-alpha-thin-control={previewOffer ? shareLayer : undefined} data-consequence={previewOffer ? "none" : undefined}
+          data-alpha-thin-control={previewOffer ? shareLayer : undefined} data-screen-press-receipt={previewOffer ? "" : undefined}
+          data-consequence={previewOffer ? "none" : undefined}
           className={noteMenuItem} disabled={shareChoice === undefined} onSelect={shareChoice}><Share2 /> Share</MenuItem>}
         <MenuItem className={noteMenuItem} disabled={pinChoice === undefined} onSelect={pinChoice}><Pin /> {pinned ? "Unpin" : "Pin"}</MenuItem>
         <div role="separator" className="my-1 border-t border-border" />
@@ -676,7 +711,13 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
         <NoteSharePanel open={reviewed}
           close={() => { if (actions.can(closeShare, "Owner")) void actions.send(closeShare, From.owner); }}
           choose={chooseDestination} canSave={!native() || hasDocuments}
-          screenClose={shareOpen ? { layer: shareLayer, returnLayer: editorActionsLayer, bind: bindCloseShare } : undefined}
+          screenClose={shareOpen ? {
+            layer: shareLayer, returnLayer: editorActionsLayer, bind: bindCloseShare,
+            press: (button) => {
+              const restored = captureCloseShare(button);
+              reportScreenPress(button, Promise.resolve(restored ? () => restored()?.querySelector("[data-alpha-assistant-in-layer]") != null : false));
+            },
+          } : undefined}
           restore={() => (shareRef.current ?? moreRef.current)?.focus({ preventScroll: true })} />
         {current.draft.sync === "Conflicted" && <Alert variant="warn" className="mb-2">Note changed
           <div className="mt-2 flex flex-wrap gap-2">
