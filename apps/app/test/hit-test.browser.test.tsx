@@ -4695,10 +4695,16 @@ describe("Browser hit-test", () => {
     tg.messages.set(chat, [{ id: 1, chat, date: 1_700_000_001, text: "Telegram history stays private", out: false, mentioned: false, reactions: [], fromName: title }]);
     tg.messages.set(telegramChannel, [{ id: 2, chat: telegramChannel, date: 1_700_000_002, text: "Broadcast history stays private", out: false, mentioned: false, reactions: [], fromName: channelTitle }]);
     const searches: Array<readonly [string, string]> = [];
+    const clearSearchRead = Promise.withResolvers<void>();
+    const clearSearchReply = Promise.withResolvers<void>();
     const lateSearch = Promise.withResolvers<void>();
     const lateReply = Promise.withResolvers<void>();
     tg.chatSearch = async (peer, query) => {
       searches.push([peer, query]);
+      if (query === "telegram history stays") {
+        await clearSearchRead.promise;
+        clearSearchReply.resolve();
+      }
       if (query !== "stays private") return;
       await lateSearch.promise;
       lateReply.resolve();
@@ -4750,17 +4756,47 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByLabelText("Searching messages")).toBeVisible();
     await later(telegramApp.alpha, 350);
     await expect.poll(() => document.querySelector('[aria-label="Chat search results"]')?.textContent).toContain("Telegram history stays private");
-    expect(JSON.stringify(thinOffer())).not.toMatch(/Telegram history|Fixture confidential contact|701067|701073|user:82|Mute chat|Clear chat search/u);
-    const oldField = thinOffer()?.controls.find(({ role }) => role === "field")?.id ?? "";
+    const clearChat = page.getByRole("button", { name: "Clear chat search", exact: true });
+    await expect.element(clearChat).toBeEnabled();
+    const searchOffer = thinOffer();
+    const oldClear = searchOffer?.controls.find(({ label }) => label === "Clear chat search");
+    expect(oldClear).toMatchObject({ role: "button", label: "Clear chat search", id: expect.any(String) });
+    expect(JSON.stringify(searchOffer)).not.toMatch(/Telegram history|Fixture confidential contact|701067|701073|user:82|Mute chat/u);
+    const oldField = searchOffer?.controls.find(({ role }) => role === "field")?.id ?? "";
     await searchField.fill("Owner query replaced earlier text");
+    expect(thinBridge()?.perform(oldClear?.id ?? "")).toBe("refused");
     expect(thinBridge()?.perform(oldField, "Stale query")).toBe("refused");
     await expect.element(searchField).toHaveValue("Owner query replaced earlier text");
+    const retainedField = searchField.element();
+    const retainedSearch = retainedField.closest("[data-alpha-telegram-chat-search]");
+    const readChat = () => telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.shown.get()));
+    try {
+      await actThin("Search in chat", "Telegram history stays");
+      await expect.element(page.getByLabelText("Searching messages")).toBeVisible();
+      await later(telegramApp.alpha, 350);
+      await expect.poll(() => searches).toEqual([[chat, "telegram history"], [chat, "telegram history stays"]]);
+      await actThin("Clear chat search");
+      await expect.element(searchField).toHaveValue("");
+      await expect.element(clearChat).not.toBeInTheDocument();
+      await expect.element(page.getByLabelText("Searching messages")).not.toBeInTheDocument();
+      expect(searchField.element()).toBe(retainedField);
+      expect(searchField.element().closest("[data-alpha-telegram-chat-search]")).toBe(retainedSearch);
+      expect(retainedChat?.querySelector("[data-alpha-chat-scroller]")).toBe(retainedTimeline);
+      expect(document.querySelector('[aria-label="Chat search results"]')).toBeNull();
+    } finally {
+      clearSearchRead.resolve();
+    }
+    await clearSearchReply.promise;
+    await later(telegramApp.alpha, 1);
+    const afterClear = readChat();
+    expect([afterClear.conversation.state.chat, afterClear.chatSearching, afterClear.chatFound]).toEqual([chat, false, undefined]);
+    expect(searches).toEqual([[chat, "telegram history"], [chat, "telegram history stays"]]);
     try {
       await actThin("Search in chat", "stays private");
       await expect.element(searchField).toHaveValue("stays private");
       await expect.element(page.getByLabelText("Searching messages")).toBeVisible();
       await later(telegramApp.alpha, 350);
-      await expect.poll(() => searches).toEqual([[chat, "telegram history"], [chat, "stays private"]]);
+      await expect.poll(() => searches).toEqual([[chat, "telegram history"], [chat, "telegram history stays"], [chat, "stays private"]]);
       const oldClose = await actThin("Close chat search");
       await expect.element(searchField).not.toBeInTheDocument();
       await expect.element(telegramField).toHaveValue("");
@@ -4776,7 +4812,7 @@ describe("Browser hit-test", () => {
     }
     await lateReply.promise;
     await later(telegramApp.alpha, 1);
-    const afterLate = telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.shown.get()));
+    const afterLate = readChat();
     expect([afterLate.conversation.state.chat, afterLate.chatSearching, afterLate.chatFound]).toEqual([chat, false, undefined]);
     await expect.element(page.getByLabelText("Searching messages")).not.toBeInTheDocument();
     expect(document.querySelector('[aria-label="Chat search results"]')).toBeNull();

@@ -77,12 +77,13 @@ whole typing pause when something is typed, and not at all when it is
 cleared.
 
 In a settled authenticated chat in standalone Telegram, Ask Alpha can
-open Chat options, press Search in chat, fill that field, and press Close
-chat search. The query uses the open chat's existing debounced search.
-Closing clears that query and retires its pending answer. The same chat
-and its timeline remain open. The screen descriptions use the fixed
-menu, field and close labels. Chat identities, query text and results
-stay with the owner.
+open Chat options, press Search in chat, fill that field, press Clear chat
+search, or press Close chat search. The query uses the open chat's existing
+debounced search. Clearing keeps the same field open, empties it and drops its
+results without another request. Clearing or closing retires the pending
+answer. The same chat and timeline remain open. The screen descriptions
+use the fixed menu, field, clear and close labels. Chat identities, query
+text and results stay with the owner.
 
 ```quint
 import read as R from "../../kit/read"

@@ -283,6 +283,18 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(telegram, compose.replace("Chat options", "Mute chat")));
         assertNull(ThinNotesObservation.offer(telegram, search.replace("Close chat search", "Send")));
         assertNull(ThinNotesObservation.offer(telegram, search.replace("\"field\"", "\"button\"")));
+        String clear = "{\"role\":\"button\",\"label\":\"Clear chat search\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"}";
+        String close = "{\"role\":\"button\",\"label\":\"Close chat search\"";
+        String withClear = search.replace(close, clear + "," + close);
+        var filledSearch = ThinNotesObservation.offer(telegram, withClear);
+        assertNotNull(filledSearch);
+        assertEquals(List.of("Search in chat", "Clear chat search", "Close chat search"),
+            filledSearch.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, withClear));
+        assertNull(ThinNotesObservation.offer(telegram, withClear.replace(clear, clear.replace("\"button\"", "\"field\""))));
+        assertNull(ThinNotesObservation.offer(telegram, withClear.replace("Clear chat search", "Close chat search")));
+        assertNull(ThinNotesObservation.offer(telegram, search.replace("Close chat search", "Clear chat search")));
+        assertNull(ThinNotesObservation.offer(telegram, single.formatted("telegram-chat-options", "Clear chat search")));
         assertNull(ThinNotesObservation.offer(telegram, single.formatted("telegram-chat-options", "Mute chat")));
         assertNull(ThinNotesObservation.offer(telegram, single.formatted("telegram-chat-filters", "Chat options")));
     }

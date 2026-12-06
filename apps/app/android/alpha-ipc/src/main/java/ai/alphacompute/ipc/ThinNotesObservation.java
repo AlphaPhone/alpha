@@ -298,7 +298,7 @@ public final class ThinNotesObservation {
             if (directions && (!maps(profile) || controls.length() > 3)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
             if ((telegramChat || telegramMenu) && (!telegram || controls.length() != 1)) return null;
-            if (telegramSearch && (!telegram || controls.length() != 2)) return null;
+            if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if ((alarmDraft || savedAlarm || cityPicker) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (savedAlarm && controls.length() != 1) return null;
             if (cityPicker && controls.length() > 3) return null;
@@ -468,10 +468,10 @@ public final class ThinNotesObservation {
                         || messageDraftField(profile, layer, role, label))))
                     || (telegramChat && !chatTools)
                     || (telegramMenu && (id == null || !"button".equals(role) || !"Search in chat".equals(label)))
-                    || (telegramSearch && (id == null || !("button".equals(role) && "Close chat search".equals(label)
+                    || (telegramSearch && (id == null || !("button".equals(role) && ("Close chat search".equals(label) || "Clear chat search".equals(label))
                         || "field".equals(role) && "Search in chat".equals(label))))
                     || (telegramApp && (("Chat options".equals(label) && !chatTools)
-                        || ("Close chat search".equals(label) && !telegramSearch)
+                        || (("Close chat search".equals(label) || "Clear chat search".equals(label)) && !telegramSearch)
                         || ("Search in chat".equals(label) && !telegramMenu && !telegramSearch)))
                     || (slackThread && (id == null || !"button".equals(role) || !"Back to channel".equals(label)))
                     || (cityPicker && (id == null || !("field".equals(role) && "Search cities".equals(label))
@@ -506,6 +506,9 @@ public final class ThinNotesObservation {
             }
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
+            if (telegramSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
+                || allowed.stream().noneMatch(control -> "Search in chat".equals(control.label()))
+                || allowed.stream().noneMatch(control -> "Close chat search".equals(control.label())))) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
             if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
             return new Offer(revision.longValue(), layer, List.copyOf(allowed), publicTitle);

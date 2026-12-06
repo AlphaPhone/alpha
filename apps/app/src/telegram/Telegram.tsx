@@ -817,6 +817,7 @@ type ChatSearch = { readonly query: string; readonly revision: number };
 type ThinChatSearchBar = {
   readonly panel: Ref<HTMLDivElement>;
   readonly query: RefCallback<HTMLInputElement>;
+  readonly clear: RefCallback<HTMLButtonElement>;
   readonly close: RefCallback<HTMLButtonElement>;
   readonly chatLayer: string;
   readonly revision: number;
@@ -855,6 +856,7 @@ function InChatSearchBar({
             aria-label="Search in chat"
             placeholder="Search in chat"
             clearLabel="Clear chat search"
+            clearButtonProps={thin ? { ref: thin.clear, "data-alpha-thin-control": "telegram-chat-search", "data-consequence": "none" } : undefined}
             value={query}
             onValueChange={onQueryChange}
             data-alpha-thin-control={thin ? "" : undefined}
@@ -1575,6 +1577,27 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
       confirmed: () => current() && input.value === query,
     } : undefined);
   };
+  const bindClearChatQuery = (button: HTMLButtonElement | null) => {
+    if (!button || !chatSearch || chatSearch.query === "" || searchVisit === undefined) return undefined;
+    const revision = String(chatSearch.revision);
+    return thinScreenDestination(button, () => {
+      const chat = chatRef.current;
+      const panel = searchRef.current;
+      const timeline = chat?.querySelector("[data-alpha-chat-scroller]");
+      const input = panel?.querySelector<HTMLInputElement>("input[type='search']");
+      if (!chat || !panel || !timeline || !input || !chat.contains(panel) || !panel.contains(button)
+        || panel.getAttribute("data-alpha-draft-revision") !== revision || input.value !== chatSearch.query || !searchCurrent()) return undefined;
+      const next = String(chatSearch.revision + 1);
+      return (arrived) => {
+        const latest = desk.shown.get();
+        return arrived === panel && searchRef.current === panel && chatRef.current === chat
+          && chat.contains(panel) && chat.contains(timeline) && panel.contains(input) && !button.isConnected
+          && panel.getAttribute("data-alpha-draft-revision") === next && input.value === ""
+          && searchCurrent() && !latest.chatSearching && latest.chatFound === undefined
+          && panel.querySelector("[aria-label='Chat search results'],[aria-label='Searching messages']") === null;
+      };
+    }, JSON.stringify([searchVisit, revision]));
+  };
   const close = { type: "closeChat" } as const;
   const canClose = desk.chatCan(close);
   const offersBack = thinList !== undefined && thinDraft && draft === "" && canClose && state.read.status === "Loaded"
@@ -1656,7 +1679,7 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
           }}
           onClose={closeChatSearch}
           thin={searchVisit === undefined ? undefined : {
-            panel: searchRef, query: bindChatQuery, chatLayer, revision: chatSearch.revision,
+            panel: searchRef, query: bindChatQuery, clear: bindClearChatQuery, chatLayer, revision: chatSearch.revision,
             close: (button) => bindSearchStage(button, "search", "chat"),
           }}
         />
