@@ -374,6 +374,7 @@ public final class ThinNotesObservation {
                     || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel selection".equals(label)))
                     || (files && "Cancel selection".equals(label) && !fileSelection)
                     || (files && "Refresh".equals(label) && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
+                    || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (fileDestinationTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (photoSections && !(photoTools || photoTab))

@@ -167,6 +167,7 @@ const closeTrashEvent = { type: "closeTrash" } as const;
 const cancelSelectionEvent = { type: "cancelSelection" } as const;
 const closeDestinationEvent = { type: "closeMoveTo" } as const;
 const refreshEvent = { type: "refresh" } as const;
+const openTopEvent = { type: "openTop" } as const;
 const destinationLayers = { copy: "files-copy-to", move: "files-move-to" } as const;
 type ListingDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
 type Sort = Pick<ListingDisplay, "order" | "reversed">;
@@ -193,7 +194,7 @@ function settledLibrary(state: FilesState): boolean {
 
 function backThroughLibrary(state: FilesState): LibraryMove | undefined {
   const layer = backLayer(state);
-  if (layer === "TopLayer") return { type: "openTop" };
+  if (layer === "TopLayer") return openTopEvent;
   if (layer === "UpLayer") return { type: "openCrumb", depth: state.trail.length - 1 };
   return undefined;
 }
@@ -206,25 +207,42 @@ function takesLibraryMove(state: FilesState, move: LibraryMove): boolean {
   return move.type === "openTop" ? back?.type === "openTop" : back?.type === "openCrumb" && back.depth === move.depth;
 }
 
-function bindLibraryMove({ element, move, runtime, currentLibrary, sourceVisit }: {
-  element: HTMLButtonElement;
+function canBrowseStorage(state: FilesState): boolean {
+  return !state.inCategory && !state.handed && backLayer(state) === "UpLayer" && state.storage.status === "Loaded"
+    && settledLibrary(state) && enabled(state, openTopEvent, "Owner");
+}
+
+function bindLibraryMove({ element, move, runtime, currentLibrary, sourceVisit, storageMenu }: {
+  element: HTMLElement;
   move: LibraryMove;
   runtime: FilesProps["runtime"];
   currentLibrary: () => HTMLDivElement | null;
   sourceVisit: string;
+  storageMenu?: { readonly trigger: () => HTMLButtonElement | null; readonly ticket: number };
 }) {
   return thinScreenDestination(element, () => {
     const source = currentLibrary();
     const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
-    if (!source?.contains(element) || source.dataset.alphaFilesNavigation !== sourceVisit
-      || libraryVisit(before) !== sourceVisit || !takesLibraryMove(before, move)) return undefined;
+    if (!source || source.dataset.alphaFilesNavigation !== sourceVisit || libraryVisit(before) !== sourceVisit) return undefined;
+    const frame = source.parentElement;
+    const menu = storageMenu === undefined ? null : element.closest("[role='menu'][data-alpha-thin-layer='files-options']");
+    if (storageMenu === undefined) {
+      if (!source.contains(element) || !takesLibraryMove(before, move)) return undefined;
+    } else {
+      const trigger = storageMenu.trigger();
+      if (move.type !== "openTop" || !frame || !trigger || !source.contains(trigger) || !menu?.id
+        || trigger.getAttribute("aria-expanded") !== "true" || trigger.getAttribute("aria-controls") !== menu.id
+        || !canBrowseStorage(before) || before.storage.ticket !== storageMenu.ticket) return undefined;
+    }
     const destination = libraryVisit(step(before, move, "Owner").state);
     return (anchor) => {
       if (anchor !== currentLibrary() || anchor.getAttribute("data-alpha-files-navigation") !== destination) return false;
       const after = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
-      return settledLibrary(after) && libraryVisit(after) === destination;
+      return settledLibrary(after) && libraryVisit(after) === destination && (storageMenu === undefined
+        || (anchor.parentElement === frame && !source.isConnected && !menu?.isConnected && after.storage.ticket === storageMenu.ticket
+          && anchor.querySelector('[role="group"][aria-label="Categories"]') !== null));
     };
-  }, JSON.stringify([sourceVisit, move]));
+  }, JSON.stringify([sourceVisit, move, storageMenu?.ticket]));
 }
 
 function bindTrashNavigation({ element, move, runtime, homeVisit }: {
@@ -462,6 +480,7 @@ export function Files({ runtime, alpha }: FilesProps) {
   const [draft, setDraft] = useState<FilterDraft>({ text: "", kind: undefined, from: 0, visit: "" });
   const [filtering, setFiltering] = useState(false);
   const libraryRef = useRef<HTMLDivElement>(null);
+  const toolsRef = useRef<HTMLButtonElement>(null);
   const hold = useCallback((held: () => void) => {
     const fiber = runtime.runFork(fileRowHeld(held));
     return () => fiber.interruptUnsafe();
@@ -567,7 +586,11 @@ export function Files({ runtime, alpha }: FilesProps) {
   const pickFile = { type: "openPicker", replacing: 0 } as const;
   const canPick = atTop && recent.can(pickFile, "Owner");
   const canScan = atTop && scan.can({ type: "start" }, "Owner");
-  const showStorage = backLayer(state) !== "TopLayer" && owner({ type: "openTop" });
+  const showStorage = backLayer(state) !== "TopLayer" && owner(openTopEvent);
+  const browseStorageVisit = showStorage && canBrowseStorage(state) ? navigationVisit : undefined;
+  const browseStorageRef: RefCallback<HTMLDivElement> = (element) => element === null || browseStorageVisit === undefined ? undefined
+    : bindLibraryMove({ element, move: openTopEvent, runtime, currentLibrary: () => libraryRef.current, sourceVisit: browseStorageVisit,
+      storageMenu: { trigger: () => toolsRef.current, ticket: state.storage.ticket } });
   const showTools = showFilter || refresh || makeFolder || owner(changeLayout) || canPick || canScan || showStorage;
   const [firstListed] = sorted;
   const canChoose = !groupedCategory && firstListed !== undefined && owner({ type: "toggle", target: firstListed.id });
@@ -659,7 +682,7 @@ export function Files({ runtime, alpha }: FilesProps) {
           {selecting && owner({ type: "selectAll" }) && <Button variant="ghost" className="h-11 px-3" onClick={() => tell({ type: "selectAll" })}>Select all</Button>}
           {!selecting && showTools && (
             <Menu>
-              <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label={atTop ? "Files tools" : "Files options"} data-alpha-thin-control="files-options" className={atTop ? "size-11! min-w-11!" : undefined}><Ellipsis /></Button></MenuTrigger>
+              <MenuTrigger asChild><Button ref={toolsRef} variant="ghost" size="icon" aria-label={atTop ? "Files tools" : "Files options"} data-alpha-thin-control="files-options" className={atTop ? "size-11! min-w-11!" : undefined}><Ellipsis /></Button></MenuTrigger>
               <MenuContent data-alpha-thin-layer="files-options" {...(atTop ? { className: "w-max min-w-0" } : { sideOffset: 44, alignOffset: 4, className: optionsPanel })}>
                 {canScan && <MenuItem className={topRow} onSelect={() => void runtime.runPromise(startScan())}>Scan document</MenuItem>}
                 {canPick && <MenuItem className={topRow} onSelect={() => void recent.send(pickFile, From.owner)}>Open and remember a file</MenuItem>}
@@ -691,7 +714,9 @@ export function Files({ runtime, alpha }: FilesProps) {
                 {refresh && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => tell(refreshEvent)}
                   ref={refreshVisit === undefined ? undefined : bindRefresh}
                   data-alpha-thin-control={refreshVisit === undefined ? undefined : "files-library"}>{!atTop && <RefreshCw />}Refresh</MenuItem>}
-                {showStorage && <MenuItem className={optionRow} onSelect={() => tell({ type: "openTop" })}><HardDrive />Browse storage</MenuItem>}
+                {showStorage && <MenuItem className={optionRow} onSelect={() => tell(openTopEvent)}
+                  ref={browseStorageVisit === undefined ? undefined : browseStorageRef}
+                  data-alpha-thin-control={browseStorageVisit === undefined ? undefined : "files-library"}><HardDrive />Browse storage</MenuItem>}
               </MenuContent>
             </Menu>
           )}

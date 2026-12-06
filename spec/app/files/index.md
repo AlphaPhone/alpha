@@ -370,6 +370,10 @@ own listing to settle, or for the start page to be mounted again. The
 screen offer includes fixed control names and carries no volume names,
 paths, or listed file and folder names.
 
+In the options menu of an ordinary settled nested folder, Browse storage
+returns to the start page in one press. Ask Alpha confirms when the same
+Files view shows the ready start page with its retained storage read.
+
 ```quint
 pure def canOpenVolume(s: Files, target: int, by: Actor): bool =
   by == Owner and browse(s) == AtTop and s.volumes.some(v => v.id == target)

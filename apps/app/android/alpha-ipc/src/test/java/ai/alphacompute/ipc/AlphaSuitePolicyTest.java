@@ -452,6 +452,16 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, refresh.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), refresh));
 
+        String browseStorage = refresh.replace("Refresh", "Browse storage");
+        var browse = ThinNotesObservation.offer(files, browseStorage);
+        assertNotNull(browse);
+        assertEquals(handle, browse.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, browseStorage.replace("files-options", "files-library")));
+        assertNull(ThinNotesObservation.offer(files, browseStorage.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(files, browseStorage.replace(",\"id\":\"" + handle + "\"", "")));
+        assertNull(ThinNotesObservation.offer(notes, browseStorage.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), browseStorage));
+
         String details = actions.replace("files-preview-options", "files-preview-details").replace("\"Details\"", "\"Close details\"");
         var card = ThinNotesObservation.offer(files, details);
         assertNotNull(card);
