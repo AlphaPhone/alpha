@@ -1,6 +1,7 @@
 // spec/app/workflows/list.md, "Filter choices are made on a sheet and take effect together, on Done"
 import { Button, RadioGroup, RadioGroupItem, Sheet, SheetContent } from "@repo/ui";
 import { Check, RotateCw } from "lucide-react";
+import type { Ref } from "react";
 import type { Event, KindFilter, Listing, StatusFilter } from "../../gen/app__workflows__list.ts";
 
 export const kinds = {
@@ -26,11 +27,12 @@ interface FiltersProps {
   can: (event: Event) => boolean;
   send: (event: Event) => void;
   refresh: () => void;
+  refreshRef?: Ref<HTMLButtonElement>;
   restoreFocus: () => void;
 }
 
 /** The unapplied type and status choices on the Workflows filter sheet. */
-export function Filters({ listing, can, send, refresh, restoreFocus }: FiltersProps) {
+export function Filters({ listing, can, send, refresh, refreshRef, restoreFocus }: FiltersProps) {
   const dismiss = { type: "dismissFilters" } as const;
   const availableStatuses = entries(statuses).filter(([status]) => status !== "Removed" || listing.owner > 0);
   return (
@@ -72,10 +74,8 @@ export function Filters({ listing, can, send, refresh, restoreFocus }: FiltersPr
           </RadioGroup>
         </fieldset>
         <Button variant="ghost" aria-label="Refresh list" className="mt-4 h-12 min-w-11 justify-start rounded-lg px-0"
-          disabled={listing.list.status === "Loading"} onClick={() => {
-            if (can(dismiss)) send(dismiss);
-            refresh();
-          }}><RotateCw aria-hidden className="size-4.5" /></Button>
+          data-alpha-thin-control={refreshRef ? "workflows-list" : undefined} ref={refreshRef}
+          disabled={listing.list.status === "Loading"} onClick={refresh}><RotateCw aria-hidden className="size-4.5" /></Button>
       </SheetContent>
     </Sheet>
   );

@@ -466,6 +466,7 @@
     {"id":"workflows.open","area":"workflows","kind":"open","what":"Open Workflows","cases":["screen.open-workflows"],"journeys":["workflows.test.tsx"]},
     {"id":"workflows.see","area":"workflows","kind":"see","what":"What is on Workflows, as the agent reads it","cases":["screen.see-workflows"],"journeys":[]},
     {"id":"workflows.refresh","area":"workflows","kind":"button","what":"Press Refresh list in the Filter workflows sheet","cases":["screen.open-workflow-filters","screen.press-refresh-workflows"],"journeys":["workflows.test.tsx","workflows.browser.test.tsx"]},
+    {"id":"workflows.standalone-list-reads","area":"workflows","kind":"flow","what":"Refresh the filtered Workflows list and retry its failed read on the same signed-in view","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"workflows.list","area":"workflows","kind":"crud-read","resource":"workflow","what":"Say which workflows I have and which run today","cases":["workflows.list","workflows.list-after-create","workflows.list-after-remove","workflows.scheduled-today","workflows.scheduled-today-after-create","workflows.list-after-qa-text-stats"],"journeys":["workflows.test.tsx"]},
     {"id":"workflows.run","area":"workflows","kind":"flow","what":"Run a workflow","cases":["workflows.run-morning-check-in"],"journeys":["workflows.test.tsx"]},
     {"id":"workflows.more-history","area":"workflows","kind":"button","what":"Reveal the next history page for the same standalone workflow","cases":[],"journeys":["hit-test.browser.test.tsx"]},

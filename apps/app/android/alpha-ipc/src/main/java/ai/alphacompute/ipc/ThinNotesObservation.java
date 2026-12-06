@@ -448,6 +448,7 @@ public final class ThinNotesObservation {
                 case "telegram-file" -> "File";
                 case "workflows-run-history" -> "Run history";
                 case "workflows-clock-alarms" -> "Clock alarms";
+                case "workflows-filters" -> "Filter workflows";
                 case "workflows-step-input-options" -> "Input from";
                 case "workflows-step-operation-options" -> "Step";
                 case "workflows-save-review" -> "Review workflow";
@@ -498,6 +499,13 @@ public final class ThinNotesObservation {
                 if ((workflowsReview || "Review workflow".equals(label)) && (!workflows || !"button".equals(role)
                     || disabled || consequence != null || id == null
                     || (workflowsReview ? !"Cancel".equals(label) : !"workflows-step-draft".equals(layer)))) return null;
+                String workflowReadLayer = switch (label) {
+                    case "Refresh list" -> "workflows-filters";
+                    case "Retry workflows" -> "workflows-list";
+                    default -> null;
+                };
+                if (workflowReadLayer != null && (!workflows || !workflowReadLayer.equals(layer) || !"button".equals(role)
+                    || disabled || consequence != null || id == null)) return null;
                 if (workflows) {
                     boolean stepOrdinal = WORKFLOW_STEP_ORDINAL.matcher(label).matches();
                     if (workflowsInput ? !stepOrdinal || !"option".equals(role) || disabled || consequence != null || id == null : stepOrdinal) return null;

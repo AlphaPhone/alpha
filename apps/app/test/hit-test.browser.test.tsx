@@ -1313,12 +1313,20 @@ describe("Browser hit-test", () => {
     const runPath = "/api/workflow/executions/monthly-statement-r1";
     const runReads: string[] = [];
     const runWrites: string[] = [];
+    const listEndpoints = new Set(["/api/workflow/workflows", "/api/workflow/removed-workflows", "/api/triggers", "/api/scheduled-tasks"]);
+    const listReads: string[] = [];
+    let heldListRead: Promise<void> | undefined;
+    let failListRead = false;
     let failedRunRead = true;
     const opened = await openOver(fakeWorld(workflows, { agent: async (request) => {
       const path = new URL(request.url).pathname;
       if (path === runPath && request.method === "GET") {
         runReads.push(path);
         if (failedRunRead) return new Response(null, { status: 503 });
+      } else if (listEndpoints.has(path) && request.method === "GET") {
+        listReads.push(path);
+        await heldListRead;
+        if (failListRead) return new Response(null, { status: 503 });
       } else if (path.startsWith("/api/workflow/") && request.method !== "GET") {
         runWrites.push(path);
       }
@@ -1335,9 +1343,60 @@ describe("Browser hit-test", () => {
     await actThin("Filter workflows");
     const filters = page.getByRole("dialog", { name: "Filter workflows", exact: true });
     await expect.element(filters).toBeVisible();
+    const refreshList = filters.getByRole("button", { name: "Refresh list", exact: true });
+    await expect.element(refreshList).toBeEnabled();
+    refreshList.element().scrollIntoView({ block: "center" });
+    expect(thinOffer()?.controls.find(({ label }) => label === "Refresh list")).toMatchObject({ role: "button", label: "Refresh list", id: expect.any(String) });
     expect(thinOffer()).toMatchObject({ view: "workflows", layer: "workflows-filters", controls: expect.arrayContaining([
       expect.objectContaining({ role: "option", label: "Prompts" }),
     ]) });
+    const refreshId = () => {
+      refreshList.element().scrollIntoView({ block: "center" });
+      return thinOffer()?.controls.find(({ label }) => label === "Refresh list")?.id ?? "";
+    };
+    const staleRefresh = refreshId();
+    await filters.getByRole("radio", { name: "Prompts", exact: true }).click();
+    expect(thinBridge()?.perform(staleRefresh)).toBe("refused");
+    const sourceReads = listReads.length;
+    let releaseList = () => {};
+    heldListRead = new Promise<void>((resolve) => { releaseList = resolve; });
+    const refreshPress = refreshId();
+    expect(thinBridge()?.perform(refreshPress)).toBe("pending");
+    try {
+      await expect.element(filters).not.toBeInTheDocument();
+      await expect.poll(() => listReads.length - sourceReads).toBe(listEndpoints.size);
+      expect(thinBridge()?.status(refreshPress)).toBe("pending");
+    } finally {
+      heldListRead = undefined;
+      releaseList();
+    }
+    await expect.poll(() => thinBridge()?.status(refreshPress)).toBe("applied");
+    await expect.element(monthly).toBeVisible();
+    expect(listReads.slice(sourceReads).sort()).toEqual([...listEndpoints].sort());
+
+    failListRead = true;
+    await actThin("Filter workflows");
+    const failedRefresh = refreshId();
+    const failedReads = listReads.length;
+    expect(thinBridge()?.perform(failedRefresh)).toBe("pending");
+    const retryWorkflows = page.getByRole("button", { name: "Retry workflows", exact: true });
+    await expect.element(retryWorkflows).toBeEnabled();
+    await expect.poll(() => thinBridge()?.status(failedRefresh), { timeout: 5_500 }).toBe("uncertain");
+    expect(listReads.slice(failedReads).sort()).toEqual([...listEndpoints].sort());
+    const staleRetry = thinOffer()?.controls.find(({ label }) => label === "Retry workflows")?.id ?? "";
+    expect(staleRetry).not.toBe("");
+    await page.getByRole("button", { name: "Filter workflows", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(filters).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(staleRetry)).toBe("refused");
+    failListRead = false;
+    const retryReads = listReads.length;
+    await actThin("Retry workflows");
+    await expect.element(retryWorkflows).not.toBeInTheDocument();
+    await expect.element(monthly).toBeVisible();
+    expect(listReads.slice(retryReads).sort()).toEqual([...listEndpoints].sort());
+    expect(runWrites).toEqual([]);
+    await actThin("Filter workflows");
     await actThin("Prompts");
     await actThin("Done");
     await expect.element(filters).not.toBeInTheDocument();
