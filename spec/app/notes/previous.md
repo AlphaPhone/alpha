@@ -131,7 +131,8 @@ pure def sometimesFailed(p: Previous): bool = p.showing and p.read.status == R::
 In Launcher Notes, Ask Alpha can press the visible Previous notes menu
 item. After the read succeeds, Ask Alpha can describe Previous notes and
 press Return to Notes. After the owner opens an older note, Ask Alpha can
-press Back to previous notes. Screen offers use public labels and withhold
+press Back to previous notes. Each return confirms its original list has
+come back to the front. Screen offers use public labels and withhold
 the old rows, note titles, and contents. The owner can still open and read
 the individual notes.
 

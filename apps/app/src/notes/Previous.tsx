@@ -1,11 +1,12 @@
 // spec/app/notes/previous.md, "Story: Look at the notes from before"
 import { Alert, AppHeader, Button, cn, dockClearance, EmptyState, NoteRow, Spinner } from "@repo/ui";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { ChevronLeft, Folder } from "lucide-react";
 import { useRef, useSyncExternalStore } from "react";
 import { Machine } from "../../gen/app__notes__previous.effect.vibe";
 import type { Event, Previous as PreviousState } from "../../gen/app__notes__previous.ts";
 import { useMachine } from "../../gen/app__notes__previous.react.ts";
+import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { EarlierNotes } from "./previous.vibe";
@@ -33,28 +34,41 @@ export function Previous({ runtime, captureNotesReturn }: {
   const nextLayer = opened === undefined ? "notes-list" : previousListLayer;
   const sameReading = (current: PreviousState) => current.owner === state.owner && current.read.ticket === state.read.ticket;
   const readPrevious = () => runtime.runSync(Effect.flatMap(Machine, (current) => current.get()));
+  const captureBack = (button: HTMLButtonElement) => {
+    if (!observed) return undefined;
+    const before = readPrevious();
+    const panel = panelRef.current;
+    const old = oldRef.current;
+    if (!panel?.contains(button) || !sameReading(before) || !before.showing || before.read.status !== "Loaded"
+      || before.old !== state.old || (opened === undefined ? old !== null : !old?.isConnected)) return undefined;
+    if (old) {
+      return (anchor: Element) => {
+        const after = readPrevious();
+        return anchor === panel && panelRef.current === panel && !old.isConnected && sameReading(after)
+          && after.showing && after.read.status === "Loaded" && after.old === 0;
+      };
+    }
+    const returned = captureNotesReturn(before.owner);
+    if (!returned) return undefined;
+    return (anchor: Element) => {
+      const after = readPrevious();
+      return !panel.isConnected && sameReading(after) && !after.showing && returned(anchor);
+    };
+  };
   const bindBack = (button: HTMLButtonElement | null) => {
     if (!button || !observed) return;
-    return thinScreenDestination(button, () => {
-      const before = readPrevious();
-      const panel = panelRef.current;
-      const old = oldRef.current;
-      if (!panel?.contains(button) || !sameReading(before) || !before.showing || before.read.status !== "Loaded"
-        || before.old !== state.old || (opened === undefined ? old !== null : !old?.isConnected)) return undefined;
-      if (old) {
-        return (anchor) => {
-          const after = readPrevious();
-          return anchor === panel && panelRef.current === panel && !old.isConnected && sameReading(after)
-            && after.showing && after.read.status === "Loaded" && after.old === 0;
-        };
-      }
-      const returned = captureNotesReturn(before.owner);
-      if (!returned) return undefined;
-      return (anchor) => {
-        const after = readPrevious();
-        return !panel.isConnected && sameReading(after) && !after.showing && returned(anchor);
-      };
-    }, `${state.owner}/${state.read.ticket}/${state.old}`);
+    return thinScreenDestination(button, () => captureBack(button), `${state.owner}/${state.read.ticket}/${state.old}`);
+  };
+  const leave = (button: HTMLButtonElement) => {
+    const returned = captureBack(button);
+    const moved = machine.send(back, From.owner);
+    reportScreenPress(button, moved.then((result) => Exit.isSuccess(result) ? () => {
+      if (!returned) return false;
+      const root = seeScreen(button.ownerDocument)?.root;
+      const selector = `[data-alpha-thin-layer="${nextLayer}"]`;
+      const anchor = root?.matches(selector) ? root : root?.querySelector(selector);
+      return anchor != null && anchor.getClientRects().length > 0 && returned(anchor);
+    } : false));
   };
   const rows = (values: typeof state.olds) => values.map(({ id, kind }) => {
     const note = byNumber.get(id);
@@ -68,7 +82,8 @@ export function Previous({ runtime, captureNotesReturn }: {
       data-alpha-thin-describe={observed ? "" : undefined} className="flex min-h-0 flex-1 flex-col">
       <AppHeader title={opened === undefined ? "Previous notes" : opened.title || "Untitled"} withholdTitle={opened !== undefined} detail={opened !== undefined} leading={can(back) && <Button size="icon" variant="ghost"
         data-alpha-thin-control={observed ? nextLayer : undefined} ref={observed ? bindBack : undefined}
-        aria-label={opened === undefined ? "Return to Notes" : "Back to previous notes"} onClick={() => send(back)}><ChevronLeft /></Button>} />
+        data-screen-press-receipt={observed ? "" : undefined}
+        aria-label={opened === undefined ? "Return to Notes" : "Back to previous notes"} onClick={(event) => leave(event.currentTarget)}><ChevronLeft /></Button>} />
       <div data-screen-withheld="" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-3 overflow-y-auto px-4", dockClearance)}>
         {state.read.status === "Loading" && <Spinner className="self-center" label="Reading previous notes" />}
         {state.read.status === "Failed" && <Alert variant="warn">Couldn't load notes

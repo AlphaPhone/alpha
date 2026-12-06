@@ -598,6 +598,78 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   expect(host.alphaThinScreen).toBeUndefined();
 });
 
+it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const title = "Private earlier Launcher memo";
+  const body = "Private text from the earlier library";
+  world.notes.previous = { records: [{ id: "old-launcher", kind: "text", title, body }], trash: [], failing: false };
+  const review = textReview(world.notes.owner, "hidden-earlier-return", { type: "screen_press", label: "Back to previous notes" });
+  world.telephony.textReview = review;
+  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
+  const asking = assistant.runtime(alpha);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const options = page.getByRole("button", { name: "Notes options", exact: true });
+  await expect.element(options).toBeEnabled();
+  const original = options.element();
+  await options.click();
+  await page.getByRole("menuitem", { name: "Previous notes", exact: true }).click();
+  const earlier = page.getByRole("button", { name: new RegExp(title, "u") });
+  await expect.element(earlier).toBeVisible();
+  const earlierList = earlier.element().closest("section");
+  if (earlierList === null) throw new Error("Previous notes did not render its list");
+  const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  const askToPress = async (label: "Back to previous notes" | "Return to Notes", id: string) => {
+    const open = ask.getByRole("button", { name: "Open conversation", exact: true });
+    if (open.query() !== null) await open.click();
+    await ask.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Checking Previous notes."];
+    world.ask.nextActions = () => {
+      if (id === review.proposal.id) return bindDirect(world, review);
+      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
+      return [directProposal(id)];
+    };
+    await ask.getByRole("button", { name: "Send", exact: true }).click();
+    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+    expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", [{ role: "button", label }]);
+    expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private/u);
+  };
+  const article = page.getByRole("region", { name: "Previous notes", exact: true }).getByRole("article");
+  await earlier.click();
+  await expect.element(article.getByText(body, { exact: true })).toBeVisible();
+  const held = earlierList.ownerDocument.createElement("style");
+  held.textContent = '[data-test-held-earlier][data-alpha-thin-layer="notes-previous-list"] { display: none !important; }';
+  earlierList.setAttribute("data-test-held-earlier", "");
+  earlierList.ownerDocument.head.append(held);
+  try {
+    await askToPress("Back to previous notes", review.proposal.id);
+    await expect.element(article).not.toBeInTheDocument();
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: review.proposal.id, outcome: "unknown" }));
+  } finally {
+    held.remove();
+    earlierList.removeAttribute("data-test-held-earlier");
+  }
+  const minimize = ask.getByRole("button", { name: "Minimize chat", exact: true });
+  if (minimize.query() !== null) await minimize.click();
+  await earlier.click();
+  await expect.element(article.getByText(body, { exact: true })).toBeVisible();
+  await askToPress("Back to previous notes", "show-earlier-list");
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "show-earlier-list", outcome: "applied" }));
+  await expect.element(article).not.toBeInTheDocument();
+  expect(earlier.element().closest("section")).toBe(earlierList);
+  await askToPress("Return to Notes", "return-to-current-notes");
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "return-to-current-notes", outcome: "applied" }));
+  expect(options.element()).toBe(original);
+  expect(earlierList.isConnected).toBe(false);
+  await close();
+});
+
 // spec/app/notes/previous.md, "Story: Look at the notes from before"
 it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
   onTestFinished(closeAll);
