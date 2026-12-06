@@ -267,9 +267,11 @@ describe("Notes", () => {
     expect(row?.closest("ul")?.getAttribute("aria-label")).toBe("Recently deleted notes");
     expect(row?.getAttribute("aria-description")).toMatch(/^Deleted /);
     expect(button("Recover")).toBeUndefined();
-    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a row named by the owner's title is not consequential, the view's own Empty still is
-    const consequences = new Map(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence]));
-    expect([consequences.has(deleted.title), consequences.get(deleted.title), consequences.get("Empty Recently deleted"), consequences.has("Back to notes")]).toEqual([true, undefined, "destructive", true]);
+    expect(button("Empty Recently deleted")).toBeDefined();
+    // spec/app/notes/trash.md, "Story: Leave Recently deleted"
+    const observed = seeScreen(document);
+    expect(observed?.controls.map(({ control }) => control)).toEqual([{ role: "button", label: "Back to notes" }]);
+    expect(observed?.text).not.toContain(deleted.title);
 
     await press(deleted.title);
     await until(alpha, runtime, Trash, (state) => state.opened !== 0);
