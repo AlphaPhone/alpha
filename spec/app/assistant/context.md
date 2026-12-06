@@ -795,7 +795,11 @@ screen is on and the sheet and foreground activity stay current. A pill tap
 that cannot open that session still opens ordinary chat. The same
 rule applies to native Phone navigation, search and new contact drafts. Core
 reads the offer when the owner sends and gives the resident the same
-view and revision in both the observation and the description. Closing
+view and revision in both the observation and the description. Opening the
+native sheet can start WebView engine preparation asynchronously on an owned
+view. The hidden screen worker opens when a live request needs it after the
+engine is ready. A request retired during startup cannot reach that worker.
+Closing
 the sheet or turning See screen off ends that permission. The complete
 owner request **Hide Ask Alpha** or **Press Hide Ask Alpha** uses the
 visible Hide control of the current floating sheet when it is idle and
