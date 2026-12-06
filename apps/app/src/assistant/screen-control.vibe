@@ -7,7 +7,7 @@ import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -100,6 +100,7 @@ function shownAs(view: string, layer?: string): ScreenView {
   if (view === "wallet" && layer === walletSectionsLayer) return "WalletSections"
   if (view === "wallet" && layer === walletPassDraftLayer) return "WalletPassDraft"
   if (view === "wallet" && layer === walletPassDetailLayer) return "WalletPassDetail"
+  if (view === "wallet" && layer === walletReceiveLayer) return "WalletReceive"
   return screenWithheld(view) ? "WithheldView" : "OrdinaryView"
 }
 

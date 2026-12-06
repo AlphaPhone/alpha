@@ -6783,11 +6783,14 @@ describe("Browser hit-test", () => {
     const deck = () => wallet.runtime(alpha).runPromise(Effect.flatMap(Passes, (machine) => machine.get()));
     const passes = page.getByRole("tab", { name: "Passes & Cards", exact: true });
     const crypto = page.getByRole("tab", { name: "Crypto", exact: true });
+    const receive = page.getByRole("button", { name: "Receive", exact: true });
     await expect.element(passes).toBeVisible();
+    await expect.element(receive).toBeVisible();
     await expect.poll(() => thinOffer()?.layer).toBe("wallet-sections");
     expect(thinOffer()?.controls).toEqual([
       { role: "tab", label: "Crypto", value: "selected" },
       { role: "tab", label: "Passes & Cards", id: expect.any(String) as unknown },
+      { role: "button", label: "Receive", id: expect.any(String) as unknown },
     ]);
     const switched = await actThin("Passes & Cards");
     await expect.element(passes).toHaveAttribute("aria-selected", "true");
@@ -6871,6 +6874,24 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(stale ?? "")).toBe("refused");
     await actThin("Crypto");
 
+    // spec/app/wallet/index.md, "Story: Receive"
+    const section = crypto.element().closest("[data-alpha-wallet-sections]");
+    await actThin("Receive");
+    const receiveSheet = await visibleWalletReceive();
+    const offer = thinOffer();
+    expect(offer).toMatchObject({ layer: "wallet-receive", controls: [{ role: "button", label: "Close receive", id: expect.any(String) }] });
+    expect(JSON.stringify(offer)).not.toMatch(/Ethereum|Solana|address|QR code|Copy/u);
+    const formerClose = offer?.controls[0]?.id ?? "";
+    await receiveSheet.getByRole("button", { name: "Close receive", exact: true }).click();
+    await receive.click();
+    await visibleWalletReceive();
+    expect(thinBridge()?.perform(formerClose)).toBe("refused");
+    await actThin("Close receive");
+    await expect.element(receiveSheet).not.toBeInTheDocument();
+    await expect.element(crypto).toHaveAttribute("aria-selected", "true");
+    expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
+    expect(world.settings.copied).toEqual([]);
+
     const beforeSheet = thinOffer()?.controls.find(({ label }) => label === "Passes & Cards")?.id;
     expect(beforeSheet).toBeDefined();
     await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -6880,6 +6901,13 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(beforeSheet ?? "")).toBe("refused");
     expect(world.wallet.operations).toEqual([]);
   }, 30_000);
+
+  async function visibleWalletReceive() {
+    const dialog = page.getByRole("dialog", { name: "Receive", exact: true });
+    await expect.element(dialog.getByText("0x52908400098527886E0F7030069857D2E4169EE7", { exact: true })).toBeVisible();
+    await expect.element(dialog.getByRole("button", { name: "Copy Ethereum address", exact: true })).toBeEnabled();
+    return dialog;
+  }
 
   it('Launcher Wallet (spec/app/wallet/passes.md, "The add sheet opens on the Passes tab when no pass detail is open")', async () => {
     await page.viewport(390, 844);
@@ -6900,13 +6928,14 @@ describe("Browser hit-test", () => {
     const ask = async (id: string, operation: Extract<Parameters<typeof alsoPending>[2], { type: "screen_press" | "screen_fill" }>) => {
       const count = review.receipts.length;
       const prompt = operation.type === "screen_press" ? `Press ${operation.label}` : `Fill ${operation.label} with ${operation.value}`;
-      world.ask.nextReplyChunks = ["Working on the Wallet pass draft."];
+      world.ask.nextReplyChunks = ["Working on Wallet."];
       world.ask.nextActions = () => {
         alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
         return [directProposal(id)];
       };
-      await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(prompt);
-      await page.getByRole("button", { name: "Send", exact: true }).click();
+      const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(prompt);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
       await deviceReceipts(alpha, review).toHaveLength(count + 1);
       expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
     };
@@ -6933,6 +6962,25 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(world.ask.metadata)).not.toMatch(/Local gallery pass draft|Fixture Art Gallery|Synthetic afternoon visit|Barcode or member code|NFC/u);
     expect(seeScreen(document)).toMatchObject({ text: "Add to Passes", controls: [] });
     expect((await wallet.runtime(alpha).runPromise(Effect.flatMap(Passes, (machine) => machine.get()))).items).toEqual([]);
+
+    // spec/app/wallet/index.md, "Story: Receive"
+    await dialog.getByRole("button", { name: "Close add pass", exact: true }).click();
+    const crypto = page.getByRole("tab", { name: "Crypto", exact: true });
+    await ask("wallet-crypto", { type: "screen_press", label: "Crypto" });
+    await expect.element(crypto).toHaveAttribute("aria-selected", "true");
+    const section = crypto.element().closest("[data-alpha-wallet-sections]");
+    await ask("wallet-open-receive", { type: "screen_press", label: "Receive" });
+    const receiveSheet = await visibleWalletReceive();
+    await expect.element(receiveSheet.getByRole("region", { name: "Ask Alpha", exact: true })).toBeVisible();
+    await ask("wallet-close-receive", { type: "screen_press", label: "Close receive" });
+    expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
+      view: "wallet", layer: "wallet-receive", text: "Receive", controls: [{ role: "button", label: "Close receive" }],
+    } });
+    expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/Ethereum|Solana|address|QR code|Copy/u);
+    await expect.element(receiveSheet).not.toBeInTheDocument();
+    await expect.element(crypto).toHaveAttribute("aria-selected", "true");
+    expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
+    expect(world.settings.copied).toEqual([]);
   }, 30_000);
 
   async function walletPassDetail(standalone: boolean) {

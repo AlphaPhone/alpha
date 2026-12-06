@@ -22,6 +22,7 @@ export interface SeenScreen {
 export const walletSectionsLayer = "wallet-sections";
 export const walletPassDraftLayer = "wallet-add-pass";
 export const walletPassDetailLayer = "wallet-pass-detail";
+export const walletReceiveLayer = "wallet-receive";
 export const walletPassDraftFields = ["Pass title", "Issuer", "Subtitle"] as const;
 export const mapsCreditsLayer = "maps-credits";
 const contactsCardLayer = "contacts-detail";
@@ -395,18 +396,23 @@ export function walletSections(page: ParentNode): Element | null {
   return page.querySelector("[data-alpha-wallet-root] [data-alpha-wallet-sections]");
 }
 
+function walletButton(root: Element, selector: string, label: string): SeenControl[] {
+  const [button, duplicate] = root.querySelectorAll(selector);
+  const seen = button === undefined || duplicate !== undefined ? undefined : controlOf(button, visibleSurface(root));
+  return seen?.near && !seen.control.disabled && seen.control.role === "button" && seen.control.label === label
+    && seen.control.value === undefined && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element) ? [seen] : [];
+}
+
 function walletScreen(page: Element, front: Element | undefined): SeenScreen {
   const unavailable = { controls: [], text: "" };
   if (front !== undefined) {
     if (!front.matches('[data-state="open"]') || front.closest(withheld) !== null) return unavailable;
-    if (front.getAttribute("data-alpha-thin-layer") === walletPassDetailLayer) {
-      const [close, second] = front.querySelectorAll('button[aria-label="Close pass"][data-screen-press-receipt]');
-      const seen = close === undefined || second !== undefined ? undefined : controlOf(close, visibleSurface(front));
-      const controls = seen?.near && !seen.control.disabled && seen.control.role === "button" && seen.control.label === "Close pass"
-        && seen.control.value === undefined && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element) ? [seen] : [];
-      return { root: front, layer: walletPassDetailLayer, controls, text: "Pass details" };
+    const layer = front.getAttribute("data-alpha-thin-layer");
+    if (layer === walletPassDetailLayer || layer === walletReceiveLayer) {
+      const [label, text] = layer === walletPassDetailLayer ? ["Close pass", "Pass details"] : ["Close receive", "Receive"];
+      return { root: front, layer, controls: walletButton(front, `button[aria-label="${label}"][data-screen-press-receipt]`, label), text };
     }
-    if (front.getAttribute("data-alpha-thin-layer") !== walletPassDraftLayer) return unavailable;
+    if (layer !== walletPassDraftLayer) return unavailable;
     const surface = visibleSurface(front);
     const fields = [
       ['button[aria-label="Close add pass"][data-screen-press-receipt]', "button", "Close add pass"],
@@ -436,12 +442,9 @@ function walletScreen(page: Element, front: Element | undefined): SeenScreen {
   });
   const [selected, second] = controls.filter(({ control }) => control.value === "selected");
   if (controls.length !== walletTabLabels.length || selected === undefined || second !== undefined) return unavailable;
-  const [add, duplicate] = scope.querySelectorAll("button[data-alpha-wallet-add-pass]");
-  if (selected.control.label === "Passes & Cards" && add !== undefined && duplicate === undefined) {
-    const seen = controlOf(add, visibleSurface(scope));
-    if (seen?.near && seen.control.role === "button" && seen.control.label === "Add pass"
-      && seen.control.consequence === undefined && !seen.control.disabled && !isScreenTargetProtected(seen.element)) controls.push(seen);
-  }
+  controls.push(...(selected.control.label === "Passes & Cards"
+    ? walletButton(scope, "button[data-alpha-wallet-add-pass]", "Add pass")
+    : walletButton(scope, "button[data-alpha-wallet-receive][data-screen-press-receipt]", "Receive")));
   return { root: scope, tab: selected.control.label, layer: walletSectionsLayer, controls, text: "Wallet sections" };
 }
 
@@ -500,7 +503,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
 
 /** Where `target` stands on `seen`, in the words its review card shows and its approval is bound to: the layer, tab and heading in front, the group it sits in (by its name or heading, or a row by its words), and the fields of that group with their values. @throws {never} */
 export function screenSpot(seen: SeenScreen, target: SeenControl): string {
-  if (seen.layer === walletPassDetailLayer) return "Pass details";
+  if (seen.layer === walletPassDetailLayer || seen.layer === walletReceiveLayer) return seen.text;
   const group = target.element.parentElement?.closest(groups) ?? undefined;
   const page = frontShellPage(target.element.ownerDocument);
   const layer = target.element.closest(layers);

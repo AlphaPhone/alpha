@@ -68,7 +68,18 @@ public final class AlphaSuitePolicyTest {
         assertEquals(new ThinNotesObservation.Control(close, "button", "Add pass", null, false),
             ThinNotesObservation.offer(wallet, sections).controls().get(2));
         assertNull(ThinNotesObservation.offer(wallet, sections.replace("Add pass", "Send")));
+        assertNull(ThinNotesObservation.offer(wallet, sections.replace("Add pass", "Receive")));
         assertNull(ThinNotesObservation.offer(wallet, sections.replace(close, id)));
+        var crypto = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"wallet","layer":"wallet-sections","revision":4,
+             "controls":[{"role":"tab","label":"Crypto","value":"selected"},
+               {"role":"tab","label":"Passes & Cards","id":"%s"},
+               {"role":"button","label":"Receive","id":"%s"}]}
+            """.formatted(id, close);
+        assertEquals(new ThinNotesObservation.Control(close, "button", "Receive", null, false),
+            ThinNotesObservation.offer(wallet, crypto).controls().get(2));
+        assertNull(ThinNotesObservation.offer(wallet, crypto.replace("Receive", "Add pass")));
+        assertNull(ThinNotesObservation.offer(wallet, crypto.replace(close, id)));
         String issuer = "c54c40df-7eb4-4cfe-ad11-6095294b63c6";
         String subtitle = "c54c40df-7eb4-4cfe-ad11-6095294b63c7";
         var draft = """
@@ -114,6 +125,15 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(wallet, details.replace("\"button\"", "\"field\"")));
         assertNull(ThinNotesObservation.offer(wallet, details.replace("\"id\"", "\"value\"")));
         assertNull(ThinNotesObservation.offer(notes, details.replace("\"view\":\"wallet\"", "\"view\":\"notes\"")));
+
+        var receive = details.replace("wallet-pass-detail", "wallet-receive").replace("Close pass", "Close receive");
+        var receiving = ThinNotesObservation.offer(wallet, receive);
+        assertNotNull(receiving);
+        assertEquals("Receive", receiving.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(close, "button", "Close receive", null, false)), receiving.controls());
+        assertNull(ThinNotesObservation.offer(wallet, receive.replace("Close receive", "Copy Ethereum address")));
+        assertNull(ThinNotesObservation.offer(wallet, receive.replace("\"id\"", "\"value\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(wallet.app(), ThinNotesObservation.ACTION), receive));
     }
 
     @Test public void admitsOnlyTheFixedActionsForTheSignedPhotosSelectionAndAlbumChooser() {

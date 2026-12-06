@@ -2,7 +2,7 @@
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
-import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenControlVisit, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenControlVisit, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -92,7 +92,7 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
   const root = seen?.root;
   if (!seen || !root || !node.contains(root)
     || (view === "wallet" && seen.layer !== walletSectionsLayer && seen.layer !== walletPassDraftLayer
-      && seen.layer !== walletPassDetailLayer)) return undefined;
+      && seen.layer !== walletPassDetailLayer && seen.layer !== walletReceiveLayer)) return undefined;
   const anchor = root.hasAttribute(layerMarker) ? root : seen.layer === undefined ? Array.from(root.querySelectorAll(`[${layerMarker}]`))
     .filter((entry) => entry.closest("[hidden],[inert],[aria-hidden='true'],[data-state='closed']") === null
       && (entry.checkVisibility?.() ?? entry.getClientRects().length > 0)).at(-1) : undefined;

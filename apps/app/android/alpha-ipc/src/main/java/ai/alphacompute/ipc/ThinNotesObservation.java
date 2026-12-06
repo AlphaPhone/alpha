@@ -53,6 +53,7 @@ public final class ThinNotesObservation {
     private static final String WALLET_SECTIONS = "wallet-sections";
     private static final String WALLET_ADD_PASS = "wallet-add-pass";
     private static final String WALLET_PASS_DETAIL = "wallet-pass-detail";
+    private static final String WALLET_RECEIVE = "wallet-receive";
     private static final Map<String, Integer> WALLET_PASS_TEXT_LIMITS = Map.of("Pass title", 120, "Issuer", 100, "Subtitle", 140);
     private static final List<String> WALLET_TABS = List.of("Crypto", "Passes & Cards");
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
@@ -295,15 +296,14 @@ public final class ThinNotesObservation {
                     || !(close.opt(ID) instanceof String id) || !validHandle(id)) return null;
                 return new Offer(revision.longValue(), layer, List.of(new Control(id, "button", "Close calendars", null, false)), "Calendars");
             }
-            if (wallet || WALLET_SECTIONS.equals(layer) || WALLET_ADD_PASS.equals(layer) || WALLET_PASS_DETAIL.equals(layer)) {
+            if (wallet || WALLET_SECTIONS.equals(layer) || WALLET_ADD_PASS.equals(layer)
+                    || WALLET_PASS_DETAIL.equals(layer) || WALLET_RECEIVE.equals(layer)) {
                 if (!wallet || !APP_ACTION.equals(profile.carrier())) return null;
                 return switch (layer) {
                     case WALLET_SECTIONS -> walletSections(revision.longValue(), controls);
                     case WALLET_ADD_PASS -> walletAddPass(revision.longValue(), controls);
-                    case WALLET_PASS_DETAIL -> {
-                        var close = controls.length() == 1 ? walletControl(controls.optJSONObject(0), "button", "Close pass") : null;
-                        yield close == null ? null : new Offer(revision.longValue(), layer, List.of(close), "Pass details");
-                    }
+                    case WALLET_PASS_DETAIL -> walletCloseOnly(revision.longValue(), layer, controls, "Close pass", "Pass details");
+                    case WALLET_RECEIVE -> walletCloseOnly(revision.longValue(), layer, controls, "Close receive", "Receive");
                     default -> null;
                 };
             }
@@ -1128,11 +1128,17 @@ public final class ThinNotesObservation {
         }
         if (selectedCount != 1) return null;
         if (controls.length() > WALLET_TABS.size()) {
-            var add = walletControl(controls.optJSONObject(WALLET_TABS.size()), "button", "Add pass");
-            if (add == null || !"selected".equals(tabs.get(1).value()) || add.id().equals(tabs.get(0).id())) return null;
-            tabs.add(add);
+            boolean passesSelected = "selected".equals(tabs.get(1).value());
+            var open = walletControl(controls.optJSONObject(WALLET_TABS.size()), "button", passesSelected ? "Add pass" : "Receive");
+            if (open == null || open.id().equals(tabs.get(passesSelected ? 0 : 1).id())) return null;
+            tabs.add(open);
         }
         return new Offer(revision, WALLET_SECTIONS, List.copyOf(tabs), "Wallet sections");
+    }
+
+    private static Offer walletCloseOnly(long revision, String layer, JSONArray controls, String label, String title) {
+        var close = controls.length() == 1 ? walletControl(controls.optJSONObject(0), "button", label) : null;
+        return close == null ? null : new Offer(revision, layer, List.of(close), title);
     }
 
     private static Offer walletAddPass(long revision, JSONArray controls) {
