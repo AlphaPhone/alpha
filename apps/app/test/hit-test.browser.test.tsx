@@ -1425,7 +1425,7 @@ describe("Browser hit-test", () => {
       await expect.element(sections.getByRole("button", { name, exact: true })).toBeEnabled();
       expect(thinOffer()?.controls.find(({ label }) => label === name)).toMatchObject({ role: "button", id: expect.any(String) });
     }
-    const pressBeforeListing = async (label: string) => {
+    const pressBeforeRead = async (label: string, method: "storageList" | "storageState" = "storageList") => {
       const read = Promise.withResolvers<void>();
       const ready = library.files.gate;
       const calls = library.files.calls.length;
@@ -1433,22 +1433,41 @@ describe("Browser hit-test", () => {
       try {
         const id = thinOffer()?.controls.find((control) => control.label === label)?.id ?? "";
         expect(thinBridge()?.perform(id)).toBe("pending");
-        await expect.poll(() => library.files.calls.slice(calls).filter((call) => call === "storageList")).toEqual(["storageList"]);
+        await expect.poll(() => library.files.calls.slice(calls).filter((call) => call === method)).toEqual([method]);
         expect(thinBridge()?.status(id)).toBe("pending");
         read.resolve();
         await expect.poll(() => thinBridge()?.status(id)).toBe("applied");
+        return id;
       } finally {
         read.resolve();
         library.files.gate = ready;
       }
     };
-    await pressBeforeListing("All files");
+    await pressBeforeRead("All files");
     const browseRows = page.getByRole("group", { name: "Listed", exact: true });
     const downloadFolder = browseRows.getByRole("button", { name: "Download", exact: true });
     const ownerBack = page.getByRole("button", { name: "Back", exact: true });
     await expect.element(downloadFolder).toBeVisible();
     await downloadFolder.click();
     await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+    const settledFolder = browseRows.element();
+    const refreshItem = page.getByRole("menuitem", { name: "Refresh", exact: true });
+    await actThin("Files options");
+    await expect.element(refreshItem).toBeEnabled();
+    const folderRefreshOffer = thinOffer();
+    expect(folderRefreshOffer?.controls.find(({ label }) => label === "Refresh")).toEqual({ role: "button", label: "Refresh", id: expect.any(String) });
+    expect(JSON.stringify(folderRefreshOffer)).not.toMatch(/Unindexed download|Private download folder|lease\.pdf|Internal storage/u);
+    const readsBeforeRefresh = library.files.calls.length;
+    const closedRefresh = folderRefreshOffer?.controls.find(({ label }) => label === "Refresh")?.id ?? "";
+    await userEvent.keyboard("{Escape}");
+    await expect.element(refreshItem).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await expect.element(refreshItem).toBeEnabled();
+    expect([thinBridge()?.perform(closedRefresh), library.files.calls.length]).toEqual(["refused", readsBeforeRefresh]);
+    const refreshedFolder = await pressBeforeRead("Refresh");
+    expect(thinBridge()?.perform(refreshedFolder)).toBe("refused");
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+    expect([browseRows.element() === settledFolder, library.files.calls.slice(readsBeforeRefresh), paths()]).toEqual([true, ["storageList"], original]);
     const selectDownload = browseRows.getByRole("checkbox", { name: `Select ${unindexedName}`, exact: true });
     const otherRow = browseRows.getByRole("button", { name: "lease.pdf", exact: true });
     const privateFolder = browseRows.getByRole("button", { name: folderName, exact: true });
@@ -1595,10 +1614,20 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(staleBack ?? "")).toBe("refused");
     await downloadFolder.click();
     await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
-    await pressBeforeListing("Back");
+    await pressBeforeRead("Back");
     await expect.element(downloadFolder).toBeVisible();
     await actThin("Back");
     await expect.element(sections.getByRole("button", { name: "Downloads", exact: true })).toBeVisible();
+    const settledHome = sections.element();
+    await actThin("Files tools");
+    await expect.element(refreshItem).toBeEnabled();
+    const homeReadsBeforeRefresh = library.files.calls.length;
+    const refreshedHome = await pressBeforeRead("Refresh", "storageState");
+    expect(thinBridge()?.perform(refreshedHome)).toBe("refused");
+    await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeEnabled();
+    expect(sections.element()).toBe(settledHome);
+    expect(new Set(library.files.calls.slice(homeReadsBeforeRefresh))).toEqual(new Set(["storageState", "storageCategory", "trashList"]));
+    expect([paths(), library.files.trash]).toEqual([original, discarded]);
     for (const category of ["Downloads", "Images", "Videos", "Audio", "Documents"]) {
       await actThin(category);
       await expect.element(page.getByRole("heading", { name: category, exact: true })).toBeVisible();

@@ -118,6 +118,11 @@ public final class ThinNotesObservation {
             && ("messages-list".equals(layer) || "messages-search".equals(layer)) && "button".equals(role) && "Retry".equals(label);
     }
 
+    public static boolean refreshesFiles(Profile profile, String layer, String role, String label) {
+        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "files-options".equals(layer) && "button".equals(role) && "Refresh".equals(label);
+    }
+
     private static boolean photosAlbumNameLayer(String layer) {
         return "photos-new-album".equals(layer) || "photos-rename-album".equals(layer);
     }
@@ -147,6 +152,7 @@ public final class ThinNotesObservation {
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
+            boolean fileOptions = "files-options".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
             boolean fileTrash = "files-trash".equals(layer);
             boolean fileSelection = "files-selection".equals(layer);
@@ -224,6 +230,7 @@ public final class ThinNotesObservation {
             boolean digestList = "workflows-digests".equals(layer);
             boolean digestDraft = "workflows-digest-draft".equals(layer);
             if (fileFilter && !files) return null;
+            if (fileOptions && (!files || !APP_ACTION.equals(profile.carrier()))) return null;
             if ((fileTrash || fileSelection || fileDestinationTitle != null) && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
@@ -366,6 +373,7 @@ public final class ThinNotesObservation {
                     || (fileTrash && (id == null || !"button".equals(role) || !"Files".equals(label)))
                     || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel selection".equals(label)))
                     || (files && "Cancel selection".equals(label) && !fileSelection)
+                    || (files && "Refresh".equals(label) && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
                     || (fileDestinationTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (photoSections && !(photoTools || photoTab))

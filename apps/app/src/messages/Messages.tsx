@@ -368,7 +368,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           && viewport.getAttribute("data-alpha-messages-list-read") === String(after.list.ticket)
           && after.threads === shown.threads.length && after.threads === (viewport.querySelector("ul")?.children.length ?? 0);
       };
-    }, searchRevision, "thread-read");
+    }, searchRevision, "read");
   };
   const openNew = async () => {
     if (draftOpening === "Opening" || handoffOpening || !can(newMessage)) return;

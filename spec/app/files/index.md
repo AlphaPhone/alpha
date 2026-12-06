@@ -523,6 +523,11 @@ this measures the volumes and categories again. In a folder or category the
 answer keeps the selection that is still listed, and a delete confirmation
 whose items changed stops counting.
 
+Ask Alpha can press the visible Refresh in standalone Files tools on the
+settled start page or in a normal folder. It confirms the latest requested
+read only when the same mounted page shows the result, without changing
+any files or exposing names from the page.
+
 ```quint
 pure def canRefresh(s: Files, by: Actor): bool = by != Agent and allowed(s) and s.open
 

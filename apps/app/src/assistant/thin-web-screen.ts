@@ -22,7 +22,7 @@ type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
 type Destination = {
   readonly capture: DestinationReadback;
   readonly source?: string | object;
-  readonly settlement?: "local-draft" | "thread-read";
+  readonly settlement?: "local-draft" | "read";
 };
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };

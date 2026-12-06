@@ -252,6 +252,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Cancel" },
       },
       {
+        text: "Press Refresh", view: "files", layer: "files-options",
+        controls: [{ role: "button", label: "Refresh" }],
+        operation: { type: "screen_press", label: "Refresh" },
+      },
+      {
         text: "Press Add to album", view: "photos", layer: "photos-selected-items",
         controls: selectedPhotoControls,
         operation: { type: "screen_press", label: "Add to album" },

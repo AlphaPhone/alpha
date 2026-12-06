@@ -441,6 +441,17 @@ public final class AlphaSuitePolicyTest {
         assertEquals("File actions", menu.publicTitle());
         assertEquals(handle, menu.controls().getFirst().id());
 
+        String refresh = actions.replace("files-preview-options", "files-options").replace("\"Details\"", "\"Refresh\"");
+        var filesOptions = ThinNotesObservation.offer(files, refresh);
+        assertNotNull(filesOptions);
+        assertEquals(handle, filesOptions.controls().getFirst().id());
+        assertTrue(ThinNotesObservation.refreshesFiles(files, filesOptions.layer(), "button", "Refresh"));
+        assertNull(ThinNotesObservation.offer(files, refresh.replace("files-options", "files-library")));
+        assertNull(ThinNotesObservation.offer(files, refresh.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(files, refresh.replace(",\"id\":\"" + handle + "\"", "")));
+        assertNull(ThinNotesObservation.offer(notes, refresh.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), refresh));
+
         String details = actions.replace("files-preview-options", "files-preview-details").replace("\"Details\"", "\"Close details\"");
         var card = ThinNotesObservation.offer(files, details);
         assertNotNull(card);

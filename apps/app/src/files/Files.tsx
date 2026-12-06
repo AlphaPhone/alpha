@@ -166,6 +166,7 @@ type TrashNavigation = { readonly kind: "open" } | { readonly kind: "return"; re
 const closeTrashEvent = { type: "closeTrash" } as const;
 const cancelSelectionEvent = { type: "cancelSelection" } as const;
 const closeDestinationEvent = { type: "closeMoveTo" } as const;
+const refreshEvent = { type: "refresh" } as const;
 const destinationLayers = { copy: "files-copy-to", move: "files-move-to" } as const;
 type ListingDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
 type Sort = Pick<ListingDisplay, "order" | "reversed">;
@@ -178,6 +179,10 @@ function libraryPlaceKey(state: FilesState): string {
 
 function libraryVisit(state: FilesState): string {
   return JSON.stringify([libraryPlaceKey(state), state.listing.ticket]);
+}
+
+function refreshReadVisit(state: FilesState): string {
+  return JSON.stringify([libraryPlaceKey(state), state.trail.length === 0 ? state.storage.ticket : state.listing.ticket]);
 }
 
 function settledLibrary(state: FilesState): boolean {
@@ -551,7 +556,8 @@ export function Files({ runtime, alpha }: FilesProps) {
     : bindListingDisplay({ element, runtime, currentLibrary: () => libraryRef.current, source: { state, visit, filterVisit }, change });
   const filterDestination = (element: HTMLElement | null, target: "form" | "library") => element === null ? undefined
     : bindFilterDestination({ element, libraryRef, filterVisit, target, nextDraft: draft.from + 1 });
-  const refresh = owner({ type: "refresh" });
+  const refresh = owner(refreshEvent);
+  const refreshVisit = refresh && !state.inCategory && navigationVisit !== undefined ? refreshReadVisit(state) : undefined;
   const rootFolder = atTop && primary ? { type: "openVolume", target: primary.id } as const : undefined;
   const makeFolder = rootFolder ? owner(rootFolder) : owner({ type: "begin", work: "NewFolder", name: unnamed });
   const newFolder = () => {
@@ -579,6 +585,26 @@ export function Files({ runtime, alpha }: FilesProps) {
   const destinationLayer = destinationLayers[destination];
   const returnVisit = ordinaryFolder ? destinationReturnVisit(state) : undefined;
   const readFiles = () => runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
+  const bindRefresh: RefCallback<HTMLDivElement> = (element) => {
+    if (!element || refreshVisit === undefined) return;
+    return thinScreenDestination(element, () => {
+      const menu = element.closest("[role='menu'][data-alpha-thin-layer='files-options']");
+      const library = libraryRef.current;
+      const viewport = library?.querySelector("[data-alpha-files-refresh-read]");
+      const before = readFiles();
+      if (!menu || !library || viewport?.getAttribute("data-alpha-files-refresh-read") !== refreshVisit
+        || before.inCategory || !settledLibrary(before) || !enabled(before, refreshEvent, "Owner")
+        || refreshReadVisit(before) !== refreshVisit) return undefined;
+      const next = refreshReadVisit(step(before, refreshEvent, "Owner").state);
+      if (next === refreshVisit) return undefined;
+      return (anchor) => {
+        const after = readFiles();
+        return anchor === library && libraryRef.current === library && !menu.isConnected && library.contains(viewport)
+          && viewport.getAttribute("data-alpha-files-refresh-read") === next && !after.inCategory
+          && settledLibrary(after) && refreshReadVisit(after) === next;
+      };
+    }, refreshVisit, "read");
+  };
   const bindCancelSelection: RefCallback<HTMLButtonElement> = (element) => {
     if (!element || selectionVisit === undefined) return;
     return thinScreenDestination(element, () => {
@@ -662,7 +688,9 @@ export function Files({ runtime, alpha }: FilesProps) {
                 {!atTop && canChoose && <MenuItem className={sortRow} onSelect={() => setChoosingAt(here)}><Check className="size-5" /><span className="min-w-0 flex-1">Select</span></MenuItem>}
                 {showFilter && <MenuItem ref={(element) => filterDestination(element, "form")} className={atTop ? topRow : optionRow} data-alpha-thin-control="files-filter"
                   onSelect={() => { setDraft((was) => ({ text: state.search.filter.text, kind: state.search.filter.anyKind ? undefined : state.search.filter.kind, from: was.from + 1, visit: filterVisit })); setFiltering(true); }}>{!atTop && <Search />}Filter files</MenuItem>}
-                {refresh && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => tell({ type: "refresh" })}>{!atTop && <RefreshCw />}Refresh</MenuItem>}
+                {refresh && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => tell(refreshEvent)}
+                  ref={refreshVisit === undefined ? undefined : bindRefresh}
+                  data-alpha-thin-control={refreshVisit === undefined ? undefined : "files-library"}>{!atTop && <RefreshCw />}Refresh</MenuItem>}
                 {showStorage && <MenuItem className={optionRow} onSelect={() => tell({ type: "openTop" })}><HardDrive />Browse storage</MenuItem>}
               </MenuContent>
             </Menu>
@@ -680,7 +708,7 @@ export function Files({ runtime, alpha }: FilesProps) {
         )}
         {filtering && showFilter && <FilterForm key={draft.from} draft={draft} read={state.search} search={(wanted) => tell({ type: "searchFor", wanted })}
           close={() => setFiltering(false)} bindClose={draft.visit === filterVisit && !selecting ? (element) => filterDestination(element, "library") : undefined} />}
-        <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
+        <div data-alpha-files-refresh-read={refreshVisit} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
           <div className="mb-2 flex flex-col gap-2 empty:hidden">
             {state.missing && <Alert variant="warn">Folder removed</Alert>}
             {(ended === "Refused" || ended === "Unknown") && <Alert variant="warn">{ended === "Unknown" ? `Couldn't confirm ${changeWords[change.work]}` : `Couldn't ${changeWords[change.work]}`}</Alert>}
