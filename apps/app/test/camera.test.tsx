@@ -136,7 +136,7 @@ describe("Camera on a phone", () => {
     };
 
     const flash = Promise.withResolvers<void>();
-    world.camera.flashGate = flash.promise;
+    world.camera.flashGate = () => flash.promise;
     try {
       const waiting = await begin("Turn on the flash", "Flash on");
       await until(alpha, runtime, Machine, (s) => s.flash);
@@ -150,8 +150,11 @@ describe("Camera on a phone", () => {
     }
     await outcome(await begin("Turn off the flash", "Flash off"));
     expect(world.camera.flashes.at(-1)).toBe("off");
+    await outcome(await begin("Press Zoom 2x", "Zoom 2x"));
+    expect(world.camera.zooms).toEqual([{ direction: "back", zoom: 2 }]);
     await outcome(await begin("Swap the camera to front view", "Switch to front camera"));
     expect(world.camera.preview?.direction).toBe("front");
+    expect(world.camera.zooms).toEqual([{ direction: "back", zoom: 2 }, { direction: "back", zoom: 1 }]);
     // spec/app/camera/index.md, "The owner chooses the photo flash off, auto or on, each by its own control; the back lens lights video with a torch": the front lens says it has no flash, beside the switch to the back camera, and offers no flash control to press.
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["The front camera has no flash. Want me to switch to the back camera?"];

@@ -11,6 +11,7 @@ export interface Stored {
   readonly directory: boolean;
   readonly mimeType: string;
   readonly size: number;
+  readonly indexed?: boolean;
   modified: number;
 }
 
@@ -179,7 +180,7 @@ export function elizaFiles(scene: FilesScene): Faked {
       async storageList({ volume, path }) {
         called("storageList");
         await scene.gate;
-        if (lost("storageList")) throw new Error("The phone did not answer");
+        if (lost("storageList") || lost(`storageList:${path}`)) throw new Error("The phone did not answer");
         if (denied()) return refused();
         const there = on(volume);
         if (path !== "" && !find(there, path)?.directory) return { status: "missing" };
@@ -192,16 +193,18 @@ export function elizaFiles(scene: FilesScene): Faked {
         const of = (one: Stored) => category === "downloads" ? parent(one.path) === "Download"
           : category === "documents" ? one.mimeType === "application/pdf" || one.mimeType.startsWith("text/")
           : one.mimeType.startsWith(`${category.replace(/s$/, "")}/`);
-        const entries = scene.stored.filter((one) => one.volume === "primary" && !one.directory && of(one)).map(entry);
+        const entries = scene.stored.filter((one) => one.volume === "primary" && !one.directory
+          && (category === "downloads" || one.indexed !== false) && of(one)).map(entry);
         return Promise.resolve({ status: "ready", entries, count: entries.length, bytes: entries.reduce((sum, one) => sum + one.size, 0), truncated: false });
       },
       storageQuery({ text, mimePrefix, documents, folders, folder, from, to }) {
         called("storageQuery");
         if (denied()) return Promise.resolve(refused());
         const entries = scene.stored.filter((one) => one.volume === "primary" && one.directory === (folders === true)
+          && (folders === true || one.indexed !== false)
           && (from === undefined || one.modified >= from)
           && (to === undefined || one.modified <= to)
-          && (folder === undefined || parent(one.path) === folder)
+          && (!folder || one.path.startsWith(`${folder}/`))
           && (text === undefined || leaf(one.path).toLowerCase().includes(text.toLowerCase()))
           && (mimePrefix === undefined || one.mimeType.startsWith(mimePrefix))
           && (!documents || one.mimeType === "application/pdf" || one.mimeType.startsWith("text/"))).map(entry);

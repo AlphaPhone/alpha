@@ -4,15 +4,17 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.view.View
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,10 +23,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
-class PhoneActivity : ComponentActivity() {
+class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: PhoneStore
+    private var renderedContactDraft: View? = null
     private var isActivityResumed by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
@@ -48,8 +51,8 @@ class PhoneActivity : ComponentActivity() {
 
         setContent {
             AlphaAppTheme {
-                val uiState by store.uiState.collectAsState()
-                val liveTelecomCall by TelecomCallBridge.liveCall.collectAsState()
+                val uiState = store.uiState.collectAsState().value
+                val liveTelecomCall = TelecomCallBridge.liveCall.collectAsState().value
                 val mergedState = if (liveTelecomCall != null) {
                     uiState.copy(activeCall = liveTelecomCall)
                 } else {
@@ -73,9 +76,13 @@ class PhoneActivity : ComponentActivity() {
                     },
                     onSelectContact = store::openContactDetail,
                     onToggleFavorite = store::toggleFavorite,
-                    onAddContactDialogChange = store::setAddContactDialogOpen,
-                    onAddContact = { name, number, role ->
-                        store.addContact(name = name, phoneNumber = number, role = role)
+                    onNewContact = { store.openNewContactDraft() },
+                    onNewContactDraftChange = { visit, field, value -> store.updateNewContactDraft(visit, field, value) },
+                    onCloseContactDraft = { store.closeNewContactDraft(it) },
+                    onSaveContactDraft = store::saveNewContactDraft,
+                    onContactDraftRendered = { view ->
+                        renderedContactDraft = view
+                        screenRendered(uiState.takeIf { liveTelecomCall == null })
                     },
                     onDialChar = store::appendDialChar,
                     onDialBackspace = store::backspaceDial,
@@ -95,6 +102,12 @@ class PhoneActivity : ComponentActivity() {
                         )
                     },
                 )
+                SideEffect {
+                    if (uiState.newContactDraft == null || liveTelecomCall != null) {
+                        renderedContactDraft = null
+                        screenRendered(uiState.takeIf { liveTelecomCall == null })
+                    }
+                }
             }
         }
     }
@@ -133,6 +146,13 @@ class PhoneActivity : ComponentActivity() {
         contextPublisher.close()
         super.onDestroy()
     }
+
+    override fun currentScreen() = store.uiState.value.takeIf { state ->
+        TelecomCallBridge.liveCall.value == null && (state.newContactDraft == null ||
+            renderedContactDraft?.let { it.isAttachedToWindow && it.isShown && it.width > 0 && it.height > 0 } == true)
+    }
+
+    override fun describeScreen(state: PhoneUiState) = store.phoneScreenSurface(state)
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return

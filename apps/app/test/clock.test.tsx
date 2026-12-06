@@ -362,7 +362,7 @@ describe("Clock journeys", () => {
     await press("Back to timers");
     await waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet" && s.tab === "Timers");
     await press("New timer");
-    await fill("Timer minutes", "2");
+    await fill("Minutes", "2");
     await fill("Timer label", "Tea");
     await press("Start");
     await waitFor(Timers.Machine, (s) => s.items.some((t) => t.durationMs === 120_000 && t.status === "Running"));

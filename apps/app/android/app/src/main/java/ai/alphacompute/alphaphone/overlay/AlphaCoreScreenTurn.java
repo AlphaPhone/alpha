@@ -1,0 +1,119 @@
+package ai.alphacompute.alphaphone.overlay;
+
+import java.util.UUID;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** One native Ask Alpha turn offered to the packaged SDK worker. */
+final class AlphaCoreScreenTurn {
+    enum End { FINISHED, UNAVAILABLE, FAILED }
+
+    record Result(End end, String text) {}
+
+    @FunctionalInterface
+    interface Review {
+        void show(String title, String detail, Consumer<Boolean> choose);
+    }
+
+    private final JSONObject input;
+    private final BooleanSupplier current;
+    private final Consumer<String> preview;
+    private final Review review;
+    private final Supplier<Runnable> yieldFocus;
+    private final Set<String> chatRoutes;
+    private final String stopRoute;
+    private final String id = UUID.randomUUID().toString();
+    final CompletableFuture<Result> result = new CompletableFuture<>();
+    private AlphaNativeScreen.ReviewPreview preparedReview;
+    private String approvedNonce;
+    private AlphaNativeScreen.Operation approvedAction;
+    private Object reviewPresentation;
+
+    AlphaCoreScreenTurn(String conversation, String room, String text,
+        BooleanSupplier current, Consumer<String> preview, Review review, Supplier<Runnable> yieldFocus) throws JSONException {
+        this.current = current;
+        this.preview = preview;
+        this.review = review;
+        this.yieldFocus = yieldFocus;
+        String base = "/api/conversations/" + conversation + "/messages";
+        stopRoute = "/api/turns/" + room + "/abort";
+        chatRoutes = Set.of(base, base + "/stream");
+        input = new JSONObject().put("id", id).put("text", text)
+            .put("conversation", new JSONObject().put("id", conversation).put("roomId", room));
+    }
+
+    JSONObject input() { return input; }
+
+    String id() { return id; }
+
+    boolean current() { return !result.isDone() && current.getAsBoolean(); }
+
+    Runnable yieldFocus() { return current() ? yieldFocus.get() : null; }
+
+    boolean admitsStop(String route) { return stopRoute.equals(route); }
+
+    boolean admitsAgentRoute(String route) {
+        return chatRoutes.contains(route) || Set.of("/api/status", "/api/client-devices/capabilities",
+            "/api/client-devices/context", "/api/client-devices/register", "/api/client-devices/proposals").contains(route)
+            || route.matches("/api/client-devices/proposals/[A-Za-z0-9_-]{1,128}/(decision|claim|receipt)");
+    }
+
+    void review(String title, String detail, AlphaNativeScreen.Operation action, Consumer<Boolean> choose) {
+        approvedAction = null;
+        approvedNonce = null;
+        Object presentation = new Object();
+        reviewPresentation = presentation;
+        if (!current() || title.isBlank() || title.length() > 160 || detail.length() > 4_200) {
+            choose.accept(false);
+            return;
+        }
+        AlphaNativeScreen.ReviewPreview prepared = preparedReview;
+        review.show(title, detail, allowed -> {
+            boolean approved = allowed && current() && reviewPresentation == presentation;
+            if (reviewPresentation == presentation) reviewPresentation = null;
+            if (approved && action != null) {
+                approvedAction = action;
+            } else if (approved && prepared != null && preparedReview == prepared
+                && prepared.title().equals(title) && prepared.detail().equals(detail)) {
+                approvedNonce = prepared.nonce();
+            }
+            choose.accept(approved);
+        });
+    }
+
+    void prepared(AlphaNativeScreen.ReviewPreview preview) {
+        preparedReview = preview;
+        approvedNonce = null;
+        approvedAction = null;
+    }
+
+    boolean consumeActionReview(AlphaNativeScreen.Operation action) {
+        if (!current() || !action.equals(approvedAction)) return false;
+        approvedAction = null;
+        return true;
+    }
+
+    boolean consumeReview(String nonce) {
+        if (!current() || approvedNonce == null || !approvedNonce.equals(nonce)) return false;
+        prepared(null);
+        return true;
+    }
+
+    void reply(JSONObject reply) {
+        String text = reply.optString("text", "");
+        switch (reply.optString("kind")) {
+            case "preview" -> { if (current()) preview.accept(text); }
+            case "finished" -> end(End.FINISHED, text);
+            case "unavailable" -> end(End.UNAVAILABLE, "");
+            case "failed" -> end(End.FAILED, "");
+            default -> { }
+        }
+    }
+
+    void end(End end, String text) { result.complete(new Result(end, text)); }
+}

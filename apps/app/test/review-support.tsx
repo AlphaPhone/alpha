@@ -13,7 +13,7 @@ import { untimed } from "../src/runtime/reactor.vibe";
 import * as From from "../src/runtime/senders.auth.vibe";
 import { drawn, later, open, press, typeInto, until } from "./alpha.tsx";
 import type { Scene } from "./fakes/scene.ts";
-import type { TextReviewScene } from "./fakes/text-review.ts";
+import { alsoPending, type TextReviewScene } from "./fakes/text-review.ts";
 
 type Area = ReturnType<typeof assistant.runtime>;
 
@@ -41,6 +41,14 @@ export function lastOwnerTurn(world: Scene) {
 export function bindDirect(world: Scene, review: TextReviewScene) {
   review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
   return [directProposal(review.proposal.id)];
+}
+
+/** Add a follow-up direct proposal for the owner's latest turn on `review`. */
+export function proposeDirect(world: Scene, review: TextReviewScene, id: string, operation: Parameters<typeof alsoPending>[2]) {
+  return () => {
+    alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
+    return [directProposal(id)];
+  };
 }
 
 /** Poll the phone's recorded device receipts while its clock advances. */

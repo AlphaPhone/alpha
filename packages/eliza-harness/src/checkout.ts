@@ -58,6 +58,7 @@ const preparedPackages = [
   { name: "@elizaos/plugin-telegram-client", entry: "packages/plugin-telegram-client/dist/src/index.js" },
   { name: "@elizaos/plugin-wallet-client", entry: "packages/plugin-wallet-client/dist/src/index.js" },
   { name: "@elizaos/plugin-workflow-client", entry: "packages/plugin-workflow-client/dist/src/index.js" },
+  { name: "@elizaos/plugin-workflow-worker", entry: "packages/plugin-workflow-worker/dist/src/index.js" },
 ];
 
 interface ReadyStamp {

@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -98,6 +100,106 @@ class MessagesLogicTest {
             ),
         ),
     )
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun namedControlsWorkOnTheListAndLocalDraftWithoutSending() {
+        val otpThread = MessageThread(
+            id = "msg-otp",
+            senderName = "Bank Alert",
+            phoneNumber = "88421",
+            transport = MessageTransportKind.SMS,
+            lastUpdatedEpochSec = 1_764_709_000L,
+            timeLabel = "2:16 PM",
+            unreadCount = 1,
+            isVerificationOtp = true,
+            messages = listOf(
+                MessageBubble("otp-1", false, "Your verification code is 482910.", "2:16 PM"),
+            ),
+        )
+        val provider = FakeSmsSystemProvider(
+            perms = SmsPermissionsSnapshot(readSms = true, sendSms = true),
+            systemThreads = fixtureThreads() + otpThread,
+        )
+        val store = MessagesStore(smsProvider = provider)
+        store.refreshFromSystemTelephony()
+        val originalThreads = store.uiState.value.threads
+        val assistant = Any()
+        val actions = ScreenActions<Any, MessagesUiState>(store::messagesScreenSurface)
+        fun offer() = actions.offer(assistant, store.uiState.value)
+        fun perform(id: String, input: ScreenInput) = actions.perform(assistant, store.uiState.value, id, input)
+        fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+
+        val list = requireNotNull(offer())
+        assertEquals("messages-list", list.layer)
+        assertEquals(setOf("Search messages" to "field", "Start chat" to "button"), list.targets.map { it.label to it.role }.toSet())
+        assertTrue(perform(list.id("Search messages"), ScreenInput.Fill("Maya")))
+        assertEquals("Maya", store.uiState.value.searchQuery)
+        assertFalse(perform(list.id("Start chat"), ScreenInput.Press))
+
+        val filtered = requireNotNull(offer())
+        assertTrue(perform(filtered.id("Start chat"), ScreenInput.Press))
+        val draft = requireNotNull(offer())
+        assertEquals("messages-new-conversation", draft.layer)
+        assertEquals(
+            setOf("Recipient" to "field", "Phone number" to "field", "Cancel" to "button"),
+            draft.targets.map { it.label to it.role }.toSet(),
+        )
+        assertTrue(perform(draft.id("Recipient"), ScreenInput.Fill("QA Contact")))
+        assertFalse(perform(draft.id("Cancel"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("Phone number"), ScreenInput.Fill("2025550100")))
+        assertEquals(NewChatDraft(recipient = "QA Contact", phoneNumber = "2025550100"), store.uiState.value.newChatDraft)
+
+        val beforeOwnerTyped = requireNotNull(offer())
+        store.updateNewChatDraft(NewChatField.MESSAGE, "Local private draft")
+        assertFalse(perform(beforeOwnerTyped.id("Cancel"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("Cancel"), ScreenInput.Press))
+        assertNull(store.uiState.value.newChatDraft)
+        assertFalse(perform(draft.id("Recipient"), ScreenInput.Fill("replay")))
+        assertEquals(originalThreads, store.uiState.value.threads)
+        assertTrue(provider.carrierSent.isEmpty())
+
+        val rcs = originalThreads.first { it.transport == MessageTransportKind.RCS && !it.isVerificationOtp }
+        store.openThread(rcs.id)
+        val thread = requireNotNull(offer())
+        assertEquals("messages-thread", thread.layer)
+        assertEquals(listOf("Back" to "button", "RCS message" to "field"), thread.targets.map { it.label to it.role })
+        store.updateComposer("An unsent owner draft")
+        assertFalse(perform(thread.id("Back"), ScreenInput.Press))
+        assertFalse(perform(thread.id("RCS message"), ScreenInput.Fill("Old request")))
+        val current = requireNotNull(offer())
+        assertFalse(perform(current.id("RCS message"), ScreenInput.Press))
+        val written = "  An exact replacement 🚀 "
+        assertTrue(perform(current.id("RCS message"), ScreenInput.Fill(written)))
+        assertEquals(rcs.id to written, store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        assertFalse(perform(current.id("RCS message"), ScreenInput.Fill("Replay")))
+
+        val beforeAttachment = requireNotNull(offer())
+        store.setAttachSheetOpen(true)
+        assertFalse(perform(beforeAttachment.id("RCS message"), ScreenInput.Fill("Behind attachment")))
+        assertNull(offer())
+        store.setAttachSheetOpen(false)
+        assertFalse(perform(beforeAttachment.id("RCS message"), ScreenInput.Fill("Closed attachment")))
+        store.setNewChatDialogOpen(true)
+        assertNull(offer())
+        store.setNewChatDialogOpen(false)
+        assertEquals(written, store.uiState.value.composerText)
+        assertTrue(perform(requireNotNull(offer()).id("Back"), ScreenInput.Press))
+        assertNull(store.uiState.value.activeThread)
+
+        val sms = originalThreads.first { it.transport == MessageTransportKind.SMS && !it.isVerificationOtp }
+        store.openThread(sms.id)
+        val text = requireNotNull(offer())
+        assertEquals(listOf("Back" to "button", "Text message" to "field"), text.targets.map { it.label to it.role })
+        assertTrue(perform(text.id("Text message"), ScreenInput.Fill("A local SMS draft")))
+        assertEquals(sms.id to "A local SMS draft", store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        assertEquals(originalThreads.map { it.messages }, store.uiState.value.threads.map { it.messages })
+        assertTrue(provider.carrierSent.isEmpty())
+
+        store.openThread(originalThreads.first { it.isVerificationOtp }.id)
+        assertNull(offer())
+        assertFalse(perform(text.id("Text message"), ScreenInput.Fill("No verification draft")))
+    }
 
     @Test
     fun startsEmptyWithoutFakeThreadsOnFreshDevice() {

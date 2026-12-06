@@ -11,5 +11,5 @@ const openSheets = extract(countClockSheets);
 /** At most one ringing Clock alert dialog is shown at any time (alarms take priority over timers). */
 export const clockAtMostOneRingingAlert = always(() => clockAlerts.current <= 1);
 
-/** At most one modal Clock sheet or dialog is stacked at a time. */
+/** At most one Clock sheet or dialog can receive owner input at a time. */
 export const clockAtMostOneModalSheet = always(() => openSheets.current <= 1);

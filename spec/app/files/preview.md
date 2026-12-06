@@ -23,6 +23,13 @@ of its lines to a card, each line with its number beside it; every card is
 headed with the file's name, and each after the first with the name and
 "(continued)". A PDF shows one page at a time with "Page x of y" below it.
 
+The foreground File actions menu in packaged Files reports its fixed
+menu name, including when it offers no controls to Ask Alpha. Ask Alpha
+can open Details for the held file and use Close details to return to
+its preview. The details offer carries the fixed card title and its
+Close details control. The file name, paths and facts in the card stay
+on the phone.
+
 ### The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries
 
 Viewers are numbered as they open; no viewer is showing when the number is
@@ -209,6 +216,12 @@ pure def alwaysOnlyLoadedMediaPlays(s: Preview): bool = s.playing implies (loade
 ```
 
 ### The owner turns the pages of a PDF, and only the newest page asked for is drawn
+
+Standalone Files offers the visible Previous page and Next page buttons
+to Ask Alpha for the current ordinary PDF preview after its page is drawn.
+A press uses the same action as the owner's tap and confirms only when the
+same preview has drawn the exact requested page. The controls share no
+document content, page image or page number.
 
 ```quint
 pure def canTurnTo(s: Preview, page: int, by: Actor): bool =

@@ -142,7 +142,7 @@ function visibleSurface(root: Element) {
     if (node.nodeType === 3) return node.nodeValue ?? "";
     if (node.nodeType !== 1) return "";
     const element = node as Element;
-    if (omitted(element) || (element !== selected && !rendered(element))) return "";
+    if (omitted(element) || leaves.has(element.tagName) || (element !== selected && !rendered(element))) return "";
     if (element === selected) {
       const style = selected.ownerDocument.defaultView?.getComputedStyle(selected);
       if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return "";
@@ -246,7 +246,15 @@ function valueOf(element: Element, role: Role, surface: VisibleSurface): string 
     return stated === "true" || (stated === null && element instanceof HTMLInputElement && element.checked) ? "on" : "off";
   }
   if (role === "tab" || role === "option") return chosen(element) ? "selected" : undefined;
-  if (role !== "field" || element.hasAttribute("data-screen-value-withheld")) return undefined;
+  if (element.hasAttribute("data-screen-value-withheld")) return undefined;
+  if (element.tagName === "SUMMARY" && element.parentElement instanceof HTMLDetailsElement) {
+    return element.parentElement.open ? "expanded" : "collapsed";
+  }
+  if (role === "button" && element instanceof HTMLButtonElement && element.hasAttribute("data-screen-label")) {
+    const shown = plain(surface.words(element.querySelector("[data-screen-value]")));
+    if (shown !== "") return cut(shown, valueUnits);
+  }
+  if (role !== "field") return undefined;
   if (element instanceof HTMLSelectElement) {
     const selected = element.selectedOptions[0];
     return cut(plain(surface.words(selected, true)), valueUnits);
@@ -480,6 +488,26 @@ export function pressElement(element: HTMLElement): void {
 
 function sameWords(one: string, other: string): boolean {
   return plain(one).toLowerCase() === plain(other).toLowerCase();
+}
+
+interface OwnedScreenFill {
+  readonly apply: () => void;
+  readonly confirmed: () => boolean;
+}
+
+type PrepareScreenFill = (value: string) => OwnedScreenFill | undefined;
+const ownedFills = new WeakMap<HTMLElement, PrepareScreenFill>();
+
+/** Registers the mounted field's own input and readback. @throws {never} */
+export function bindScreenFill(element: HTMLElement, prepare: PrepareScreenFill): () => void {
+  ownedFills.set(element, prepare);
+  return () => { if (ownedFills.get(element) === prepare) ownedFills.delete(element); };
+}
+
+/** Prepares a fill. Undefined selects the HTML path, and null records the mounted field's refusal. @throws {never} */
+export function prepareOwnedScreenFill(element: HTMLElement, value: string): OwnedScreenFill | null | undefined {
+  const prepare = ownedFills.get(element);
+  return prepare === undefined ? undefined : prepare(value) ?? null;
 }
 
 function fieldValue(element: HTMLElement, value: string): string | undefined {

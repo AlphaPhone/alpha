@@ -216,6 +216,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   }, [runtime, can, send, discardHandoff]);
   if (!state) return null;
   const { searching } = state;
+  const thinSearch = !smsNeeded(state);
   const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   const openSearch = { type: "openSearch" } as const;
   const closeSearch = () => {
@@ -242,16 +243,16 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   return (
     <>
       {searching ? (
-        <header className={cn("flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:h-14", messagesTop)} data-alpha-messages-search-header>
-          {!launcher && <Button variant="ghost" size="icon" className="size-13 rounded-lg" aria-label="Back to messages" onClick={closeSearch}><ChevronLeft /></Button>}
+        <header className={cn("flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:h-14", messagesTop)} data-alpha-messages-search-header data-alpha-thin-layer={thinSearch ? "messages-search" : undefined}>
+          {!launcher && <Button variant="ghost" size="icon" className="size-13 rounded-lg" aria-label="Back to messages" data-alpha-thin-control="messages-list" onClick={closeSearch}><ChevronLeft /></Button>}
           <div role="search" aria-label="Search messages" className="min-w-0 flex-1">
-            <SearchField autoFocus keepClear aria-label="Search conversations" placeholder="Search conversations" value={query} onValueChange={typeQuery} clearLabel="Clear search" className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none" />
+            <SearchField autoFocus keepClear aria-label="Search conversations" data-alpha-thin-control="" placeholder="Search conversations" value={query} onValueChange={typeQuery} clearLabel="Clear search" className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none" />
           </div>
         </header>
       ) : (
-        <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header=""
+        <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header="" data-alpha-thin-layer={thinSearch ? "messages-list" : undefined}
           leading={onBack && <Button variant="ghost" size="icon" className="rounded-lg" aria-label="Back to apps" onClick={onBack}><ChevronLeft /></Button>}>
-          {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
+          {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-thin-control="messages-search" onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
           {can(newMessage) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="New message" data-alpha-messages-new disabled={draftOpening === "Opening" || handoffOpening} onClick={() => void openNew()}><Pencil className="size-5" /></Button>}
         </AppHeader>
       )}

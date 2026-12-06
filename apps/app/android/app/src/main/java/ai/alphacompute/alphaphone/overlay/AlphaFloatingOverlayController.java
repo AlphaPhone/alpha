@@ -36,6 +36,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -49,6 +50,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Pure native always-floating Ask Alpha overlay controller for Alpha NEXT.
@@ -73,6 +75,11 @@ public final class AlphaFloatingOverlayController implements
     private static final int FALLBACK_NAV_BAR_HEIGHT_DP = 24;
     private static final long KEYGUARD_POLL_MS = 1_000L;
     static final long PENDING_EXPAND_TTL_MS = 5_000L;
+
+    private static final Set<String> PERMISSION_CONTROLLERS = Set.of(
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller"
+    );
 
     record OverlayPalette(
         boolean isDark,
@@ -137,7 +144,6 @@ public final class AlphaFloatingOverlayController implements
         "catppuccin",
         "everforest"
     );
-
     private static final Set<String> ALWAYS_HIDE_PACKAGES = Set.of(
         "ai.alphacompute.os.overlay",
         "ai.alphacompute.os.settings",
@@ -145,8 +151,6 @@ public final class AlphaFloatingOverlayController implements
         "ai.alphacompute.native.phone",
         "ai.alphacompute.native.messages",
         "ai.alphacompute.native.notes",
-        "com.android.permissioncontroller",
-        "com.google.android.permissioncontroller",
         "com.android.packageinstaller",
         "com.google.android.packageinstaller",
         "proton.android.pass",
@@ -157,6 +161,10 @@ public final class AlphaFloatingOverlayController implements
         "com.google.android.apps.authenticator2",
         "com.authy.authy"
     );
+
+    static boolean isPermissionController(String packageName) {
+        return packageName != null && PERMISSION_CONTROLLERS.contains(packageName);
+    }
 
     static OverlayPalette resolvePalette(String rawThemeId, boolean systemNightMode) {
         String normalized = rawThemeId == null ? "" : rawThemeId.trim().toLowerCase(Locale.ROOT);
@@ -263,7 +271,10 @@ public final class AlphaFloatingOverlayController implements
 
     private TextView activeAssistantBubble;
     private AlphaOverlayChatClient.ScreenSnapshot capturedScreen;
-    private AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
+    private volatile AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
+    private LinearLayout screenReviewRow;
+    private Consumer<Boolean> pendingScreenReview;
+    private Object screenFocusYield;
     private Mode mode = Mode.HIDDEN;
     private OverlayPalette activePalette = LIGHT_PALETTE;
     private boolean voiceListening;
@@ -478,6 +489,10 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void endAssist() {
+        if (screenFocusYield != null) {
+            screenFocusYield = null;
+            updateWindowParamsForCurrentMode(false);
+        }
         AlphaVoiceInteractionSession.CoreAssistVisit visit = coreAssistVisit;
         coreAssistVisit = null;
         if (visit != null) visit.dismiss();
@@ -490,6 +505,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void collapseSheet() {
         if (mode != Mode.SHEET) return;
+        finishScreenReview(false);
         hideSoftKeyboard();
         chatClient.onSheetCollapsed();
         setMode(controlActive ? Mode.CONTROL_ACTIVE : Mode.PILL);
@@ -529,6 +545,7 @@ public final class AlphaFloatingOverlayController implements
     ) {
         boolean hasPackage = packageName != null && !packageName.isBlank();
         boolean shouldHide = protectedScreen
+            || isPermissionController(packageName)
             || (hasPackage && ALWAYS_HIDE_PACKAGES.contains(packageName));
         mainHandler.post(() -> {
             keyguardHidden = isDeviceLocked();
@@ -601,6 +618,7 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void onAssistantDone(String finalText, boolean spoken) {
         mainHandler.post(() -> {
+            finishScreenReview(false);
             turnInFlight = false;
             if (finalText != null && !finalText.isEmpty()) {
                 if (activeAssistantBubble == null) {
@@ -622,6 +640,7 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void onAssistantError(String message) {
         mainHandler.post(() -> {
+            finishScreenReview(false);
             turnInFlight = false;
             if (activeAssistantBubble == null) {
                 appendMessageBubble(false, message);
@@ -635,6 +654,44 @@ public final class AlphaFloatingOverlayController implements
             }
             scrollToLatestMessage();
         });
+    }
+
+    @Override public void onScreenReview(String title, String detail, Consumer<Boolean> choose) {
+        mainHandler.post(() -> {
+            if (mode != Mode.SHEET || coreAssistVisit == null || !seeScreenEnabled || messagesList == null) {
+                choose.accept(false);
+                return;
+            }
+            finishScreenReview(false);
+            pendingScreenReview = choose;
+            screenReviewRow = new LinearLayout(messagesList.getContext());
+            screenReviewRow.setOrientation(LinearLayout.VERTICAL);
+            TextView summary = new TextView(messagesList.getContext());
+            summary.setText(detail.isBlank() ? title : title + "\n" + detail);
+            summary.setTextColor(activePalette.ink());
+            summary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            screenReviewRow.addView(summary);
+            LinearLayout choices = new LinearLayout(messagesList.getContext());
+            Button decline = new Button(messagesList.getContext());
+            decline.setText("Decline");
+            decline.setOnClickListener(view -> finishScreenReview(false));
+            Button approve = new Button(messagesList.getContext());
+            approve.setText("Approve");
+            approve.setOnClickListener(view -> finishScreenReview(true));
+            choices.addView(decline);
+            choices.addView(approve);
+            screenReviewRow.addView(choices);
+            messagesList.addView(screenReviewRow);
+            scrollToLatestMessage();
+        });
+    }
+
+    private void finishScreenReview(boolean approved) {
+        Consumer<Boolean> choose = pendingScreenReview;
+        pendingScreenReview = null;
+        if (screenReviewRow != null && messagesList != null) messagesList.removeView(screenReviewRow);
+        screenReviewRow = null;
+        if (choose != null) choose.accept(approved && seeScreenEnabled && coreAssistVisit != null);
     }
 
     @Override public void onVoiceState(boolean listening, String statusText) {
@@ -1003,6 +1060,7 @@ public final class AlphaFloatingOverlayController implements
         seeChip.setOnClickListener(view -> {
             if (coreAssistVisit == null && capturedScreen != null && !capturedScreen.canShare()) return;
             seeScreenEnabled = !seeScreenEnabled;
+            if (!seeScreenEnabled) finishScreenReview(false);
             updateSeeScreenChip();
         });
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
@@ -1212,7 +1270,7 @@ public final class AlphaFloatingOverlayController implements
         }
         scrollToLatestMessage();
         AlphaVoiceInteractionSession.CoreAssistVisit visit = coreAssistVisit;
-        AlphaOverlayChatClient.NotesReader notes = visit == null || !visit.canDescribe() ? null : reply ->
+        AlphaOverlayChatClient.NotesReader notes = visit == null ? null : reply ->
             mainHandler.post(() -> {
                 if (coreAssistVisit != visit || mode != Mode.SHEET || !seeScreenEnabled || rootView == null || !rootView.isShown()) {
                     reply.accept(null);
@@ -1222,7 +1280,11 @@ public final class AlphaFloatingOverlayController implements
                     : new AlphaNativeScreen.Description(description.metadata(),
                         () -> seeScreenEnabled && description.current().getAsBoolean())));
             });
-        chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes);
+        AlphaOverlayChatClient.CoreScreenAccess core = visit == null ? null
+            : new AlphaOverlayChatClient.CoreScreenAccess(() -> seeScreenEnabled && coreAssistVisit == visit,
+                visit::hasAdmittedOwnedApp, visit::run,
+                () -> yieldScreenFocus(visit));
+        chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes, core);
     }
 
     private TextView appendMessageBubble(boolean user, String text) {
@@ -1513,7 +1575,25 @@ public final class AlphaFloatingOverlayController implements
         return params;
     }
 
+    private Runnable yieldScreenFocus(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+        if (mode != Mode.SHEET || visit != coreAssistVisit || !seeScreenEnabled || rootView == null
+            || layoutParams == null || activeWindowManager == null || screenFocusYield != null) return null;
+        var window = rootView;
+        var permit = new Object();
+        screenFocusYield = permit;
+        updateWindowParamsForCurrentMode(false);
+        return () -> {
+            if (screenFocusYield != permit) return;
+            screenFocusYield = null;
+            if (mode == Mode.SHEET && rootView == window) updateWindowParamsForCurrentMode(false);
+        };
+    }
+
     private void updateWindowParamsForCurrentMode() {
+        updateWindowParamsForCurrentMode(true);
+    }
+
+    private void updateWindowParamsForCurrentMode(boolean showKeyboard) {
         if (activeWindowManager == null || rootView == null || layoutParams == null) return;
         int width;
         int height;
@@ -1528,8 +1608,10 @@ public final class AlphaFloatingOverlayController implements
             y = 0;
             flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+            if (screenFocusYield != null) flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE;
+                | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+                    : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
         } else {
             width = ViewGroup.LayoutParams.WRAP_CONTENT;
             height = ViewGroup.LayoutParams.WRAP_CONTENT;

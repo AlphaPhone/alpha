@@ -123,7 +123,7 @@ export async function serveQa(): Promise<void> {
   const started = async (cloudApi: string | undefined, asked: AgentAsked): Promise<QaAgent> => {
     const id = randomBytes(6).toString("hex");
     const chosenKey = asked.plan === "free-zero-balance" ? freeKey : asked.gmail === true ? gmailKey : key;
-    const { character } = await builtPack();
+    const { character } = builtPack();
     const slack = asked.slack === true ? await startQaSlack(Date.now()) : undefined;
     if (slack !== undefined) slacks.set(id, slack);
     const running = await startAgent(directory(id), cloudApi === undefined ? cloud : { ...cloud, api: cloudApi }, chosenKey, character, false, undefined, timeZone, slack === undefined ? undefined : slackNetwork(slack.origin))

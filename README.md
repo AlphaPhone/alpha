@@ -111,36 +111,84 @@ fixture that generates the expected tool calls. The default scripted
 provider echoes an unconfigured request.
 [QA surface inventory](packages/cli/src/commands/qa/surface.json)
 
-On Android, the standalone Compose Notes list offers **Search your notes**
-and its layout button through the elected Assistant's Direct Actions
-session. The launcher Assistant can perform those controls, and AlphaCore's
-floating Assistant carries their description when **See screen** is on.
-Both apps verify the other app's signer and bind each request to the
-foreground activity. The emulator proof uses a matching debug signer and
-checks the rendered result after a fill and press. The Core test reads the
-resulting context from the on-device resident with the emulator offline.
+On Android 13 and later, standalone activities publish their current
+controls through the elected Assistant's Direct Actions session. The apps
+verify each other's signer and bind each offer to the foreground activity,
+view and revision. AlphaCore's floating Assistant uses the offer when
+**See screen** is on. Its resident can answer an explicit screen question from that
+description, or route a named press or fill back to the activity. Controls
+that require review present the exact proposed action before it can run.
+The activity returns the outcome after checking its own visible result.
 [Android Direct Actions](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#requestDirectActions(android.service.voice.VoiceInteractionSession.ActivityId,android.os.CancellationSignal,java.util.concurrent.Executor,java.util.function.Consumer))
 
-Other standalone surfaces need app-owned control offers and installed APK
-journeys. Core needs a native UI path into the existing Eliza device-action
-client to execute named actions with owner review and receipts. The Notes
-editor and differently signed Notes APK both refused to offer controls on
-the emulator.
+To repeat the signed Browser demonstration, open an existing blank tab in
+the standalone Browser and open the elected Assistant with **See screen**
+enabled. Send `Press Edit address`, `Fill Address with Alpha Address Fixture`,
+`Press Clear address` and `Press Cancel editing` one at a time. Check the
+address field after each change and the original tab when the editor closes.
 
-The launcher and its optional per-view Android tasks use the same React
-screen renderer. Each task still needs an installed foreground test. The
-standalone thin APKs package views from that renderer in separate activities.
-To list the 18 thin packages, their application IDs and their build tasks, run
-`node apps/app/android/suite/build-thin.ts --all --dry-run --json`. The
-thin Notes APK reports its visible list header and buttons to Core through
-a read-only contract. On a stock Android 35 emulator, Core's resident
-received **Notes** and **Notes options** from the installed thin APK and
-received no context when the editor was open. The Chromium journey also
-covers the open menu and private folder draft.
-Compose Assistant, Phone, Messages and OS Overlay each need their own control
-offers.
+Browser Find offers its search field and Close. The pinned Android bridge
+reports match positions against the search ticket. Giving Ask Alpha the
+Previous and Next buttons requires a result tied to the individual press.
+[Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
+
+The launcher and its optional per-view Android tasks share the React
+renderer. The 18 companion APKs package views from that renderer in
+separate activities, where the current view opts in its supported controls.
+To list their application IDs and build tasks, run
+`node apps/app/android/suite/build-thin.ts --all --dry-run --json`.
+Compose Notes, Phone and Messages and the native Settings hub publish their
+own offers. Nested menus, drafts and detail views use a fresh offer when
+they replace the prior view.
 [Android suite catalog](apps/app/android/suite/apps.json) ·
 [Compose module list](apps/app/android/alpha-native/settings.gradle.kts)
+
+All 18 companion APKs built from `3d3f22a0b9` passed signature and manifest
+checks. In the isolated Android 35 lab, each installed APK matched its
+lab-signed copy and its activity rendered the expected app in the foreground.
+The Launcher and 18 companion debug APKs built from `5588e9303b` also passed
+signature and artifact checksum verification. Signed Core and Files were built
+and verified again at `0ceb4843df`. All 44 selected Chromium journeys passed
+at `0ceb4843df`, including Reminders Quick Add and the six Files sort orders.
+
+Installed journeys exercised the launcher timer draft and Core's named
+controls in standalone apps. Ask Alpha filled Minutes and Timer label and
+returned without starting the timer, edited an existing Calendar draft, and
+filled First name, Last name, Phone, Email and Notes on a synthetic
+existing contact before Cancel restored the original contact. Other
+journeys exercised the Workflows description draft, reviewed Notes fields,
+Camera Photo flash with microphone access denied, and Photos preview
+filters. In standalone Calendar, it opened the month chooser, moved from
+December 2026 to January 2027 and back, then closed the chooser on the
+original selected day. In native Phone, Ask Alpha opened a new contact
+draft, filled Label (optional), and cancelled the draft. Ask Alpha filled and
+applied the Files filter, and the search found the synthetic Downloads file.
+Next page and Previous page rendered pages 2 and 1 of the same three-page PDF. In
+Messages, Ask Alpha opened search, filled Search conversations and returned
+to the list. In Settings it described Sound, opened and described Battery and
+Notifications, and returned from each page to General. In Browser,
+it opened Menu and Library, selected History and returned to the same
+loaded HTTPS page. It also opened the address editor, filled Address, cleared
+it and cancelled back to the loaded page. The resident received the menu,
+Library and address-editor control labels. These journeys check the rendered
+control or view after each action.
+With signed Core from `a606ac81de` and Browser from `fc99d6c0d2`, Ask Alpha
+opened Edit address on an existing blank tab, filled the Address field, and
+cleared it through the visible controls. It named the open panel and its
+Address, Clear address, and Cancel editing controls. Cancel editing returned
+to the same blank tab with the original tab count and no page load.
+In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
+and returned from each list to the overview through Core.
+In a later run with signed Reminders from `399e47f74c`, Android's Assistant
+read the open Sort and filter menu. Core returned that it could not see the
+active screen. The request ended before dispatch, and the list kept its
+original Due date order.
+On Android, a text-only manual Workflows run finished with its expected
+output. Ask Alpha described Run details and pressed Done to return to the
+same Run history. The standalone app's first-page Back left the task.
+Reopening it showed the same finished run and output.
+Linked Inbox, Slack and Telegram composers have mounted integration
+journeys. Their installed signed-in journeys require linked test accounts.
 
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an
@@ -148,6 +196,20 @@ explicit offer and a handler that checks the current view. Google Play also
 restricts autonomous use of the Accessibility Service API. Third-party APKs
 need their own supported integration for dependable named control.
 [Google Play Accessibility Service policy](https://support.google.com/googleplay/android-developer/answer/10964491?hl=en)
+
+Android Assist can provide a screen structure or screenshot when a session
+starts. Availability depends on the user's settings, device policy and
+the app window. Android UI Automator provides cross-app instrumentation
+for device tests. Alpha's named actions use fresh Direct Actions offers.
+[Android Assist session](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#onHandleAssist(android.service.voice.VoiceInteractionSession.AssistState)) ·
+[Android UI Automator](https://developer.android.com/training/testing/other-components/ui-automator)
+
+Standalone control offers cover mounted controls near the viewport. Reaching
+a row outside that area requires scrolling and reading the view again.
+Virtualized rows need to render before they can be named. A custom canvas,
+media surface or third-party web document needs its own semantics for precise
+labeled control. Account linking, Android permission prompts, passwords and
+payment surfaces retain their existing owner controls.
 
 The existing Phone Use flow can complement these controls with separately
 approved actions. Android AppFunctions runs functions that apps explicitly

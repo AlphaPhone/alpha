@@ -1,0 +1,180 @@
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+// eslint-disable-next-line @typescript-eslint/consistent-type-imports -- ConversationRecord is the schema `schema CoreTurn` decodes with, a value the projection ESLint reads does not show
+import { ConversationRecord, NOT_DISPATCHED, TurnController, encodeTurnContext, learnPeer, mayRunDirectly, notLearned, readOperation, sendsOptionalFields, statusRead, type ExecutorCall } from "@elizaos/agent"
+import { Agent, choicesDocument, getNativeScreen, performNativeScreenAction, preferenceKeys, relayedAgent, type NativeScreenAction } from "../platform/index.vibe"
+import { coreScreenEnrollment } from "./media-review.vibe"
+import { nativeScreenShown, screenRunNow, screenVisit, screenWords, type ScreenOperation } from "./screen-control.vibe"
+
+module native {
+  import { registerPlugin } from "@capacitor/core"
+  import type { NativeScreenAction } from "../platform/index.vibe"
+
+  interface CoreScreenBridge {
+    addListener(event: "turn" | "stop", heard: (value: unknown) => void): Promise<{ remove(): Promise<void> }>
+    ready(): Promise<void>
+    stopped(input: { id: string }): Promise<void>
+    current(input: { id: string; lease: string }): Promise<{ current: boolean }>
+    prepare(input: { id: string; lease: string; label: string }): Promise<unknown>
+    commit(input: { id: string; lease: string; nonce: string }): Promise<{ applied: boolean }>
+    review(input: { id: string; title: string; detail: string; action?: NativeScreenAction }): Promise<{ approved: boolean }>
+    reply(input: { id: string; kind: "preview" | "finished" | "unavailable" | "failed"; text?: string }): Promise<void>
+  }
+
+  /** @throws {never} */
+  export function bridge() { return registerPlugin<CoreScreenBridge>("AlphaCoreScreen") }
+
+  interface PreferencesBridge {
+    get(input: { key: string }): Promise<{ found: boolean; value: unknown }>
+  }
+
+  let preferences: PreferencesBridge | undefined
+
+  export function savedChoice(key: string) {
+    preferences ??= registerPlugin<PreferencesBridge>("AlphaPreferences")
+    return preferences.get({ key })
+  }
+}
+import { bridge, savedChoice } from native
+
+async function askFirst() {
+  const result = await savedChoice(preferenceKeys.choices)
+  if (result.found && typeof result.value !== "string") return true
+  return choicesDocument(typeof result.value === "string" ? result.value : undefined, undefined)?.askFirst ?? true
+}
+
+schema CoreTurn {
+  readonly id: Schema.NonEmptyString
+  readonly text: Schema.NonEmptyString
+  readonly conversation: ConversationRecord
+}
+
+const turn = Schema.decodeUnknownOption(CoreTurn)
+const preparedReview = Schema.decodeUnknownOption(Schema.Struct({
+  nonce: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/u)),
+  title: Schema.NonEmptyString.check(Schema.isMaxLength(160)),
+  detail: Schema.NonEmptyString.check(Schema.isMaxLength(4_200)),
+}))
+const refused = { kind: "refused", code: NOT_DISPATCHED } as const
+
+effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof bridge>, setController: (value: TurnController) => void) {
+  const { runtime } = try Agent
+  const offer = try getNativeScreen()
+  if (offer === undefined) return { kind: "unavailable" } as const
+  const current = async () => (await port.current({ id: input.id, lease: offer.lease })).current === true
+  const peer = statusRead(try tryPromise(() => runtime.request("/api/status")))
+  if (!sendsOptionalFields(learnPeer(notLearned, peer), peer)) return { kind: "unavailable" } as const
+  const captured = nativeScreenShown(offer, offer.view, offer.revision, false, true)
+  const visit = screenVisit(captured, input.text)
+  if (captured === undefined || visit === undefined) return { kind: "unavailable" } as const
+  let dispatched = false
+  let approvedReview: { readonly proposalId: string; readonly label: string; readonly nonce: string } | undefined
+  const nativeAction = (operation: ScreenOperation): NativeScreenAction => operation.type === "screen_fill"
+    ? { lease: offer.lease, label: operation.label, role: "field", value: operation.value }
+    : { lease: offer.lease, label: operation.label, role: "button" }
+  const execute = (operation: ScreenOperation, call: ExecutorCall) => Effect.runPromise(effect {
+    if (dispatched || !(try tryPromise(current))) return refused
+    dispatched = true
+    const bound = approvedReview
+    if (bound !== undefined) {
+      approvedReview = undefined
+      if (call.proposalId !== bound.proposalId || call.attemptId <= 0 || operation.type !== "screen_press" || operation.label !== bound.label) return refused
+      const receipt = tryPromise(() => port.commit({ id: input.id, lease: offer.lease, nonce: bound.nonce })) catch () => undefined
+      return receipt === undefined ? undefined : receipt.applied ? { kind: "applied" } as const : refused
+    }
+    const applied = try performNativeScreenAction(nativeAction(operation))
+    return applied === undefined ? undefined : applied ? { kind: "applied" } as const : refused
+  })
+  const enrolled = try coreScreenEnrollment(runtime, current, execute)
+  if (enrolled === undefined || !(try tryPromise(current))) return { kind: "unavailable" } as const
+  const askBeforeActing = tryPromise(askFirst) catch () => true
+  const controller = new TurnController(runtime)
+  try ignore(tryPromise(() => controller.bind(input.conversation)))
+  setController(controller)
+  const metadata = encodeTurnContext({
+    observation: { view: offer.view, revision: offer.revision, sensitive: false },
+    screen: captured.description,
+  }, { optionalFields: true })
+  const result = try tryPromise(() => controller.send({
+    text: input.text,
+    metadata: { ...metadata, ...(askBeforeActing ? { askBeforeActing: true } : {}) },
+  }, { headers: enrolled.headers, stream: {
+    onPreview: (text) => { void port.reply({ id: input.id, kind: "preview", text }).catch(() => undefined) },
+  } }))
+  if (result.kind !== "Replied") return { kind: "failed" } as const
+  const finished = { kind: "finished", text: result.reply.text } as const
+  const offers = try tryPromise(() => enrolled.offered(result.reply.userMessageId, result.reply.actionResults))
+  if (offers.length !== 1 || !(try tryPromise(current))) return finished
+  const proposal = offers[0]
+  if (proposal === undefined || proposal.expiresAt <= (try Clock.currentTimeMillis)) return finished
+  const operation = proposal.operation
+  const needsPreparation = operation.type === "screen_press" && offer.reviewable?.some((index) => {
+    const control = offer.controls[index]
+    return control?.role === "button" && control.label === operation.label && control.consequence !== undefined && !control.disabled
+  }) === true
+  const run = screenRunNow(operation, false, visit)
+  if (run === "ControlNotRun" && !needsPreparation) {
+    return proposal.direct ? { kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." } as const : finished
+  }
+  const prepared = needsPreparation
+    ? preparedReview(try tryPromise(() => port.prepare({ id: input.id, lease: offer.lease, label: operation.label })))
+    : Option.none()
+  if (needsPreparation && (Option.isNone(prepared) || !(try tryPromise(current)))) return finished
+  const words = Option.isSome(prepared) ? { title: prepared.value.title, detail: prepared.value.detail } : screenWords(operation, visit)
+  const checked = readOperation(operation)
+  const direct = !needsPreparation && proposal.direct && checked !== undefined && mayRunDirectly(checked, "NoBinding", true)
+    && (operation.type === "screen_press" || !askBeforeActing) && run === "ControlRunsNow"
+  const reviewedDraft = !needsPreparation && run !== "ControlRunsNow" && offer.requiresOwnerReview?.some((index) => {
+    const control = offer.controls[index]
+    return control?.role === (operation.type === "screen_fill" ? "field" : "button") && control.label === operation.label
+  }) === true
+  const approved = direct || (try tryPromise(() => port.review({
+    id: input.id, ...words, ...(reviewedDraft ? { action: nativeAction(operation) } : {}),
+  }))).approved === true
+  if (!(try tryPromise(current)) || !(try tryPromise(enrolled.sameOwner))) return finished
+  if (!approved) {
+    try ignore(tryPromise(() => enrolled.decide(proposal.id, { digest: proposal.digest, approved: false })))
+    return { kind: "finished", text: "Declined." } as const
+  }
+  if (Option.isSome(prepared)) approvedReview = { proposalId: proposal.id, label: operation.label, nonce: prepared.value.nonce }
+  const outcome = try tryPromise(() => enrolled.execute.approve(proposal, {
+    live: true, nonsensitive: true, exact: true, forceReview: !direct, requestEligible: direct, reviewed: !direct,
+  }))
+  const draftKind = offer.view === "maps" ? "place name" : offer.view === "notes" ? "note" : "message"
+  const appliedText = reviewedDraft && operation.type === "screen_fill" ? `Filled the ${draftKind} draft.` : "Done."
+  const status = outcome.kind === "settled" && outcome.result.tag === "Applied" ? appliedText
+    : outcome.kind === "settled" && outcome.result.tag === "Unknown" ? "Alpha could not confirm the screen action."
+    : "Alpha couldn’t start that action."
+  return { kind: "finished", text: status } as const
+}
+
+/** Starts the SDK worker in Core's packaged, non-rendered phone bridge. */
+export async function attachCoreScreen() {
+  const port = bridge()
+  let active: { readonly id: string; readonly controller: TurnController } | undefined
+  let stopping = Promise.resolve()
+  await port.addListener("stop", (value) => {
+    if (typeof value !== "object" || value === null || !("id" in value) || typeof value.id !== "string") return
+    const id = value.id
+    const interrupted = active?.id === id ? active.controller : undefined
+    stopping = stopping.then(async () => {
+      await interrupted?.interrupt().catch(() => undefined)
+      await port.stopped({ id }).catch(() => undefined)
+    })
+  })
+  await port.addListener("turn", (value) => {
+    const decoded = turn(value)
+    if (Option.isNone(decoded)) return
+    const input = decoded.value
+    let posted = false
+    const work = Effect.provide(handle(input, port, (controller) => {
+      posted = true
+      active = { id: input.id, controller }
+    }), relayedAgent)
+    const finish = (answer: { kind: "finished" | "unavailable" | "failed"; text?: string }) => {
+      if (active?.id === input.id) active = undefined
+      void port.reply({ id: input.id, ...answer }).catch(() => undefined)
+    }
+    void stopping.then(() => Effect.runPromise(work)).then(finish, () => finish({ kind: posted ? "failed" : "unavailable" }))
+  })
+  await port.ready()
+}

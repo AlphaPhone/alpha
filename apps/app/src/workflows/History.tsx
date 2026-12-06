@@ -1,17 +1,21 @@
 // spec/app/workflows/sheet.md, "Story: See a workflow's history"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"
 import type { WorkflowRun } from "@elizaos/plugin-workflow-client";
-import { useSyncExternalStore } from "react";
+import { use, useSyncExternalStore } from "react";
 import { Alert, Button, Spinner, cn, focusRing } from "@repo/ui";
 import { Check, ChevronRight, CircleAlert, Clock, Minus, Play, Sparkles, Square, Volume2, VolumeX, X } from "lucide-react";
-import { type Event, newerVersion } from "../../gen/app__workflows__sheet.ts";
+import { type Event, maxPage, newerVersion, readMore } from "../../gen/app__workflows__sheet.ts";
 import { useMachine } from "../../gen/app__workflows__sheet.react.ts";
 import type { Machine } from "../../gen/app__workflows__sheet.effect.vibe";
 import type { Machine as WorkflowMachine } from "../../gen/app__workflows.effect.vibe";
+import { useMachine as useWorkflow } from "../../gen/app__workflows.react.ts";
 import type { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
+import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import type { Machine as ApprovalsMachine } from "../../gen/app__workflows__approvals.effect.vibe";
+import { useMachine as useApprovals } from "../../gen/app__workflows__approvals.react.ts";
 import type { ApprovalWords } from "./approvals.vibe";
 import type { Status } from "../../gen/app__workflows__runs.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import { HistoryWordsPort, canSpeak } from "./history.vibe";
 import type { WorkflowRow } from "./list.vibe";
 import type { DefinitionWords } from "./lifecycle.vibe";
@@ -129,15 +133,44 @@ export function WorkflowPower({ runtime, row, owner }: HistoryProps) {
 export function History({ runtime, row, owner }: HistoryProps) {
   const sheet = useMachine(runtime);
   const history = useHistorySnapshot(runtime, owner, row.number);
+  const standalone = use(StandaloneView) === "Workflows";
+  const definition = useWorkflow(runtime).state;
+  const runs = useRuns(runtime).state;
+  const approvals = useApprovals(runtime).state;
   const state = sheet.state;
   if (state === undefined || state.owner !== owner) return <Spinner aria-label="Reading runs" />;
   const opened = history.opened?.number === state.runId ? history.opened : undefined;
   const send = (event: Event) => { if (sheet.can(event)) void sheet.send(event); };
+  const ordinaryHistory = standalone && row.kind === "Routine" && owner > 0 && history.owner === owner
+    && state.history.status === "Loaded" && state.shown > 0 && !history.all.some((run) => run.status === "Running")
+    && definition?.owner === owner && definition.target === row.number && definition.renaming === 0 && !definition.review.showing
+    && runs?.owner === owner && runs.workflow === row.number && !runs.review.showing;
+  const reviewInRun = approvals?.owner === owner && (
+    (approvals.runId === state.runId && ["Waiting", "Deciding", "Unsettled"].includes(approvals.approval))
+    || (approvals.device.runNumber === state.runId && !["DeviceIdle", "DeviceAnswered"].includes(approvals.device.phase))
+  );
+  const offersDone = ordinaryHistory && state.runId > 0 && state.status === "Done" && state.output.status === "Loaded"
+    && state.speech.outcome !== "Sent" && opened?.raw.finished === true && !reviewInRun
+    && !opened.approvals.some((approval) => approval.status === "pending");
+  const describesHistory = ordinaryHistory && state.runId === 0;
+  const visibleRuns = history.all.slice(0, state.shown);
+  const historyMark = (ticket: number, count: number) => JSON.stringify([owner, row.number, ticket, count]);
+  const visit = offersDone || describesHistory ? historyMark(state.history.ticket, visibleRuns.length) : undefined;
+  const more = { type: "readMore" } as const;
+  const nextShown = Math.min(history.all.length, state.shown + maxPage);
+  const moreReady = describesHistory && nextShown > visibleRuns.length && sheet.can(more)
+    ? historyMark(readMore(state).state.history.ticket, nextShown) : undefined;
+  const thin = {
+    "data-alpha-thin-layer": offersDone ? "workflows-run-details" : describesHistory ? "workflows-run-history" : undefined,
+    "data-alpha-thin-ready": visit,
+    "data-alpha-thin-describe": visit === undefined ? undefined : "",
+    "data-alpha-draft-revision": offersDone ? `${state.runId}/${state.output.ticket}` : undefined,
+  };
   if (state.runId > 0) {
     const waits = opened?.raw.status === "waiting-approval";
     const status = waits ? waiting : labels[state.status];
     return (
-      <section aria-label="Run details" className="-mx-4 px-6">
+      <section {...thin} aria-label="Run details" className="-mx-4 px-6">
         <h2 className="font-display text-headline font-light wrap-anywhere">{row.title}</h2>
         <div className="mt-3 flex flex-wrap items-center gap-2.5 text-base">
           <StatusBadge status={state.status} waits={waits} className="size-6 [&_svg]:size-3.25" />
@@ -172,6 +205,7 @@ export function History({ runtime, row, owner }: HistoryProps) {
             className={cn(focusRing, "flex min-h-12 items-center gap-2 rounded-chip bg-secondary pr-4.5 pl-3.5 text-sm font-semibold")}><VolumeX aria-hidden className="size-4.5" />Stop reading</button>}
           <span className="grow" />
           {sheet.can({ type: "closeRun" }) && <button type="button" onClick={() => send({ type: "closeRun" })}
+            data-alpha-thin-control={offersDone ? "workflows-run-history" : undefined} data-alpha-thin-ready={offersDone ? visit : undefined}
             className={cn(focusRing, "flex min-h-11 items-center gap-2 rounded-full bg-primary px-4.5 text-sm font-semibold text-primary-foreground")}>Done</button>}
         </div>
       </section>
@@ -196,7 +230,7 @@ export function History({ runtime, row, owner }: HistoryProps) {
       {sheet.can({ type: "readHistory", removed: row.removed }) && <Button variant="secondary" onClick={() => send({ type: "readHistory", removed: row.removed })}>Retry</Button>}
     </div>}
     <ul>
-      {history.all.slice(0, state.shown).map((run) => {
+      {visibleRuns.map((run) => {
         const version = run.raw?.versionId === history.workflow?.versionId ? 1 : 2;
         const open: Event = {
           type: "openRun", runId: run.number, status: run.status, version: 1, newest: version,
@@ -221,13 +255,14 @@ export function History({ runtime, row, owner }: HistoryProps) {
         </li>;
       })}
     </ul>
-    {sheet.can({ type: "readMore" }) && (
-      <Button variant="ghost" onClick={() => send({ type: "readMore" })}>More history</Button>
+    {sheet.can(more) && (
+      <Button variant="ghost" data-alpha-thin-control={moreReady === undefined ? undefined : "workflows-run-history"}
+        data-alpha-thin-ready={moreReady} onClick={() => send(more)}>More history</Button>
     )}
   </section>;
   if (!routine) return runList || null;
   return (
-    <div className="-mx-4 px-6">
+    <section {...thin} className="-mx-4 px-6">
       <h2 className="font-display text-display font-light wrap-anywhere">{row.title}</h2>
       {description !== "" && <p className="mt-3.5 text-lg leading-message text-pretty whitespace-pre-wrap break-words">{description}</p>}
       <LifecycleReview runtime={runtime} row={row.number} owner={owner} unfinished={unfinished} />
@@ -249,6 +284,6 @@ export function History({ runtime, row, owner }: HistoryProps) {
         status={status} run={!row.removed && <RunButton runtime={runtime} row={row.number} owner={owner} />} />
       <RunControls runtime={runtime} row={row.number} owner={owner} title={row.title} />
       {runList}
-    </div>
+    </section>
   );
 }

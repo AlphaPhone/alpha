@@ -59,14 +59,14 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +83,7 @@ fun MessagesScreen(
     onSendAttachmentCaption: (String) -> Unit,
     onDismissDigest: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
+    onNewChatDraftChange: (NewChatField, String) -> Unit,
     onAttachSheetChange: (Boolean) -> Unit,
     onStartChat: (name: String, phone: String, initialMessage: String) -> Unit,
     onRequestPermissions: () -> Unit = {},
@@ -110,8 +111,10 @@ fun MessagesScreen(
         )
     }
 
-    if (uiState.showNewChatDialog) {
+    uiState.newChatDraft?.let { draft ->
         NewChatDialog(
+            draft = draft,
+            onDraftChange = onNewChatDraftChange,
             onDismiss = { onNewChatDialogChange(false) },
             onCreate = onStartChat,
         )
@@ -147,7 +150,7 @@ private fun ConversationListScreen(
                 MaterialPillSearchBar(
                     query = uiState.searchQuery,
                     onQueryChange = onSearchChange,
-                    placeholder = "Search messages",
+                    placeholder = MESSAGES_SEARCH_LABEL,
                 )
             }
         },
@@ -163,7 +166,7 @@ private fun ConversationListScreen(
                         contentDescription = null,
                     )
                 },
-                text = { Text("Start chat") },
+                text = { Text(MESSAGES_START_CHAT_LABEL) },
             )
         },
     ) { innerPadding ->
@@ -402,7 +405,7 @@ private fun ConversationThreadScreen(
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = MESSAGES_BACK_LABEL,
                         )
                     }
                 },
@@ -636,7 +639,8 @@ private fun MessageComposerBar(
                     ) {
                         if (value.isEmpty()) {
                             Text(
-                                text = if (transport == MessageTransportKind.RCS) "RCS message" else "Text message",
+                                text = transport.composerLabel,
+                                modifier = Modifier.clearAndSetSemantics {},
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -655,7 +659,7 @@ private fun MessageComposerBar(
                             keyboardActions = KeyboardActions(
                                 onSend = { if (value.isNotBlank()) onSend() },
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().semantics { contentDescription = transport.composerLabel },
                         )
                     }
 
@@ -684,33 +688,31 @@ private fun MessageComposerBar(
 
 @Composable
 private fun NewChatDialog(
+    draft: NewChatDraft,
+    onDraftChange: (NewChatField, String) -> Unit,
     onDismiss: () -> Unit,
     onCreate: (name: String, phone: String, initialMessage: String) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
-    var firstMessage by remember { mutableStateOf("") }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New conversation") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Recipient") },
+                    value = draft.recipient,
+                    onValueChange = { onDraftChange(NewChatField.RECIPIENT, it) },
+                    label = { Text(MESSAGES_RECIPIENT_LABEL) },
                     singleLine = true,
                 )
                 OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it },
-                    label = { Text("Phone number") },
+                    value = draft.phoneNumber,
+                    onValueChange = { onDraftChange(NewChatField.PHONE_NUMBER, it) },
+                    label = { Text(MESSAGES_PHONE_NUMBER_LABEL) },
                     singleLine = true,
                 )
                 OutlinedTextField(
-                    value = firstMessage,
-                    onValueChange = { firstMessage = it },
+                    value = draft.message,
+                    onValueChange = { onDraftChange(NewChatField.MESSAGE, it) },
                     label = { Text("Message (optional)") },
                     maxLines = 3,
                 )
@@ -718,15 +720,15 @@ private fun NewChatDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onCreate(name, phone, firstMessage) },
-                enabled = name.isNotBlank() || phone.isNotBlank(),
+                onClick = { onCreate(draft.recipient, draft.phoneNumber, draft.message) },
+                enabled = draft.recipient.isNotBlank() || draft.phoneNumber.isNotBlank(),
             ) {
                 Text("Start")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text(MESSAGES_CANCEL_NEW_CHAT_LABEL)
             }
         },
     )

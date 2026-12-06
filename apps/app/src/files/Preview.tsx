@@ -7,7 +7,7 @@ import type { Machine as Browser } from "../../gen/app__files.effect.vibe";
 import { previewActionReady, type Files } from "../../gen/app__files.ts";
 import { useMachine as useFiles } from "../../gen/app__files.react.ts";
 import type { Machine } from "../../gen/app__files__preview.effect.vibe";
-import { loaded, showing, showsFileFacts, usable } from "../../gen/app__files__preview.ts";
+import { loaded, showing, showsFileFacts, turnTo, usable, type Preview as PreviewState } from "../../gen/app__files__preview.ts";
 import { useMachine } from "../../gen/app__files__preview.react.ts";
 import type { Machine as RecentMachine } from "../../gen/app__files__recent.effect.vibe";
 import { useMachine as useRecent } from "../../gen/app__files__recent.react.ts";
@@ -18,6 +18,7 @@ import { useMachine as useDrafts } from "../../gen/app__inbox__drafts.react.ts";
 import { changedOn, folderLocation, parentPath, sized, validFileName } from "./entries.vibe";
 import { Handles } from "./handles.vibe";
 import { Opened, emailAccount, pictureFits } from "./preview.vibe";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { isAndroidNative } from "../platform/index.vibe";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { shallow, useStore } from "../runtime/ui.tsx";
@@ -44,6 +45,15 @@ function filesOver(files: Files | undefined) {
 /** What the owner calls the document a grant names. */
 function nameOf(runtime: PreviewProps["runtime"], grant: number): string | undefined {
   return Option.getOrUndefined(Option.map(runtime.runSync(Effect.flatMap(Opened, (opened) => opened.grant(grant))), (given) => given.name));
+}
+
+function pdfPageMark({ page, drawing }: Pick<PreviewState, "page" | "drawing">): string {
+  return JSON.stringify([page, drawing.ticket]);
+}
+
+function pdfPageDrawn(preview: Element, mark: string): boolean {
+  const image = preview.querySelector<HTMLImageElement>("img[data-alpha-files-pdf-page]");
+  return image?.dataset.alphaFilesPdfPage === mark && image.complete && image.naturalWidth > 0 && image.getClientRects().length > 0;
 }
 
 /**
@@ -100,6 +110,29 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const facts = file !== undefined && showsFileFacts(state, file.key, file.revision) ? file : undefined;
   const showDetails = facts !== undefined;
   const detailsOpen = showDetails && details?.viewer === state.viewer && details.revision === state.revision;
+  const thinDetails = !privateFile && showDetails ? "files-preview-details" : undefined;
+  const previewVisit = !privateFile && (showDetails || state.kind === "Pdf") ? JSON.stringify([state.viewer, state.revision]) : undefined;
+  const pdfDrawing = mine && state.kind === "Pdf" && state.drawing.status === "Loaded" && content.page !== undefined
+    ? { image: content.page, mark: pdfPageMark(state) } : undefined;
+  const offeredPdf = privateFile ? undefined : pdfDrawing;
+  const pageButton = (direction: "Previous" | "Next") => {
+    const previous = direction === "Previous";
+    const event = { type: "turnTo", page: state.page + (previous ? -1 : 1) } as const;
+    if (!owner(event)) return null;
+    const bind = (element: HTMLButtonElement | null) => {
+      if (!element || !offeredPdf) return undefined;
+      return thinScreenDestination(element, () => {
+        const preview = element.closest("[data-alpha-thin-layer='files-preview']");
+        if (!preview || preview.getAttribute("data-alpha-thin-ready") !== previewVisit || !pdfPageDrawn(preview, offeredPdf.mark)) return undefined;
+        const target = pdfPageMark(turnTo(state, event.page, "Owner").state);
+        return (anchor) => anchor === preview && pdfPageDrawn(anchor, target);
+      });
+    };
+    const Icon = previous ? ChevronLeft : ChevronRight;
+    return <Button ref={bind} variant="ghost" size="icon" aria-label={`${direction} page`}
+      data-alpha-thin-control={offeredPdf ? "files-preview" : undefined} data-alpha-thin-ready={offeredPdf ? previewVisit : undefined}
+      onClick={() => tell(event)}><Icon /></Button>;
+  };
   const ownFile = file !== undefined && recent.state.shown.origin === "InFolder" && files?.ready === true;
   const move = { type: "actOnStoredFile", operation: "MoveFile", name: "", stored: ownFile } as const;
   const trash = { type: "actOnStoredFile", operation: "TrashFile", name: "", stored: ownFile } as const;
@@ -130,6 +163,8 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   };
   return (
     <section ref={focusOnOpen} role="dialog" aria-label="Preview" tabIndex={-1} data-alpha-subview="files-preview"
+      data-alpha-thin-layer={privateFile ? undefined : "files-preview"}
+      data-alpha-thin-ready={previewVisit}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !event.currentTarget.contains(event.target as Node) || !owner({ type: "close" })) return;
         event.stopPropagation();
@@ -137,21 +172,21 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
       }}
       className={cn("absolute inset-0 z-20 flex flex-col overflow-hidden bg-background text-foreground focus-visible:outline-none motion-safe:animate-rise", launcherTop)}>
         <div className={cn("flex min-h-13 shrink-0 items-center gap-0.5 px-2 [&_button]:size-13", launcherInnerHeader)}>
-          {owner({ type: "close" }) && <Button variant="ghost" size="icon" aria-label="Close" onClick={() => tell({ type: "close" })}><ChevronLeft /></Button>}
+          {owner({ type: "close" }) && <Button variant="ghost" size="icon" aria-label="Close" data-alpha-thin-control="files-library" onClick={() => tell({ type: "close" })}><ChevronLeft /></Button>}
           <div className="flex-1" />
           {(askAlpha || openElsewhere || forget || email || owner(picture) || share || showDetails || (showRename && !renameTitle) || owner(move) || owner(trash)) && (
             <Menu withheld={privateFile}>
-              <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="File actions"><Ellipsis /></Button></MenuTrigger>
-              <MenuContent sideOffset={44} alignOffset={4} className={actionsPanel}>
+              <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="File actions" data-alpha-thin-control="files-preview-options"><Ellipsis /></Button></MenuTrigger>
+              <MenuContent sideOffset={44} alignOffset={4} className={actionsPanel} data-alpha-thin-layer="files-preview-options" data-alpha-thin-describe="">
                 {share && <MenuItem className={actionRow} onSelect={() => tell({ type: "shareFile" })}><Share2 />Share</MenuItem>}
                 {owner(move) && <MenuItem className={actionRow} onSelect={() => tell(move)}><FolderInput />Add to folder</MenuItem>}
                 {email && <MenuItem aria-label="Use in email" className={actionRow} onSelect={() => tell(offer)}><Mail />Email</MenuItem>}
                 {askAlpha && <MenuItem className={actionRow} onSelect={() => tell({ type: "askAlpha" })}><LogoMark className="size-5" />Ask Alpha</MenuItem>}
                 {owner(picture) && <MenuItem className={actionRow} onSelect={() => tell(picture)}><MessageCircle />Use in Messages</MenuItem>}
                 {openElsewhere && <MenuItem className={actionRow} onSelect={() => tell({ type: "openElsewhere" })}><ExternalLink />{isAndroidNative() ? "Open in Android" : "Open elsewhere"}</MenuItem>}
-                {showRename && !renameTitle && <MenuItem className={actionRow} onSelect={startRename}><Pencil />Rename</MenuItem>}
+                {showRename && !renameTitle && <MenuItem className={actionRow} data-alpha-thin-control="files-rename" onSelect={startRename}><Pencil />Rename</MenuItem>}
                 {forget && <MenuItem className={actionRow} onSelect={() => tell({ type: "forget" })}><X />Forget</MenuItem>}
-                {showDetails && <MenuItem className={actionRow} onSelect={() => setDetails({ viewer: state.viewer, revision: state.revision })}><Info />Details</MenuItem>}
+                {showDetails && <MenuItem className={actionRow} data-alpha-thin-control={thinDetails} onSelect={() => setDetails({ viewer: state.viewer, revision: state.revision })}><Info />Details</MenuItem>}
                 {owner(trash) && <MenuItem className={actionRow} onSelect={() => tell(trash)}><Trash2 />Delete</MenuItem>}
               </MenuContent>
             </Menu>
@@ -159,7 +194,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
         </div>
         <div data-screen-withheld={privateFile ? "" : undefined} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-6 pt-1", dockClearance)}>
           <h2 aria-label={renameTitle ? name : undefined} className="font-display text-title font-light break-words">
-            {renameTitle ? <button ref={nameButtonRef} type="button" aria-label={`Rename ${name}`} className="block w-full text-left" onClick={startRename}>{name}</button> : name}
+            {renameTitle ? <button ref={nameButtonRef} type="button" aria-label={`Rename ${name}`} data-alpha-thin-control="files-rename" className="block w-full text-left" onClick={startRename}>{name}</button> : name}
           </h2>
           {facts !== undefined && <p className="mt-2.5 mb-5 flex items-start gap-2.5 text-sm wrap-anywhere text-muted-foreground"><span aria-hidden data-facts-slot className="size-4.5 shrink-0" />{caption}</p>}
           {state.attempt.outcome === "Unknown" && state.offered.item === state.item && state.offered.revision === state.revision && <Alert variant="warn">Offer unconfirmed</Alert>}
@@ -171,18 +206,19 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
           {mine && state.kind === "Photo" && content.uri !== undefined && <img alt={name} src={content.uri} decoding="async" className="mx-auto w-full max-h-[55dvh] object-contain" />}
           {mine && state.kind === "Media" && content.uri !== undefined && (file?.mimeType.startsWith("audio/") ? <audio {...mediaProps} src={content.uri} className="w-full" /> : <video {...mediaProps} src={content.uri} className="mx-auto w-full max-h-[55dvh]" />)}
           {owner({ type: "play" }) && <Button variant="ghost" size="icon" aria-label={state.playing ? "Pause" : "Play"} className="mx-auto mt-2 flex" onClick={() => tell({ type: "play" })}>{state.playing ? <Pause /> : <Play />}</Button>}
-          {mine && state.kind === "Pdf" && state.drawing.status === "Loaded" && content.page !== undefined && <div className="overflow-hidden rounded-lg bg-alpha-foreground shadow-md ring-1 ring-border"><img alt={`Page ${state.page} of ${state.pages}`} src={content.page} decoding="async" className="block h-auto w-full" /></div>}
+          {pdfDrawing && <div className="overflow-hidden rounded-lg bg-alpha-foreground shadow-md ring-1 ring-border"><img alt={`Page ${state.page} of ${state.pages}`} src={pdfDrawing.image} decoding="async" data-alpha-files-pdf-page={offeredPdf?.mark} className="block h-auto w-full" /></div>}
           {state.kind === "Pdf" && state.pages > 1 && (
             <div className="mt-3 flex items-center justify-between gap-2 text-muted-foreground">
-              {owner({ type: "turnTo", page: state.page - 1 }) && <Button variant="ghost" size="icon" aria-label="Previous page" onClick={() => tell({ type: "turnTo", page: state.page - 1 })}><ChevronLeft /></Button>}
+              {pageButton("Previous")}
               <span className="text-base">{`Page ${state.page} of ${state.pages}`}</span>
-              {owner({ type: "turnTo", page: state.page + 1 }) && <Button variant="ghost" size="icon" aria-label="Next page" onClick={() => tell({ type: "turnTo", page: state.page + 1 })}><ChevronRight /></Button>}
+              {pageButton("Next")}
             </div>
           )}
           {owner({ type: "selectAgain" }) && <Button size="sm" className="mt-3" onClick={() => tell({ type: "selectAgain" })}>Select again</Button>}
         </div>
         <FilesCard
-          screen={privateFile ? "withheld" : "reviewed"}
+          screen={privateFile ? "withheld" : "draft"}
+          thinDraft={{ layer: "files-rename", back: "files-preview" }}
           open={renaming}
           onOpenChange={(open) => { if (!open) setRename(undefined); }}
           title="Rename"
@@ -209,20 +245,21 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
             <Input
               ref={renameInputRef}
               aria-label="Name"
+              data-alpha-thin-control=""
               value={rename?.name ?? ""}
               onChange={(event) => setRename(rename && { ...rename, name: event.target.value })}
               className="rounded-md"
             />
           </form>
         </FilesCard>
-        <FilesCard screen={privateFile ? "withheld" : "reviewed"} open={detailsOpen} onOpenChange={(open) => { if (!open) setDetails(undefined); }} title={name}>
+        <FilesCard screen={privateFile ? "withheld" : "reviewed"} open={detailsOpen} thinReadOnlyLayer={thinDetails} onOpenChange={(open) => { if (!open) setDetails(undefined); }} title={name}>
           <dl aria-label="File details" className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-base">
             <dt className="text-muted-foreground">Type</dt><dd className="wrap-anywhere">{kind}</dd>
             {bytes !== undefined && <><dt className="text-muted-foreground">Size</dt><dd className="wrap-anywhere">{bytes >= 1024 ? `${sized(bytes)} (${bytes.toLocaleString()} bytes)` : sized(bytes)}</dd></>}
             {modified !== undefined && <><dt className="text-muted-foreground">Modified</dt><dd className="wrap-anywhere"><time dateTime={modified.toISOString()}>{fully.format(modified)}</time></dd></>}
             {location !== undefined && <><dt className="text-muted-foreground">Location</dt><dd className="wrap-anywhere">{location}</dd></>}
           </dl>
-          <div className="mt-4.5 flex justify-end"><button type="button" aria-label="Close details" className={filesCardCancel} onClick={() => setDetails(undefined)}>Close</button></div>
+          <div className="mt-4.5 flex justify-end"><button type="button" aria-label="Close details" data-alpha-thin-control={thinDetails === undefined ? undefined : "files-preview"} className={filesCardCancel} onClick={() => setDetails(undefined)}>Close</button></div>
         </FilesCard>
     </section>
   );

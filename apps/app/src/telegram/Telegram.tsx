@@ -50,14 +50,16 @@ import { blobOf, decodeBase64 } from "@elizaos/plugin-files-client";
 import { ConversationMachine, telegramMediaMaxBytes, type ChatKind, type Person, type Status, type TelegramBotCommand, type TelegramChat, type TelegramInlineButton, type TelegramMessage, type TelegramMessageMedia, type TelegramReplyMarkup } from "@elizaos/plugin-telegram-client";
 import { Effect, type ManagedRuntime } from "effect";
 import { Bell, BellOff, Ellipsis, FileText, Image, LogOut, MessageSquare, Search, SquarePen, Terminal, UserPen, X } from "lucide-react";
-import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
+import { type ReactNode, memo, use, useCallback, useMemo, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { sized } from "../files/entries.vibe";
-import { CopyToast, backButton, messagingClockNow, openMessagingAlpha, useCopyToast } from "../messaging/back.tsx";
+import { CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
 import { saveBrowserCopy } from "../platform/index.vibe";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import {
   AttachMediaSheet,
   EditOwnProfileSheet,
@@ -463,12 +465,14 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
     <Tabs value={activeValue} onValueChange={selectValue}>
       <TabsList
         aria-label="Chat filters"
+        data-alpha-thin-layer="telegram-chat-filters"
         className="-mx-4 w-[calc(100%+2rem)] touch-pan-x snap-x snap-proximity flex-nowrap gap-1.5 overflow-x-auto rounded-none bg-transparent px-3 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {PRIMARY_FILTERS.map((tab) => (
           <TabsTrigger
             key={tab.value}
             value={tab.value}
+            data-alpha-thin-control=""
             onClick={(event) => {
               event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });
               const current = desk.shown.get().list.state.selected;
@@ -513,7 +517,16 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
   );
 }
 
-function Chats({ runtime, desk, shown, photos, onBack, onSignOut }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; onBack?: (() => void) | undefined; onSignOut: () => void }) {
+function telegramListVisit({ status, list: { state } }: TelegramShown): string | undefined {
+  return status?.auth.stage === "Authenticated" && status.user !== undefined && state.list.status === "Loaded" && state.selected.query === ""
+    ? JSON.stringify([status.user.id, status.auth.account, status.auth.credentialRev, state.selected.tab, state.selected.folderId, state.list.ticket])
+    : undefined;
+}
+
+function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
+  runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; onBack?: (() => void) | undefined; onSignOut: () => void; thinList?: string;
+}) {
+  const bindList = useMessagingListVisit(thinList);
   const [query, setQuery] = useState("");
   const [finding, setFinding] = useState(false);
   const [editingMe, setEditingMe] = useState(false);
@@ -560,6 +573,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut }: { runtime: T
   }, [runtime, desk]);
   return (
     <Screen
+      ref={bindList}
       as="div"
       title="Telegram"
       leading={backButton(onBack)}
@@ -1203,6 +1217,7 @@ function ChatFooter({
   draft,
   editing,
   replying,
+  thinDraft,
   botCommands,
   replyKeyboard,
   replyPlaceholder,
@@ -1226,6 +1241,7 @@ function ChatFooter({
   draft: string;
   editing: { readonly id: number; readonly text: string } | undefined;
   replying: TelegramMessage | undefined;
+  thinDraft: boolean;
   botCommands: readonly TelegramBotCommand[];
   replyKeyboard: Extract<TelegramReplyMarkup, { readonly kind: "keyboard" }> | undefined;
   replyPlaceholder: string | undefined;
@@ -1294,6 +1310,7 @@ function ChatFooter({
       ) : null}
       <ChatComposer
         unified
+        thinDraft={thinDraft}
         onSwapTarget={onOpenAlpha}
         onAttach={onOpenAttach}
         attachLabel="Attach media"
@@ -1738,7 +1755,33 @@ function useChatProfileActions({
   return { profile, canMessageProfile, closeProfile, openChatProfile, openSenderProfile };
 }
 
-function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; media: TelegramMedia }) {
+function bindTelegramBack(desk: Desk, state: TelegramShown["conversation"]["state"], close: { readonly type: "closeChat" }, thinList?: string) {
+  return (button: HTMLButtonElement | null) => {
+    if (button === null || thinList === undefined) return;
+    return thinScreenDestination(button, () => {
+      const source = button.closest("[data-alpha-telegram-conversation]");
+      const parent = source?.closest("[data-alpha-view='Telegram']");
+      const current = desk.shown.get();
+      const conversation = current.conversation.state;
+      if (!source || !parent || !desk.chatCan(close) || telegramListVisit(current) !== thinList
+        || conversation.chat !== state.chat || conversation.read.ticket !== state.read.ticket || conversation.read.status !== "Loaded"
+        || current.openedFrom?.chat !== state.chat || current.proposal !== undefined || current.chatSearching
+        || conversation.replyTo !== 0 || conversation.op.outcome === "Sent" || conversation.deleteReview.showing
+        || source.querySelector<HTMLTextAreaElement>("textarea[data-alpha-thin-control]")?.value !== "") return undefined;
+      return (anchor) => {
+        const restored = desk.shown.get();
+        const list = anchor.closest("[data-alpha-telegram-list]");
+        return anchor.closest("[data-alpha-view='Telegram']") === parent && !source.isConnected
+          && hasMessagingListVisit(list, thinList)
+          && restored.conversation.state.chat === "" && telegramListVisit(restored) === thinList;
+      };
+    }, JSON.stringify([thinList, state.chat, state.read.ticket]));
+  };
+}
+
+function Chat({ runtime, desk, shown, photos, media, thinList }: {
+  runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; media: TelegramMedia; thinList?: string;
+}) {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<{ readonly id: number; readonly text: string } | undefined>(undefined);
   const [photoPreview, setPhotoPreview] = useState<{ readonly src: string; readonly name: string } | undefined>(undefined);
@@ -1810,18 +1853,29 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
     };
   }, [bindScroll, bindJumpScroller]);
   const replying = state.replyTo > 0 ? messages.find((one) => one.id === state.replyTo) : undefined;
+  const thinDraft = shown.status?.auth.stage === "Authenticated" && composable && state.kind !== "BroadcastChannel"
+    && state.replyTo === 0 && editing === undefined && !attaching && !searchingInChat && profile === undefined
+    && forwarding === undefined && photoPreview === undefined && openedDocument === undefined && shown.proposal === undefined
+    && state.op.outcome !== "Sent" && !state.deleteReview.showing;
+  const close = { type: "closeChat" } as const;
+  const canClose = desk.chatCan(close);
+  const offersBack = thinList !== undefined && thinDraft && draft === "" && canClose && state.read.status === "Loaded"
+    && shown.openedFrom?.chat === state.chat && !shown.chatSearching && !pinBusy;
+  const bindBack = bindTelegramBack(desk, state, close, thinList);
   const told = conversation.told;
   const headerSubtitle = handle ?? (state.kind !== "DirectMessage" || muted ? chatKindSubtitle(state.kind, saved, muted) : undefined);
   return (
     <div
       data-alpha-telegram-conversation
+      data-alpha-thin-layer={thinDraft ? "telegram-composer" : undefined}
       className={`flex h-full min-h-0 flex-col bg-background text-foreground ${launcherTop}`}
     >
       <span role="status" aria-live="polite" className="sr-only">{announcement}</span>
       <AppHeader
         title={title}
         detail
-        leading={desk.chatCan({ type: "closeChat" }) ? backButton(() => run(runtime, (d) => d.chat({ type: "closeChat" })), "Back to chats") : undefined}
+        leading={canClose ? backButton(() => run(runtime, (d) => d.chat(close)), "Back to chats",
+          offersBack ? { layer: "telegram-chat-filters", bind: bindBack } : undefined) : undefined}
         titleControl={<ChatHeaderTitle title={title} subtitle={headerSubtitle} saved={saved} avatarSrc={avatarSrc} onOpenProfile={openChatProfile} />}
         className="mx-auto w-full max-w-(--breakpoint-md) shrink-0 border-b border-border/50"
       >
@@ -1925,6 +1979,7 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
         draft={draft}
         editing={editing}
         replying={replying}
+        thinDraft={thinDraft}
         botCommands={state.chat === TELEGRAM_SERVICE_ACCOUNT ? [] : shown.botCommands}
         replyKeyboard={stage3.activeReplyKeyboard}
         replyPlaceholder={stage3.replyPlaceholder}
@@ -1982,12 +2037,13 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
 export function TelegramScreen({ runtime, onBack }: TelegramScreenProps) {
   const { desk, shown, photos, media } = useDesk(runtime);
   const [leaving, setLeaving] = useState(false);
+  const thinList = use(StandaloneView) === "Telegram" && !leaving ? telegramListVisit(shown) : undefined;
   if (shown.status === undefined || !telegramShowsChats(shown.status.auth.stage)) return <SignIn runtime={runtime} shown={shown} onBack={onBack} />;
   return (
     <>
       {shown.conversation.state.chat !== ""
-        ? <Chat key={shown.conversation.state.chat} runtime={runtime} desk={desk} shown={shown} photos={photos} media={media} />
-        : <Chats runtime={runtime} desk={desk} shown={shown} photos={photos} onBack={onBack} onSignOut={() => setLeaving(true)} />}
+        ? <Chat key={`${shown.status.auth.account}:${shown.status.auth.credentialRev}:${shown.conversation.state.chat}`} runtime={runtime} desk={desk} shown={shown} photos={photos} media={media} thinList={thinList} />
+        : <Chats runtime={runtime} desk={desk} shown={shown} photos={photos} onBack={onBack} onSignOut={() => setLeaving(true)} thinList={thinList} />}
       <ConfirmDialog
         open={leaving}
         title="Sign out of Telegram?"

@@ -1,9 +1,10 @@
 // spec/app/camera/index.md, "Story: Open the camera"; spec/app/camera/index.md, "Story: Frame the shot"; spec/app/camera/index.md, "Story: Take photos and videos"; spec/app/camera/index.md, "Story: Let Alpha take a photo"
 import { Button, cn, focusRing, pageMark } from "@repo/ui";
 import { Camera as CameraIcon, ChevronLeft, MicOff, SwitchCamera, Video, Zap, ZapOff } from "lucide-react";
-import { useCallback, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
+import { useCallback, useRef, useState, useSyncExternalStore, type PointerEvent, type RefCallback } from "react";
 import type { Camera as Visit, Event, FlashSetting, Lens, Mode, Said } from "../../gen/app__camera.ts";
-import { chosenLens, flashOf, maxZoom, minZoom, oneTime, ready, recording } from "../../gen/app__camera.ts";
+import { chosenLens, flashOf, free, maxZoom, minZoom, oneTime, ready, recording } from "../../gen/app__camera.ts";
+import { Machine as CameraMachine } from "../../gen/app__camera.effect.vibe";
 import { useMachine } from "../../gen/app__camera.react.ts";
 import type { Clock as Reading, Film } from "../../gen/app__camera__recording.ts";
 import { nearLimit, remaining, timer as elapsedClock } from "../../gen/app__camera__recording.ts";
@@ -17,7 +18,8 @@ import { drawsAppBack, type Shell } from "../../gen/app__shell.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
-import { approveCapture, CameraAssets, focus, shutter, type CameraThumbnails, type camera } from "./camera.vibe";
+import { approveCapture, CameraAssets, cameraScreenPress, focus, shutter, zoomStops, type CameraThumbnails, type ZoomSetting, type camera } from "./camera.vibe";
+import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
 import { Effect, type Layer } from "effect";
 import { From } from "../runtime/index.vibe";
 
@@ -25,8 +27,6 @@ type Runtime = Layer.Success<typeof camera> | Resident;
 type Can = (event: Event) => boolean;
 type Fire = (event: Event) => void;
 
-/** The zoom chips: the level in tenths and its fixed label; only 1 carries the ×. */
-const stops = [[5, ".5"], [10, "1×"], [20, "2"], [50, "5"]] as const;
 const notices = { Quiet: "", NotTaken: "Not saved", NothingRecorded: "Not saved", NotSaved: "Save unconfirmed", LightUnchanged: "Light unchanged" } satisfies Record<Said, string>;
 
 /**
@@ -69,12 +69,14 @@ interface LightChoice {
 }
 
 /** The flash, or a video's light: one control for each setting, the one in use checked, so a single press reaches any of them. */
-function Lights({ video, choices, busy }: { video: boolean; choices: readonly LightChoice[]; busy: boolean }) {
+function Lights({ video, choices, busy, bind }: { video: boolean; choices: readonly LightChoice[]; busy: boolean; bind?: (setting: FlashSetting) => RefCallback<HTMLButtonElement> }) {
   const noun = video ? "Light" : "Flash";
   return (
     <div role="radiogroup" aria-label={noun} aria-busy={busy} data-alpha-camera="light" className="flex h-13 shrink-0 items-center">
       {choices.map(({ setting, chosen, choose }) => (
-        <button key={setting} type="button" role="radio" aria-checked={chosen} aria-label={`${noun} ${lightNames[setting]}`} data-alpha-camera-setting={setting} disabled={!chosen && choose === undefined} className={cn("grid size-11 place-items-center rounded-full", focusRing)} onClick={choose}>
+        <button key={setting} type="button" role="radio" aria-checked={chosen} aria-label={`${noun} ${lightNames[setting]}`}
+          data-alpha-camera-setting={setting} data-alpha-thin-control={bind === undefined ? undefined : ""} ref={bind?.(setting)}
+          disabled={!chosen && choose === undefined} className={cn("grid size-11 place-items-center rounded-full", focusRing)} onClick={choose}>
           <span className={cn("relative grid size-10 place-items-center rounded-full transition-colors duration-base motion-reduce:transition-none", chosen ? "bg-foreground text-background" : "text-foreground/55")}>
             {setting === "FlashOff" ? <ZapOff className="size-5" aria-hidden /> : <Zap className="size-5" aria-hidden />}
             {setting === "FlashAuto" && <span aria-hidden className="absolute right-1 bottom-0.5 text-camera-badge font-bold">A</span>}
@@ -264,26 +266,34 @@ function Access({ state, present, native, can, fire, takeSilent }: {
       <div className="flex flex-wrap justify-center gap-2">
         {allow && <button type="button" className={action} aria-label={allow.type === "openSettings" ? "Allow in Settings" : undefined} onClick={() => fire(allow)}>{native ? "Allow" : "Retry"}</button>}
         {failed && can({ type: "retry" }) && <button type="button" className={action} onClick={() => fire({ type: "retry" })}>Retry</button>}
-        {noMic && can({ type: "startRecording", sound: false }) && <button type="button" className={action} aria-label="Record without sound" onClick={takeSilent}>No sound</button>}
+        {noMic && can({ type: "startRecording", sound: false }) && (
+          <button type="button" className={action} aria-label="Record without sound" data-consequence="outward" onClick={takeSilent}>No sound</button>
+        )}
       </div>
     </section>
   );
 }
 
-function ZoomStops({ state, lens, top, zoom, can, hidden }: { state: Visit; lens: LensFacts | undefined; top: string; zoom: (level: number) => void; can: Can; hidden: boolean }) {
-  const enabled = stops.filter(([level]) => level >= (lens?.minimum ?? 10) && level <= (lens?.maximum ?? 10));
+function ZoomStops({ state, lens, top, zoom, can, hidden, bind }: {
+  state: Visit; lens: LensFacts | undefined; top: string; zoom: (level: number) => void; can: Can; hidden: boolean;
+  bind?: (setting: ZoomSetting, sourceZoom: number) => RefCallback<HTMLButtonElement>;
+}) {
+  const enabled = zoomStops.filter(([level]) => level >= (lens?.minimum ?? 10) && level <= (lens?.maximum ?? 10));
   if (hidden || !ready(state) || enabled.length < 2) return null;
   const nearest = enabled.reduce((a, b) => Math.abs(a[0] - state.zoom) < Math.abs(b[0] - state.zoom) ? a : b);
   return (
     <div role="radiogroup" aria-label="Zoom" data-alpha-camera="zoom" className={cn("pointer-events-none absolute inset-x-0 z-10 flex h-11 items-center justify-center landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(15))]", top, railed)}>
-      {enabled.map(([level, label]) => (
+      {enabled.map(([level, label, setting]) => (
         <button
           key={level}
           type="button"
           role="radio"
-          aria-label={`Zoom ${level / 10}x`}
+          aria-label={setting}
           aria-checked={nearest[0] === level}
           disabled={!can({ type: "zoomTo", level })}
+          data-alpha-camera-setting={bind === undefined ? undefined : setting}
+          data-alpha-thin-control={bind === undefined ? undefined : ""}
+          ref={bind?.(setting, state.zoom)}
           className={cn("pointer-events-auto grid size-11 place-items-center rounded-full font-bold", focusRing)}
           onClick={() => zoom(level)}
         >
@@ -361,12 +371,31 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   });
   const videoShutter = (state.film.stage === "Running" && can({ type: "stopRecording", now: untimed })) || can({ type: "startRecording", sound: true });
   const overlayShown = (state.showing && (!allows(state.permission) || state.phase === "Failed" || !port.present || (video && !allows(state.mic) && !inProgress))) || (active && state.agent.stage === "Asked");
+  const thinViewfinder = active && !overlayShown && !inProgress;
+  const thinModes = thinViewfinder && allows(state.mic);
+  const thinPhotoFlash = thinViewfinder && native && !video && lens?.flash === true;
+  const flip = { type: "flip" } satisfies Event;
+  const nextLens = state.lens === "Back" ? "Front" : "Back";
+  const canFlip = can(flip);
+  const thinLens = thinViewfinder && native && canFlip;
+  const thinZoom = thinViewfinder && native && free(state) && state.lens === "Back" && (lens?.maximum ?? oneTime) > (lens?.minimum ?? oneTime);
+  const bindSetting = (setting: Mode | FlashSetting | Lens | ZoomSetting, sourceZoom?: number): RefCallback<HTMLButtonElement> => (element) => {
+    if (element === null) return;
+    const witness = sourceZoom === undefined ? `${state.visit}:${state.preview}:${setting}` : `${state.visit}:${state.preview}:${state.mode}:${sourceZoom}:${setting}`;
+    return thinScreenConfirmation(element, witness, (press, current) => {
+      const currentPreview = Effect.flatMap(CameraMachine, (machine) => Effect.map(machine.get(), (live) =>
+        live.visit === state.visit && live.preview === state.preview &&
+        (sourceZoom === undefined || live.zoom === sourceZoom && live.mode === state.mode) && current()));
+      return runtime.runPromise(cameraScreenPress(setting, press, currentPreview));
+    });
+  };
 
   return (
     <section
       aria-label="Camera"
       data-alpha-camera-root=""
       data-alpha-camera-native={native ? "" : undefined}
+      data-alpha-thin-layer={thinModes || thinPhotoFlash || thinLens || thinZoom ? "camera-mode" : undefined}
       ref={native ? pageMark("alpha-camera-native") : undefined}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": Camera keeps a dark viewfinder and controls in both themes, as in develop
       className={cn("dark relative isolate min-h-0 flex-1 overflow-hidden text-foreground", !native && "bg-background")}
@@ -398,8 +427,17 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
             <span aria-hidden className="size-1.75 rounded-full bg-record motion-safe:animate-blink" />{timed(state.film)}
           </span>
         )}
-        {!inProgress && <button type="button" className={headerButton} aria-label={flipLabels[state.lens]} data-alpha-camera-setting={state.lens === "Back" ? "Front" : "Back"} disabled={!can({ type: "flip" })} onClick={() => fire({ type: "flip" })}><SwitchCamera className="size-5.5" aria-hidden /></button>}
-        {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) && <Lights video={video} choices={lights} busy={writingLight} />}
+        {!inProgress && (
+          <button
+            type="button" className={headerButton} aria-label={flipLabels[state.lens]}
+            data-alpha-camera-setting={nextLens} data-alpha-thin-control={thinLens ? "" : undefined}
+            ref={thinLens ? bindSetting(nextLens) : undefined} disabled={!canFlip} onClick={() => fire(flip)}
+          >
+            <SwitchCamera className="size-5.5" aria-hidden />
+          </button>
+        )}
+        {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) &&
+          <Lights video={video} choices={lights} busy={writingLight} bind={thinPhotoFlash ? bindSetting : undefined} />}
         {lens !== undefined && !lens.flash && !inProgress && (
           <span data-alpha-camera="no-flash" className="flex h-13 shrink-0 items-center gap-1.5 px-2.5 text-sm font-semibold text-foreground/70">
             <ZapOff className="size-4.5" aria-hidden />{state.lens === "Front" ? "Front" : "Back"} camera has no flash
@@ -412,7 +450,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
           <span className="text-subject leading-normal">{notices[state.said]}</span>
         </button>
       )}
-      <ZoomStops state={state} lens={lens} top={band.zoom} zoom={currentZoom} can={can} hidden={overlayShown} />
+      <ZoomStops state={state} lens={lens} top={band.zoom} zoom={currentZoom} can={can} hidden={overlayShown} bind={thinZoom ? bindSetting : undefined} />
       <Access state={state} present={port.present} native={port.nativePreview} can={can} fire={fire} takeSilent={() => fire({ type: "startRecording", sound: false })} />
       {active && state.agent.stage === "Asked" && (
         <section aria-label="Camera request" data-screen-withheld="" className={cn("absolute inset-x-4 z-20 mx-auto flex max-w-md -translate-y-full flex-col gap-3 rounded-tile bg-secondary p-4 text-secondary-foreground landscape:top-auto landscape:right-37 landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(28))] landscape:translate-y-0", band.zoom)}>
@@ -435,6 +473,8 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
               aria-label={`${mode} mode`}
               aria-checked={state.mode === mode}
               data-alpha-camera-setting={mode}
+              data-alpha-thin-control={thinModes ? "" : undefined}
+              ref={thinModes ? bindSetting(mode) : undefined}
               disabled={!can({ type: "setMode", mode })}
               className={cn("flex min-h-11 shrink-0 flex-col items-center justify-center gap-1.25 px-3.5 text-subject font-semibold transition-colors duration-base disabled:opacity-60 landscape:rounded-tile landscape:bg-background/62", state.mode === mode ? "text-foreground" : "text-foreground/55", focusRing)}
               onClick={() => fire({ type: "setMode", mode })}

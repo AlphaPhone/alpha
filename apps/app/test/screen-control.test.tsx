@@ -2,7 +2,7 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 import { NOT_DISPATCHED, chooseScreenControl, readTurnContext, screenControlRun } from "@elizaos/agent";
 import type { ReminderListRecord } from "@repo/launcher-records";
-import { BrowserReview, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Tabs, TabsContent } from "@repo/ui";
+import { BrowserReview, ChoiceSelect, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Tabs, TabsContent } from "@repo/ui";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { type ReactNode, act } from "react";
 import { createRoot } from "react-dom/client";
@@ -407,6 +407,34 @@ describe("screen-dom and screen-control security hardening", () => {
       expect(await runtime.runPromise(screenAction({ ...cityFill, value: "il" }, owner, false, cityVisit))).toEqual({ kind: "applied" });
       expect(cities.value).toBe("il");
       cities.remove();
+
+      const choices = document.createElement("div");
+      page.querySelector("main")?.appendChild(choices);
+      const selection = createRoot(choices);
+      try {
+        act(() => selection.render(<ChoiceSelect
+          label="Alarm sound"
+          value="radar"
+          choices={[
+            { value: "radar", label: "Radar" },
+            { value: "pulse", label: "Pulse" },
+            { value: "chime", label: "Chime", disabled: true },
+            { value: "light", label: "Calm" },
+            { value: "soft", label: "Calm" },
+          ]}
+          onValueChange={() => undefined}
+        />));
+        const soundVisit = screenVisit(screenShown("clock", 1, false, true), "Fill Alarm sound");
+        const sound = { type: "screen_fill", label: "Alarm sound" } as const;
+        for (const value of ["Chime", "Calm", "pulse-id"]) {
+          expect(await runtime.runPromise(screenAction({ ...sound, value }, owner, false, soundVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+        }
+        expect(await runtime.runPromise(screenAction({ ...sound, value: "Pulse" }, owner, false, soundVisit))).toBeUndefined();
+        expect(choices.querySelector('[role="combobox"]')?.textContent).toBe("Radar");
+      } finally {
+        act(() => selection.unmount());
+        choices.remove();
+      }
 
       page.setAttribute("inert", "");
       const whileCovered = await runtime.runPromise(screenAction(press, owner, false, clock));

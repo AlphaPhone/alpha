@@ -11,9 +11,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-enum class MessageTransportKind(val label: String) {
-    RCS("RCS"),
-    SMS("SMS"),
+enum class MessageTransportKind(val label: String, val composerLabel: String) {
+    RCS("RCS", "RCS message"),
+    SMS("SMS", "Text message"),
 }
 
 enum class MessagesDataSource {
@@ -47,6 +47,14 @@ data class MessageThread(
         get() = messages.lastOrNull()?.body.orEmpty()
 }
 
+data class NewChatDraft(
+    val recipient: String = "",
+    val phoneNumber: String = "",
+    val message: String = "",
+)
+
+enum class NewChatField { RECIPIENT, PHONE_NUMBER, MESSAGE }
+
 data class MessagesUiState(
     val threads: List<MessageThread> = emptyList(),
     val dataSource: MessagesDataSource = MessagesDataSource.PERMISSION_REQUIRED,
@@ -54,7 +62,7 @@ data class MessagesUiState(
     val activeThreadId: String? = null,
     val searchQuery: String = "",
     val composerText: String = "",
-    val showNewChatDialog: Boolean = false,
+    val newChatDraft: NewChatDraft? = null,
     val showAttachSheet: Boolean = false,
     val digestDismissed: Boolean = false,
 ) {
@@ -219,7 +227,20 @@ class MessagesStore(
     }
 
     fun setNewChatDialogOpen(open: Boolean) {
-        _uiState.update { it.copy(showNewChatDialog = open) }
+        _uiState.update { state ->
+            state.copy(newChatDraft = if (open) state.newChatDraft ?: NewChatDraft() else null)
+        }
+    }
+
+    fun updateNewChatDraft(field: NewChatField, value: String) {
+        _uiState.update { state ->
+            val draft = state.newChatDraft ?: return@update state
+            state.copy(newChatDraft = when (field) {
+                NewChatField.RECIPIENT -> draft.copy(recipient = value)
+                NewChatField.PHONE_NUMBER -> draft.copy(phoneNumber = value)
+                NewChatField.MESSAGE -> draft.copy(message = value)
+            })
+        }
     }
 
     fun setAttachSheetOpen(open: Boolean) {
@@ -314,7 +335,7 @@ class MessagesStore(
                     updateComposer(initialMessage.trim())
                 }
             }
-            _uiState.update { it.copy(showNewChatDialog = false) }
+            setNewChatDialogOpen(false)
             return
         }
 
@@ -335,7 +356,7 @@ class MessagesStore(
             state.copy(
                 threads = listOf(created) + state.threads,
                 activeThreadId = newId,
-                showNewChatDialog = false,
+                newChatDraft = null,
                 composerText = if (userInitiatedSend) "" else initialMessage.trim(),
             )
         }

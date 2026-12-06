@@ -66,7 +66,6 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     private final AlphaSuitePolicy suitePolicy;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AlphaNativeScreen nativeScreen;
-    private final AlphaThinNotesScreen thinNotesScreen;
     private final Object regionsLock = new Object();
     private final List<Rect> touchableRects = new ArrayList<>();
 
@@ -77,14 +76,13 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     private OnBackInvokedCallback backInvokedCallback;
     private volatile InsetsSnapshot lastInsets;
     private volatile boolean overlayFocusable;
-    private CoreAssistVisit coreAssistVisit;
+    private volatile CoreAssistVisit coreAssistVisit;
 
     public AlphaVoiceInteractionSession(Context context, AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool webViewPool) {
         super(context);
         this.webViewPool = webViewPool;
         this.suitePolicy = AlphaSuitePolicyLoader.load(context);
         this.nativeScreen = new AlphaNativeScreen(this, context, mainHandler);
-        this.thinNotesScreen = new AlphaThinNotesScreen(this, context, mainHandler);
     }
 
     @Override public View onCreateContentView() {
@@ -130,7 +128,6 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     @Override public void onPrepareShow(Bundle args, int showFlags) {
         endCoreAssistVisit();
         nativeScreen.close();
-        thinNotesScreen.close();
         if (BuildConfig.ALPHA_CORE_HEADLESS) setUiEnabled(false);
         super.onPrepareShow(args, showFlags);
     }
@@ -146,7 +143,6 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             if (Build.VERSION.SDK_INT >= 33 && (showFlags & SHOW_SOURCE_ASSIST_GESTURE) != 0
                 && (showFlags & SHOW_WITH_ASSIST) != 0 && !isDeviceLocked()) {
                 nativeScreen.show(showFlags);
-                thinNotesScreen.show();
                 coreAssistVisit = new CoreAssistVisit();
                 controller.expandFromAssist(query, startVoice, coreAssistVisit);
             } else {
@@ -200,8 +196,8 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     @Override public void onHide() {
         endCoreAssistVisit();
         nativeScreen.close();
-        thinNotesScreen.close();
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            webViewPool.onSessionHide(this);
             super.onHide();
             return;
         }
@@ -217,7 +213,6 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     @Override public void onDestroy() {
         endCoreAssistVisit();
         nativeScreen.close();
-        thinNotesScreen.close();
         webViewPool.onSessionHide(this);
         unregisterBackInvokedCallback();
         AlphaOverlayHostPlugin.detachHost(this);
@@ -263,25 +258,29 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     }
 
     final class CoreAssistVisit {
+        private volatile boolean admittedOwnedApp;
+
         boolean open() {
             return coreAssistVisit == this;
         }
 
-        boolean canDescribe() {
-            return open() && (nativeScreen.foregroundAvailable() || thinNotesScreen.available());
+        boolean hasAdmittedOwnedApp() {
+            return admittedOwnedApp;
         }
 
         void describe(Consumer<AlphaNativeScreen.Description> reply) {
             if (!open()) reply.accept(null);
-            else if (nativeScreen.foregroundAvailable()) nativeScreen.describe(reply);
-            else thinNotesScreen.describe(reply);
+            else nativeScreen.describe(reply);
+        }
+
+        void run(AlphaCoreScreenTurn turn) {
+            webViewPool.startCoreScreen(AlphaVoiceInteractionSession.this, turn);
         }
 
         void dismiss() {
             if (!open()) return;
             endCoreAssistVisit();
             nativeScreen.close();
-            thinNotesScreen.close();
             hide();
         }
     }
@@ -295,34 +294,36 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         super.onHandleAssist(state);
         if (!state.isFocused()) return;
         if (isDeviceLocked()) {
-            thinNotesScreen.close();
             nativeScreen.forgetForeground();
             return;
         }
         AssistStructure structure = state.getAssistStructure();
         ComponentName component = structure == null ? null : structure.getActivityComponent();
-        boolean ownedNotes = (!BuildConfig.ALPHA_CORE_HEADLESS || coreAssistVisit != null)
-            && Build.VERSION.SDK_INT >= 33
-            && nativeScreen.seeForeground(state.getActivityId(), component, state.getCount());
+        CoreAssistVisit visit = coreAssistVisit;
+        String ownedView = (!BuildConfig.ALPHA_CORE_HEADLESS || visit != null) && Build.VERSION.SDK_INT >= 33
+            ? nativeScreen.seeForeground(state.getActivityId(), component, state.getCount()) : null;
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
-            if (coreAssistVisit != null) thinNotesScreen.seeForeground(state.getActivityId(), component, state.getCount());
+            if (visit != null && component != null && !AlphaFloatingOverlayController.isPermissionController(component.getPackageName())) {
+                visit.admittedOwnedApp = ownedView != null || nativeScreen.isSignedOwnedActivity(component);
+            }
+            if (ownedView != null) webViewPool.warmUp();
             return;
         }
-        if (AlphaNativeScreen.isNotesPackage(component)) {
-            if (ownedNotes) {
-                JSONObject notes = new JSONObject();
+        String packageName = component == null ? null : component.getPackageName();
+        if (AlphaNativeScreen.isOwnedScreenPackage(packageName)) {
+            if (ownedView != null && component != null) {
+                JSONObject owned = new JSONObject();
                 try {
-                    notes.put("view", "Notes").put("packageName", component.getPackageName())
+                    owned.put("view", ownedView).put("packageName", packageName)
                         .put("activityName", component.getClassName());
                 } catch (JSONException impossible) {
                     throw new IllegalStateException(impossible);
                 }
-                webViewPool.emitAssistContext(notes);
-                webViewPool.dispatchWindowEvent("alpha-assist-context", notes);
+                webViewPool.emitAssistContext(owned);
+                webViewPool.dispatchWindowEvent("alpha-assist-context", owned);
             }
             return;
         }
-        String packageName = component == null ? null : component.getPackageName();
         String activityName = component == null ? null : component.getClassName();
         if (packageName != null && AlphaControlPolicy.isBlockedTarget(packageName, activityName)) {
             return;

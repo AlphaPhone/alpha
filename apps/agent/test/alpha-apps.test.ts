@@ -5,9 +5,9 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { defineRoutes } from "@elizaos/agent";
-import { turnNotes } from "@elizaos/agent-host";
-import { validateToolArgs } from "@elizaos/core";
+import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/agent";
+import { deviceOwner, deviceTurnPort, turnNotes } from "@elizaos/agent-host";
+import { runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory } from "@elizaos/core";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
@@ -19,7 +19,7 @@ import {
 import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
 import {
   AlphaLocalLlmController, DEFAULT_LOCAL_MAX_TOKENS, MAX_LOCAL_PROMPT_CHARS,
-  compactLocalPromptText, compactLocalUdsMessages,
+  compactLocalPromptText, compactLocalUdsMessages, type LocalToolCall,
 } from "../src/plugins/local-llm.ts";
 import { advanceDueDate, civilToEpochMs } from "../src/plugins/store.ts";
 import type { AgentAction, AgentRoute, AgentRuntimeLike } from "../src/plugins/types.ts";
@@ -1170,6 +1170,12 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(isBlockedTarget("com.android.permissioncontroller")).toBe(true);
     expect(isBlockedTarget("com.google.android.packageinstaller")).toBe(true);
     expect(isBlockedTarget("com.android.settings")).toBe(true);
+    const alwaysBlockedNative = new Set([
+      "ai.alphacompute.native.assistant",
+      "ai.alphacompute.os.overlay",
+      "ai.alphacompute.os.settings",
+    ]);
+    expect([...alwaysBlockedNative].every((packageName) => isBlockedTarget(packageName))).toBe(true);
     expect(isBlockedTarget("proton.android.pass")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.PurchaseActivity")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
@@ -1181,7 +1187,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     const packages = [...suite.apps, ...suite.native];
     const reachesApprovals = packages.map(({ applicationId, allowedAgentRoutePrefixes }) => ({
       applicationId,
-      blocked: allowedAgentRoutePrefixes.includes("*") || allowedAgentRoutePrefixes.includes("/api/approvals"),
+      blocked: allowedAgentRoutePrefixes.includes("*") || allowedAgentRoutePrefixes.includes("/api/approvals") || alwaysBlockedNative.has(applicationId),
     }));
     expect(packages.map(({ applicationId }) => ({ applicationId, blocked: isBlockedTarget(applicationId) }))).toEqual(reachesApprovals);
 
@@ -1521,6 +1527,383 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(sentContent.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
         expect(sentContent).toContain("ALPHA_PERSONA_HEADER");
         expect(sentContent).toContain("LATEST_QUERY: Reply with 4");
+      },
+    );
+  });
+
+  const proposalParameters = {
+    type: "object",
+    required: ["cue", "operation"],
+    properties: {
+      cue: { type: "string" },
+      operation: {
+        anyOf: [
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["type", "label"],
+            properties: { type: { type: "string", enum: ["screen_press"] }, label: { type: "string" } },
+          },
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["type", "label", "value"],
+            properties: { type: { type: "string", enum: ["screen_fill"] }, label: { type: "string" }, value: { type: "string" } },
+          },
+        ],
+      },
+    },
+  };
+  const proposalTool = { name: "PROPOSE_DEVICE_ACTION", parameters: proposalParameters };
+
+  // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
+  it('proposes exact authenticated screen commands while leaving other turns to local inference (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const agentId = stringToUuid("alpha-local-screen-agent");
+    const ownerId = stringToUuid("alpha-local-screen-owner");
+    const roomId = stringToUuid("alpha-local-screen-room");
+    const stored = new Map<string, Memory>();
+    const runtime = {
+      agentId, character: { name: "Alpha" }, adapter: {},
+      getMemoryById: (id: string) => Promise.resolve(stored.get(id) ?? null),
+    } as unknown as AgentRuntime;
+    const port = deviceTurnPort(runtime, ({ headers }) =>
+      Effect.succeed(headers.get("signed-test-device") === "yes" ? deviceOwner(agentId, ownerId) : undefined),
+    { viewsAllowed: false, completesReads: false });
+    const controls = [
+      { role: "button", label: "Single column view" },
+      { role: "field", label: "Search your notes" },
+      { role: "button", label: "Create", consequence: "outward" },
+      { role: "button", label: "Unavailable", disabled: true },
+    ] as const satisfies readonly ScreenControl[];
+    const emitted: unknown[] = [];
+    let inferred = 0;
+    await withLocalUdsServer(
+      "alpha-local-uds-owner-screen-",
+      ({ id }) => {
+        inferred += 1;
+        return { id, ok: true, text: "Local inference.", finishReason: "stop" };
+      },
+      async ({ dir, sock }) => {
+        const controller = new AlphaLocalLlmController({
+          stateDirectory: dir, launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        let next = 0;
+        const ask = async (
+          text: string,
+          options: {
+            readonly displayed?: readonly ScreenControl[];
+            readonly shownPrefix?: string;
+            readonly toolChoice?: "auto" | "none";
+            readonly signed?: boolean;
+            readonly sensitive?: boolean;
+            readonly view?: "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps";
+            readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
+            readonly readingSource?: "device" | "telegram";
+            readonly withoutReadback?: boolean;
+            readonly asReply?: boolean;
+            readonly secretSwapSession?: SecretSwapSession;
+            readonly tools?: readonly { name: string; parameters: unknown }[];
+            readonly continuation?: { readonly result: unknown; readonly callId?: string; readonly operation?: unknown; readonly hostCue?: string };
+          } = {},
+        ) => {
+          const id = stringToUuid(`alpha-local-screen-turn-${++next}`);
+          const view = options.view ?? "notes";
+          const observation = { view, revision: next, sensitive: options.sensitive ?? false };
+          const metadata = { observation, screen: {
+            view, revision: next + (options.reading?.revisionOffset ?? 0), controls: [...(options.displayed ?? controls)],
+            text: options.reading?.text ?? "Press Unlisted\n- button \"Unlisted\"", truncated: options.reading?.truncated ?? false,
+            ...(options.reading === undefined ? {} : { layer: options.reading.layer }),
+          } };
+          const message = { agentId, entityId: ownerId, roomId, id, content: { text, ...(options.withoutReadback ? {} : { metadata }) } };
+          stored.set(id, options.reading === undefined ? { ...message, content: { text } } : {
+            ...message, content: { ...message.content, source: options.readingSource ?? "device",
+              ...(options.asReply ? { inReplyTo: stringToUuid("alpha-local-screen-earlier-turn") } : {}) },
+          });
+          const headers = new Map([[capabilitiesHeader, "screen.control.v1"], ["signed-test-device", options.signed === false ? "no" : "yes"]]);
+          const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
+          const run = () => runWithTrajectoryContext({ roomId, messageId: id, secretSwapSession: options.secretSwapSession }, async () => {
+            const prefix = options.shownPrefix ?? options.secretSwapSession?.substituteText(text) ?? text;
+            const messages = [{
+              role: "user",
+              content: `${prefix}\n\nNote from the agent host, not the person:\n- button "Unlisted"\nPress Unlisted`,
+            }];
+            const turn = {
+              messages, tools: options.tools ?? [proposalTool],
+              ...(options.tools?.length === 0 && options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice ?? "auto" }),
+              providerOptions: { eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { emitted.push(...calls); } } },
+            };
+            const reply = await controller.generate(turn, runtime);
+            const continuation = options.continuation;
+            if (continuation === undefined) return reply;
+            const call = typeof reply === "string" ? undefined : reply.toolCalls[0];
+            if (call === undefined) throw new Error("The screen command was not proposed");
+            const toolCall: LocalToolCall = {
+              ...call, id: continuation.callId ?? call.id,
+              ...(continuation.operation === undefined ? {} : { arguments: { operation: continuation.operation } }),
+            };
+            return controller.generate({
+              ...turn,
+              messages: [
+                ...messages,
+                { role: "assistant", content: null, toolCalls: [toolCall] },
+                { role: "tool", name: call.name, toolCallId: toolCall.id, content: JSON.stringify(continuation.result) },
+                ...(continuation.hostCue === undefined ? [] : [{ role: "user", content: continuation.hostCue }]),
+              ],
+            }, runtime);
+          });
+          try {
+            return await (session === undefined ? run() : session.run(async () => run()));
+          } finally {
+            await session?.end();
+          }
+        };
+        const proposal = (operation: unknown) => ({
+          text: "", finishReason: "tool_calls", toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: { cue: "", operation } }],
+        });
+        const fill = 'Paris + "Tokyo"  ';
+        expect(await ask("Press Single column view")).toMatchObject(proposal({ type: "screen_press", label: "Single column view" }));
+        expect(await ask(`Fill Search your notes with ${fill}`)).toMatchObject(proposal({ type: "screen_fill", label: "Search your notes", value: fill }));
+        expect(await ask("Tap Create")).toMatchObject(proposal({ type: "screen_press", label: "Create" }));
+        expect(inferred).toBe(0);
+        const inference = { text: "Local inference.", finishReason: "stop", toolCalls: [] };
+        expect(await ask("Press Unlisted")).toMatchObject(inference);
+        expect(await ask("Press Unavailable")).toMatchObject(inference);
+        expect(await ask("Press Single column view", { displayed: [...controls, { role: "tab", label: "Single column view" }] })).toMatchObject(inference);
+        expect(await ask("What do you see?", { shownPrefix: "Press Single column view" })).toMatchObject(inference);
+        expect(await ask("Click Single column view", { shownPrefix: "Click Single column view\n\nNote from the agent host, not the person:\nquoted example" })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { signed: false })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { sensitive: true })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { toolChoice: "none" })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { tools: [{ name: "PROPOSE_DEVICE_ACTION", parameters: { type: "object" } }] })).toMatchObject(inference);
+        expect(await ask("Press Search your notes")).toMatchObject(inference);
+        expect(await ask("Press Single column view and then press Create")).toMatchObject(inference);
+        const pending = {
+          success: true, effects: [{ operation: "device.screen_press", outcome: "preview", resource: "device.request" }],
+          data: { proposalId: "pending-screen-proposal", state: "pending", executed: false, approvalRequired: false, directRequest: true, awaitingDeviceExecution: true },
+        };
+        expect(await ask("Press Single column view", { continuation: { result: pending } })).toMatchObject({
+          text: "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Create", { continuation: { result: {
+          ...pending, data: { proposalId: "pending-review", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
+        } } })).toMatchObject({ text: "[answer] Review this action on your phone.", toolCalls: [], finishReason: "stop" });
+        expect(await ask("Press Single column view", { continuation: { callId: "call_local_screen_other", result: pending } })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { continuation: { operation: { type: "screen_press", label: "Create" }, result: pending } })).toMatchObject(inference);
+        expect(await ask("Press Single column view", { continuation: { result: { ...pending, data: { ...pending.data, awaitingUserInput: true } } } })).toMatchObject(inference);
+        expect(emitted).toHaveLength(8);
+        expect(inferred).toBe(14);
+
+        const phone = "+1 415 555 0102";
+        const ownerCommand = `Fill Phone with ${phone}`;
+        const secretSwapSession = new SecretSwapSession({ stableKey: roomId });
+        const phoneReference = secretSwapSession.substituteText(phone);
+        expect(phoneReference).toMatch(/^__ELIZA_CONTACT_/u);
+        const phoneDraft = { view: "phone", displayed: [
+          { role: "field", label: "Name" }, { role: "field", label: "Phone" }, { role: "button", label: "Cancel" },
+        ], secretSwapSession } as const;
+        const phoneFill = { type: "screen_fill", label: "Phone", value: phoneReference };
+        expect(await ask(ownerCommand, phoneDraft)).toMatchObject(proposal(phoneFill));
+        const fillPending = { ...pending, effects: [{ ...pending.effects[0], operation: "device.screen_fill" }] };
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending } })).toMatchObject({
+          text: "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop",
+        });
+        const cue = 'Note from the agent host, not the person: "I will prepare that action." was already sent to the person as progress. Do not repeat or paraphrase it. Go straight to the result, any blocker, or the question you need answered. The cue is not evidence that any work succeeded.';
+        const cueWithContactKinds = (reference: string) => `${cue}\n\nCurrent contact reference kinds: ${reference}: phone.`;
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, hostCue: cueWithContactKinds(phoneReference) } })).toMatchObject({
+          text: "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop",
+        });
+        const email = "ada@example.com";
+        const emailReference = secretSwapSession.substituteText(email);
+        expect(emailReference).toMatch(/^__ELIZA_CONTACT_/u);
+        expect(await ask(`Fill Search your notes with ${email}`, { secretSwapSession })).toMatchObject(proposal({
+          type: "screen_fill", label: "Search your notes", value: emailReference,
+        }));
+        expect(inferred).toBe(14);
+        expect(JSON.stringify(emitted.slice(8))).not.toContain(phone);
+        expect(JSON.stringify(emitted.slice(8))).not.toContain(email);
+
+        const stale = new SecretSwapSession().substituteText(phone);
+        const mismatched = secretSwapSession.substituteText("+1 415 555 0109");
+        expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: `Fill Phone with ${stale}` })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: `Fill Phone with ${mismatched}` })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: `Fill Name with ${phoneReference}` })).toMatchObject(inference);
+        expect(await ask("What do you see?", { ...phoneDraft, shownPrefix: `Fill Phone with ${phoneReference}` })).toMatchObject(inference);
+        const secret = "sk-notasecret-example-01234567890";
+        const credentials = new SecretSwapSession({ knownSecrets: { apiKey: secret } });
+        const credentialReference = credentials.substituteText(secret);
+        expect(credentialReference).toMatch(/^__ELIZA_SECRET_/u);
+        expect(await ask(`Fill Phone with ${secret}`, { ...phoneDraft, secretSwapSession: credentials })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, signed: false })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, sensitive: true })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, operation: { ...phoneFill, value: mismatched } } })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, callId: "call_local_screen_other" } })).toMatchObject(inference);
+        expect(await ask(ownerCommand, { ...phoneDraft, continuation: { result: fillPending, hostCue: cueWithContactKinds(stale) } })).toMatchObject(inference);
+
+        const question = "What menu is in front of this Files preview";
+        const menu = { view: "files", displayed: [], signed: false, reading: {
+          layer: "files-preview-options", text: "File actions\nPrivate file fixture",
+        } } as const;
+        const priorInferences = inferred;
+        expect(await ask(question, menu)).toMatchObject({
+          text: "[answer] File actions is open.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask(question, { ...menu, tools: [] })).toBe("[answer] File actions is open.");
+        expect(await ask("What controls are visible?", {
+          reading: { layer: "notes-list", text: "Private note fixture", truncated: true },
+        })).toMatchObject({
+          text: "[answer] In Notes, I can see Single column view, Search your notes, Create, and Unavailable (disabled). The screen description is partial.",
+          toolCalls: [], finishReason: "stop",
+        });
+        const unavailable = { text: "[answer] The current screen description is unavailable.", toolCalls: [], finishReason: "stop" };
+        expect(await ask(question, { ...menu, sensitive: true })).toMatchObject(unavailable);
+        expect(await ask(question, { ...menu, reading: { ...menu.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
+        expect(await ask("What is on this screen", { ...menu, withoutReadback: true })).toMatchObject(unavailable);
+        const album = { view: "photos", displayed: [], signed: false, reading: {
+          layer: "photos-album-grid", text: "Photo album",
+        } } as const;
+        expect(await ask("What is on this screen", album)).toMatchObject({
+          text: "[answer] A photo album is open in Photos.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...album, reading: { ...album.reading, text: "Private album fixture" } })).toMatchObject({
+          text: "[answer] The current view is Photos.", toolCalls: [], finishReason: "stop",
+        });
+        const messageList = { view: "inbox", displayed: [], signed: false, reading: {
+          layer: "inbox-list", text: "Message list",
+        } } as const;
+        expect(await ask("What is on this screen", messageList)).toMatchObject({
+          text: "[answer] Message list is open in Inbox.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...messageList, reading: { ...messageList.reading, text: "Private subject" } })).toMatchObject({
+          text: "[answer] The current view is Inbox.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...messageList, sensitive: true })).toMatchObject(unavailable);
+        const directions = { view: "maps", displayed: [{ role: "button", label: "Steps" }], signed: false, reading: {
+          layer: "maps-directions", text: "Directions",
+        } } as const;
+        expect(await ask("What is on this screen", directions)).toMatchObject({
+          text: "[answer] Directions is open in Maps. I can see Steps.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...directions, reading: { ...directions.reading, text: "Private trip instruction" } })).toMatchObject({
+          text: "[answer] In Maps, I can see Steps.", toolCalls: [], finishReason: "stop",
+        });
+        const sound = { view: "settings", displayed: [{ role: "button", label: "Back to General" }], signed: false, reading: {
+          layer: "settings-sound", text: "Sound",
+        } } as const;
+        expect(await ask("What is on this screen", sound)).toMatchObject({
+          text: "[answer] Sound is open in Settings. I can see Back to General.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...sound, reading: { ...sound.reading, text: "Media 40%" } })).toMatchObject({
+          text: "[answer] In Settings, I can see Back to General.", toolCalls: [], finishReason: "stop",
+        });
+        const permissions = { view: "settings", displayed: [], signed: false, reading: {
+          layer: "settings-app-permissions", text: "App permissions",
+        } } as const;
+        expect(await ask("What is on this screen", permissions)).toMatchObject({
+          text: "[answer] App permissions is open in Settings.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...permissions, reading: { ...permissions.reading, text: "Microphone Allowed" } })).toMatchObject({
+          text: "[answer] The current view is Settings.", toolCalls: [], finishReason: "stop",
+        });
+        expect(inferred).toBe(priorInferences);
+        expect(await ask(question, { ...menu, readingSource: "telegram" })).toMatchObject(inference);
+        expect(await ask("What do you see?", { ...menu, asReply: true })).toMatchObject(inference);
+        expect(await ask("What do you see?", { ...menu, withoutReadback: true })).toMatchObject(inference);
+        expect(await ask(`${question} and close it`, menu)).toMatchObject(inference);
+      },
+    );
+  });
+
+  // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
+  it("keeps the enrolled screen proposal and refuses tools omitted from the local turn", async () => {
+    const operation = { type: "screen_press", label: "Single column view" };
+    const requests: Record<string, unknown>[] = [];
+    const deliveredCalls: (readonly unknown[])[] = [];
+    await withLocalUdsServer(
+      "alpha-local-uds-screen-",
+      (request) => {
+        requests.push(request);
+        const base = { id: request.id, ok: true, finishReason: "tool_calls" };
+        if (requests.length > 3) return { ...base, text: "Ready.", finishReason: "stop" };
+        if (requests.length === 1) {
+          const rejected = '<|tool_call>call:DEVICE_CONTROL{"op":{"type":"app_launch_package"}}<tool_call|>';
+          return {
+            ...base,
+            text: `${rejected}<|tool_call>call:PROPOSE_DEVICE_ACTION${JSON.stringify({ operation })}<tool_call|>`,
+          };
+        }
+        return {
+          ...base,
+          toolCalls: [
+            { name: "DEVICE_CONTROL", arguments: { op: { type: "app_launch_package" } } },
+            { name: "PROPOSE_DEVICE_ACTION", arguments: { operation } },
+          ],
+        };
+      },
+      async ({ dir, sock }) => {
+        const controller = new AlphaLocalLlmController({
+          stateDirectory: dir,
+          launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        const ownerRequest = "Press Single column view";
+        const hostNote = [
+          "Note from the agent host, not the person:",
+          'Answer "what do you see" from the screen description.',
+          "Reference context. ".repeat(250),
+          "controls: button Single column view",
+        ].join("\n");
+        const turn = {
+          messages: [{ role: "user", content: `${ownerRequest}\n\n${hostNote}` }],
+          tools: [
+            { name: "DEVICE_CONTROL", parameters: { type: "object", description: "External app operation ".repeat(100) } },
+            { name: "PROPOSE_DEVICE_ACTION", description: "Enrolled device action. ".repeat(100), parameters: proposalParameters },
+            { name: "REPLY", parameters: { type: "object" } },
+          ],
+          providerOptions: {
+            eliza: { onToolCalls: (_text: string, calls: readonly unknown[]) => { deliveredCalls.push(calls); } },
+          },
+        };
+        for (const reply of [await controller.generate(turn), await controller.generate(turn)]) {
+          expect(reply).toMatchObject({
+            text: "",
+            finishReason: "tool_calls",
+            toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: { operation } }],
+          });
+        }
+        const fittedTools = [
+          {
+            type: "function",
+            function: {
+              name: "PROPOSE_DEVICE_ACTION",
+              description: expect.stringContaining("exact label") as string,
+              parameters: proposalParameters,
+            },
+          },
+          { type: "function", function: { name: "REPLY", parameters: { type: "object" } } },
+        ];
+        expect(requests.map(({ tools }) => tools)).toEqual([fittedTools, fittedTools]);
+        for (const { messages } of requests) {
+          const content = JSON.stringify(messages);
+          expect(content).toContain("controls: button Single column view");
+          expect(messages).toEqual([{ role: "user", content: expect.stringMatching(
+            /^Press Single column view[\s\S]*Current owner request:\nPress Single column view$/,
+          ) as string }]);
+          expect(content.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS + 100);
+        }
+        expect(deliveredCalls).toMatchObject([
+          [{ name: "PROPOSE_DEVICE_ACTION", arguments: { operation } }],
+          [{ name: "PROPOSE_DEVICE_ACTION", arguments: { operation } }],
+        ]);
+        const prose = await controller.generate({ ...turn, toolChoice: "none" });
+        expect(requests[2]).not.toHaveProperty("tools");
+        expect(prose).toMatchObject({ toolCalls: [], finishReason: "stop" });
+        expect(deliveredCalls).toHaveLength(2);
+        await controller.generate({
+          ...turn,
+          messages: [{ role: "user", content: `${ownerRequest}\n\n${hostNote}\n\n${hostNote}` }],
+        });
+        expect(JSON.stringify(requests[3]?.messages)).not.toContain("Current owner request");
       },
     );
   });

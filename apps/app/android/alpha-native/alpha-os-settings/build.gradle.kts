@@ -51,6 +51,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":alpha-apps:common"))
     implementation(project(":native-ui"))
     implementation(project(":native-ipc"))
 

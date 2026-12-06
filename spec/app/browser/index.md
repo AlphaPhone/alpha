@@ -169,6 +169,25 @@ drawn behind it; any other layer hides the page. The find bar, page history
 and leaving the Browser come after, in [Address](./address.md) and the
 [Shell](../shell/).
 
+For a normal Android tab that has committed a secure page, Ask Alpha can
+press Tabs and return with Back to page while the same tab and page visit
+remain current. The switcher offers New tab when a normal tab can be
+opened. It opens the new tab's blank address editor and keeps the existing
+tabs and their pages. Those controls have fixed labels. The offer
+withholds the tab count, card titles, addresses and page content.
+
+On the same secure loaded page the Browser menu offers its Close menu
+button. It dismisses the menu and returns to the current page visit.
+
+On that same loaded tab the standalone Browser offers Edit address. The
+owner's address editor offers Address, Clear address and Cancel editing for
+the current draft and original page visit. Filling changes the draft
+through the editor's usual input. Clear address acts on a nonempty draft
+and completes when the same field shows an empty value. Cancel editing
+returns to the original visit.
+The offer contains the fixed labels, while the page address, draft value
+and suggestions stay on the phone. The owner submits the draft.
+
 ```quint
 pure def canCover(s: Browser, layer: Layer): bool = layer != Uncovered and layer != s.layer
 

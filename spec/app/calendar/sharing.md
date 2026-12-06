@@ -15,7 +15,8 @@ law on what those give.
 
 ### Nothing is ticked at first, and Check is offered for one to sixteen ticked calendars
 
-Calendar names and accounts stay on the phone.
+Calendar names and accounts stay on the phone. The screen description
+omits the calendar choices and the shown answer in either review placement.
 
 ```quint
 pure val maxChosen = 16

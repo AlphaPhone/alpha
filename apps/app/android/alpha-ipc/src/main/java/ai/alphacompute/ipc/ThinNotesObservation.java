@@ -1,19 +1,59 @@
 package ai.alphacompute.ipc;
 
 import android.content.ComponentName;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONException;
+import org.json.JSONObject;
 
-/** The two fixed public list labels a packaged Notes Activity may report to the elected Assistant. */
+/** Owned thin screen offers and the original Notes list observation shared by the Activity and elected Assistant. */
 public final class ThinNotesObservation {
-    public static final String PACKAGE = "ai.alphacompute.notes";
-    public static final ComponentName COMPONENT = new ComponentName(PACKAGE, "ai.alphacompute.thinapp.ThinAppActivity");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
+    public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
     public static final String LABELS = "labels";
+    public static final String OFFER = "offer";
+    public static final String REVIEW_OFFER = "reviewOffer";
+    public static final String PREPARE = "prepare";
+    public static final String COMMIT = "commit";
+    public static final String REVIEW_NONCE = "reviewNonce";
+    public static final String REVIEW_TITLE = "reviewTitle";
+    public static final String REVIEW_DETAIL = "reviewDetail";
+    public static final String ID = "id";
+    public static final String VALUE = "value";
+    public static final String REVIEWED = "reviewed";
+    public static final String STATUS = "status";
+    public static final int MAX_OFFER_BYTES = 8_192;
+    public static final String VIEW = "notes";
+    public static final String PROTOCOL = "ai.alphacompute.screen.v1";
+    private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
+    private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
+    private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
+    private static final Set<String> STILL_FILTERS = Set.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir");
+    private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
+    private static final Map<String, String> SETTINGS_GENERAL_CHILD_TITLES = Map.of(
+        "settings-sound", "Sound", "settings-battery", "Battery", "settings-notifications", "Notifications");
+
+    public record Control(String id, String role, String label, String consequence, boolean disabled) {}
+    public record Offer(long revision, String layer, List<Control> controls, String publicTitle) {}
+    public record PreparedReview(String nonce, String title, String detail) {}
+    public record Profile(AlphaSuitePolicy.AppRule app, String carrier) {}
 
     private ThinNotesObservation() {}
+
+    public static Profile profileFor(ComponentName component) {
+        if (component == null) return null;
+        var app = AlphaSuitePolicy.defaults().ruleForThinActivity(component.getPackageName(), component.getClassName());
+        if (app == null) return null;
+        return new Profile(app, VIEW.equals(app.id()) ? ACTION : APP_ACTION);
+    }
 
     public static List<String> labels(String value) {
         if (value == null || value.length() > 64) return null;
@@ -31,5 +71,268 @@ public final class ThinNotesObservation {
         } catch (JSONException invalid) {
             return null;
         }
+    }
+
+    public static Offer offer(Profile profile, String encoded) {
+        if (profile == null || WITHHELD.contains(profile.app().id()) || encoded == null || encoded.length() > MAX_OFFER_BYTES
+            || encoded.getBytes(StandardCharsets.UTF_8).length > MAX_OFFER_BYTES) return null;
+        try {
+            JSONObject json = new JSONObject(encoded);
+            if (json.length() != 5 || !PROTOCOL.equals(json.opt("protocol")) || !profile.app().id().equals(json.opt("view"))
+                || !(json.opt("layer") instanceof String layer) || !layer.matches("[a-z][a-z0-9-]{0,79}")
+                || !(json.opt("revision") instanceof Number revision)
+                || revision.longValue() <= 0 || revision.longValue() > 9_007_199_254_740_991L
+                || revision.doubleValue() != revision.longValue()) return null;
+            JSONArray controls = json.optJSONArray("controls");
+            if (controls == null || controls.length() > 60) return null;
+            boolean files = "files".equals(profile.app().id());
+            boolean fileActions = files && "files-preview-options".equals(layer);
+            boolean fileDetails = files && "files-preview-details".equals(layer);
+            boolean fileFilter = "files-filter".equals(layer);
+            boolean browser = "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean browserAddress = "browser-address".equals(layer) || "browser-loaded-address".equals(layer);
+            boolean browserSwitcher = "browser-switcher".equals(layer);
+            boolean browserMenu = "browser-menu".equals(layer);
+            boolean browserFind = "browser-find".equals(layer);
+            boolean photos = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean photoAlbum = "photos-album-grid".equals(layer);
+            boolean photoAlbumTools = "photos-albums-tools".equals(layer);
+            boolean photoNewAlbum = "photos-new-album".equals(layer);
+            boolean photoCrop = "photos-crop".equals(layer);
+            boolean inbox = "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean inboxList = "inbox-list".equals(layer);
+            boolean inboxMessage = "inbox-message".equals(layer);
+            boolean directions = "maps-directions".equals(layer);
+            String composerBack = switch (layer) {
+                case "telegram-composer" -> "Back to chats";
+                case "slack-composer" -> "Back to conversations";
+                default -> null;
+            };
+            boolean savedAlarm = "clock-alarm-edit".equals(layer);
+            boolean activity = "settings-activity".equals(layer);
+            boolean appPermissions = "settings-app-permissions".equals(layer);
+            String settingsTitle = appPermissions ? "App permissions" : activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
+            String settingsBack = activity ? "Back to About" : "Back to General";
+            boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean runHistory = "workflows-run-history".equals(layer);
+            boolean runDetails = "workflows-run-details".equals(layer);
+            if (fileFilter && !files) return null;
+            if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
+            if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
+            if (photoAlbum && (!photos || controls.length() > 1)) return null;
+            if (photoAlbumTools && (!photos || controls.length() != 1)) return null;
+            if (photoNewAlbum && (!photos || controls.length() > 2)) return null;
+            if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
+            if (inboxList && !inbox) return null;
+            if (inboxMessage && (!inbox || controls.length() != 1)) return null;
+            if (directions && (!maps(profile) || controls.length() > 1)) return null;
+            if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 2)) return null;
+            if (savedAlarm && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
+                || controls.length() != (appPermissions ? 0 : 1))) return null;
+            if (runHistory && (!workflows || controls.length() > 1)) return null;
+            if (runDetails && (!workflows || controls.length() > 1)) return null;
+            if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !directions && !runHistory && !runDetails && !appPermissions) return null;
+            String mediaInfoTitle = switch (layer) {
+                case "photos-photo-info" -> "Photo info";
+                case "photos-video-info" -> "Video info";
+                default -> null;
+            };
+            if (mediaInfoTitle != null && (!photos || controls.length() != 1)) return null;
+            String closeMediaInfo = mediaInfoTitle == null ? null : "Close " + mediaInfoTitle.toLowerCase(Locale.ROOT);
+            String publicTitle = switch (layer) {
+                case "files-preview-options" -> fileActions ? "File actions" : null;
+                case "files-preview-details" -> fileDetails ? "File details" : null;
+                case "files-filter" -> "Filter files";
+                case "browser-address", "browser-loaded-address" -> "Edit address";
+                case "browser-switcher" -> "Tabs";
+                case "browser-menu" -> "Browser menu";
+                case "browser-find" -> "Find in page";
+                case "clock-alarm-edit" -> "Edit alarm";
+                case "maps-place" -> "Place details";
+                case "maps-place-name" -> "Rename place";
+                case "maps-directions" -> "Directions";
+                case "photos-album-grid" -> "Photo album";
+                case "photos-albums-tools" -> "Photos tools";
+                case "photos-new-album" -> "New album";
+                case "photos-crop" -> "Crop photo";
+                case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
+                case "inbox-message" -> "Message details";
+                case "workflows-run-history" -> "Run history";
+                case "workflows-run-details" -> "Run details";
+                default -> settingsTitle == null ? mediaInfoTitle : settingsTitle;
+            };
+            Set<String> ids = new HashSet<>();
+            Set<String> labels = new HashSet<>();
+            List<Control> allowed = new ArrayList<>();
+            for (int index = 0; index < controls.length(); index++) {
+                JSONObject control = controls.optJSONObject(index);
+                if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
+                    || !(control.opt("label") instanceof String label) || label.isBlank() || label.length() > 120
+                    || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
+                if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
+                if (fileFilter && !("field".equals(role) && "Filter".equals(label))
+                    && !("button".equals(role) && ("Close filter controls".equals(label) || "Apply filter".equals(label)))) return null;
+                if (browserAddress && !("field".equals(role) && "Address".equals(label))
+                    && !("button".equals(role) && ("Clear address".equals(label) || "Cancel editing".equals(label)))) return null;
+                if (browserSwitcher && !("button".equals(role) && ("Back to page".equals(label) || "New tab".equals(label)))) return null;
+                if (browserMenu && !("button".equals(role) && ("Close menu".equals(label) || "Find in page".equals(label)
+                    || "Library, bookmarks and history".equals(label)))) return null;
+                if (browserFind && !("field".equals(role) && "Find in page".equals(label))
+                    && !("button".equals(role) && "Close find in page".equals(label))) return null;
+                if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
+                if (runHistory && !("button".equals(role) && "More history".equals(label))) return null;
+                if (runDetails && !("button".equals(role) && "Done".equals(label))) return null;
+                boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
+                String consequence = control.opt("consequence") instanceof String value ? value : null;
+                String id = control.opt(ID) instanceof String value ? value : null;
+                String requiredReview = ownerReviewConsequence(profile, layer, role, label);
+                boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
+                if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
+                    || (photoAlbum && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
+                    || (photoAlbumTools && (id == null || !"button".equals(role) || !"New album".equals(label)))
+                    || (photoNewAlbum && (id == null || !("field".equals(role) && "Album name".equals(label))
+                        && !("button".equals(role) && "Cancel".equals(label))))
+                    || (photoCrop && (id == null || !cropControl(role, label)))
+                    || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
+                    || (directions && (id == null || !"button".equals(role) || !"Steps".equals(label)))
+                    || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
+                    || (settingsTitle != null && (id == null || !"button".equals(role) || !settingsBack.equals(label)))
+                    || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
+                    || ((notesEditor(profile, layer) || composerBack != null) && requiredReview == null && !chatBack)
+                    || !mapsPlaceControl(profile, layer, role, label)
+                    || (consequence != null && !CONSEQUENCES.contains(consequence))
+                    || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
+                        || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
+                allowed.add(new Control(id, role, label, consequence, disabled));
+            }
+            if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
+            if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
+            return new Offer(revision.longValue(), layer, List.copyOf(allowed), publicTitle);
+        } catch (JSONException | IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (maps(profile) && "maps-place-name".equals(layer) && "field".equals(role) && "Place name".equals(label)) {
+            return "destructive";
+        }
+        if (messageComposer(profile, layer)) {
+            return "field".equals(role) && "Message".equals(label) ? "destructive" : null;
+        }
+        if (!notesEditor(profile, layer)) return null;
+        if ("field".equals(role) && ("Title".equals(label) || "Note".equals(label))) return "outward";
+        return "button".equals(role) && "Back to notes".equals(label) ? "destructive" : null;
+    }
+
+    private static boolean notesEditor(Profile profile, String layer) {
+        return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-editor".equals(layer);
+    }
+
+    private static boolean messageComposer(Profile profile, String layer) {
+        if (profile == null || !APP_ACTION.equals(profile.carrier())) return false;
+        String view = profile.app().id();
+        return ("slack".equals(view) && "slack-composer".equals(layer))
+            || ("telegram".equals(view) && "telegram-composer".equals(layer));
+    }
+
+    private static boolean maps(Profile profile) {
+        return profile != null && "maps".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+    }
+
+    private static boolean mapsPlaceControl(Profile profile, String layer, String role, String label) {
+        return switch (layer) {
+            case "maps-place" -> maps(profile) && "button".equals(role) && ("Rename place".equals(label) || "Close place".equals(label));
+            case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
+                || ("button".equals(role) && "Cancel".equals(label)));
+            default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label));
+        };
+    }
+
+    public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        boolean note = VIEW.equals(profile.app().id());
+        boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
+        boolean albumName = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "photos-new-album".equals(layer)
+            && "field".equals(role) && "Album name".equals(label);
+        boolean lines = "field".equals(role) && !albumName && (!editor
+            || (notesEditor(profile, layer) && "Note".equals(label))
+            || (messageComposer(profile, layer) && "Message".equals(label)));
+        int limit = albumName ? 80 : editor && "Place name".equals(label) ? 300 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
+        return value.length() <= limit
+            && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !(lines && (code == '\t' || code == '\n')))
+                || code == 0x2028 || code == 0x2029);
+    }
+
+    private static boolean cropControl(String role, String label) {
+        return ("button".equals(role) && ("Cancel crop".equals(label) || "Reset crop".equals(label)))
+            || ("toggle".equals(role) && label != null && CROP_ASPECTS.contains(label));
+    }
+
+    public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
+        if (profile == null || !"photos".equals(profile.app().id())) return false;
+        if ("photos-crop".equals(layer)) return APP_ACTION.equals(profile.carrier()) && cropControl(role, label);
+        if (APP_ACTION.equals(profile.carrier()) && "button".equals(role) && (
+            ("photos-sections".equals(layer) && "Photos tools".equals(label))
+                || ("photos-albums-tools".equals(layer) && "New album".equals(label))
+                || ("photos-new-album".equals(layer) && "Cancel".equals(label)))) return true;
+        return ("button".equals(role) && (
+                ("photos-clip-viewer".equals(layer) && "Edit video".equals(label))
+                    || ("photos-still-viewer".equals(layer) && "Edit photo".equals(label))
+                    || ("photos-still-editor".equals(layer) && "Rotate".equals(label))))
+            || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && ("Crop".equals(label) || STILL_FILTERS.contains(label)));
+    }
+
+    public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {
+        if (profile == null || offer == null || encoded == null || encoded.length() > 512
+            || encoded.getBytes(StandardCharsets.UTF_8).length > 512) return Map.of();
+        String label = switch (profile.app().id()) {
+            case "files" -> "files-new-folder".equals(offer.layer()) ? "Create" : null;
+            case "contacts" -> "contacts-new".equals(offer.layer()) ? "Save" : null;
+            default -> null;
+        };
+        if (label == null) return Map.of();
+        try {
+            var payload = new JSONObject(encoded);
+            var controls = payload.optJSONArray("controls");
+            if (payload.length() != 3 || !offer.layer().equals(payload.opt("layer"))
+                || !(payload.opt("revision") instanceof Number revision) || revision.doubleValue() != offer.revision()
+                || controls == null || controls.length() != 1) return Map.of();
+            var control = controls.optJSONObject(0);
+            if (control == null || control.length() != 2 || !label.equals(control.opt("label"))
+                || !(control.opt(ID) instanceof String id) || !validHandle(id)) return Map.of();
+            boolean matches = offer.controls().stream().anyMatch(target -> label.equals(target.label())
+                && "button".equals(target.role()) && "outward".equals(target.consequence()) && !target.disabled());
+            return matches ? Map.of(label, id) : Map.of();
+        } catch (JSONException invalid) {
+            return Map.of();
+        }
+    }
+
+    public static PreparedReview preparedReview(String encoded) {
+        if (encoded == null || encoded.length() > 2_400) return null;
+        try {
+            var payload = new JSONObject(encoded);
+            if (payload.length() != 4 || !"prepared".equals(payload.opt(STATUS))
+                || !(payload.opt(REVIEW_NONCE) instanceof String nonce) || !validHandle(nonce)
+                || !(payload.opt(REVIEW_TITLE) instanceof String title) || !plain(title, 80)
+                || !(payload.opt(REVIEW_DETAIL) instanceof String detail) || !plain(detail, 512)) return null;
+            return new PreparedReview(nonce, title, detail);
+        } catch (JSONException invalid) {
+            return null;
+        }
+    }
+
+    private static boolean validHandle(String value) {
+        try {
+            return value.length() == 36 && UUID.fromString(value).toString().equals(value);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private static boolean plain(String value, int limit) {
+        return !value.isBlank() && value.length() <= limit
+            && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029);
     }
 }

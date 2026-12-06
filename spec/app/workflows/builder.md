@@ -22,6 +22,12 @@ refuses a save of a version that is no longer the newest.
 > the agent offers, each later step working on what an earlier one gave,
 > choosing notes and calendars from what my phone holds.
 
+In standalone Workflows, Ask Alpha can open Add to Workflows, expand More
+options, and open Steps. It can fill the draft Name and Text for the
+Supplied text step and add that step through the visible form. Back keeps
+the draft as the owner's Back does. The offer carries control names only.
+The review, its Save, and generation remain with the owner.
+
 ### The builder holds the owner, the workflow being written and its version, the agent's offer, the draft, its name, steps and schedule, the phone's list to choose from, the review and the save
 
 ```quint

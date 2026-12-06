@@ -8,6 +8,7 @@ import * as Pages from "../gen/app__settings.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { MediaReview } from "../src/assistant/media-review.vibe";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { Mount } from "../src/areas.ts";
 import calendar from "../src/calendar/index.tsx";
 import { civilDay, dayStart } from "../src/calendar/time.ts";
@@ -135,9 +136,11 @@ async function approveAndCompleteShare(review: TextReviewScene) {
   expect(document.body.textContent ?? "").toContain("Check availability");
   await press("Approve");
   await dialogNamed("Calendars");
+  expect(seeScreen(document)).toEqual({ controls: [], text: "" });
   await drawn(() => tickBox("Phone · On this phone")?.click());
   await press("Check");
   await dialogNamed("Share availability");
+  expect(seeScreen(document)).toEqual({ controls: [], text: "" });
   const shareText = document.querySelector("[role=dialog][aria-label='Share availability']")?.textContent ?? "";
   expect(shareText).toContain("Busy");
   expect(shareText).toContain("Shares times only");
@@ -171,7 +174,7 @@ describe("Calendar availability review card in Ask Alpha", () => {
     });
   });
 
-  it(`renders Check availability from Calendar view and completes the reviewed share (spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"; spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared")`, async () => {
+  it(`renders Check availability from Calendar and completes the owner's private review (spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"; spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")`, async () => {
     const { review } = await launchAndAsk({ screen: "calendar", originMode: "exact" });
     await approveAndCompleteShare(review);
     await vi.waitFor(() => expect(review.completions).toHaveLength(1));

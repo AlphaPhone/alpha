@@ -674,7 +674,7 @@ it('Browser camera releases audio track on recorder error and clears film on int
       Object.defineProperty(video, "requestVideoFrameCallback", { configurable: true, value: () => 1 });
       Object.defineProperty(video, "cancelVideoFrameCallback", { configurable: true, value: () => undefined });
       yield* camera.bind(video);
-      yield* camera.start(1, "Back", "4:3");
+      yield* camera.start(1, "Back", "4:3", 10);
       const started1 = yield* camera.record(true);
       lastRecorder?.onerror?.();
       const tracksAfterError = [...stoppedTracks];

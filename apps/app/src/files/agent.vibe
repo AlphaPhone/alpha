@@ -10,7 +10,7 @@ import type { Item, Kind } from "../../gen/app__files__shared.effect.vibe"
 import type { Outcome } from "../../gen/kit__attempt.effect.vibe"
 import { Files, called, Device } from "../platform/index.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { childrenOf, filterTimeOf, kindOf, parentPath } from "./entries.vibe"
+import { childrenOf, filterTimeOf, kindOf, parentPath, validFileName } from "./entries.vibe"
 import { Handles, type Spot } from "./handles.vibe"
 import { From } from "../runtime/index.vibe"
 import type { Sender } from "../../gen/_machine.ts"
@@ -399,6 +399,42 @@ function result(receipt: Receipt): FileActionResult | undefined {
   return receipt.outcome === "Confirmed" || (receipt.done ?? 0) > 0 ? applied : unchanged
 }
 
+type CreateFolder = Extract<DeviceOperation, { readonly type: "files_folder_create" }>
+type ReviewedFolderDraft = { readonly operation: CreateFolder; readonly review: FileReview }
+
+// spec/app/files/index.md, "An approved new folder is created once in the exact parent shown on the approval"
+/** Prepares the open public naming draft at its actual primary storage parent for the owner's review. */
+export effect function prepareScreenFolder(name: string): (ReviewedFolderDraft | undefined)!!(Files | Browser.Machine | Handles | Device) {
+  if (validFileName(name) !== name) return undefined
+  const state = try (try Browser.Machine).get()
+  const folder = state.trail.at(-1)
+  if (folder === undefined || state.inCategory) return undefined
+  const spot = try (try Handles).spot(folder)
+  if (Option.isNone(spot) || spot.value.volume !== primary) return undefined
+  const operation: CreateFolder = { type: "files_folder_create", parent: spot.value.path, name }
+  const review = try reviewFileAction(operation)
+  if (review?.parent?.place.folder !== folder) return undefined
+  return { operation, review }
+}
+
+effect function createReviewedFolder(operation: CreateFolder, review: FileReview | undefined, current: () => Promise<boolean>): (FileActionResult | undefined)!!(Answers | Browser.Machine) {
+  const parent = review?.parent
+  if (parent === undefined || parent.path !== operation.parent || review?.where === undefined || !(try promise(current))) return unchanged
+  const answers = try Answers
+  const request = try answers.next()
+  try answers.bind(request, { targets: [], where: review.where, parent, current })
+  const receipt = try ensuring(admitted(request, {
+    type: "approveNewFolder", ticket: request, name: operation.name, parentPlace: parent.place, reviewedFrom: review.where, guarded: false,
+  }), answers.clear(request))
+  return result(receipt)
+}
+
+/** Runs the approved naming draft through the same attempt and storage receipt as other approved Files requests. */
+export effect function commitScreenFolder(draft: ReviewedFolderDraft, current: () => Promise<boolean>): ("applied" | "refused" | "uncertain")!!(Answers | Browser.Machine) {
+  const reply = try createReviewedFolder(draft.operation, draft.review, current)
+  return reply === undefined ? "uncertain" : reply.kind
+}
+
 /** Carry out a typed Files action the phone's proposal coordinator has admitted. */
 export effect function fileAction(operation: DeviceOperation, call: ExecutorCall, review?: FileReview, current: () => Promise<boolean> = alwaysCurrent, report?: (outcome: FileActionReport) => void): (FileActionResult | undefined)!!(Answers | Browser.Machine | Shown.Machine | Handles | Device | Files | Shell) {
   if (call.attemptId <= 0 || call.operationId === "" || !(try (try Device).showing())) return notShown
@@ -409,18 +445,8 @@ export effect function fileAction(operation: DeviceOperation, call: ExecutorCall
   if (operation.type === "files_filter") return try filterFiles(operation, current, report)
   const shown = try (try Browser.Machine).get()
   if (!shown.open || shown.trash || !Browser.allowed(shown)) return notShown
-  const answers = try Answers
-  const request = try answers.next()
   switch (operation.type) {
-    case "files_folder_create": {
-      const parent = review?.parent
-      if (parent === undefined || parent.path !== operation.parent || review?.where === undefined || !(try promise(current))) return unchanged
-      try answers.bind(request, { targets: [], where: review.where, parent, current })
-      const receipt = try ensuring(admitted(request, {
-        type: "approveNewFolder", ticket: request, name: operation.name, parentPlace: parent.place, reviewedFrom: review.where, guarded: false,
-      }), answers.clear(request))
-      return result(receipt)
-    }
+    case "files_folder_create": return try createReviewedFolder(operation, review, current)
     case "files_share":
     case "files_move":
     case "files_trash": {
@@ -429,6 +455,8 @@ export effect function fileAction(operation: DeviceOperation, call: ExecutorCall
       const dest = operation.type === "files_move" ? try destination(operation.dest) : nowhere
       if (dest === undefined || !(try promise(current))) return notShown
       const act = operation.type === "files_move" ? "Moving" : operation.type === "files_trash" ? "Deleting" : "Sharing"
+      const answers = try Answers
+      const request = try answers.next()
       try answers.bind(request, { targets: bound.targets, where: bound.where, current })
       const receipt = try ensuring(admitted(request, {
         type: "approveBatch", ticket: request, act, approvedItems: bound.targets.map((one) => one.item), reviewedFrom: bound.where, dest, guarded: false,

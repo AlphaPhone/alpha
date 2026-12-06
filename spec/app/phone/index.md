@@ -328,6 +328,12 @@ The keypad distinguishes a blank, a partial number and a number Android can
 accept. Android classifies a complete number independently of the contact lookup.
 The owner can also edit or paste the number directly.
 
+On the standalone keypad, when Phone knows no call is live, Ask Alpha can
+press a digit or Delete digit. A press settles when that keystroke is
+reflected in the current draft. The screen offer keeps the number and
+matched contact private. Call and the other dial controls remain with
+the owner.
+
 ```quint
 pure def judged(digits: int, typed: Typed, s: Phone): Moved =
   val lookup = R::ask(s.lookup)
@@ -567,6 +573,9 @@ A call whose kind the phone cannot rule out as an emergency call may be
 one; without phone-state access Alpha does not know whether a call is live.
 The carrier is ready only when Android reports an active voice line in service.
 If Android cannot provide a reading, carrier availability is unknown.
+Standalone Phone uses the same Android call-state reader as Alpha's launcher
+with its own phone-state access. The packaged keypad verifies a fresh idle
+reading before offering an action and before accepting its handle.
 
 ```quint
 pure def telecomReported(s: Phone, telecom: Telecom, carrier: Carrier): Phone = { ...s, telecom: telecom, carrier: carrier }

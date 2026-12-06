@@ -119,6 +119,7 @@ export function AvailabilityReview({ runtime, placement = "overlay", inlineAvail
           description={<span className="tabular-nums">{range}</span>}
           actions={actions("Check", { type: "check" })}
           aria-label="Calendars"
+          data-screen-withheld=""
         >
           <div className="flex flex-col gap-2.5">
             <p className="text-sm text-muted-foreground">Only ticked calendars are read</p>
@@ -187,6 +188,7 @@ export function AvailabilityReview({ runtime, placement = "overlay", inlineAvail
         }
         actions={actions("Share", { type: "share" }, "Share with agent")}
         aria-label="Share availability"
+        data-screen-withheld=""
       >
         {summaryDetails}
       </SheetContent>

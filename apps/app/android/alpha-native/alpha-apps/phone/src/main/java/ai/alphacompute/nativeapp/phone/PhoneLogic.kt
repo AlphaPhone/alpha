@@ -11,6 +11,7 @@ import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
 enum class PhoneTab(val label: String) {
@@ -18,6 +19,17 @@ enum class PhoneTab(val label: String) {
     CONTACTS("Contacts"),
     KEYPAD("Keypad"),
 }
+
+internal data class DialKeySpec(val digit: String, val letters: String)
+
+internal val keypadRows = listOf(
+    listOf(DialKeySpec("1", ""), DialKeySpec("2", "ABC"), DialKeySpec("3", "DEF")),
+    listOf(DialKeySpec("4", "GHI"), DialKeySpec("5", "JKL"), DialKeySpec("6", "MNO")),
+    listOf(DialKeySpec("7", "PQRS"), DialKeySpec("8", "TUV"), DialKeySpec("9", "WXYZ")),
+    listOf(DialKeySpec("*", ""), DialKeySpec("0", "+"), DialKeySpec("#", "")),
+)
+
+internal val String.hasRoomForDialDigit: Boolean get() = length < 16
 
 enum class PhoneDataSource {
     SYSTEM_PROVIDER,
@@ -60,6 +72,19 @@ data class ActiveCallState(
     val isSpeakerOn: Boolean = false,
 )
 
+enum class NewContactField(val label: String) {
+    NAME("Name"),
+    PHONE("Phone"),
+    LABEL("Label (optional)"),
+}
+
+data class NewContactDraft(
+    val visit: Long,
+    val name: String = "",
+    val phone: String = "",
+    val label: String = "",
+)
+
 data class PhoneUiState(
     val selectedTab: PhoneTab = PhoneTab.RECENTS,
     val searchQuery: String = "",
@@ -71,7 +96,7 @@ data class PhoneUiState(
     val permissions: PhonePermissionsSnapshot = PhonePermissionsSnapshot(),
     val expandedRecentId: String? = null,
     val selectedContact: ContactEntry? = null,
-    val showAddContactDialog: Boolean = false,
+    val newContactDraft: NewContactDraft? = null,
     val activeCall: ActiveCallState? = null,
 )
 
@@ -195,6 +220,7 @@ class PhoneStore(
     val uiState: StateFlow<PhoneUiState> = _uiState.asStateFlow()
 
     private var nextId = 100
+    private var nextContactDraft = 0L
 
     /**
      * Queries real Android `ContactsContract` and `CallLog.Calls` providers.
@@ -239,7 +265,7 @@ class PhoneStore(
 
     fun appendDialChar(ch: String) {
         _uiState.update { state ->
-            if (state.dialInput.length >= 16) state else state.copy(dialInput = state.dialInput + ch)
+            if (state.dialInput.hasRoomForDialDigit) state.copy(dialInput = state.dialInput + ch) else state
         }
     }
 
@@ -270,8 +296,34 @@ class PhoneStore(
         _uiState.update { it.copy(selectedContact = contact) }
     }
 
-    fun setAddContactDialogOpen(open: Boolean) {
-        _uiState.update { it.copy(showAddContactDialog = open) }
+    fun openNewContactDraft(): Boolean {
+        val draft = NewContactDraft(visit = ++nextContactDraft)
+        _uiState.update { state ->
+            if (state.selectedTab != PhoneTab.CONTACTS || state.activeCall != null ||
+                state.selectedContact != null || state.newContactDraft != null
+            ) state else state.copy(newContactDraft = draft)
+        }
+        return _uiState.value.newContactDraft === draft
+    }
+
+    fun updateNewContactDraft(visit: Long, field: NewContactField, value: String): Boolean =
+        _uiState.getAndUpdate { state ->
+            val draft = state.newContactDraft?.takeIf { it.visit == visit } ?: return@getAndUpdate state
+            state.copy(newContactDraft = when (field) {
+                NewContactField.NAME -> draft.copy(name = value)
+                NewContactField.PHONE -> draft.copy(phone = value)
+                NewContactField.LABEL -> draft.copy(label = value)
+            })
+        }.newContactDraft?.visit == visit
+
+    fun closeNewContactDraft(visit: Long): Boolean =
+        _uiState.getAndUpdate { state ->
+            if (state.newContactDraft?.visit == visit) state.copy(newContactDraft = null) else state
+        }.newContactDraft?.visit == visit
+
+    fun saveNewContactDraft(visit: Long) {
+        val draft = _uiState.value.newContactDraft?.takeIf { it.visit == visit } ?: return
+        addContact(name = draft.name, phoneNumber = draft.phone, role = draft.label)
     }
 
     fun toggleFavorite(contactId: String) {
@@ -298,7 +350,7 @@ class PhoneStore(
             isFavorite = isFavorite,
         )
         if (insertedInSystem) {
-            _uiState.update { it.copy(showAddContactDialog = false) }
+            _uiState.update { it.copy(newContactDraft = null) }
             refreshFromSystemProviders()
             return
         }
@@ -323,7 +375,7 @@ class PhoneStore(
             state.copy(
                 contacts = newContacts,
                 recents = updatedRecents,
-                showAddContactDialog = false,
+                newContactDraft = null,
             )
         }
     }

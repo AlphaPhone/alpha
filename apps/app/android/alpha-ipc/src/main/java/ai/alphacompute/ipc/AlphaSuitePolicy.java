@@ -15,6 +15,7 @@ import org.json.JSONObject;
 
 /** Least-privilege IPC authorization policy mapping each Alpha suite package to its allowed routes, slots, and capabilities. */
 public final class AlphaSuitePolicy {
+    public static final String THIN_ACTIVITY = "ai.alphacompute.thinapp.ThinAppActivity";
     private static final String OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
     private static final String NOTIFICATIONS_PATH = "/api/notifications";
@@ -116,6 +117,11 @@ public final class AlphaSuitePolicy {
 
     public AppRule ruleForPackage(String packageName) {
         return packageName == null ? null : byPackage.get(packageName);
+    }
+
+    public AppRule ruleForThinActivity(String packageName, String className) {
+        AppRule rule = ruleForPackage(packageName);
+        return rule != null && "app".equals(rule.surface()) && THIN_ACTIVITY.equals(className) ? rule : null;
     }
 
     public AppRule ruleForView(String view) {

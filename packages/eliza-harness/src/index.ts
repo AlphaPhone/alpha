@@ -1,6 +1,6 @@
 export { checkout, link, pinBranchMembership, prepare, prepared, required } from "./checkout.ts";
 export { owned } from "./owned.ts";
-export { isAlphaPackManifest, packCheckout, packWorkerDir, packagedWorkflowWorker } from "./pack.ts";
+export { isAlphaPackManifest, packCheckout, packWorkerDir, packagedWorkflowWorker, workerBuilderEntry, workerSourceIdentity } from "./pack.ts";
 export { NotBuilt, PackNotPrepared, pinnedCheckout, pinnedPack } from "./pinned.vibe";
 export {
   DEFAULT_ANTHROPIC_MODELS,

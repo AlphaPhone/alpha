@@ -1,4 +1,5 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"
+import { createContext } from "react";
 import type { Shell, View } from "../gen/app__shell.ts";
 import { viewOrder } from "./shell/order.ts";
 
@@ -11,6 +12,9 @@ export type AlphaSurface =
   | { readonly mode: "launcher" }
   | { readonly mode: "overlay" }
   | { readonly mode: "app"; readonly view: View };
+
+/** The view mounted in a standalone app surface. */
+export const StandaloneView = createContext<View | undefined>(undefined);
 
 /** Every built-in view name in canonical casing. */
 export const SURFACE_VIEWS: readonly View[] = viewOrder;

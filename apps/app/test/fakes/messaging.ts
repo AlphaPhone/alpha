@@ -34,6 +34,7 @@ export interface SlackScene {
   resumeConsent: (() => void) | undefined;
   accountReads: number;
   holdActivity?: Promise<void>;
+  holdFrontReset?: () => Promise<void>;
   holdConversations?: Map<string, Promise<void>>;
   holdHistory?: Promise<void>;
   holdUsers?: Map<string, Promise<void>>;
@@ -231,7 +232,10 @@ export function slackRoutes(scene: SlackScene): Route[] {
           scene.drafts = scene.drafts.map((one) => one.id === draft.id ? next : one);
           return path[2] === "approve" && next === draft ? refused(409, "SlackDraftRefused") : Response.json(next);
         }
-        if (path[0] === "front") return Response.json(done);
+        if (path[0] === "front") {
+          if (body.accountId === undefined && body.channel === undefined) await scene.holdFrontReset?.();
+          return Response.json(done);
+        }
         if (path[0] === "activity") {
           const after = Number(url.searchParams.get("after") ?? "0");
           const held = scene.holdActivity;

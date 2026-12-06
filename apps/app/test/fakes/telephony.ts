@@ -73,6 +73,7 @@ export interface TelephonyScene {
   sent: { operationId: string; recipients: string[]; body: string }[];
   journal: Map<string, Record<string, unknown>>;
   contacts: boolean;
+  contactSaveGate?: Promise<void>;
   /** Whether the phone lets Alpha write contacts, beside reading them. */
   editable: boolean;
   /** While this waits, Android has queued the contact deletion and still holds the contact. */
@@ -519,6 +520,7 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
         };
       },
       save: async ({ id, version, ...draft }) => {
+        if (world.contactSaveGate !== undefined) await world.contactSaveGate;
         const fill = (one: Person) => {
           Object.assign(one, { displayName: draft.displayName, givenName: draft.givenName ?? one.givenName, familyName: draft.familyName ?? one.familyName, phoneNumbers: draft.phoneNumbers, emailAddresses: draft.emailAddresses });
           if (draft.notes !== undefined) one.notes = draft.notes;

@@ -8,7 +8,7 @@ import ai.alphacompute.nativeui.components.SettingsCardGroup
 import ai.alphacompute.nativeui.components.SettingsSectionHeader
 import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
-import ai.alphacompute.os.settings.AlphaSettingsRoute
+import ai.alphacompute.os.settings.SettingsHubSection
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
@@ -23,6 +23,8 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 
 /**
@@ -30,9 +32,11 @@ import androidx.compose.ui.unit.dp
  * the Resident Agent status and the 4 core OS subsystem entries.
  */
 @Composable
-fun HubScreen(
+internal fun HubScreen(
     state: AlphaOsUiState,
-    onNavigate: (String) -> Unit,
+    onNavigate: (SettingsHubSection) -> Unit,
+    onSectionPlaced: (SettingsHubSection, LayoutCoordinates) -> Unit,
+    onOpenLinuxTerminal: () -> Unit = {},
 ) {
     val phoneUseSummary = buildString {
         val activeProfile = state.phoneUse.activeProfile
@@ -90,50 +94,54 @@ fun HubScreen(
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
-                        title = "Phone Use & APK Control",
+                        title = SettingsHubSection.PHONE_USE.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.PHONE_USE, it) },
                         summary = phoneUseSummary,
                         leadingIcon = Icons.Rounded.TouchApp,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(AlphaSettingsRoute.PHONE_USE) },
+                        onClick = { onNavigate(SettingsHubSection.PHONE_USE) },
                     )
                 }
                 item {
                     SettingsActionRow(
-                        title = "Notification summaries",
+                        title = SettingsHubSection.NOTIFICATIONS.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.NOTIFICATIONS, it) },
                         summary = notificationsSummary,
                         leadingIcon = Icons.Rounded.NotificationsActive,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                         iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(AlphaSettingsRoute.NOTIFICATIONS) },
+                        onClick = { onNavigate(SettingsHubSection.NOTIFICATIONS) },
                     )
                 }
                 item {
                     SettingsActionRow(
-                        title = "Sandboxed Google Play",
+                        title = SettingsHubSection.SANDBOXED_PLAY.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.SANDBOXED_PLAY, it) },
                         summary = playSummary,
                         leadingIcon = Icons.Rounded.VerifiedUser,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(AlphaSettingsRoute.SANDBOXED_PLAY) },
+                        onClick = { onNavigate(SettingsHubSection.SANDBOXED_PLAY) },
                     )
                 }
                 item {
                     SettingsActionRow(
-                        title = "Themes & navigation",
+                        title = SettingsHubSection.THEMES.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.THEMES, it) },
                         summary = themesSummary,
                         leadingIcon = Icons.Rounded.Palette,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(AlphaSettingsRoute.THEMES) },
+                        onClick = { onNavigate(SettingsHubSection.THEMES) },
                     )
                 }
             }
@@ -191,7 +199,7 @@ fun HubScreen(
                         summary = avfSummary,
                         leadingIcon = Icons.Rounded.Terminal,
                         showChevron = true,
-                        onClick = { onNavigate(AlphaSettingsRoute.LINUX_TERMINAL) },
+                        onClick = onOpenLinuxTerminal,
                         trailingContent = {
                             StatusPill(
                                 label = avfPill,

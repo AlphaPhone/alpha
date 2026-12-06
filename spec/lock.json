@@ -79,7 +79,7 @@
         "df6f9d4280f4"
       ],
       "Story: Time laps with the stopwatch / Start, pause, resume, lap, reset, and reopen keep elapsed time and laps consistent": [
-        "e3b0c44298fc",
+        "bd181019ea68",
         "08ccfc9b0654",
         "df6f9d4280f4"
       ],
@@ -251,7 +251,7 @@
         "b2923051a890"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "c239b4aeceb6",
+        "096623addad9",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -389,14 +389,14 @@
         "4138702c0e00"
       ],
       "Story: Run Alpha's agent on the phone / In local mode a text turn is answered on the phone or not at all": [
-        "bc37e7733908",
+        "5c13dc2bc4a7",
         "1ea531bfa754"
       ],
       "## Story: Build the pack only from the pinned eliza": [
         "b677227a026d"
       ],
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
-        "379d0278aaf7",
+        "78c83e0f9887",
         "9663462a5dd2",
         "66b207e0f82e"
       ],
@@ -4073,7 +4073,7 @@
         "551ce77a1059"
       ],
       "Story: Move between Home and the apps / On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it": [
-        "57efd6ae4c73",
+        "f342d9edcb9d",
         "7d4c1a6ae3f3",
         "a551e973ae80"
       ],
@@ -4292,12 +4292,12 @@
         "e1b8a82e361b"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "3c7e089ebeb1",
+        "02048733b9bc",
         "0a3ce493d470",
         "e74ec73b2f8e"
       ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": [
-        "db3bbe97056f",
+        "057501904890",
         "431690944116",
         "8cbb47cb23e8"
       ],
@@ -4617,7 +4617,7 @@
         "8bb451be0333"
       ],
       "Story: Find a setting and come back / The owner can open Notifications from App permissions": [
-        "e6bf38cb1ddb",
+        "c1c05e279c67",
         "d76d0301512c",
         "1eed94348bb2"
       ],
@@ -5314,7 +5314,7 @@
         "f9896bd1f879"
       ],
       "Story: Go where I typed / A tab's page is blank, loading, shown, failed or stopped, under the number of its latest load, in a normal or a private tab": [
-        "fc2072081be1",
+        "dfdd903e1a98",
         "cdbe1b3523a6",
         "5361083934a5"
       ],
@@ -5466,7 +5466,7 @@
         "6884f3ebeda6"
       ],
       "Story: Find in page / The find bar opens over a shown page": [
-        "a3eea3d6522b",
+        "5c3c9b2c30b4",
         "feda9a319979",
         "c289fc6df7fa"
       ],
@@ -5548,7 +5548,7 @@
         "f572a25ad185"
       ],
       "Story: Open, pick and close tabs / One layer at a time covers the page, and Back uncovers it": [
-        "9777f17aad20",
+        "724741a27e38",
         "58e4959d0347",
         "f572a25ad185"
       ],
@@ -5744,7 +5744,7 @@
     },
     "spec/app/browser/library.md": {
       "@document": [
-        "7e7648fde16c"
+        "a48670a800aa"
       ],
       "## Story: Keep bookmarks": [
         "90999a19d3de"
@@ -6462,7 +6462,7 @@
         "94b64dbdb5c7"
       ],
       "## Story: Write an event": [
-        "5aa043c1daaa"
+        "a2c331f63417"
       ],
       "Story: Write an event / The editor holds the form and the event it edits, the form's draft and recovery banner, the one write in flight, and what is in doubt": [
         "636508c9b33c",
@@ -6655,7 +6655,7 @@
         "0425ba035687"
       ],
       "Story: Keep my draft through a restart / The owner restores the draft offered, read against the event as it now is, or discards it": [
-        "e3b0c44298fc",
+        "b28d6df35e71",
         "60191cb086aa",
         "aa01eaf04876"
       ],
@@ -6858,7 +6858,7 @@
         "9c5184ace8da"
       ],
       "## Story: Move through the days": [
-        "0bf88bb64d7d"
+        "b6feadcfc073"
       ],
       "Story: Move through the days / The agenda always starts today": [
         "e3b0c44298fc",
@@ -6876,17 +6876,17 @@
         "9c5184ace8da"
       ],
       "Story: Move through the days / Choosing a layout closes the menu, and the agenda goes back to today": [
-        "e599db41fafe",
+        "03ae0c5fb394",
         "a6937a1169cf",
         "2999febf4936"
       ],
       "Story: Move through the days / Picking a day in the week strip or the month dialog shows that day's timeline": [
-        "cd3d0d30ecaa",
+        "50f316c898fd",
         "64e56eee39e8",
         "2999febf4936"
       ],
       "Story: Move through the days / Today comes back to today": [
-        "e3b0c44298fc",
+        "2bbfee97e454",
         "1b3c1a6cc7d3",
         "2999febf4936"
       ],
@@ -6984,7 +6984,7 @@
         "9c5184ace8da"
       ],
       "Story: See reminders among my events / Opening a reminder shows that reminder by itself until I go back": [
-        "d0130641789c",
+        "721c7c079e93",
         "58d802a5a4ac",
         "839444eb2e46"
       ],
@@ -6992,7 +6992,7 @@
         "6cfb96992678"
       ],
       "Story: Look at an event / An event opens from the rows shown, with what it offers": [
-        "567999f1d09f",
+        "87c6eb2888a9",
         "4d607a2a7ac8",
         "c52489901244"
       ],
@@ -7274,7 +7274,7 @@
         "bf06e7a25fd5"
       ],
       "Story: Choose the calendars and see the answer before it is shared / Nothing is ticked at first, and Check is offered for one to sixteen ticked calendars": [
-        "6c02545a26e5",
+        "2bc43941ad9a",
         "f620ee8d0ad7"
       ],
       "Story: Choose the calendars and see the answer before it is shared / The phone can say the owner is free only when every calendar chosen lives on this phone": [
@@ -7358,11 +7358,11 @@
         "feda3ac13fb7"
       ],
       "Story: Set an event's time with controls that never produce an impossible range / Times are minutes of the day; the start stays within the day and nudges by fifteen minutes": [
-        "e3b0c44298fc",
+        "694c0e52c89b",
         "612ca83de798"
       ],
       "Story: Set an event's time with controls that never produce an impossible range / The duration is at least one minute, and an end at or before the start is refused": [
-        "23782b69d7e0",
+        "3a2ce864345e",
         "ff9ecdff5ffd",
         "aa76f7b103c8"
       ],
@@ -7791,7 +7791,7 @@
         "687d7cf48e9b"
       ],
       "Story: Open the camera / Camera asks Android for the camera and the microphone once, and afterwards sends the owner to Settings": [
-        "786984142c88",
+        "75465b272bfb",
         "36a392216366",
         "29e553036cce"
       ],
@@ -7912,7 +7912,7 @@
         "c492169ac0c1"
       ],
       "Story: Frame the shot / Alpha confirms a Camera setting on the viewfinder that accepted its press": [
-        "9bd64f475ac4",
+        "791ef0f2291c",
         "8744325a9c3a",
         "687d7cf48e9b"
       ],
@@ -7965,7 +7965,7 @@
         "687d7cf48e9b"
       ],
       "Story: Take photos and videos / A recording starts in Video mode over a ready preview, with sound only when the microphone is allowed": [
-        "e3b0c44298fc",
+        "29035a8969cf",
         "f7485c34e7bc",
         "89495f31a67a"
       ],
@@ -8108,7 +8108,7 @@
         "0935c4000ef5"
       ],
       "## Story: Manage my alarms": [
-        "8ff42093df38"
+        "8fdaae049ba3"
       ],
       "Story: Manage my alarms / Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases": [
         "e3b0c44298fc",
@@ -8258,7 +8258,7 @@
         "e6601e5543c1"
       ],
       "## Story: Run multiple countdown timers": [
-        "b9e9df201346"
+        "badad569f382"
       ],
       "Story: Run multiple countdown timers / Timers are bounded and keep positive durations, non-negative remaining times, and coherent endpoints": [
         "e3b0c44298fc",
@@ -8300,7 +8300,7 @@
         "3298e2b65f1a"
       ],
       "## Story: Track times around the world": [
-        "f78c5df295f4"
+        "5e7b4ef9f456"
       ],
       "Story: Track times around the world / World Clock keeps an ordered list of unique positive city ids up to twenty-four": [
         "e3b0c44298fc",
@@ -8538,7 +8538,7 @@
         "752b92bda0bf"
       ],
       "Story: Browse my contacts / Filtering or changing the filter chip starts a new list": [
-        "920cf3721df0",
+        "b3159a4287ac",
         "00d68a8a6927",
         "f5885884c91b"
       ],
@@ -8629,7 +8629,7 @@
         "fc4f770b2d78"
       ],
       "Story: Look at one contact / Closing the contact returns to the list": [
-        "e3b0c44298fc",
+        "39566c235e59",
         "3d4f18bf9ec5",
         "455ea169f612"
       ],
@@ -8657,7 +8657,7 @@
         "912d713d4701"
       ],
       "Story: Add or change a contact / A new contact starts from a blank form, and a change from the contact as the phone holds it now": [
-        "263896b885cd",
+        "c3b0e9379f94",
         "a7973dd2d1bf",
         "42c81e4a172f"
       ],
@@ -9557,7 +9557,7 @@
         "e62be0a4a907"
       ],
       "Story: Filter what I see / A filter is looking, found nothing, found files, found nothing in what the phone could search, or could not finish": [
-        "8aa9897c0c45",
+        "f9721a574442",
         "1360d5369909",
         "34f0f901f378"
       ],
@@ -9718,7 +9718,7 @@
         "e98ee0a6c6e0"
       ],
       "Story: Arrange and filter what I see / The owner chooses a grid or a list, and a sort; choosing the same sort again reverses it": [
-        "e3b0c44298fc",
+        "865edb2d57a8",
         "46a1b77dfb56",
         "a0949ed0acf5"
       ],
@@ -9737,7 +9737,7 @@
         "9fcfc99b61b5"
       ],
       "Story: Arrange and filter what I see / The owner sets a filter of a kind and a text for the place showing, as a chip the owner sees and clears; only what matches both is shown": [
-        "ffd7c7f61b22",
+        "747e66153e24",
         "5b6d592d5521",
         "a8309f83fccf"
       ],
@@ -9814,7 +9814,7 @@
         "95e07cedf402"
       ],
       "## Story: Change my files": [
-        "b09af6bc00dc"
+        "f81ee8ffae9e"
       ],
       "Story: Change my files / A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows": [
         "e1e566daca5e",
@@ -9924,7 +9924,7 @@
         "1532c6a00728"
       ],
       "## Story: Look at a file": [
-        "fe23f0cb9909"
+        "14ae1013d937"
       ],
       "Story: Look at a file / The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries": [
         "3de91b955fe5",
@@ -9981,7 +9981,7 @@
         "e7619ef8a467"
       ],
       "Story: Look at a file / The owner turns the pages of a PDF, and only the newest page asked for is drawn": [
-        "e3b0c44298fc",
+        "f792599c79b4",
         "731da3322654",
         "7670fb66c156"
       ],
@@ -12394,7 +12394,7 @@
         "0dfd837d6a24"
       ],
       "Story: Add files and people to my draft / A file handed over from Files or Photos is shown to the owner before it joins the draft open, or starts a new message from the account given, and only where it fits": [
-        "e3b0c44298fc",
+        "ff3ff6080f62",
         "69ec8f20bccf",
         "0dfd837d6a24"
       ],
@@ -12597,7 +12597,7 @@
         "61de6fdfa0f8"
       ],
       "Story: Write a message / A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told": [
-        "4a3f637b76fc",
+        "df60ea4fe93f",
         "d366e9308d99",
         "4d0119fb4d16"
       ],
@@ -12780,7 +12780,7 @@
         "9e114125671b"
       ],
       "Story: Set a draft aside or discard it / A draft is set aside only once it is wholly kept on the phone, and comes back exactly as it was set aside": [
-        "ecd2555a5d3a",
+        "8acc090d27ae",
         "9efaa42f7bd4",
         "8657efde62ee"
       ],
@@ -13039,7 +13039,7 @@
         "982f89b9050e"
       ],
       "## Story: See my last list when offline": [
-        "17aa389196c9"
+        "1810c61bbcee"
       ],
       "Story: See my last list when offline / A restart keeps the selection, the list kept for it and its credential, whether Spam and Trash can be searched, and the count as no longer fresh, and forgets the rest": [
         "c419a15541d4",
@@ -14237,7 +14237,7 @@
         "bba7c68e4ca1"
       ],
       "Story: Get directions / The provider's routes are listed in order, and choosing one shows it and sends no new request": [
-        "34171c4b6c7e",
+        "d7177bf36396",
         "6d9c9a6f0e88",
         "25bbc2c1bcbe"
       ],
@@ -18457,7 +18457,7 @@
         "459d0af30c34"
       ],
       "Story: Type a number / Each digit, or each digit taken back, is judged by the phone and looked up among the contacts on the phone": [
-        "a4676f8ca81e",
+        "bcfa05658dbf",
         "52284d30ed6e",
         "137be1857a07"
       ],
@@ -18548,7 +18548,7 @@
         "32c86747bce5"
       ],
       "Story: Know when a call is live / The phone says whether a call is live, whether it may be an emergency call, and whether the carrier is ready": [
-        "67b4341b2cb9",
+        "fa15c056d72c",
         "320690420e44",
         "576ffc92a2b7"
       ],
@@ -19280,7 +19280,7 @@
         "bc618d214e06"
       ],
       "## Story: Change albums from what I am looking at": [
-        "3dfe2686c6f8"
+        "cd7f5e63fbcf"
       ],
       "Story: Change albums from what I am looking at / A new album opens over the Albums tab or from \"Add to album\"; Rename and Delete open over the album showing; \"Add to album\" opens over a selection": [
         "e3b0c44298fc",
@@ -19556,7 +19556,7 @@
         "e801d7af951d"
       ],
       "Story: Look at a photo or video / Back from a Camera capture returns to Camera": [
-        "a923e98972cb",
+        "e98b66b61eb7",
         "f94ff4a712e2",
         "02cdfaa67d30"
       ],
@@ -19601,7 +19601,7 @@
         "02cdfaa67d30"
       ],
       "Story: Look at a photo or video / The info sheet opens over the item showing": [
-        "23e17fd5f8f6",
+        "7c83ca421b35",
         "21fe297bd7b7",
         "02cdfaa67d30"
       ],
@@ -19654,7 +19654,7 @@
         "02cdfaa67d30"
       ],
       "## Story: Edit a photo or trim a video": [
-        "192ded13945f"
+        "129edc273eeb"
       ],
       "Story: Edit a photo or trim a video / The editor opens over an item read, untouched, never from the lock screen, while no earlier save is unresolved": [
         "e3b0c44298fc",
@@ -19672,7 +19672,7 @@
         "886ea1bca17a"
       ],
       "Story: Edit a photo or trim a video / Cropping a photo shows its full rotated frame, and only the area applied changes the edit": [
-        "129bc103bcb9",
+        "754b91751ea4",
         "3fdaae6a6885",
         "02cdfaa67d30"
       ],
@@ -20028,17 +20028,17 @@
         "a2b1d3c42d0d"
       ],
       "Story: Create and edit a reminder safely / Each choice opens from the form as a page of its own, Back returns to the form, and the repeat and alert pages need a date": [
-        "e3b0c44298fc",
+        "fe5a5a913878",
         "8cc5a31aada2",
         "a2b1d3c42d0d"
       ],
       "Story: Create and edit a reminder safely / Editing any field marks the draft edited and keeps the time and repeat dependent on a date": [
-        "6fba8076c603",
+        "0da376744d59",
         "7b00b327f980",
         "9b998da67228"
       ],
       "Story: Create and edit a reminder safely / Save is enabled only while open, valid and dirty, and resolves as landed or conflicted": [
-        "e3b0c44298fc",
+        "cda51b73b2c9",
         "8b5b29c9d922",
         "270160aed34c"
       ],
@@ -20081,7 +20081,7 @@
         "581e991688b4"
       ],
       "Story: Organize reminders across smart views and custom lists / Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid": [
-        "e3b0c44298fc",
+        "463077885d95",
         "138fa21850c3",
         "a60c7bb3a782"
       ],
@@ -20099,7 +20099,7 @@
         "25e617a48701"
       ],
       "Story: Create, update, move, complete and delete reminders with Undo / Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time": [
-        "e3b0c44298fc",
+        "827953784161",
         "2b6e9fc64e48",
         "a1335ee33716"
       ],
@@ -21106,7 +21106,7 @@
         "f8b84777a932"
       ],
       "Story: Choose how Alpha looks / The owner changes a preference, the agent only the appearance and the text size, and the phone none": [
-        "b3586f6dfb3d",
+        "d7b8a1db7a82",
         "b15a24e7d57d",
         "58727f7cc501"
       ],
@@ -21581,7 +21581,7 @@
         "7e6773ee7ac1"
       ],
       "## Story: Keep a sheet or a dialog above the phone": [
-        "585c896eaaf0"
+        "434a27d45667"
       ],
       "Story: Keep a sheet or a dialog above the phone / The layers are the sheets, menus and dialogs open now, from the bottom, the holds on the phone, and the screens with a step of their own": [
         "b6e1dd367e09",
@@ -24504,7 +24504,7 @@
         "8a1cf0108b2d"
       ],
       "## Story: Write a workflow step by step": [
-        "312086a9c56e"
+        "dc133264a50f"
       ],
       "Story: Write a workflow step by step / The builder holds the owner, the workflow being written and its version, the agent's offer, the draft, its name, steps and schedule, the phone's list to choose from, the review and the save": [
         "e3b0c44298fc",
@@ -24694,7 +24694,7 @@
         "b374aba60619"
       ],
       "## Story: Describe an alarm for Clock": [
-        "3732df0d93e4"
+        "8c07a359b309"
       ],
       "Story: Describe an alarm for Clock / The page holds whether Clock is there, the last handoff read, what to ask of Clock, the review of it, the handoff and its receipt": [
         "104861658e95",
@@ -24765,7 +24765,7 @@
         "bdb7740b8560"
       ],
       "Story: Review, then hand over to Clock / A review ends when Alpha is hidden or the page is closed, and a handoff not yet sent is withdrawn": [
-        "0c4c227afb03",
+        "fb1b82337ca0",
         "76991e88dc2b",
         "5e485ed8b849"
       ],
@@ -24896,7 +24896,7 @@
         "15a93d47fdf8"
       ],
       "## Story: Close the prompt": [
-        "59dfd0c52e61"
+        "3cf167b33994"
       ],
       "Story: Close the prompt / Closing, a restart or another owner signing in closes the prompt and refuses any late draft": [
         "e3b0c44298fc",
@@ -25377,7 +25377,7 @@
         "ae047a2ab2dc"
       ],
       "Story: See a workflow's history / The history is read for the owner signed in, one page of at most 20 runs at a time, from the start or after the runs shown": [
-        "a79e66657c94",
+        "31d3766ed0d3",
         "092f5aac6a3f",
         "505ae52ad516"
       ],
@@ -25420,7 +25420,7 @@
         "505ae52ad516"
       ],
       "Story: Read a run's sheet / Closing the run stops its speech": [
-        "e3b0c44298fc",
+        "b3042a0a27fd",
         "8e51e282925e",
         "505ae52ad516"
       ],
