@@ -177,6 +177,14 @@ opened Edit address on an existing blank tab, filled the Address field, and
 cleared it through the visible controls. It named the open panel and its
 Address, Clear address, and Cancel editing controls. Cancel editing returned
 to the same blank tab with the original tab count and no page load.
+
+With signed Core from `fba2c26ee6` and Settings from `1faa737179`, Ask Alpha
+described the App permissions page reached through Privacy and offered no
+permission control. With the same Core and Files from `0ceb4843df`, **Oldest
+first** reordered the same two synthetic entries in Downloads and closed
+the sort menu. Core reported that it could not confirm the result. The
+owner restored **Newest first**, and the renderer showed the original order.
+
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core.
 In a later run with signed Reminders from `399e47f74c`, Android's Assistant
