@@ -239,6 +239,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
     const exactScreenRequests = [
       {
+        text: "Press Alternative 1", view: "maps", layer: "maps-directions",
+        controls: [{ role: "toggle", label: "Alternative 1" }, { role: "toggle", label: "Alternative 2" }],
+        operation: { type: "screen_press", label: "Alternative 1" },
+      },
+      {
         text: "Press Map credits", view: "maps", layer: "maps-browse",
         controls: [{ role: "button", label: "Map credits" }],
         operation: { type: "screen_press", label: "Map credits" },

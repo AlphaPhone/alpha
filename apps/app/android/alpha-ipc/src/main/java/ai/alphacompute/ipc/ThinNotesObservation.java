@@ -40,6 +40,7 @@ public final class ThinNotesObservation {
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
     private static final Set<String> BROWSER_FIND_STEPS = Set.of("Previous match", "Next match");
     private static final Set<String> CALENDAR_EVENT_ALERTS = Set.of("None", "At start", "10 min", "1 hour");
+    private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
     private static final Set<String> CONTACTS_LIST_READS = Set.of("Retry", "More contacts");
     private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
@@ -344,7 +345,7 @@ public final class ThinNotesObservation {
             if (inboxSearch && (!inbox || controls.length() != 2)) return null;
             if (slackSections && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() > 5)) return null;
             if (slackThread && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
-            if (directions && (!maps(profile) || controls.length() > 3)) return null;
+            if (directions && (!maps(profile) || controls.length() > 5)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
             if (workflowsClock && (!workflows || controls.length() != 1)) return null;
@@ -602,7 +603,7 @@ public final class ThinNotesObservation {
                     || ("calendar".equals(profile.app().id()) && CALENDAR_EVENT_ALERTS.contains(label)
                         && (!calendarNewEvent || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
-                    || (directions && id == null)
+                    || (directions && (id == null || (MAPS_ROUTE_CHOICES.contains(label) && (disabled || consequence != null))))
                     || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
                     || ("clock".equals(profile.app().id()) && "Vibrate".equals(label)
                         && (!alarmDraft || id == null || disabled || consequence != null || !"toggle".equals(role)))
@@ -628,6 +629,7 @@ public final class ThinNotesObservation {
                 || allowed.stream().noneMatch(control -> "Search in chat".equals(control.label()))
                 || allowed.stream().noneMatch(control -> "Close chat search".equals(control.label())))) return null;
             if (telegramList && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
+            if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
             if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
             return new Offer(revision.longValue(), layer, List.copyOf(allowed), publicTitle);
@@ -692,10 +694,11 @@ public final class ThinNotesObservation {
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
                 || ("button".equals(role) && "Cancel".equals(label)));
             case "maps-directions" -> maps(profile) && (("field".equals(role) && "Starting point".equals(label))
-                || ("button".equals(role) && ("Steps".equals(label) || "Back to place".equals(label))));
+                || ("button".equals(role) && ("Steps".equals(label) || "Back to place".equals(label)))
+                || ("toggle".equals(role) && MAPS_ROUTE_CHOICES.contains(label)));
             default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label)
                 || "Starting point".equals(label) || "Steps".equals(label) || "Directions".equals(label) || "Back to place".equals(label)
-                || "Clear search".equals(label));
+                || "Clear search".equals(label) || MAPS_ROUTE_CHOICES.contains(label));
         };
     }
 

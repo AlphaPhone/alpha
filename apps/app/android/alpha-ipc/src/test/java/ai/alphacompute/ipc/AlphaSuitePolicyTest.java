@@ -1363,6 +1363,22 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(offered);
         assertEquals(List.of("Starting point", "Steps", "Back to place"), offered.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(maps, fields.replace("Steps", "Start")));
+        String recommended = "{\"role\":\"toggle\",\"label\":\"Recommended\",\"id\":\"3e22749a-6b12-4fe9-994f-18277c461a5d\"}";
+        String alternative = "{\"role\":\"toggle\",\"label\":\"Alternative 1\",\"id\":\"a3186b1b-1c0e-4c51-b8b0-1ea540bf6bee\"}";
+        String choices = fields.replace("]}", "," + recommended + "," + alternative + "]}");
+        var routed = ThinNotesObservation.offer(maps, choices);
+        assertNotNull(routed);
+        assertEquals(List.of("Starting point", "Steps", "Back to place", "Recommended", "Alternative 1"),
+            routed.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNotNull(ThinNotesObservation.offer(maps, choices.replace("Alternative 1", "Alternative 2")));
+        assertNull(ThinNotesObservation.offer(otherCarrier, choices));
+        assertNull(ThinNotesObservation.offer(maps, choices.replace("Alternative 1", "Alternative 3")));
+        assertNull(ThinNotesObservation.offer(maps, choices.replace("Alternative 1", "Alternative 1, 8 min")));
+        assertNull(ThinNotesObservation.offer(maps, choices.replace("\"toggle\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(maps, directions.replace("maps-directions", "maps-browse").replace("[]", "[" + alternative + "]")));
+        String allChoices = directions.replace("[]", "[" + recommended + "," + alternative + ","
+            + alternative.replace("Alternative 1", "Alternative 2").replace("a3186b1b", "b9e31c05") + "]");
+        assertNull(ThinNotesObservation.offer(maps, allChoices));
         String open = directions.replace("maps-directions", "maps-place").replace("[]", "[" + back.replace("Back to place", "Directions") + "]");
         var place = ThinNotesObservation.offer(maps, open);
         assertNotNull(place);

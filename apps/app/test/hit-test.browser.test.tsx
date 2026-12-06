@@ -25,6 +25,7 @@ import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import { letter } from "./fakes/inbox.ts";
 import type { Faked } from "./fakes/phone.ts";
+import { cloudRoute } from "./fakes/maps.ts";
 import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
 import { elizaSystem } from "./fakes/settings.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
@@ -4152,6 +4153,13 @@ describe("Browser hit-test", () => {
     const savedKey = "alpha/maps/saved@1";
     const savedName = "Private lookout";
     const savedPlaces = JSON.stringify([{ name: savedName, spot: { name: savedName, at: { lat: 43740000, lng: 7426000 } } }]);
+    const originPoint = { latitude: 43.73, longitude: 7.42 };
+    const destination = { latitude: 43.74, longitude: 7.426 };
+    maps.maps.routes = [
+      cloudRoute("initial", originPoint, destination, 650, 3),
+      cloudRoute("scenic", originPoint, destination, 950, 4),
+      cloudRoute("longer", originPoint, destination, 1350, 5),
+    ];
     localStorage.setItem(savedKey, savedPlaces);
     const mapsView = await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
     await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
@@ -4193,6 +4201,40 @@ describe("Browser hit-test", () => {
     await origin.click();
     await userEvent.keyboard("{Enter}");
     const directions = page.getByRole("region", { name: "Directions", exact: true });
+    // spec/app/maps/index.md, "The provider's routes are listed in order, and choosing one shows it and sends no new request"
+    const routeChoices = directions.getByRole("group", { name: "Routes", exact: true });
+    const recommended = routeChoices.getByRole("button", { name: /^Recommended, /u });
+    const first = routeChoices.getByRole("button", { name: /^Alternative 1, /u });
+    const second = routeChoices.getByRole("button", { name: /^Alternative 2, /u });
+    await expect.element(recommended).toHaveAttribute("aria-pressed", "true");
+    const routeOrder = routeChoices.element();
+    const routeButtons = [recommended.element(), first.element(), second.element()];
+    const activity = () => ({ routes: askedRoutes(), location: [...maps.maps.watches], guidance: maps.maps.guidance.session });
+    const providerBefore = activity();
+    first.element().scrollIntoView({ block: "nearest" });
+    const routeOffer = thinOffer();
+    const oldChoice = routeOffer?.controls.find(({ label }) => label === "Alternative 1")?.id ?? "";
+    expect(oldChoice).not.toBe("");
+    expect(routeOffer).toMatchObject({ view: "maps", layer: "maps-directions", controls: expect.arrayContaining([
+      { role: "toggle", label: "Alternative 1", id: expect.any(String) },
+      { role: "toggle", label: "Alternative 2", id: expect.any(String) },
+    ]) });
+    expect(JSON.stringify(routeOffer)).not.toMatch(/650 m|950 m|1\.4 km|Private lookout|43\.73/u);
+    await first.click();
+    await expect.element(first).toHaveAttribute("aria-pressed", "true");
+    await recommended.click();
+    await expect.element(recommended).toHaveAttribute("aria-pressed", "true");
+    expect(thinBridge()?.perform(oldChoice)).toBe("refused");
+    for (const [choice, label] of [[first, "Alternative 1"], [second, "Alternative 2"], [recommended, "Recommended"]] as const) {
+      choice.element().scrollIntoView({ block: "nearest" });
+      await actThin(label);
+      await expect.element(choice).toHaveAttribute("aria-pressed", "true");
+      expect(routeButtons.filter((button) => button.getAttribute("aria-pressed") === "true")).toEqual([choice.element()]);
+      expect(thinOffer()?.controls.find((control) => control.label === label)).toBeUndefined();
+    }
+    expect(routeChoices.element()).toBe(routeOrder);
+    expect([recommended.element(), first.element(), second.element()]).toEqual(routeButtons);
+    expect(activity()).toEqual(providerBefore);
     const steps = directions.getByText("Steps", { exact: true });
     const instructions = directions.getByRole("list").getByText("Head north", { exact: true });
     await expect.element(steps).toBeVisible();
