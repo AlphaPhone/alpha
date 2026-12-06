@@ -553,6 +553,10 @@ export effect function cameraScreenPress(setting: string, press: () => boolean, 
     applied = (try sync(press)) && (try confirmedSetting(assets.modeWrites, preview, setting, previous))
   } else if (setting === "FlashOff" || setting === "FlashAuto" || setting === "FlashOn") {
     if (port.nativePreview) {
+      if (before.mode === "Video") {
+        const mode = try SubscriptionRef.get(assets.modeWrites)
+        if (!Camera.free(before) || mode?.ticket !== preview || mode.setting !== "Video" || !mode.applied) return false
+      }
       const previous = Camera.flashOf(before) === setting ? undefined : try SubscriptionRef.get(assets.flashWrites)
       applied = (try sync(press)) && (try confirmedSetting(assets.flashWrites, preview, nativeFlash(setting, before.mode), previous))
     } else {

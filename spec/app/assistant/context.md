@@ -649,8 +649,10 @@ channels and notification collection through the page. Notifications
 opened from App permissions goes back to Privacy.
 The packaged Phone and Messages views offer local Phone tab navigation and a Messages
 search draft. Camera can switch between Photo and Video when it has a live
-preview and confirms the mode. Browser can fill a blank tab's address and
-open a new tab through its own controls. On a current normal secure loaded
+preview and confirms the mode. On an idle native Video preview with a light,
+Camera can offer Light off and Light on and confirms the same preview's
+light write. Browser can fill a blank tab's address and open a new tab
+through its own controls. On a current normal secure loaded
 tab, Edit address opens the local Address draft. Clear address empties the
 current draft in place on a blank or loaded tab. Cancel editing returns to
 the same tab and page, if any. The screen offer withholds original and draft

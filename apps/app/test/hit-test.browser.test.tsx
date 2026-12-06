@@ -2390,7 +2390,7 @@ describe("Browser hit-test", () => {
     expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
   }, 30_000);
 
-  it('Thin Camera mode and flash (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press")', async () => {
+  it('Thin Camera controls (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     const { alpha } = await openOver(fakeWorld(world), only("view:Camera", "notice"), { world, surface: { mode: "app", view: "Camera" } });
@@ -2427,8 +2427,32 @@ describe("Browser hit-test", () => {
     await actThin("Video mode");
     await expect.element(video).toHaveAttribute("aria-checked", "true");
     expect(world.camera.modes.at(-1)).toBe("video");
-    await expect.element(page.getByRole("radio", { name: "Light on", exact: true })).toBeVisible();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode"]);
+    const lightOn = page.getByRole("radio", { name: "Light on", exact: true });
+    const lightOff = page.getByRole("radio", { name: "Light off", exact: true });
+    await expect.element(lightOn).toBeEnabled();
+    const torch = Promise.withResolvers<void>();
+    const light = id("Light on") ?? "";
+    const beforeLight = [...world.camera.flashes];
+    world.camera.flashGate = () => torch.promise;
+    try {
+      expect(bridge?.perform(light)).toBe("pending");
+      await expect.element(lightOn).toHaveAttribute("aria-checked", "true");
+      expect([bridge?.status(light), world.camera.flashes]).toEqual(["pending", beforeLight]);
+    } finally {
+      torch.resolve();
+      delete world.camera.flashGate;
+    }
+    await expect.poll(() => bridge?.status(light)).toBe("applied");
+    expect(id("Light on")).toBeUndefined();
+    await actThin("Light off");
+    await expect.element(lightOff).toHaveAttribute("aria-checked", "true");
+    expect(world.camera.flashes).toEqual([...beforeLight, "torch", "off"]);
+    const retiredLight = id("Light on") ?? "";
+    await lightOn.click();
+    await expect.poll(() => world.camera.flashes.at(-1)).toBe("torch");
+    await lightOff.click();
+    await expect.poll(() => world.camera.flashes.at(-1)).toBe("off");
+    expect(bridge?.perform(retiredLight)).toBe("refused");
     await actThin("Photo mode");
     await expect.element(photo).toHaveAttribute("aria-checked", "true");
     expect(world.camera.modes.at(-1)).toBe("photo");
@@ -2478,6 +2502,11 @@ describe("Browser hit-test", () => {
     const after = await runtime.runPromise(Camera.use((machine) => machine.get()));
     expect(world.camera.modes.at(-1)).toBe("photo");
     expect([after.visit, after.preview, after.permission, after.mic, after.film]).toEqual([before.visit, before.preview, before.permission, before.mic, before.film]);
+    const unconfirmedLight = id("Light on") ?? "";
+    const afterFlash = [...world.camera.flashes];
+    expect(bridge?.perform(unconfirmedLight)).toBe("pending");
+    await expect.poll(() => bridge?.status(unconfirmedLight)).toBe("refused");
+    expect(world.camera.flashes).toEqual(afterFlash);
     delete world.camera.refuseMode;
 
     const retry = page.getByRole("button", { name: "Retry", exact: true });
@@ -2521,6 +2550,20 @@ describe("Browser hit-test", () => {
     expect(world.camera.preview?.direction).toBe("front");
     expect(world.camera.zooms).toEqual([2, 2, 5, 1].map((zoom) => ({ direction: "back", zoom })));
     await expect.element(zoomTwo).not.toBeInTheDocument();
+
+    await actThin("Switch to back camera");
+    await expect.element(video).toHaveAttribute("aria-checked", "true");
+    await expect.poll(() => world.camera.modes.at(-1)).toBe("video");
+    const idleLight = id("Light on") ?? "";
+    expect(idleLight).not.toBe("");
+    world.camera.videoBytes = 0;
+    await page.getByRole("button", { name: "Start recording", exact: true }).click();
+    await expect.element(page.getByRole("timer", { name: "Recording", exact: true })).toBeVisible();
+    await expect.element(lightOn).toBeEnabled();
+    expect(bridge?.perform(idleLight)).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await page.getByRole("button", { name: "Stop recording", exact: true }).click();
+    await until(alpha, runtime, Camera, (state) => state.film.stage === "Empty");
     expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
   }, 30_000);
 

@@ -371,29 +371,33 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const overlayShown = (state.showing && (!allows(state.permission) || state.phase === "Failed" || !port.present || (video && !allows(state.mic) && !inProgress))) || (active && state.agent.stage === "Asked");
   const thinViewfinder = active && !overlayShown && !inProgress;
   const thinModes = thinViewfinder && allows(state.mic);
-  const thinPhotoFlash = thinViewfinder && native && !video && lens?.flash === true;
+  const thinLight = thinViewfinder && native && lens?.flash === true;
   const flip = { type: "flip" } satisfies Event;
   const nextLens = state.lens === "Back" ? "Front" : "Back";
   const canFlip = can(flip);
   const thinLens = thinViewfinder && native && canFlip;
   const thinZoom = thinViewfinder && native && free(state) && state.lens === "Back" && (lens?.maximum ?? oneTime) > (lens?.minimum ?? oneTime);
-  const bindSetting = (setting: Mode | FlashSetting | Lens | ZoomSetting, sourceZoom?: number): RefCallback<HTMLButtonElement> => (element) => {
+  const bindSetting = (setting: Mode | FlashSetting | Lens | ZoomSetting, source?: number | FlashSetting): RefCallback<HTMLButtonElement> => (element) => {
     if (element === null) return;
-    const witness = sourceZoom === undefined ? `${state.visit}:${state.preview}:${setting}` : `${state.visit}:${state.preview}:${state.mode}:${sourceZoom}:${setting}`;
+    const witness = source === undefined ? `${state.visit}:${state.preview}:${setting}` : `${state.visit}:${state.preview}:${state.mode}:${source}:${setting}`;
     return thinScreenConfirmation(element, witness, (press, current) => {
-      const currentPreview = Effect.flatMap(CameraMachine, (machine) => Effect.map(machine.get(), (live) =>
-        live.visit === state.visit && live.preview === state.preview &&
-        (sourceZoom === undefined || live.zoom === sourceZoom && live.mode === state.mode) && current()));
+      const currentPreview = Effect.flatMap(CameraMachine, (machine) => Effect.map(machine.get(), (live) => {
+        const sameSetting = source === undefined || live.mode === state.mode &&
+          (typeof source === "number" ? live.zoom === source : free(live) && flashOf(live) === source);
+        return live.visit === state.visit && live.preview === state.preview && sameSetting && current();
+      }));
       return runtime.runPromise(cameraScreenPress(setting, press, currentPreview));
     });
   };
+  const bindLight = thinLight ? (setting: FlashSetting) => bindSetting(setting, video ? lightSetting : undefined) : undefined;
 
   return (
     <section
       aria-label="Camera"
       data-alpha-camera-root=""
       data-alpha-camera-native={native ? "" : undefined}
-      data-alpha-thin-layer={thinModes || thinPhotoFlash || thinLens || thinZoom ? "camera-mode" : undefined}
+      data-alpha-thin-layer={thinModes || thinLight || thinLens || thinZoom ? "camera-mode" : undefined}
+      data-alpha-thin-ready={thinLight && video ? lightSetting : undefined}
       ref={native ? pageMark("alpha-camera-native") : undefined}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": Camera keeps a dark viewfinder and controls in both themes, as in develop
       className={cn("dark relative isolate min-h-0 flex-1 overflow-hidden text-foreground", !native && "bg-background")}
@@ -435,7 +439,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
           </button>
         )}
         {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) &&
-          <Lights video={video} choices={lights} busy={writingLight} bind={thinPhotoFlash ? bindSetting : undefined} />}
+          <Lights video={video} choices={lights} busy={writingLight} bind={bindLight} />}
       </header>
 
       {state.said !== "Quiet" && (
