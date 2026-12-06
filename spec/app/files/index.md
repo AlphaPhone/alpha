@@ -1014,10 +1014,12 @@ Each row also has a keyboard-accessible way to select it. Staging a previewed
 file from an idle, unselected folder may open the Move to sheet for that file
 in the same step.
 
-In a settled standalone Files folder with several items selected, Ask Alpha
+In a settled standalone Files folder with one or more items selected, Ask Alpha
 can see File selection and press Cancel selection through the visible Cancel
 button. The receipt waits for the same folder and listing to return with the
 selection cleared. The offer carries neither file names nor selection details.
+When one item is marked, the visible Rename still opens its draft. Cancel
+from the Rename draft or a Copy to or Move to sheet leaves the same selection.
 
 In an ordinary nested folder with a settled nonempty listing, Select in
 Files options opens the mode for choosing items. Ask Alpha can press Select

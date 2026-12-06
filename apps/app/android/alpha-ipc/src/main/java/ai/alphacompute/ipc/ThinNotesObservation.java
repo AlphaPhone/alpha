@@ -164,7 +164,8 @@ public final class ThinNotesObservation {
             boolean fileOptions = "files-options".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
             boolean fileTrash = "files-trash".equals(layer);
-            boolean fileSelection = "files-selection".equals(layer) || "files-selection-empty".equals(layer);
+            boolean singleFileSelection = "files-selection-single".equals(layer);
+            boolean fileSelection = singleFileSelection || "files-selection".equals(layer) || "files-selection-empty".equals(layer);
             String fileDestinationTitle = switch (layer) {
                 case "files-copy-to" -> "Copy to";
                 case "files-move-to" -> "Move to";
@@ -240,7 +241,8 @@ public final class ThinNotesObservation {
             boolean digestDraft = "workflows-digest-draft".equals(layer);
             if (fileFilter && !files) return null;
             if (fileOptions && (!files || !APP_ACTION.equals(profile.carrier()))) return null;
-            if ((fileTrash || fileSelection || fileDestinationTitle != null) && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if ((fileTrash || fileSelection || fileDestinationTitle != null) && (!files || !APP_ACTION.equals(profile.carrier())
+                || controls.length() < 1 || controls.length() > (singleFileSelection ? 2 : 1))) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
             if (browserLibrary && (!browser || controls.length() > 4)) return null;
@@ -291,7 +293,7 @@ public final class ThinNotesObservation {
                 case "files-preview-details" -> fileDetails ? "File details" : null;
                 case "files-filter" -> "Filter files";
                 case "files-trash" -> "Trash";
-                case "files-selection", "files-selection-empty" -> "File selection";
+                case "files-selection", "files-selection-empty", "files-selection-single" -> "File selection";
                 case "files-copy-to", "files-move-to" -> fileDestinationTitle;
                 case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
@@ -380,7 +382,8 @@ public final class ThinNotesObservation {
                         || "button".equals(role) && "Cancel".equals(label))))
                     || (notesBack != null && (id == null || !"button".equals(role) || !notesBack.equals(label)))
                     || (fileTrash && (id == null || !"button".equals(role) || !"Files".equals(label)))
-                    || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel selection".equals(label)))
+                    || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role)
+                        || !("Cancel selection".equals(label) || (singleFileSelection && "Rename".equals(label)))))
                     || (files && "Cancel selection".equals(label) && !fileSelection)
                     || (files && "Refresh".equals(label) && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
@@ -444,6 +447,7 @@ public final class ThinNotesObservation {
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
                 allowed.add(new Control(id, role, label, consequence, disabled));
             }
+            if (singleFileSelection && allowed.stream().filter(control -> "Cancel selection".equals(control.label())).count() != 1) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
             if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
             return new Offer(revision.longValue(), layer, List.copyOf(allowed), publicTitle);

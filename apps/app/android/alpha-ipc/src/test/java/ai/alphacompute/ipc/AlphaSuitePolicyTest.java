@@ -563,6 +563,19 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, emptySelection.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), emptySelection));
 
+        String singleSelection = selection.replace("files-selection", "files-selection-single");
+        String withRename = singleSelection.replace("]}", ", {\"role\":\"button\",\"label\":\"Rename\",\"id\":\"d64d7c77-fac8-4167-9545-aaf41791b290\"}]}");
+        var single = ThinNotesObservation.offer(files, withRename);
+        assertNotNull(single);
+        assertEquals("File selection", single.publicTitle());
+        assertEquals(List.of("Cancel selection", "Rename"), single.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNotNull(ThinNotesObservation.offer(files, singleSelection));
+        assertNull(ThinNotesObservation.offer(files, singleSelection.replace("Cancel selection", "Rename")));
+        assertNull(ThinNotesObservation.offer(files, withRename.replace("Rename", "Copy")));
+        assertNull(ThinNotesObservation.offer(files, withRename.replace("Rename", "Cancel selection")));
+        assertNull(ThinNotesObservation.offer(files, withRename.replace("files-selection-single", "files-selection-empty")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), singleSelection));
+
         String copy = selection.replace("files-selection", "files-copy-to").replace("Cancel selection", "Cancel");
         var destination = ThinNotesObservation.offer(files, copy);
         assertNotNull(destination);

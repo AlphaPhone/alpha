@@ -169,6 +169,7 @@ const closeDestinationEvent = { type: "closeMoveTo" } as const;
 const refreshEvent = { type: "refresh" } as const;
 const openTopEvent = { type: "openTop" } as const;
 const emptySelectionLayer = "files-selection-empty";
+const singleSelectionLayer = "files-selection-single";
 const destinationLayers = { copy: "files-copy-to", move: "files-move-to" } as const;
 type ListingDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
 type Sort = Pick<ListingDisplay, "order" | "reversed">;
@@ -613,13 +614,16 @@ export function Files({ runtime, alpha }: FilesProps) {
     setChoosingAt(undefined);
     if (marks.size > 0 && owner(cancelSelectionEvent)) tell(cancelSelectionEvent);
   };
-  const ordinaryFolder = !previewing && !scan.state?.open && !filtering && activeNaming === undefined;
-  const selectionVisit = ordinaryFolder && state.picked.length > 1 ? selectedFolderVisit(state) : undefined;
+  const folderVisible = !previewing && !scan.state?.open && !filtering;
+  const ordinaryFolder = folderVisible && activeNaming === undefined;
+  const markedVisit = folderVisible ? selectedFolderVisit(state) : undefined;
+  const selectionVisit = ordinaryFolder ? markedVisit : undefined;
   const emptyFolderVisit = ordinaryFolder ? emptySelectionFolderVisit(state) : undefined;
   const chooseVisit = canChoose && navigationVisit !== undefined ? emptyFolderVisit : undefined;
   const emptySelectionVisit = choosing ? emptyFolderVisit : undefined;
   const cancelSelectionVisit = selectionVisit ?? emptySelectionVisit;
-  const selectionLayer = emptySelectionVisit !== undefined ? emptySelectionLayer : selectionVisit !== undefined ? "files-selection" : "files-library";
+  const markedLayer = state.picked.length === 1 ? singleSelectionLayer : "files-selection";
+  const selectionLayer = emptySelectionVisit !== undefined ? emptySelectionLayer : selectionVisit !== undefined ? markedLayer : "files-library";
   const destinationLayer = destinationLayers[destination];
   const returnVisit = ordinaryFolder ? destinationReturnVisit(state) : undefined;
   const readFiles = () => runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
@@ -699,7 +703,7 @@ export function Files({ runtime, alpha }: FilesProps) {
     }, state.sheet);
   };
   const destinationCancel = returnVisit === undefined ? undefined : {
-    layer: destinationLayer, destination: state.picked.length > 1 ? "files-selection" : "files-library", ref: bindCancelDestination,
+    layer: destinationLayer, destination: markedLayer, ref: bindCancelDestination,
   };
   const selectionCancel = <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing}
     ref={cancelSelectionVisit === undefined ? undefined : bindCancelSelection}
@@ -828,7 +832,9 @@ export function Files({ runtime, alpha }: FilesProps) {
           <FilesSelectionBar actions={selectionActions} />
         )}
       </div>
-      <FileLayers runtime={runtime} state={state} destination={destination} destinationCancel={destinationCancel} onMoved={() => setDestination("move")} picked={picked} naming={activeNaming} setNaming={setNaming} owner={owner} tell={tell} label={label} location={location} />
+      <FileLayers runtime={runtime} state={state} destination={destination} destinationCancel={destinationCancel} onMoved={() => setDestination("move")} picked={picked} naming={activeNaming}
+        namingBack={activeNaming?.work === "Rename" && markedVisit !== undefined ? markedLayer : "files-library"}
+        setNaming={setNaming} owner={owner} tell={tell} label={label} location={location} />
       <Preview runtime={runtime} day={day} />
       {scanner}
     </section>
@@ -913,6 +919,7 @@ type FileLayersProps = {
   readonly onMoved: () => void;
   readonly picked: readonly Item[];
   readonly naming: Naming | undefined;
+  readonly namingBack: "files-library" | "files-selection" | typeof singleSelectionLayer;
   readonly setNaming: Dispatch<SetStateAction<Naming | undefined>>;
   readonly owner: (event: FilesEvent) => boolean;
   readonly tell: (event: FilesEvent) => void;
@@ -920,7 +927,7 @@ type FileLayersProps = {
   readonly location: (item: Item) => string;
 };
 
-function FileLayers({ runtime, state, destination, destinationCancel, onMoved, picked, naming, setNaming, owner, tell, label, location }: FileLayersProps & Pick<FilesProps, "runtime">) {
+function FileLayers({ runtime, state, destination, destinationCancel, onMoved, picked, naming, namingBack, setNaming, owner, tell, label, location }: FileLayersProps & Pick<FilesProps, "runtime">) {
   const [details] = detailed(state);
   const { change } = state;
   const namingEvent = naming === undefined ? undefined : naming.destinationRead === undefined
@@ -976,7 +983,7 @@ function FileLayers({ runtime, state, destination, destinationCancel, onMoved, p
       </FilesCard>
       <FilesCard
         screen="draft"
-        thinDraft={naming?.destinationRead === undefined ? { layer: naming?.work === "Rename" ? "files-rename" : "files-new-folder", back: "files-library", confirmRef: offerCreate } : undefined}
+        thinDraft={naming?.destinationRead === undefined ? { layer: naming?.work === "Rename" ? "files-rename" : "files-new-folder", back: namingBack, confirmRef: offerCreate } : undefined}
         open={naming !== undefined}
         onOpenChange={(open) => { if (!open) setNaming(undefined); }}
         title={naming?.work === "Rename" ? "Rename" : "New folder"}
