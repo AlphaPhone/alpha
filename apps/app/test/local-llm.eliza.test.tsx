@@ -568,6 +568,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "More" },
       },
       {
+        text: "Press Close share", view: "notes", layer: "notes-share",
+        controls: [{ role: "button", label: "Close share" }],
+        operation: { type: "screen_press", label: "Close share" },
+      },
+      {
         text: "Press Done", view: "notes", layer: "notes-selection-empty",
         controls: [{ role: "button", label: "Done" }],
         operation: { type: "screen_press", label: "Done" },
@@ -898,6 +903,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Checklist is open in Notes. I can see New item." },
         { view: "notes", layer: "notes-checklist-draft", title: "Private checklist title", field: "New item",
           reply: "In Notes, I can see New item." },
+        { view: "notes", layer: "notes-share", title: "Share", button: "Close share",
+          reply: "Share is open in Notes. I can see Close share." },
+        { view: "notes", layer: "notes-share", title: "Private note title", button: "Close share",
+          reply: "In Notes, I can see Close share." },
         { view: "notes", layer: "notes-options", title: "Notes options", button: "Select",
           reply: "Notes options is open in Notes. I can see Select." },
         { view: "notes", layer: "notes-selection-empty", title: "Select notes", button: "Done",

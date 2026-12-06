@@ -1834,6 +1834,38 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, shape.formatted("notes-selection", id)));
     }
 
+    @Test public void admitsOnlyCloseOfTheSignedNotesSharePanel() {
+        var policy = AlphaSuitePolicy.defaults();
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
+        var maps = new ThinNotesObservation.Profile(policy.ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
+        String id = "e54c40df-7eb4-4cfe-ad11-6095294b63c7";
+        String shape = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-share","revision":8,"controls":[%s]}
+            """;
+        String entry = """
+            {"role":"button","label":"Close share","id":"%s"}
+            """.formatted(id).strip();
+        String offered = shape.formatted(entry);
+        var close = ThinNotesObservation.offer(notes, offered);
+        assertNotNull(close);
+        assertEquals("Share", close.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Close share", null, false)), close.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(maps, offered.replace("\"view\":\"notes\"", "\"view\":\"maps\"")));
+        assertNull(ThinNotesObservation.offer(notes, offered.replace("notes-share", "notes-list")));
+        assertNull(ThinNotesObservation.offer(notes, offered.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(notes, offered.replace(",\"id\":\"" + id + "\"", "")));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted("")));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(entry + ",{\"role\":\"button\",\"label\":\"Copy text\"}")));
+        for (String label : List.of("Share", "Copy text", "Save file", "Private note title")) {
+            assertNull(ThinNotesObservation.offer(notes, offered.replace("Close share", label)));
+        }
+        for (String extra : List.of("\"disabled\":true", "\"value\":\"Private note words\"", "\"consequence\":\"outward\"")) {
+            assertNull(ThinNotesObservation.offer(notes, offered.replace("\"label\":\"Close share\"", "\"label\":\"Close share\"," + extra)));
+        }
+    }
+
     @Test public void admitsOnlyThePendingFieldAndMoreOfASignedNotesChecklist() {
         var policy = AlphaSuitePolicy.defaults();
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);

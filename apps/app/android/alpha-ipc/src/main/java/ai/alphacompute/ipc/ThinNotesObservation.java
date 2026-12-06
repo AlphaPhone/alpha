@@ -208,6 +208,7 @@ public final class ThinNotesObservation {
             boolean notesActionsMenu = "notes-editor-actions".equals(layer) || "notes-detail-actions".equals(layer);
             boolean notesFolderRename = "notes-folder-rename".equals(layer);
             boolean notesChecklist = "notes-checklist-draft".equals(layer);
+            boolean notesShare = "notes-share".equals(layer);
             boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
             boolean notesDetail = "notes-linked-note".equals(layer) || "notes-voice-note".equals(layer);
             String notesBack = switch (layer) {
@@ -216,10 +217,10 @@ public final class ThinNotesObservation {
                 case "notes-trash", "notes-linked-note", "notes-voice-note" -> "Back to notes";
                 default -> null;
             };
-            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist)
+            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist || notesShare)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
                     || controls.length() > (notesOptions ? 4 : notesChecklist ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
-            if ((notesSelection && controls.length() != 1) || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
+            if (((notesSelection || notesShare) && controls.length() != 1) || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
@@ -369,6 +370,7 @@ public final class ThinNotesObservation {
                 case "notes-selection-empty", "notes-selection" -> "Select notes";
                 case "notes-folder-rename" -> "Rename folder";
                 case "notes-checklist-draft" -> "Checklist";
+                case "notes-share" -> "Share";
                 case "notes-previous-list" -> "Previous notes";
                 case "notes-previous-note" -> "Previous note";
                 case "notes-trash" -> "Recently deleted";
@@ -493,6 +495,8 @@ public final class ThinNotesObservation {
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
                         && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label) || "Select".equals(label)))))
                     || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
+                    || ((notesShare || (VIEW.equals(profile.app().id()) && "Close share".equals(label)))
+                        && (!notesShare || id == null || disabled || consequence != null || !"button".equals(role) || !"Close share".equals(label)))
                     || (((notesChecklist && !notesMore && !notesDone) || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
                         && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))
                     || ((notesEditor(profile, layer) || notesChecklist) && "Done".equals(label)

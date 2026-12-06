@@ -2,7 +2,7 @@
 import { Alert, AppHeader, Button, Chip, ConfirmDialog, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteBody, NoteChecklist, NoteEditor as NoteForm, type NoteEditorItem, NoteMenu, NoteRow, NoteTitle, Sheet, SheetContent, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
 import { Effect } from "effect";
 import { Copy, Download, Ellipsis, FileDown, Folder, FolderInput, ListChecks, Mail, Mic, Pin, Plus, Share2, Trash2 } from "lucide-react";
-import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type FormEvent, type ReactNode } from "react";
 import * as Notes from "../../gen/app__notes.ts";
 import { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
 import * as Editor from "../../gen/app__notes__editor.ts";
@@ -58,6 +58,7 @@ const emptySelectionLayer = "notes-selection-empty";
 const editorActionsLayer = "notes-editor-actions";
 const detailActionsLayer = "notes-detail-actions";
 const checklistDraftLayer = "notes-checklist-draft";
+const shareLayer = "notes-share";
 const noteActionsTitle = "Note actions";
 const noteRowNumbers = new WeakMap<HTMLButtonElement, number>();
 
@@ -335,6 +336,28 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
   };
   const reviewShare = { type: "reviewShare" } as const;
   const closeShare = { type: "closeShare" } as const;
+  const shareOpen = heldDraft !== undefined && (kind === "Text" || checklist) && reviewed && actionsState.open && !actionsState.awaiting;
+  const bindCloseShare = (button: HTMLButtonElement | null) => {
+    if (!button || !shareOpen || !heldDraft) return;
+    return thinScreenDestination(button, () => {
+      const dialog = button.closest('[role="dialog"][data-alpha-thin-layer="notes-share"]');
+      const menu = actionsRef.current;
+      const trigger = moreRef.current;
+      const editor = trigger?.closest('[data-alpha-subview="notes-editor"]');
+      const next = pending.snapshot();
+      const matchesMenu = (live: ReturnType<typeof readActions>) => live.open && !live.awaiting
+        && live.owner === current.owner && live.note === current.note && live.revision === current.draft.base && live.ticket === actionsState.ticket;
+      const before = readActions();
+      if (!dialog || dialog.getAttribute("data-state") !== "open" || !menu || !trigger || !editor || !exactEditor()
+        || !showsNoteActions(trigger, menu) || !matchesMenu(before) || !before.sharing) return undefined;
+      return (anchor) => {
+        const after = readActions();
+        return !dialog.isConnected && anchor === menu && actionsRef.current === menu && moreRef.current === trigger
+          && editor.contains(trigger) && showsNoteActions(trigger, anchor) && exactEditor() && pending.snapshot() === next
+          && matchesMenu(after) && !after.sharing;
+      };
+    }, heldDraft);
+  };
   const chooseDestination = (destination: Destination) => {
     const event = { type: "shareText", destination } as const;
     if (reviewed && actions.can(event, "Owner")) void actions.send(event, From.owner);
@@ -408,6 +431,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
         <NoteSharePanel open={reviewed}
           close={() => { if (actions.can(closeShare, "Owner")) void actions.send(closeShare, From.owner); }}
           choose={chooseDestination} canSave={!native() || hasDocuments}
+          screenClose={shareOpen ? { layer: shareLayer, returnLayer: editorActionsLayer, bind: bindCloseShare } : undefined}
           restore={() => (shareRef.current ?? moreRef.current)?.focus({ preventScroll: true })} />
         {current.draft.sync === "Conflicted" && <Alert variant="warn" className="mb-2">Note changed
           <div className="mt-2 flex flex-wrap gap-2">
@@ -555,14 +579,15 @@ const destinations = [
   { destination: "SaveText", label: "Save file", Icon: Download },
 ] as const;
 
-function NoteSharePanel({ open, close, choose, canSave, restore }: {
+function NoteSharePanel({ open, close, choose, canSave, restore, screenClose }: {
   readonly open: boolean;
   readonly close: () => void;
   readonly choose: (destination: Destination) => void;
   readonly canSave: boolean;
   readonly restore: () => void;
+  readonly screenClose?: ComponentProps<typeof SharePanel>["screenClose"];
 }) {
-  return <SharePanel open={open} close={close} restore={restore}
+  return <SharePanel open={open} close={close} restore={restore} screenClose={screenClose}
     destinations={destinations.filter(({ destination }) => destination !== "SaveText" || canSave).map(({ destination, label, Icon }) => ({ label, Icon, choose: () => choose(destination) }))} />;
 }
 

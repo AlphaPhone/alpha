@@ -97,6 +97,9 @@ Opening and closing the panel asks nothing of a destination. The Phone
 confirms the selected owner, note and saved revision again before handing
 anything off. It can answer only the live choice. Copying returns to the same
 menu and confirms the action with a temporary notice.
+In standalone Notes, the owner-opened Share panel over a saved editor can
+offer Close share to Ask Alpha. It returns to the same Note actions menu
+without using a share destination or changing the note.
 
 ```quint
 pure def canReviewShare(m: Menu, by: Actor): bool = by == Owner and m.open and not(m.sharing) and not(m.awaiting) and m.link.tie == NoLink

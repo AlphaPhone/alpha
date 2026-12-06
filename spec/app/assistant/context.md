@@ -566,6 +566,9 @@ editors, deletion, and review surfaces stay on the phone.
 In the current saved plain-text editor, Ask Alpha can press More and
 describe the fixed Note actions title. The menu's actions remain with
 the owner.
+When the owner opens Share from a saved note editor, Ask Alpha can
+describe Share and press Close share. Closing returns to the same Note
+actions menu and leaves the note and share destinations with the owner.
 An owner-opened link note or idle voice note can offer More and Back to notes.
 More reports the fixed Note actions title while its choices stay with the
 owner. Back returns to the same loaded list. Neither action opens a link
