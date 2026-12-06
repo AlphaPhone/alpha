@@ -2152,7 +2152,7 @@ describe("Browser hit-test", () => {
     await phoneView.close();
 
     const messages = { ...scene(), phone: true, image: true };
-    const { alpha } = await openOver(fakeWorld(messages), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    const { alpha, close } = await openOver(fakeWorld(messages), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
     await expect.element(page.getByRole("button", { name: "Search messages", exact: true })).toBeEnabled();
     expect(JSON.stringify(thinOffer())).not.toContain("See you at five");
     await actThin("Search messages");
@@ -2229,6 +2229,30 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByText(verification, { exact: true })).toBeVisible();
     expect(thinOffer()).toBeUndefined();
     expect(messages.telephony.sent).toEqual([]);
+    await close();
+
+    const unreadable = { ...scene(), phone: true, image: true };
+    unreadable.telephony.sms = "denied";
+    unreadable.telephony.contacts = false;
+    await openOver(fakeWorld(unreadable), only("view:Messages", "notice"), { world: unreadable, surface: { mode: "app", view: "Messages" } });
+    const smsAccess = page.getByRole("button", { name: "Allow SMS read access", exact: true });
+    await expect.element(smsAccess).toBeVisible();
+    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["New message"]);
+    await actThin("New message");
+    await expect.element(to).toHaveValue("");
+    await expect.element(page.getByRole("textbox", { name: "Message", exact: true })).toBeVisible();
+    await actThin("To", typed);
+    await expect.element(to).toHaveValue(typed);
+    const previousTo = thinOffer()?.controls.find(({ label }) => label === "To")?.id ?? "";
+    expect(previousTo).not.toBe("");
+    expect(JSON.stringify(thinOffer())).not.toContain(typed);
+    await actThin("Back");
+    await expect.element(to).toHaveValue(typed);
+    await actThin("Back");
+    await expect.element(smsAccess).toBeVisible();
+    expect(thinBridge()?.perform(previousTo, typed)).toBe("refused");
+    expect(threads()).toEqual([]);
+    expect([unreadable.telephony.sms, unreadable.telephony.contacts, unreadable.telephony.sent]).toEqual(["denied", false, []]);
   }, 30_000);
 
   // spec/app/contacts/index.md, "Closing the contact returns to the list"

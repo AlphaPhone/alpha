@@ -669,7 +669,11 @@ uncommitted search text through the normal typing handler. It cannot include
 recipient separators or select, commit or save a recipient. The first Back
 closes recipient picking while staying on the same draft. The next confirms
 the returned Messages list. Changing the query or leaving the draft retires
-the offer. In a loaded standalone conversation with an ordinary single
+the offer. When the phone reports that SMS read access is unavailable,
+the settled Messages list can still offer New message, its local To field
+and Back. The list's read permission and Settings controls stay with the
+owner, and no conversation rows or recipients are shared. In a loaded
+standalone conversation with an ordinary single
 phone recipient, the app can report the fixed Conversation title. Back can
 return to the same conversation list while the mounted reply is empty and
 settled. Displayed address, name, messages, and composer contents stay on

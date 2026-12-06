@@ -117,6 +117,10 @@ const conversationIsReady = (page: MessagesState, thread: number, ticket: number
 
 const toField = "input[aria-label='To'][data-alpha-thin-control]";
 const readyThreads = (state: MessagesState) => state.front && state.pane === "Threads" && !state.searching && !smsNeeded(state) && state.list.status === "Loaded";
+const messagesListVisit = (state: MessagesState) => readyThreads(state) || (
+  state.front && state.pane === "Threads" && !state.searching && smsNeeded(state) && state.list.status === "Failed")
+  ? `${state.newDraft.visit}:${state.list.ticket}:${state.sms.grant}:${state.sms.asked}`
+  : undefined;
 const currentMessages = (runtime: MessagesProps["runtime"]) => runtime.runSync(Effect.flatMap(MessagesMachine, (machine) => machine.get()));
 
 const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
@@ -254,15 +258,14 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const newMessage = { type: "newMessage" } as const;
   const handoffOpening = handoff?.phase === "Opening";
   const handoffFailed = handoff?.phase === "OpenFailed";
-  const listVisit = standalone && readyThreads(state) ? `${state.newDraft.visit}:${state.list.ticket}` : undefined;
+  const listVisit = standalone ? messagesListVisit(state) : undefined;
   const thinNew = listVisit !== undefined && handoff === undefined && draftOpening !== "Opening";
   const bindNew: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || !thinNew) return;
     return thinScreenDestination(button, () => {
       const root = button.closest("[data-alpha-messages]");
       const before = currentMessages(runtime);
-      if (!root || !readyThreads(before) || before.newDraft.visit !== state.newDraft.visit
-        || before.list.ticket !== state.list.ticket) return undefined;
+      if (!root || messagesListVisit(before) !== listVisit) return undefined;
       return (anchor) => {
         const after = currentMessages(runtime);
         return !button.isConnected && anchor.closest("[data-alpha-messages]") === root
@@ -292,7 +295,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           </div>
         </header>
       ) : (
-        <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header="" data-alpha-thin-layer={thinSearch ? messagesListLayer : undefined}
+        <AppHeader title="Messages" className={messagesHeader} data-alpha-messages-header="" data-alpha-stage-header="" data-alpha-thin-layer={thinSearch || thinNew ? messagesListLayer : undefined}
           data-alpha-messages-list-visit={listVisit}
           leading={onBack && <Button variant="ghost" size="icon" className="rounded-lg" aria-label="Back to apps" onClick={onBack}><ChevronLeft /></Button>}>
           {can(openSearch) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="Search messages" data-alpha-messages-search data-alpha-thin-control="messages-search" onClick={() => { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" }))); void send(openSearch); }}><Search className="size-5" /></Button>}
@@ -596,7 +599,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
         const after = currentMessages(runtime);
         return !button.isConnected && !field.isConnected && anchor.closest("[data-alpha-messages]") === root
           && readyThreads(after) && after.list.ticket === live.list.ticket + 1
-          && anchor.getAttribute("data-alpha-messages-list-visit") === `${live.newDraft.visit}:${after.list.ticket}`;
+          && anchor.getAttribute("data-alpha-messages-list-visit") === messagesListVisit(after);
       };
     }, `${state.thread}:${state.page.ticket}:${reply.slot.draft.base}:${reply.slot.draft.edits}`);
   };
@@ -1077,7 +1080,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     if (/[,;]/u.test(text)) commit(text);
     else search(text, true);
   };
-  const thinDraft = standalone && state.front && !smsNeeded(state) && editable && handoff === undefined && textSave === undefined;
+  const thinDraft = standalone && state.front && editable && handoff === undefined && textSave === undefined;
   const draftWitness = thinDraft ? `${fresh.visit}:${fresh.revision}:${fresh.picking}:${queryRevision}` : undefined;
   const sameDraft = (page: MessagesState) => page.front && page.pane === "New"
     && page.newDraft.visit === fresh.visit && page.newDraft.revision === fresh.revision;
@@ -1103,8 +1106,8 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
         const after = currentMessages(runtime);
         return fresh.picking
           ? anchor === source && sameDraft(after) && !after.newDraft.picking
-          : !source.isConnected && readyThreads(after) && after.newDraft.visit === fresh.visit && after.list.ticket === before.list.ticket + 1
-            && anchor.getAttribute("data-alpha-messages-list-visit") === `${fresh.visit}:${after.list.ticket}`;
+          : !source.isConnected && after.newDraft.visit === fresh.visit && after.list.ticket === before.list.ticket + 1
+            && anchor.getAttribute("data-alpha-messages-list-visit") === messagesListVisit(after);
       };
     }, draftWitness);
   };
