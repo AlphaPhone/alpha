@@ -36,7 +36,7 @@ internal fun HubScreen(
     state: AlphaOsUiState,
     onNavigate: (SettingsHubSection) -> Unit,
     onSectionPlaced: (SettingsHubSection, LayoutCoordinates) -> Unit,
-    onLaunchLinuxTerminal: () -> Unit = {},
+    onOpenLinuxTerminal: () -> Unit = {},
 ) {
     val phoneUseSummary = buildString {
         val activeProfile = state.phoneUse.activeProfile
@@ -177,22 +177,32 @@ internal fun HubScreen(
                     )
                 }
                 item {
-                    val avfTone = when (state.avfTerminal.availability) {
-                        "ready" -> StatusTone.Ok
-                        "needs_enable" -> StatusTone.Active
+                    val bridgeRunning = state.linuxBridge.running && state.linuxBridge.port > 0
+                    val avfTone = when {
+                        bridgeRunning -> StatusTone.Ok
+                        state.avfTerminal.availability == "ready" -> StatusTone.Ok
+                        state.avfTerminal.availability == "needs_enable" -> StatusTone.Active
                         else -> StatusTone.Neutral
                     }
-                    val avfClickable = state.avfTerminal.availability == "ready" ||
-                        state.avfTerminal.availability == "needs_enable"
+                    val avfPill = if (bridgeRunning) {
+                        "CLI :${state.linuxBridge.port}"
+                    } else {
+                        state.avfTerminal.statusLabel
+                    }
+                    val avfSummary = if (bridgeRunning) {
+                        "${state.avfTerminal.statusLabel} - alpha CLI bridge on 127.0.0.1:${state.linuxBridge.port}"
+                    } else {
+                        state.avfTerminal.lastLaunchMessage ?: state.avfTerminal.summaryLine
+                    }
                     SettingsActionRow(
                         title = "Linux Terminal (AVF)",
-                        summary = state.avfTerminal.lastLaunchMessage ?: state.avfTerminal.summaryLine,
+                        summary = avfSummary,
                         leadingIcon = Icons.Rounded.Terminal,
-                        showChevron = avfClickable,
-                        onClick = if (avfClickable) onLaunchLinuxTerminal else null,
+                        showChevron = true,
+                        onClick = onOpenLinuxTerminal,
                         trailingContent = {
                             StatusPill(
-                                label = state.avfTerminal.statusLabel,
+                                label = avfPill,
                                 tone = avfTone,
                             )
                         },

@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
@@ -52,6 +53,7 @@ class AlphaOsClient(
     private val playBridge: AlphaPlayBridge? = context?.let { AlphaPlayBridge(it.applicationContext) },
     private val avfBridge: AvfTerminalBridge? = context?.let { AvfTerminalBridge.forAndroid(it.applicationContext) },
     private val onEvictLocalLlm: (() -> Boolean)? = null,
+    private val onLifecycleCommand: ((String) -> String?)? = null,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val playStepDelayMs: Long = 450L,
@@ -111,6 +113,15 @@ class AlphaOsClient(
     private var agentServiceBound: Boolean = false
     private var playJob: Job? = null
     private var avfLaunchJob: Job? = null
+    private var linuxBridgeJob: Job? = null
+    @Volatile
+    private var activeLinuxBridgeToken: String? = null
+
+    private sealed class BrokerCallOutcome {
+        data class Ok(val rawJson: String) : BrokerCallOutcome()
+        data object Disconnected : BrokerCallOutcome()
+        data class Failed(val message: String) : BrokerCallOutcome()
+    }
 
     private val agentConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -131,17 +142,34 @@ class AlphaOsClient(
                         modelLabel = parsedModel ?: current.agent.modelLabel,
                         runtimeStatusLabel = if (proxy != null) "Connected" else "Standby",
                     ),
+                    linuxBridge = current.linuxBridge.copy(
+                        brokerConnected = proxy != null,
+                        errorMessage = if (proxy != null) null else current.linuxBridge.errorMessage,
+                    ),
                 )
+            }
+            if (proxy != null) {
+                refreshLinuxBridgeStatus()
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             agentBroker = null
+            activeLinuxBridgeToken = null
             _state.update { current ->
                 current.copy(
                     agent = current.agent.copy(
                         connectedViaBinder = false,
                         runtimeStatusLabel = "Local standby",
+                    ),
+                    linuxBridge = current.linuxBridge.copy(
+                        brokerConnected = false,
+                        running = false,
+                        port = 0,
+                        baseUrl = null,
+                        hasSessionToken = false,
+                        busy = false,
+                        errorMessage = "Resident agent service disconnected.",
                     ),
                 )
             }
@@ -220,6 +248,8 @@ class AlphaOsClient(
     fun close() {
         playJob?.cancel()
         avfLaunchJob?.cancel()
+        linuxBridgeJob?.cancel()
+        activeLinuxBridgeToken = null
         runCatching { virtualDisplaySessionManager.stopSession("client_closed") }
         val ctx = context?.applicationContext
         if (ctx != null && agentServiceBound) {
@@ -465,18 +495,341 @@ class AlphaOsClient(
         }
     }
 
+    // ---- Opt-in AVF Linux CLI Loopback Bridge ----
+
+    fun refreshLinuxBridgeStatus() {
+        if (linuxBridgeJob?.isActive == true) return
+        linuxBridgeJob = scope.launch(ioDispatcher) {
+            refreshLinuxBridgeStatusSync()
+        }
+    }
+
+    fun startLinuxBridge() {
+        if (linuxBridgeJob?.isActive == true) return
+        _state.update { current ->
+            current.copy(
+                linuxBridge = current.linuxBridge.copy(
+                    busy = true,
+                    errorMessage = null,
+                ),
+            )
+        }
+        linuxBridgeJob = scope.launch(ioDispatcher) {
+            when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_START)) {
+                is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
+                is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
+                is BrokerCallOutcome.Ok -> applyLinuxBridgeSessionReply(
+                    rawJson = outcome.rawJson,
+                    rotated = false,
+                )
+            }
+        }
+    }
+
+    fun stopLinuxBridge() {
+        if (linuxBridgeJob?.isActive == true) return
+        activeLinuxBridgeToken = null
+        _state.update { current ->
+            current.copy(
+                linuxBridge = current.linuxBridge.copy(
+                    busy = true,
+                    hasSessionToken = false,
+                    errorMessage = null,
+                ),
+            )
+        }
+        linuxBridgeJob = scope.launch(ioDispatcher) {
+            when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_STOP)) {
+                is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
+                is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
+                is BrokerCallOutcome.Ok -> applyLinuxBridgeStatusReply(
+                    rawJson = outcome.rawJson,
+                    overrideMessage = "Loopback bridge stopped.",
+                )
+            }
+        }
+    }
+
+    fun rotateLinuxBridgeToken() {
+        if (linuxBridgeJob?.isActive == true) return
+        _state.update { current ->
+            current.copy(
+                linuxBridge = current.linuxBridge.copy(
+                    busy = true,
+                    errorMessage = null,
+                ),
+            )
+        }
+        linuxBridgeJob = scope.launch(ioDispatcher) {
+            when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_ROTATE_TOKEN)) {
+                is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
+                is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
+                is BrokerCallOutcome.Ok -> applyLinuxBridgeSessionReply(
+                    rawJson = outcome.rawJson,
+                    rotated = true,
+                )
+            }
+        }
+    }
+
+    suspend fun prepareLinuxBridgeSetupCommand(): LinuxCliSetupResult = withContext(ioDispatcher) {
+        val current = _state.value.linuxBridge
+        if (!current.running || current.baseUrl.isNullOrBlank()) {
+            return@withContext LinuxCliSetupResult(
+                ok = false,
+                errorMessage = "Start the Linux CLI bridge first.",
+            )
+        }
+        val token = activeLinuxBridgeToken
+        if (token.isNullOrBlank()) {
+            return@withContext LinuxCliSetupResult(
+                ok = false,
+                errorMessage = "Tap Rotate token to issue a fresh session credential for Debian setup.",
+            )
+        }
+        when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_CLI_SCRIPT)) {
+            is BrokerCallOutcome.Disconnected -> LinuxCliSetupResult(
+                ok = false,
+                errorMessage = "Resident agent service is disconnected.",
+            )
+            is BrokerCallOutcome.Failed -> LinuxCliSetupResult(
+                ok = false,
+                errorMessage = outcome.message,
+            )
+            is BrokerCallOutcome.Ok -> {
+                val parsed = runCatching { JSONObject(outcome.rawJson) }.getOrNull()
+                    ?: return@withContext LinuxCliSetupResult(
+                        ok = false,
+                        errorMessage = "Unable to read bundled alpha CLI script.",
+                    )
+                if (!parsed.optBoolean("ok", false)) {
+                    val err = parsed.optString("error", "").ifBlank { "Bundled alpha CLI script is unavailable." }
+                    return@withContext LinuxCliSetupResult(ok = false, errorMessage = err)
+                }
+                val script = parsed.optString("script", "")
+                LinuxBridgeSetupCommand.build(
+                    baseUrl = current.baseUrl,
+                    bearerToken = token,
+                    cliScript = script,
+                )
+            }
+        }
+    }
+
+    private fun refreshLinuxBridgeStatusSync() {
+        when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_STATUS)) {
+            is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
+            is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
+            is BrokerCallOutcome.Ok -> applyLinuxBridgeStatusReply(
+                rawJson = outcome.rawJson,
+                overrideMessage = null,
+            )
+        }
+    }
+
+    private fun applyLinuxBridgeDisconnected() {
+        activeLinuxBridgeToken = null
+        _state.update { current ->
+            current.copy(
+                linuxBridge = current.linuxBridge.copy(
+                    brokerConnected = false,
+                    running = false,
+                    port = 0,
+                    baseUrl = null,
+                    hasSessionToken = false,
+                    busy = false,
+                    errorMessage = "Resident agent service is disconnected.",
+                ),
+            )
+        }
+    }
+
+    private fun applyLinuxBridgeError(message: String) {
+        _state.update { current ->
+            current.copy(
+                linuxBridge = current.linuxBridge.copy(
+                    busy = false,
+                    errorMessage = message,
+                ),
+            )
+        }
+    }
+
+    private fun applyLinuxBridgeStatusReply(rawJson: String, overrideMessage: String?) {
+        val parsed = runCatching { JSONObject(rawJson) }.getOrNull()
+        if (parsed == null) {
+            applyLinuxBridgeError("Invalid bridge status reply.")
+            return
+        }
+        if (!parsed.optBoolean("ok", false)) {
+            val err = parsed.optString("error", "").ifBlank { "Linux CLI bridge unavailable." }
+            applyLinuxBridgeError(err)
+            return
+        }
+        val running = parsed.optBoolean("running", false)
+        val port = if (running) parsed.optInt("port", 0) else 0
+        val rawUrl = if (running && !parsed.isNull("baseUrl")) parsed.optString("baseUrl", "").trim() else null
+        val validUrl = rawUrl?.takeIf { LinuxBridgeSetupCommand.isValidLoopbackUrl(it) }
+        val cliAsset = parsed.optString("cliAsset", "alpha-cli.sh").ifBlank { "alpha-cli.sh" }
+        val cliAvailable = parsed.optBoolean("cliAvailable", false)
+        if (running && validUrl == null) {
+            activeLinuxBridgeToken = null
+            _state.update { current ->
+                current.copy(
+                    linuxBridge = current.linuxBridge.copy(
+                        brokerConnected = true,
+                        running = false,
+                        port = 0,
+                        baseUrl = null,
+                        cliAsset = cliAsset,
+                        cliAvailable = cliAvailable,
+                        hasSessionToken = false,
+                        busy = false,
+                        errorMessage = "Rejected non-loopback bridge endpoint.",
+                    ),
+                )
+            }
+            return
+        }
+        if (!running) {
+            activeLinuxBridgeToken = null
+        }
+        val hasToken = running && validUrl != null && !activeLinuxBridgeToken.isNullOrBlank()
+        _state.update { current ->
+            current.copy(
+                linuxBridge = current.linuxBridge.copy(
+                    brokerConnected = true,
+                    running = running && validUrl != null,
+                    port = if (validUrl != null) port else 0,
+                    baseUrl = validUrl,
+                    cliAsset = cliAsset,
+                    cliAvailable = cliAvailable,
+                    hasSessionToken = hasToken,
+                    busy = false,
+                    statusMessage = overrideMessage ?: current.linuxBridge.statusMessage,
+                    errorMessage = null,
+                ),
+            )
+        }
+    }
+
+    private fun applyLinuxBridgeSessionReply(rawJson: String, rotated: Boolean) {
+        val parsed = runCatching { JSONObject(rawJson) }.getOrNull()
+        if (parsed == null) {
+            applyLinuxBridgeError("Invalid bridge session reply.")
+            return
+        }
+        if (!parsed.optBoolean("ok", false)) {
+            val code = parsed.optString("code", "")
+            val err = parsed.optString("error", "").ifBlank {
+                if (code == "NOT_RUNNING") "Start the loopback bridge before rotating the token."
+                else "Unable to update Linux CLI bridge."
+            }
+            if (code == "NOT_RUNNING") {
+                activeLinuxBridgeToken = null
+                _state.update { current ->
+                    current.copy(
+                        linuxBridge = current.linuxBridge.copy(
+                            brokerConnected = true,
+                            running = false,
+                            port = 0,
+                            baseUrl = null,
+                            hasSessionToken = false,
+                            busy = false,
+                            errorMessage = err,
+                        ),
+                    )
+                }
+            } else {
+                applyLinuxBridgeError(err)
+            }
+            return
+        }
+        val running = parsed.optBoolean("running", false)
+        val port = parsed.optInt("port", 0)
+        val baseUrl = if (!parsed.isNull("baseUrl")) parsed.optString("baseUrl", "").trim() else null
+        val token = if (!parsed.isNull("bearerToken")) parsed.optString("bearerToken", "").trim() else null
+        if (!running || port !in 1..65535 || !LinuxBridgeSetupCommand.isValidLoopbackUrl(baseUrl) ||
+            !LinuxBridgeSetupCommand.isValidBearerToken(token)
+        ) {
+            activeLinuxBridgeToken = null
+            applyLinuxBridgeError("Received malformed loopback bridge session.")
+            return
+        }
+        activeLinuxBridgeToken = token
+        val statusMsg = if (rotated) {
+            "Session token rotated. Copy the updated Debian setup command."
+        } else {
+            "Loopback bridge running on $baseUrl."
+        }
+        _state.update { current ->
+            current.copy(
+                linuxBridge = current.linuxBridge.copy(
+                    brokerConnected = true,
+                    running = true,
+                    port = port,
+                    baseUrl = baseUrl,
+                    cliAvailable = current.linuxBridge.cliAvailable,
+                    hasSessionToken = true,
+                    busy = false,
+                    statusMessage = statusMsg,
+                    errorMessage = null,
+                ),
+            )
+        }
+    }
+
+    private fun invokeBrokerLifecycle(command: String): BrokerCallOutcome {
+        val hook = onLifecycleCommand
+        if (hook != null) {
+            return try {
+                val raw = hook.invoke(command)
+                if (raw.isNullOrBlank()) {
+                    BrokerCallOutcome.Disconnected
+                } else {
+                    BrokerCallOutcome.Ok(raw)
+                }
+            } catch (denied: SecurityException) {
+                BrokerCallOutcome.Failed("Alpha Core denied Linux bridge access.")
+            } catch (failed: RuntimeException) {
+                BrokerCallOutcome.Failed("Resident agent service unavailable.")
+            }
+        }
+        val broker = agentBroker ?: return BrokerCallOutcome.Disconnected
+        return try {
+            val raw = broker.lifecycleCommand(command)
+            if (raw.isNullOrBlank()) {
+                BrokerCallOutcome.Failed("Empty reply from Alpha Core.")
+            } else {
+                BrokerCallOutcome.Ok(raw)
+            }
+        } catch (denied: SecurityException) {
+            BrokerCallOutcome.Failed("Alpha Core denied Linux bridge access.")
+        } catch (failed: Exception) {
+            BrokerCallOutcome.Failed("Resident agent service unavailable.")
+        }
+    }
+
     private fun requestCoreLocalLlmEviction(): Boolean {
         val overrideHook = onEvictLocalLlm
         if (overrideHook != null) {
             return runCatching { overrideHook.invoke() }.getOrDefault(false)
         }
-        val broker = agentBroker ?: return false
-        return runCatching {
-            val raw = broker.lifecycleCommand("evictLocalLlm")
-            if (raw.isNullOrBlank()) return@runCatching false
-            val parsed = JSONObject(raw)
-            parsed.optBoolean("ok", false) && parsed.optBoolean("evicted", false)
-        }.getOrDefault(false)
+        return when (val outcome = invokeBrokerLifecycle("evictLocalLlm")) {
+            is BrokerCallOutcome.Ok -> runCatching {
+                val parsed = JSONObject(outcome.rawJson)
+                parsed.optBoolean("ok", false) && parsed.optBoolean("evicted", false)
+            }.getOrDefault(false)
+            else -> false
+        }
+    }
+
+    companion object {
+        const val CMD_LINUX_BRIDGE_STATUS = "linuxBridgeStatus"
+        const val CMD_LINUX_BRIDGE_START = "linuxBridgeStart"
+        const val CMD_LINUX_BRIDGE_STOP = "linuxBridgeStop"
+        const val CMD_LINUX_BRIDGE_ROTATE_TOKEN = "linuxBridgeRotateToken"
+        const val CMD_LINUX_BRIDGE_CLI_SCRIPT = "linuxBridgeCliScript"
     }
 
     private fun probeAvfState(): AvfTerminalState {

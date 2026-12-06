@@ -5,6 +5,7 @@ import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
 import ai.alphacompute.os.settings.screens.HubScreen
+import ai.alphacompute.os.settings.screens.LinuxTerminalScreen
 import ai.alphacompute.os.settings.screens.NotificationsScreen
 import ai.alphacompute.os.settings.screens.PhoneUseScreen
 import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
@@ -134,6 +135,7 @@ private fun AlphaSettingsNavApp(
 ) {
     val navController = rememberNavController()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val linuxClipboardFeedback by viewModel.linuxClipboardFeedback.collectAsStateWithLifecycle()
 
     DisposableEffect(navController) {
         val listener = NavController.OnDestinationChangedListener { _, _, _ -> onRouteChanged() }
@@ -178,7 +180,9 @@ private fun AlphaSettingsNavApp(
                     visit.placed(section) { coordinates.isAttached && !coordinates.boundsInRoot().isEmpty }
                     if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
                 },
-                onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
+                onOpenLinuxTerminal = {
+                    navController.navigate(AlphaSettingsRoute.LINUX_TERMINAL) { launchSingleTop = true }
+                },
             )
             SideEffect {
                 if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
@@ -234,6 +238,28 @@ private fun AlphaSettingsNavApp(
                     onSelectNavMode = viewModel::selectNavPolicyMode,
                 )
             }
+        }
+
+        composable(AlphaSettingsRoute.LINUX_TERMINAL) {
+            LaunchedEffect(Unit) {
+                if (state.linuxBridge.brokerConnected) {
+                    viewModel.refreshLinuxBridgeStatus()
+                }
+            }
+            LinuxTerminalScreen(
+                avfState = state.avfTerminal,
+                bridgeState = state.linuxBridge,
+                clipboardFeedback = linuxClipboardFeedback,
+                onBack = { navController.popBackStack() },
+                onRefresh = {
+                    viewModel.refreshAvfTerminal()
+                    viewModel.refreshLinuxBridgeStatus()
+                },
+                onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
+                onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
+                onRotateToken = viewModel::rotateLinuxBridgeToken,
+                onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
+            )
         }
     }
 }
