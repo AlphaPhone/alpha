@@ -458,6 +458,11 @@ pure def lawEachKindHasItsView(kind: Kind): bool =
 > what another app hands me, with each change written once, over the
 > revision I saw, and never at odds with my folders.
 
+In standalone Notes, Ask Alpha can use Notes options to open Rename folder
+for the folder the owner selected. It can fill Folder name in that draft
+and cancel to the same selected folder. The offer carries only the public
+labels. The owner still decides whether to save a rename or delete a folder.
+
 ### A change makes sense only for the notes and folders as they are, and names the revision it builds on
 
 Pinning needs an unpinned note and unpinning a pinned one. A note moves to a

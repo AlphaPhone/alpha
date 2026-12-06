@@ -1,8 +1,10 @@
 // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/trash.md, "Story: Delete a note and get it back"
 import { Alert, AppHeader, Button, Chip, ConfirmDialog, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteBody, NoteChecklist, NoteEditor as NoteForm, type NoteEditorItem, NoteMenu, NoteRow, NoteTitle, Sheet, SheetContent, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
+import { Effect } from "effect";
 import { Copy, Download, Ellipsis, FileDown, Folder, FolderInput, ListChecks, Mail, Mic, Pin, Plus, Share2, Trash2 } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import * as Notes from "../../gen/app__notes.ts";
+import { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
 import * as Editor from "../../gen/app__notes__editor.ts";
 import * as Trash from "../../gen/app__notes__trash.ts";
 import type { Destination } from "../../gen/app__notes__voice.ts";
@@ -21,6 +23,8 @@ import { native } from "../platform/index.vibe";
 import { NoteDevice } from "../platform/index.vibe";
 import { unfinished } from "../../gen/app__notes__recording.ts";
 import { type Alpha, type Readable, shallow, useStore } from "../runtime/ui.tsx";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { externalStore, fresh } from "../runtime/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { AppBack } from "../shell/ui.tsx";
@@ -42,7 +46,15 @@ type Runtime = Alpha["runtime"];
 /** A row of the Notes options menu, whose icons are 22px. */
 const notesOption = cn(noteMenuItem, "[&_svg:not([class*='size-'])]:size-5.5");
 
-type Form = { readonly op: "AddFolder" } | { readonly op: "RenameFolder"; readonly folder: Notes.Folder };
+type RenameFolder = { readonly op: "RenameFolder"; readonly folder: Notes.Folder; readonly owner: number; readonly shelf: number; readonly ticket: number };
+type Form = { readonly op: "AddFolder" } | RenameFolder;
+const renameFolderLayer = "notes-folder-rename";
+
+function sameRenameFolder(current: Notes.Notes, draft: RenameFolder): boolean {
+  return Notes.readyForNew(current) && !Notes.writing(current) && current.owner === draft.owner
+    && current.shelf === draft.shelf && current.read.ticket === draft.ticket && current.filter === draft.folder.id
+    && current.folders.some((folder) => folder.id === draft.folder.id && folder.name === draft.folder.name);
+}
 
 const transferNotices = {
   Done: "Saved",
@@ -607,7 +619,10 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const waitingTitle = useSyncExternalStore(content.subscribe, waitingTitleNow, waitingTitleNow);
   const [form, setForm] = useState<Form>();
   const [folderName, setFolderName] = useState("");
+  const [renameRevision, setRenameRevision] = useState(0);
   const optionsRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const state = list.state;
   const writing = editor.state;
   if (state === undefined || writing === undefined) return <NotesOpening alpha={alpha} />;
@@ -670,17 +685,65 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const canOpenTrash = bin.can(openTrash, "Owner");
   const canShowPrevious = previous.can(showPrevious, "Owner");
   const canAddFolder = available && can(folderChange("AddFolder", 0, "New"));
-  const canRenameFolder = folder !== undefined && available;
+  const rename = folder !== undefined && available ? { op: "RenameFolder", folder, owner: state.owner, shelf: state.shelf, ticket: state.read.ticket } as const : undefined;
+  const canOfferRename = over === undefined && !draftWaiting && form === undefined && rename !== undefined && sameRenameFolder(state, rename);
+  const renameDraft = over === undefined && !draftWaiting && form?.op === "RenameFolder" && sameRenameFolder(state, form) ? form : undefined;
+  const read = () => runtime.runSync(Effect.flatMap(NotesMachine, (machine) => machine.get()));
+  const renameSource = (draft: RenameFolder) => `${draft.owner}/${draft.shelf}/${draft.ticket}/${draft.folder.id}`;
+  const editFolderName = (value: string) => {
+    setFolderName(value);
+    if (form?.op === "RenameFolder") setRenameRevision((current) => current + 1);
+  };
+  const cancelFolder = () => {
+    setForm(undefined);
+    optionsRef.current?.focus({ preventScroll: true });
+  };
+  const bindRename = (item: HTMLDivElement | null) => {
+    if (!item || !canOfferRename) return;
+    return thinScreenDestination(item, () => {
+      const listElement = listRef.current;
+      const menu = item.closest('[role="menu"]');
+      const options = optionsRef.current;
+      if (!listElement || !menu?.isConnected || !options || !listElement.contains(options)
+        || options.getAttribute("aria-expanded") !== "true" || formRef.current !== null || !sameRenameFolder(read(), rename)) return undefined;
+      return (anchor) => listRef.current === listElement && listElement.contains(anchor) && anchor === formRef.current
+        && !menu.isConnected && optionsRef.current === options && sameRenameFolder(read(), rename)
+        && anchor.querySelector("input")?.value === rename.folder.name;
+    }, renameSource(rename));
+  };
+  const bindRenameName = (input: HTMLInputElement | null) => {
+    if (!input || !renameDraft) return;
+    return bindScreenFill(input, (value) => {
+      const mounted = formRef.current;
+      if (!mounted?.contains(input) || value.length > input.maxLength || !sameRenameFolder(read(), renameDraft)) return undefined;
+      return {
+        apply: () => editFolderName(value),
+        confirmed: () => formRef.current === mounted && mounted.contains(input) && input.value === value && sameRenameFolder(read(), renameDraft),
+      };
+    });
+  };
+  const bindRenameCancel = (button: HTMLButtonElement | null) => {
+    if (!button || !renameDraft) return;
+    return thinScreenDestination(button, () => {
+      const listElement = listRef.current;
+      const mounted = formRef.current;
+      const options = optionsRef.current;
+      if (!listElement || !mounted?.contains(button) || !listElement.contains(mounted) || !options
+        || !sameRenameFolder(read(), renameDraft)) return undefined;
+      return (anchor) => anchor === listElement && listRef.current === listElement && !mounted.isConnected
+        && optionsRef.current === options && listElement.contains(options) && sameRenameFolder(read(), renameDraft);
+    }, `${renameSource(renameDraft)}/${renameRevision}`);
+  };
   const canRemoveFolder = folder !== undefined && can(folderChange("RemoveFolder", folder.id, ""));
   const hiddenNote = !writing.showing && draftWaiting ? writing.note : undefined;
   const shownEmptyActions = !selecting && state.filter === 0
     && state.read.status === "Loaded" && state.owner !== 0
     && Notes.shown(state).every((item) => item.id === hiddenNote)
     && (canNewNote || canStartRecord);
-  const hasOptionsMenu = canSelect || canOpenTrash || canShowPrevious || canAddFolder || canRenameFolder || canRemoveFolder;
+  const hasOptionsMenu = canSelect || canOpenTrash || canShowPrevious || canAddFolder || rename !== undefined || canRemoveFolder;
   return <Layers>
     <Under covered={over !== undefined}>
-    <section aria-label="Notes" data-alpha-subview="notes-list" data-alpha-thin-layer={!selecting && !form ? "notes-list" : undefined} className="flex min-h-0 flex-1 flex-col">
+    <section ref={listRef} aria-label="Notes" data-alpha-subview="notes-list" data-alpha-thin-layer={!selecting && !form ? "notes-list" : undefined} className="flex min-h-0 flex-1 flex-col">
       {selecting ? <AppHeader detail className={launcherInnerHeader} title={selected === 0 ? "Select notes" : `${selected} selected`}>
         <Button size="icon" variant="ghost" aria-label="Delete selected notes" disabled={!can(reviewSelection)} onClick={() => listEvent(reviewSelection)}><Trash2 /></Button>
         <Button variant="ghost" className="h-11 px-3 font-semibold" disabled={busy} onClick={closeSelection}>Done</Button>
@@ -698,7 +761,8 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
             {canOpenTrash && <MenuItem className={notesOption} onSelect={() => void bin.send(openTrash, From.owner)}><Trash2 /> Recently deleted</MenuItem>}
             {canShowPrevious && <MenuItem className={notesOption} onSelect={() => void previous.send(showPrevious, From.owner)}><Folder /> Previous notes</MenuItem>}
             {canAddFolder && <MenuItem className={notesOption} data-alpha-thin-control="notes-folder-draft" onSelect={() => { setForm({ op: "AddFolder" }); setFolderName(""); }}><Folder /> New folder</MenuItem>}
-            {canRenameFolder && folder && <MenuItem className={notesOption} onSelect={() => { setForm({ op: "RenameFolder", folder }); setFolderName(folder.name); }}>Rename folder</MenuItem>}
+            {rename && <MenuItem className={notesOption} data-alpha-thin-control={canOfferRename ? renameFolderLayer : undefined}
+              ref={canOfferRename ? bindRename : undefined} onSelect={() => { setForm(rename); setFolderName(rename.folder.name); }}>Rename folder</MenuItem>}
             {canRemoveFolder && folder && <MenuItem className={notesOption} onSelect={() => listEvent(folderChange("RemoveFolder", folder.id, ""))}>Delete folder</MenuItem>}
           </MenuContent>
         </Menu>}
@@ -714,10 +778,16 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
             return <Chip key={item.id} disabled={!can(filterEvent)} onClick={() => listEvent(filterEvent)}>{item.name}</Chip>;
           })}
         </nav>}
-        {!selecting && form && <form data-alpha-thin-layer={form.op === "AddFolder" ? "notes-folder-draft" : undefined} onSubmit={submit} className="flex flex-wrap items-center gap-2 pb-2">
-          <Input aria-label="Folder name" placeholder="Folder name" data-alpha-thin-control="" className="min-w-32 flex-1" value={folderName} maxLength={40} onChange={(event) => setFolderName(event.currentTarget.value)} autoFocus />
+        {!selecting && form && <form ref={formRef} key={form.op === "RenameFolder" ? form.folder.id : 0}
+          data-alpha-thin-layer={form.op === "AddFolder" ? "notes-folder-draft" : renameDraft ? renameFolderLayer : undefined}
+          data-alpha-thin-describe={renameDraft ? "" : undefined} data-alpha-draft-revision={renameDraft ? renameRevision : undefined}
+          onSubmit={submit} className="flex flex-wrap items-center gap-2 pb-2">
+          <Input aria-label="Folder name" placeholder="Folder name" data-alpha-thin-control={form.op === "AddFolder" || renameDraft ? "" : undefined}
+            data-screen-value-withheld={renameDraft ? "" : undefined} ref={renameDraft ? bindRenameName : undefined}
+            className="min-w-32 flex-1" value={folderName} maxLength={40} onChange={(event) => editFolderName(event.currentTarget.value)} autoFocus />
           <Button type="submit" disabled={!canSubmitFolder}>Save</Button>
-          <Button type="button" variant="ghost" data-alpha-thin-control="notes-list" onClick={() => { setForm(undefined); optionsRef.current?.focus({ preventScroll: true }); }}>Cancel</Button>
+          <Button type="button" variant="ghost" data-alpha-thin-control={form.op === "AddFolder" || renameDraft ? "notes-list" : undefined}
+            ref={renameDraft ? bindRenameCancel : undefined} onClick={cancelFolder}>Cancel</Button>
         </form>}
         {draftWaiting && !writing.showing && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-muted p-2">
           <span className="mr-auto text-sm">{writing.unreadable ? "Draft unreadable" : `Unsaved ${waitingTitle?.trim() || "note"}`}</span>

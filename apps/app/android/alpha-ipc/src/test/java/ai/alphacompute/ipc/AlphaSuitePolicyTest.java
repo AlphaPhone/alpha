@@ -993,6 +993,38 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-draft", "field", "Folder name", "a".repeat(41)));
     }
 
+    @Test public void admitsOnlyTheNotesFolderRenameDraftAndItsPublicControls() {
+        var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
+        String menu = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-options","revision":8,
+             "controls":[{"role":"button","label":"New folder","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Rename folder","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var options = ThinNotesObservation.offer(notes, menu);
+        assertNotNull(options);
+        assertEquals("Notes options", options.publicTitle());
+        assertEquals(List.of("New folder", "Rename folder"), options.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, menu));
+        assertNull(ThinNotesObservation.offer(notes, menu.replace("Rename folder", "Delete folder")));
+
+        String draft = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-folder-rename","revision":9,
+             "controls":[{"role":"field","label":"Folder name","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Cancel","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var rename = ThinNotesObservation.offer(notes, draft);
+        assertNotNull(rename);
+        assertEquals("Rename folder", rename.publicTitle());
+        assertEquals(List.of("Folder name", "Cancel"), rename.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, draft));
+        assertNull(ThinNotesObservation.offer(notes, draft.replace("Cancel", "Save")));
+        assertNull(ThinNotesObservation.offer(notes, draft.replace("\"label\":\"Folder name\"", "\"label\":\"Folder name\",\"value\":\"Private folder\"")));
+        assertTrue(ThinNotesObservation.acceptsInput(notes, "notes-folder-rename", "field", "Folder name", "a".repeat(40)));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-rename", "field", "Folder name", "a".repeat(41)));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-rename", "field", "Folder name", "Line\nBreak"));
+    }
+
     @Test public void describesSignedContactsLayersWithPublicTitles() {
         var policy = AlphaSuitePolicy.defaults();
         var contacts = new ThinNotesObservation.Profile(policy.ruleForView("Contacts"), ThinNotesObservation.APP_ACTION);
