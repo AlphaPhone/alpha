@@ -945,6 +945,21 @@ describe("Browser hit-test", () => {
     const input = page.getByRole("textbox", { name: "Text", exact: true });
     const draftName = "Manual workflow fixture";
     const draftText = "Supplied fixture text\n\tSecond line";
+    const manualDetail = `Save “${draftName}” in Workflows on your current Alpha agent. It starts turned off and runs only when you start it.`;
+    const prepareSave = async (expectedName = draftName, detail = manualDetail) => {
+      const bridge = thinBridge();
+      const offered = bridge?.read();
+      const id = offered?.reviewOffer?.controls.find(({ label }) => label === "Save workflow")?.id;
+      if (!bridge || !id) throw new Error("The current workflow has no Save review");
+      expect(JSON.stringify(offered)).not.toContain(expectedName);
+      expect(bridge.perform(id)).toBe("refused");
+      expect(bridge.prepare(id)).toBe("pending");
+      await expect.poll(() => bridge.reviewStatus(id)).toMatchObject({ status: "prepared", reviewTitle: "Save workflow",
+        reviewDetail: detail });
+      const prepared = bridge.reviewStatus(id);
+      if (typeof prepared === "string") throw new Error("The workflow review was not prepared");
+      return { bridge, nonce: prepared.reviewNonce };
+    };
     await expect.element(name).toBeEnabled();
     await actThin("Name", draftName);
     await expect.element(name).toHaveValue(draftName);
@@ -996,6 +1011,19 @@ describe("Browser hit-test", () => {
     const timedDraft = JSON.stringify(thinOffer());
     expect(timedDraft).not.toContain(zoneLabel);
     expect(timedDraft).not.toContain("09:30");
+    const scheduleReviewButton = page.getByRole("button", { name: "Review workflow", exact: true });
+    await expect.element(scheduleReviewButton).toBeEnabled();
+    await scheduleReviewButton.click();
+    const timedConfirmation = page.getByRole("alertdialog", { name: `Save “${draftName}”?`, exact: true });
+    await expect.element(timedConfirmation.getByRole("button", { name: "Save workflow", exact: true })).toBeEnabled();
+    expect(thinBridge()?.read()?.reviewOffer?.controls).toEqual([{ label: "Save workflow", id: expect.any(String) }]);
+    const timeZone = zoneLabel.slice("Time in ".length);
+    const scheduleDetail = (title: string, days: string, hour: string) =>
+      `Save “${title}” in Workflows on your current Alpha agent. It starts turned off. Its schedule is ${days} at ${hour} in ${timeZone}.`;
+    const timedApproval = await prepareSave(draftName, scheduleDetail(draftName, "Wednesday", "09:30"));
+    await timedConfirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(timedConfirmation).not.toBeInTheDocument();
+    expect(timedApproval.bridge.commit(timedApproval.nonce)).toBe("refused");
     manual.element().scrollIntoView({ block: "center" });
     await actThin("Manual");
     await expect.element(manual).toHaveAttribute("aria-pressed", "true");
@@ -1217,20 +1245,7 @@ describe("Browser hit-test", () => {
     await expect.element(steps.getByRole("listitem").nth(1)).toHaveTextContent("Compose text");
     expect({ created: world.workflows.created, changes: world.workflows.changes, run: world.workflows.run }).toEqual({ created: [], changes: [], run: false });
 
-    const prepareSave = async () => {
-      const bridge = thinBridge();
-      const offered = bridge?.read();
-      const id = offered?.reviewOffer?.controls.find(({ label }) => label === "Save workflow")?.id;
-      if (!bridge || !id) throw new Error("The current workflow has no Save review");
-      expect(JSON.stringify(offered)).not.toContain(draftName);
-      expect(bridge.perform(id)).toBe("refused");
-      expect(bridge.prepare(id)).toBe("pending");
-      await expect.poll(() => bridge.reviewStatus(id)).toMatchObject({ status: "prepared", reviewTitle: "Save workflow",
-        reviewDetail: `Save “${draftName}” in Workflows on your current Alpha agent. It starts turned off and runs only when you start it.` });
-      const prepared = bridge.reviewStatus(id);
-      if (typeof prepared === "string") throw new Error("The workflow review was not prepared");
-      return { bridge, nonce: prepared.reviewNonce };
-    };
+
     reviewWorkflow.element().scrollIntoView({ block: "center" });
     await actThin("Review workflow");
     const declined = await prepareSave();
@@ -1271,6 +1286,39 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("list", { name: "Workflows", exact: true }).getByText(draftName, { exact: true })).toBeVisible();
     expect(world.workflows.created).toEqual([expect.objectContaining({ name: draftName, active: false })]);
     expect(world.workflows.saves.size).toBe(1);
+    expect([world.workflows.changes, world.workflows.run]).toEqual([[], false]);
+
+    await actThin("Add to Workflows");
+    if (thinOffer()?.layer === "workflows-add") await actThin("More options");
+    await actThin("Steps");
+    const scheduledName = "Scheduled workflow fixture";
+    await actThin("Name", scheduledName);
+    await actThin("Text", "Scheduled supplied fixture");
+    add.element().scrollIntoView({ block: "center" });
+    await actThin("Add step");
+    custom.element().scrollIntoView({ block: "center" });
+    await actThin("Custom");
+    wednesday.element().scrollIntoView({ block: "center" });
+    await actThin("Wednesday");
+    await expect.element(monday).toHaveAttribute("aria-pressed", "true");
+    time.element().scrollIntoView({ block: "center" });
+    await actThin("Time", "07:45");
+    await expect.element(reviewWorkflow).toBeEnabled();
+    reviewWorkflow.element().scrollIntoView({ block: "center" });
+    await actThin("Review workflow");
+    const scheduledApproval = await prepareSave(scheduledName, scheduleDetail(scheduledName, "Monday, Wednesday", "07:45"));
+    expect(scheduledApproval.bridge.commit(scheduledApproval.nonce)).toBe("pending");
+    await expect.poll(() => scheduledApproval.bridge.status(scheduledApproval.nonce)).toBe("applied");
+    expect(savedRequests).toHaveLength(2);
+    expect(savedRequests[1]).toMatchObject({ spec: {
+      name: scheduledName, trigger: { kind: "time", localTime: "07:45", timeZone, days: [1, 3] },
+      steps: [expect.objectContaining({ operation: "supplied_text", text: "Scheduled supplied fixture" })],
+    } });
+    await expect.element(name).not.toBeInTheDocument();
+    await actThin("Back");
+    await expect.element(page.getByRole("list", { name: "Workflows", exact: true }).getByText(scheduledName, { exact: true })).toBeVisible();
+    expect(world.workflows.created).toContainEqual(expect.objectContaining({ name: scheduledName, active: false }));
+    expect(world.workflows.saves.size).toBe(2);
     expect([world.workflows.changes, world.workflows.run]).toEqual([[], false]);
   }, 30_000);
 

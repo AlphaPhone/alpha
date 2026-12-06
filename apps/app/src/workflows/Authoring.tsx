@@ -16,7 +16,8 @@ import type { Preset } from "../../gen/app__workflows__schedule.ts";
 import { bindScreenFill } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { type DraftOperation, DraftWords, appendDraft, available, describeDraft, discardDraft, keepMyDraft, manualWorkflowSaveReview, removeDraftStep, renameDraft, saveReviewedWorkflow, takeSavedDraft, adoptGeneratedDraft } from "./authoring.vibe";
+import { type DraftOperation, DraftWords, appendDraft, available, describeDraft, discardDraft, keepMyDraft, textWorkflowSaveReview, removeDraftStep, renameDraft, saveReviewedWorkflow, takeSavedDraft, adoptGeneratedDraft } from "./authoring.vibe";
+import { weekdayNames } from "./when.ts";
 
 interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | GenerateMachine | RunsMachine | DraftWords>, "runtime"> {
   readonly owner: number;
@@ -33,7 +34,6 @@ const presets: readonly { key: Preset; label: string }[] = [
   { key: "Manual", label: "Manual" }, { key: "Daily", label: "Every day" }, { key: "Weekdays", label: "Weekdays" },
   { key: "Weekends", label: "Weekends" }, { key: "Custom", label: "Custom" },
 ];
-const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const builderLayer = "workflows-step-draft";
 const inputChoicesLayer = "workflows-step-input-options";
 const operationChoicesLayer = "workflows-step-operation-options";
@@ -362,7 +362,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
     && current.shown === current.draft.edits && current.review.shown === current.review.revision;
   const mayReview = mayOfferPrompt && !state.save.offered && builder.can(review);
   const pendingReview = showingReview(state);
-  const mayPrepareSave = pendingReview && manualWorkflowSaveReview(state, draft) !== undefined;
+  const mayPrepareSave = pendingReview && textWorkflowSaveReview(state, draft) !== undefined;
   const bindReview = (button: HTMLButtonElement | null) => {
     if (!button) return;
     return thinScreenDestination(button, () => {
@@ -395,7 +395,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
       const mounted = () => editor !== null && builderRef.current === editor && dialog !== null
         && reviewRef.current === dialog && dialog.isConnected && dialog.contains(button);
       if (!mounted() || draftWords.snapshot() !== draft) return undefined;
-      const held = manualWorkflowSaveReview(readBuilder(), draft);
+      const held = textWorkflowSaveReview(readBuilder(), draft);
       if (!held) return undefined;
       return {
         title: "Save workflow",
@@ -513,7 +513,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
           })}
         </div>
         {state.when.preset === "Custom" && <div className="flex flex-wrap gap-1">
-          {weekdays.map((day, index) => {
+          {weekdayNames.map((day, index) => {
             const toggleDay = { type: "toggleDay", day: index } as const;
             return <Button key={day} size="sm" variant={state.when.days.includes(index) ? "primary" : "secondary"}
               aria-label={day} aria-pressed={state.when.days.includes(index)} disabled={!builder.can(toggleDay)}

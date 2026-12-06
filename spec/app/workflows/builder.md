@@ -398,10 +398,11 @@ pure def sometimesTheDraftConflicts(b: Builder): bool = b.draft.sync == D::Confl
 When the kept workflow draft can be reviewed, Ask Alpha can press
 Review workflow to open its normal save review. The agent can describe
 that review by its fixed title and press Cancel to return to the same
-kept draft. For a new manual workflow made of supplied or composed text,
+kept draft. For a new manual or scheduled workflow made of supplied or composed text,
 Ask Alpha can offer Save workflow for approval on the phone. That approval
-names the exact kept draft, the manual trigger and the resident Workflows
-destination. The normal save is sent once, only from that same live review.
+names the exact kept draft, its trigger and the resident Workflows
+destination. A scheduled trigger shows its selected days, local time and
+time zone. The normal save is sent once, only from that same live review.
 A missing answer leaves the save unconfirmed. The draft's name and schedule
 stay private to the owner. Sending an unconfirmed request again remains
 with the owner.

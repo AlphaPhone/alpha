@@ -12,6 +12,7 @@ import type { Operation, Step } from "../../gen/app__workflows__steps.effect.vib
 import { type Job, answer, applying, createShelf, following, reacting, run, together } from "../runtime/index.vibe"
 import { WorkflowsApi, localTimeZone } from "./api.vibe"
 import { Rows, refresh } from "./list.vibe"
+import { weekdayNames } from "./when.ts"
 
 interface Draft {
   readonly owner: number
@@ -136,14 +137,17 @@ export interface WorkflowSaveReview {
   readonly detail: string
 }
 
-export function manualWorkflowSaveReview(state: Build.Builder, draft: Draft): WorkflowSaveReview | undefined {
+export function textWorkflowSaveReview(state: Build.Builder, draft: Draft): WorkflowSaveReview | undefined {
   if (state.owner <= 0 || draft.owner !== state.owner || state.workflow !== 0 || state.version !== 0
-    || state.when.preset !== "Manual" || state.save.offered || !Build.canConfirmSave(state, false)
+    || state.save.offered || !Build.canConfirmSave(state, false)
     || state.shown !== state.draft.edits || draft.catalog === undefined || draft.steps.length === 0
     || draft.steps.some(({ operation }) => operation !== "supplied_text" && operation !== "compose_draft")) return undefined
   const name = draft.name.trim()
-  if (name === "" || /[\p{Cc}\u2028\u2029]/u.test(name)) return undefined
-  const detail = `Save “${name}” in Workflows on your current Alpha agent. It starts turned off and runs only when you start it.`
+  const { trigger } = specification(state, draft)
+  const timing = trigger.kind === "manual" ? "It starts turned off and runs only when you start it."
+    : `It starts turned off. Its schedule is ${trigger.days.map((day) => weekdayNames[day]).join(", ")} at ${trigger.localTime} in ${trigger.timeZone}.`
+  const detail = `Save “${name}” in Workflows on your current Alpha agent. ${timing}`
+  if (name === "" || detail.length > 512 || /[\p{Cc}\u2028\u2029]/u.test(detail)) return undefined
   return { draft, base: state.draft.base, edits: state.draft.edits, review: state.review.revision,
     attempt: state.save.attempt.id, saved: state.saved, detail }
 }
@@ -157,7 +161,7 @@ export effect function saveReviewedWorkflow(held: WorkflowSaveReview, mounted: (
   const current = (state: Build.Builder) => mounted() && words.snapshot() === held.draft
     && state.draft.base === held.base && state.draft.edits === held.edits && state.review.revision === held.review
     && state.save.attempt.id === held.attempt && state.saved === held.saved
-    && manualWorkflowSaveReview(state, held.draft) !== undefined
+    && textWorkflowSaveReview(state, held.draft)?.detail === held.detail
   const accepted = builder.send({ type: "confirmSave", unfinished: false }, current) catch () => undefined
   const filed = accepted?.out.find((item) => item.tag === "SaveWorkflow")
   if (filed === undefined) return "refused"

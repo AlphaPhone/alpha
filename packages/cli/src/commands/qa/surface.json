@@ -490,6 +490,7 @@
     {"id":"workflows.step-operation-options","area":"workflows","kind":"button","what":"Read the open Step picker and choose Supplied text or Compose text in an empty step draft","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"workflows.save-review","area":"workflows","kind":"flow","what":"Open the kept workflow draft review and cancel back to the same draft","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"workflows.approved-manual-save","area":"workflows","kind":"flow","what":"Approve saving the current manual text workflow and read back the exact saved workflow","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
+    {"id":"workflows.approved-scheduled-save","area":"workflows","kind":"flow","what":"Approve saving a scheduled text workflow with the exact days, time and zone, then read back the inactive workflow","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"workflows.help","area":"workflows","kind":"help","what":"Explain creating a workflow","cases":["help.create-workflow","help.rename-workflow"],"journeys":[]},
     {"id":"notes.open","area":"notes","kind":"open","what":"Open Notes","cases":["notes-files.open-notes","screen.open-notes","notes-files.open-notes-after-home-folder"],"journeys":["notes.test.tsx"]},
     {"id":"notes.see","area":"notes","kind":"see","what":"What is on Notes, as the agent reads it","cases":["screen.see-notes"],"journeys":[]},
