@@ -67,6 +67,7 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
     notice?: InboxNoticeKind;
     /** Does the one thing the notice offers, such as reading the list again. */
     onNoticeAction?: () => void;
+    thinRetry?: RefCallback<HTMLButtonElement> | undefined;
     /** Why there is no list to show: shown in its place when there are no rows. */
     state?: InboxListStateKind;
     /** Does what the state asks, such as signing in or connecting Gmail. */
@@ -115,7 +116,7 @@ const searchHeader = "[&>header]:min-h-14 [&>header]:px-4 [&>header_button[aria-
  */
 export function InboxListScreen({
   account, onBack, launcher = false, folder, unavailable, onChooseFolder, thinChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch, thinSearch, thinLoadMore,
-  notice, onNoticeAction, state, onStateAction, chosen = 0, onStartSelection, onFinishSelection, onClearSelection,
+  notice, onNoticeAction, thinRetry, state, onStateAction, chosen = 0, onStartSelection, onFinishSelection, onClearSelection,
   onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, thinOptions, onCompose, composeLayer, accounts = [], onChooseAccount, onAddAccount, chooser, aside = [], rows, loading, onLoadMore, loadingMore,
 }: InboxListScreenProps) {
   const focusSearchAfterCloseRef = useRef(false);
@@ -206,7 +207,7 @@ export function InboxListScreen({
           ) : null}
         </div>
       ) : null}
-      {notice ? <InboxNotice kind={notice} onAction={onNoticeAction} plain /> : null}
+      {notice ? <InboxNotice kind={notice} onAction={onNoticeAction} thinRetry={notice === "unreachable" ? thinRetry : undefined} plain /> : null}
       {chooser ? <div className="pt-2">{chooser}</div>
         : rows.length === 0 && loading ? <InboxListState kind="loading" />
         : emptyState && rows.length === 0 ? <InboxListState kind={emptyState} onAction={onStateAction} />

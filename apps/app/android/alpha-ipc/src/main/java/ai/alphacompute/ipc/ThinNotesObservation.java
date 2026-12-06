@@ -148,7 +148,8 @@ public final class ThinNotesObservation {
 
     public static boolean refreshesInbox(Profile profile, String layer, String role, String label) {
         return profile != null && "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
-            && "inbox-options".equals(layer) && "button".equals(role) && "Refresh".equals(label);
+            && "button".equals(role) && ("inbox-options".equals(layer) && "Refresh".equals(label)
+                || "inbox-list-unreachable".equals(layer) && "Try again".equals(label));
     }
 
     public static boolean refreshesFiles(Profile profile, String layer, String role, String label) {
@@ -270,6 +271,7 @@ public final class ThinNotesObservation {
             boolean photoCrop = "photos-crop".equals(layer);
             boolean inbox = "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean inboxList = "inbox-list".equals(layer);
+            boolean inboxFailedList = "inbox-list-unreachable".equals(layer);
             boolean inboxMessage = "inbox-message".equals(layer);
             boolean inboxSearch = "inbox-search".equals(layer);
             boolean inboxAttachment = "inbox-attachment".equals(layer);
@@ -343,6 +345,7 @@ public final class ThinNotesObservation {
             if ((photoName || photoRenameTools) && (!photos || controls.length() > 2)) return null;
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
             if (inboxList && !inbox) return null;
+            if (inboxFailedList && (!inbox || controls.length() > 3)) return null;
             if ((inboxMessage || inboxAttachment || inboxOptions) && (!inbox || controls.length() != 1)) return null;
             if (inboxSearch && (!inbox || controls.length() < 2 || controls.length() > 3)) return null;
             if (slackSections && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() > 5)) return null;
@@ -416,6 +419,7 @@ public final class ThinNotesObservation {
                 case "photos-clip-viewer" -> photos ? "Video" : null;
                 case "photos-clip-editor" -> photos ? "Edit video" : null;
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
+                case "inbox-list-unreachable" -> "Gmail connection error";
                 case "inbox-message" -> "Message details";
                 case "inbox-attachment" -> "Attachment";
                 case "inbox-options" -> "Mail options";
@@ -562,7 +566,12 @@ public final class ThinNotesObservation {
                     || ("inbox".equals(profile.app().id()) && inboxPrimaryFolder(label)
                         && (id == null || disabled || consequence != null || !readsInboxFolder(profile, layer, role, label)))
                     || (inboxOptions && (id == null || disabled || consequence != null || !refreshesInbox(profile, layer, role, label)))
+                    || (inboxFailedList && (id == null || disabled || consequence != null || !"button".equals(role)
+                        || !(refreshesInbox(profile, layer, role, label) || "Compose".equals(label) || "More folders".equals(label)
+                            || "Starred, more folders".equals(label) || "All mail, more folders".equals(label)
+                            || "Spam, more folders".equals(label) || "Trash, more folders".equals(label))))
                     || ("inbox".equals(profile.app().id()) && "Refresh".equals(label) && !inboxOptions)
+                    || ("inbox".equals(profile.app().id()) && "Try again".equals(label) && !inboxFailedList)
                     || ("inbox".equals(profile.app().id()) && "Mail options".equals(label)
                         && (!inbox || !inboxList || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)
@@ -635,6 +644,7 @@ public final class ThinNotesObservation {
             if (inboxSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || allowed.stream().noneMatch(control -> "Search mail".equals(control.label()))
                 || allowed.stream().noneMatch(control -> "Back to inbox".equals(control.label())))) return null;
+            if (inboxFailedList && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
             if (telegramSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || allowed.stream().noneMatch(control -> "Search in chat".equals(control.label()))
                 || allowed.stream().noneMatch(control -> "Close chat search".equals(control.label())))) return null;

@@ -476,6 +476,26 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(ThinNotesObservation.offer(inbox, offered.replace("inbox-options", "inbox-list").replace("Refresh", "Mail options")));
     }
 
+    @Test public void admitsTheSignedInboxFailedListRetry() {
+        var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-list-unreachable","revision":12,"controls":[
+            {"role":"button","label":"Compose","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+            {"role":"button","label":"More folders","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+            {"role":"button","label":"Try again","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var available = ThinNotesObservation.offer(inbox, offered);
+        assertNotNull(available);
+        assertEquals("Gmail connection error", available.publicTitle());
+        assertEquals(List.of("Compose", "More folders", "Try again"), available.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.refreshesInbox(inbox, available.layer(), "button", "Try again"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("inbox-list-unreachable", "inbox-list")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("Try again", "Reconnect Gmail")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"role\":\"button\",\"label\":\"Try again\"", "\"role\":\"field\",\"label\":\"Try again\"")));
+    }
+
     @Test public void admitsOnlyTheSignedInboxSearchDraftAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

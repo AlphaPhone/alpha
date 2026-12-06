@@ -296,6 +296,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Clear search" },
       },
       {
+        text: "Press Try again", view: "inbox", layer: "inbox-list-unreachable",
+        controls: [{ role: "button", label: "Compose" }, { role: "button", label: "Try again" }],
+        operation: { type: "screen_press", label: "Try again" },
+      },
+      {
         text: "Press Vibrate", view: "clock", layer: "clock-alarm-draft",
         controls: [{ role: "toggle", label: "Vibrate" }],
         operation: { type: "screen_press", label: "Vibrate" },
@@ -1044,6 +1049,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Mail options is open in Inbox. I can see Refresh." },
         { view: "inbox", layer: "inbox-options", title: "Private email subject", button: "Refresh",
           reply: "In Inbox, I can see Refresh." },
+        { view: "inbox", layer: "inbox-list-unreachable", title: "Gmail connection error", button: "Try again",
+          reply: "Gmail connection error is open in Inbox. I can see Try again." },
+        { view: "inbox", layer: "inbox-list-unreachable", title: "Private Gmail account error", button: "Try again",
+          reply: "In Inbox, I can see Try again." },
         { view: "settings", layer: "settings-sound", title: "Sound", button: "Back to General",
           reply: "Sound is open in Settings. I can see Back to General." },
         { view: "settings", layer: "settings-battery", title: "Battery", button: "Back to General",

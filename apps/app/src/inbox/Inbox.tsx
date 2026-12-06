@@ -317,14 +317,23 @@ function listVisitOf(list: Mailbox, owner: number, generation: number): string {
   return JSON.stringify([owner, generation, list.selected.account, list.selected.folder, list.list.ticket]);
 }
 
-function localSearchReady(list: Mailbox): boolean {
+function ordinaryFolderAccess(list: Mailbox): boolean {
   const { account, folder, query } = list.selected;
-  return account !== 0 && folder !== "DraftsFolder" && query === "" && list.list.status === "Loaded"
+  return account !== 0 && folder !== "DraftsFolder" && query === ""
     && !list.saved && list.chosen.length === 0 && readable(list) && searchableIn(folder, list);
+}
+
+function localSearchReady(list: Mailbox): boolean {
+  return ordinaryFolderAccess(list) && list.list.status === "Loaded";
 }
 
 function freshFolderReady(list: Mailbox): boolean {
   return localSearchReady(list) && !searchOpen(list) && list.accounts.status === "Loaded" && list.failure === "Fine" && list.pages > 0 && !list.further;
+}
+
+function retryableFolder(list: Mailbox): boolean {
+  return ordinaryFolderAccess(list) && !searchOpen(list) && list.accounts.status === "Loaded"
+    && list.list.status === "Failed" && list.failure === "Unreachable" && list.pages > 0;
 }
 
 function listedMessageNodes(list: Element, accepted: ReadonlyArray<Letter>): Element[] | undefined {
@@ -790,18 +799,39 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
         && input.dataset.alphaDraftRevision === String(revision + 1) && !button.hasAttribute("data-alpha-thin-control");
     }, searchVisit);
   };
-  const folderReadVisit = listVisit !== undefined && !canvas.launcher && !readerOpen && !covered && !selecting
-    && changes.state?.review.showing === false && hidden.size === 0 && freshFolderReady(state) ? listVisit : undefined;
+  const ordinaryFolderVisit = !canvas.launcher && !readerOpen && !covered && !selecting && changes.state?.review.showing === false
+    && hidden.size === 0 ? listVisit : undefined;
+  const folderReadVisit = freshFolderReady(state) ? ordinaryFolderVisit : undefined;
+  const failedListVisit = refresh !== undefined && retryableFolder(state) ? ordinaryFolderVisit : undefined;
   const owner = mail.generation(), generation = mail.generation(account), grant = mail.grant(account);
-  const ownedFolder = (current: Mailbox, currentFolder: Folder) => grant !== undefined && mail.ownerConfirmed()
+  const ownsFolder = (current: Mailbox, currentFolder: Folder) => grant !== undefined && mail.ownerConfirmed()
     && mail.generation() === owner && mail.generation(account) === generation && mail.grant(account) === grant
-    && current.selected.account === account && current.selected.folder === currentFolder && freshFolderReady(current);
+    && current.selected.account === account && current.selected.folder === currentFolder;
+  const ownedFolder = (current: Mailbox, currentFolder: Folder) => ownsFolder(current, currentFolder) && freshFolderReady(current);
   const firstPageShown = (pane: HTMLElement, current: Mailbox, target: Folder, ticket: number) => {
     if (!ownedFolder(current, target) || current.list.ticket !== ticket || current.pages !== 1
       || pane.dataset.alphaThinReady !== listVisitOf(current, owner, generation)) return false;
     const list = pane.querySelector("ul[aria-label='Email messages']");
     return current.total === 0 ? pane.querySelector("[data-inbox-empty]") !== null
       : list !== null && listedMessageNodes(list, mail.shown(current))?.length === current.total;
+  };
+  const bindListRetry: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || failedListVisit === undefined) return;
+    return thinScreenDestination(button, () => {
+      const pane = retainedListRef.current;
+      const notice = button.closest("[data-inbox-list-error]");
+      if (!pane || !notice || !pane.contains(notice)) return undefined;
+      const machine = runtime.runSync(List);
+      const before = runtime.runSync(machine.get());
+      const current = (now: Mailbox) => retainedListRef.current === pane && !pane.inert && pane.contains(button)
+        && pane.dataset.alphaThinReady === failedListVisit && ownsFolder(now, folder) && retryableFolder(now)
+        && listVisitOf(now, owner, generation) === failedListVisit && now.revision === state.revision;
+      if (!current(before)) return undefined;
+      const ticket = readFirstPage(before).state.list.ticket;
+      refreshGuard = current;
+      return (anchor) => anchor === pane && retainedListRef.current === pane && !pane.inert
+        && !notice.isConnected && firstPageShown(pane, runtime.runSync(machine.get()), folder, ticket);
+    }, failedListVisit, "read");
   };
   const optionsVisit = folderReadVisit !== undefined && refresh !== undefined ? JSON.stringify([folderReadVisit, state.revision]) : undefined;
   const optionsCurrent = (pane: HTMLElement, trigger: HTMLButtonElement, current: Mailbox) => retainedListRef.current === pane && !pane.inert
@@ -944,7 +974,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   return (
     <>
       <div className="flex h-full min-h-0 min-w-0">
-        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer={searching ? undefined : "inbox-list"} data-alpha-thin-ready={listVisit}
+        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer={searching ? undefined : failedListVisit === undefined ? "inbox-list" : "inbox-list-unreachable"} data-alpha-thin-ready={listVisit}
           data-inbox-search-visit={searchVisit}
           data-alpha-thin-describe={describeSavedList ? "" : undefined} tabIndex={-1} inert={covered}
           onFocusCapture={() => { lastPaneRef.current = "list"; }}
@@ -973,6 +1003,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           } : undefined}
           notice={notice}
           onNoticeAction={notice === "reconnect" || notice === "leaseNeeded" ? reconnect : retryList}
+          thinRetry={failedListVisit === undefined ? undefined : bindListRetry}
           state={mustChoose ? undefined : kind}
           onStateAction={kind === "offline" || kind === "failed" ? retryList : asksSignIn ? signIn : connectGmail}
           chosen={draftsFolder ? shelf.picks.length : state.chosen.length}

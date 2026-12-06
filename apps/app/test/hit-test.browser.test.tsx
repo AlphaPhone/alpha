@@ -1542,11 +1542,14 @@ describe("Browser hit-test", () => {
     let offlineAccounts: Promise<void> | undefined;
     let sentPage: Promise<void> | undefined;
     let refreshedInbox: Promise<void> | undefined;
+    let inboxUnavailable = false;
     const mount = () => openOver(fakeWorld(world, { cloud: async (request) => {
       const url = new URL(request.url);
       if (offlineAccounts !== undefined && url.pathname === "/api/v1/eliza/google/accounts") await offlineAccounts;
       const answer = await cloud(request);
       if (sentPage !== undefined && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:sent") await sentPage;
+      if (inboxUnavailable && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:inbox"
+        && !url.searchParams.has("pageToken")) return Response.json({ error: "temporarily_unavailable" }, { status: 503 });
       if (refreshedInbox !== undefined && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:inbox"
         && !url.searchParams.has("pageToken")) await refreshedInbox;
       return answer;
@@ -1656,6 +1659,56 @@ describe("Browser hit-test", () => {
     }
     await expect.element(newRow).toBeVisible();
     expect(menu?.isConnected).toBe(false);
+    expect(folders.element().closest("[data-alpha-subview='inbox-list']")).toBe(originalPane);
+    inboxUnavailable = true;
+    await options.click();
+    await refreshMail.click();
+    const failedList = page.getByText("Gmail could not be reached", { exact: true });
+    const tryAgain = page.getByRole("button", { name: "Try again", exact: true });
+    await expect.element(failedList).toBeVisible();
+    await expect.element(tryAgain).toBeEnabled();
+    const failedOffer = thinOffer();
+    expect(failedOffer).toMatchObject({ view: "inbox", layer: "inbox-list-unreachable", controls: expect.arrayContaining([
+      { role: "button", label: "Compose", id: expect.any(String) },
+      { role: "button", label: "More folders", id: expect.any(String) },
+      { role: "button", label: "Try again", id: expect.any(String) },
+    ]) });
+    expect(JSON.stringify(failedOffer)).not.toMatch(/Reconnect Gmail|Revised term sheet|gmail.example|temporarily_unavailable/u);
+    const staleRetry = failedOffer?.controls.find(({ label }) => label === "Try again")?.id ?? "";
+    const beforeOwnerRetry = inboxReads();
+    await tryAgain.click();
+    await expect.poll(inboxReads).toBe(beforeOwnerRetry + 2);
+    await expect.element(failedList).toBeVisible();
+    expect(thinBridge()?.perform(staleRetry)).toBe("refused");
+
+    const repeatedRetry = thinOffer()?.controls.find(({ label }) => label === "Try again")?.id ?? "";
+    const beforeRepeatedRetry = inboxReads();
+    expect(thinBridge()?.perform(repeatedRetry)).toBe("pending");
+    await expect.poll(inboxReads).toBe(beforeRepeatedRetry + 2);
+    await expect.element(failedList).toBeVisible();
+    await expect.poll(() => thinBridge()?.status(repeatedRetry), { timeout: 4_500 }).toBe("uncertain");
+
+    inboxUnavailable = false;
+    const retryId = thinOffer()?.controls.find(({ label }) => label === "Try again")?.id ?? "";
+    const heldRetry = Promise.withResolvers<void>();
+    const recovered = "A recovered Inbox result";
+    world.inbox.mail.unshift(letter(79, recovered, ["INBOX"]));
+    const recoveredRow = list.getByRole("button", { name: new RegExp(recovered, "u") });
+    const beforeRetry = inboxReads();
+    refreshedInbox = heldRetry.promise;
+    try {
+      expect(thinBridge()?.perform(retryId)).toBe("pending");
+      await expect.poll(inboxReads).toBe(beforeRetry + 1);
+      await expect.element(recoveredRow).not.toBeInTheDocument();
+      expect(thinBridge()?.status(retryId)).toBe("pending");
+      heldRetry.resolve();
+      await expect.poll(() => thinBridge()?.status(retryId)).toBe("applied");
+    } finally {
+      refreshedInbox = undefined;
+      heldRetry.resolve();
+    }
+    await expect.element(recoveredRow).toBeVisible();
+    await expect.element(failedList).not.toBeInTheDocument();
     expect(folders.element().closest("[data-alpha-subview='inbox-list']")).toBe(originalPane);
     await expect.element(standup).toBeEnabled();
     const openSearch = page.getByRole("button", { name: "Search email", exact: true });
