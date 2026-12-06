@@ -283,6 +283,12 @@ Close list editor** dismissed a New list dialog with a synthetic unsaved
 name and returned to My Lists. Core confirmed the press. The draft name
 did not appear in My Lists.
 
+With signed Core from `a205cfd067`, Reminders from `021ed131ae` showed the
+correct **Save list** review but refused the approved write after the app
+refreshed the unchanged list. Reminders from `2e6df57971` confirmed that
+write after approval. The reviewed name replaced the original in My Lists
+and remained after restarting the app.
+
 With signed Core from `2e37b73c1e` and Calendar from `c752c22ef8`, Ask Alpha
 pressed **10 min** in an open Phone-calendar draft in the Android 35 lab.
 The elected Assistant read the draft controls, Core confirmed the action,
