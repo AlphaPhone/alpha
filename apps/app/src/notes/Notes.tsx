@@ -1023,43 +1023,66 @@ function VoiceNote(props: NoteDetailProps) {
   const canShowReview = pending !== undefined && voice.can(showTranscript, "Owner");
   const openReview = transcriptVisit && canShowReview;
   const shownReview = transcriptVisit && state.review.showing && state.review.shown === state.review.revision && voice.can(back, "Owner");
+  const captureOpenTranscript = (button: HTMLButtonElement) => {
+    if (!openReview || !transcriptReturnLayer) return undefined;
+    const pane = button.closest(`[data-alpha-thin-layer="${transcriptReturnLayer}"]`);
+    const before = readVoice();
+    if (!pane || transcriptRef.current !== null || before !== state || !samePending(before)
+      || before.review.showing || !transcriptPlaybackReady()) return undefined;
+    return () => {
+      const dialog = transcriptRef.current;
+      const after = readVoice();
+      const returnLayer = naturallyFinished(after) ? voiceNoteLayer : transcriptReturnLayer;
+      return pane.isConnected && dialog?.getAttribute("data-state") === "open"
+        && dialog.querySelector(`button[data-alpha-thin-control="${returnLayer}"]`) !== null
+        && after.review.showing && after.review.revision === before.review.revision
+        && after.review.shown === before.review.revision && samePending(after) ? dialog : undefined;
+    };
+  };
+  const showTranscriptReview = (button: HTMLButtonElement) => {
+    const shown = captureOpenTranscript(button);
+    const opened = voice.send(showTranscript, From.owner);
+    reportScreenPress(button, opened.then((result) => Exit.isSuccess(result) && shown
+      ? () => shown()?.querySelector("[data-alpha-assistant-in-layer]") != null : false));
+  };
   const bindTranscriptReview = (button: HTMLButtonElement | null) => {
     reviewButtonRef.current = button;
-    if (!button || !openReview || !transcriptReturnLayer) return;
+    if (!button || !openReview) return;
     const cleanup = thinScreenDestination(button, () => {
-      const pane = button.closest(`[data-alpha-thin-layer="${transcriptReturnLayer}"]`);
-      const before = readVoice();
-      if (!pane || transcriptRef.current !== null || before !== state || !samePending(before)
-        || before.review.showing || !transcriptPlaybackReady()) return undefined;
-      return (anchor) => {
-        const after = readVoice();
-        return pane.isConnected && anchor === transcriptRef.current && anchor.getAttribute("data-state") === "open"
-          && anchor.querySelector(`button[data-alpha-thin-control="${naturallyFinished(after) ? voiceNoteLayer : transcriptReturnLayer}"]`) !== null
-          && after.review.showing && after.review.revision === before.review.revision
-          && after.review.shown === before.review.revision && samePending(after);
-      };
+      const shown = captureOpenTranscript(button);
+      return shown && ((anchor) => anchor === shown());
     }, state);
     return () => {
       cleanup();
       if (reviewButtonRef.current === button) reviewButtonRef.current = null;
     };
   };
+  const captureDismissTranscript = (button: HTMLButtonElement) => {
+    if (!shownReview) return undefined;
+    const dialog = transcriptRef.current;
+    const trigger = moreRef.current;
+    const pane = trigger?.closest("section");
+    const before = readVoice();
+    if (!dialog?.contains(button) || dialog.getAttribute("data-state") !== "open" || !pane || !trigger || before !== state
+      || !before.review.showing || before.review.shown !== before.review.revision || !samePending(before) || !transcriptPlaybackReady()) return undefined;
+    return () => {
+      const after = readVoice();
+      const opener = reviewButtonRef.current;
+      return !dialog.isConnected && transcriptRef.current === null && pane.isConnected && moreRef.current === trigger && pane.contains(trigger)
+        && opener !== null && pane.contains(opener) && !opener.disabled && samePending(after)
+        && !after.review.showing && after.review.revision === before.review.revision ? pane : undefined;
+    };
+  };
+  const dismissTranscriptReview = (button: HTMLButtonElement) => {
+    const restored = captureDismissTranscript(button);
+    const closed = voice.send(back, From.owner);
+    reportScreenPress(button, closed.then((result) => Exit.isSuccess(result) && restored ? () => restored() !== undefined : false));
+  };
   const bindDismissTranscript = (button: HTMLButtonElement | null) => {
-    if (!button || !shownReview || !transcriptReturnLayer) return;
+    if (!button || !shownReview) return;
     return thinScreenDestination(button, () => {
-      const dialog = transcriptRef.current;
-      const trigger = moreRef.current;
-      const pane = trigger?.closest("section");
-      const before = readVoice();
-      if (!dialog?.contains(button) || dialog.getAttribute("data-state") !== "open" || !pane || !trigger || before !== state
-        || !before.review.showing || before.review.shown !== before.review.revision || !samePending(before) || !transcriptPlaybackReady()) return undefined;
-      return (anchor) => {
-        const after = readVoice();
-        const opener = reviewButtonRef.current;
-        return !dialog.isConnected && transcriptRef.current === null && anchor === pane && moreRef.current === trigger && pane.contains(trigger)
-          && opener !== null && pane.contains(opener) && !opener.disabled && samePending(after)
-          && !after.review.showing && after.review.revision === before.review.revision;
-      };
+      const restored = captureDismissTranscript(button);
+      return restored && ((anchor) => anchor === restored());
     }, state, undefined, transcriptPlaying ? voiceNoteLayer : undefined);
   };
   const restingLayer = canPlay || (close && state.play.status === "Idle") ? voiceNoteLayer : undefined;
@@ -1186,7 +1209,8 @@ function VoiceNote(props: NoteDetailProps) {
         data-screen-press-receipt={offersTranscription ? "" : undefined} data-screen-observe-only={offersTranscription ? undefined : ""}
         className="mt-4" variant="secondary" onClick={(event) => generate(event.currentTarget, true)}>Try again</Button>}
       {canShowReview && <Button ref={bindTranscriptReview} data-alpha-thin-control={openReview ? voiceTranscriptLayer : undefined}
-        className="mt-4" variant="secondary" onClick={() => void voice.send(showTranscript, From.owner)}>Review transcript</Button>}
+        data-screen-press-receipt={openReview ? "" : undefined} data-screen-observe-only={openReview ? undefined : ""}
+        className="mt-4" variant="secondary" onClick={(event) => showTranscriptReview(event.currentTarget)}>Review transcript</Button>}
       {state.writing.outcome === "Refused" && <Alert variant="warn" className="mt-4">{pinWrite ? "Couldn't update pin" : "Couldn't add transcript"}</Alert>}
       {state.writing.outcome === "Unknown" && <Alert variant="warn" className="mt-4">{pinWrite ? "Pin unconfirmed" : "Transcript unconfirmed"}</Alert>}
       {state.play.status === "Failed" && <Alert variant="warn" className="mt-4">Playback failed</Alert>}
@@ -1194,6 +1218,7 @@ function VoiceNote(props: NoteDetailProps) {
       <Sheet open={pending !== undefined && state.review.showing} onOpenChange={(open) => { if (!open && state.review.showing && voice.can(back, "Owner")) void voice.send(back, From.owner); }}>
         <SheetContent
           ref={transcriptRef}
+          withAskAlpha={shownReview}
           data-screen-withheld={shownReview ? undefined : ""}
           data-alpha-thin-layer={shownReview ? voiceTranscriptLayer : undefined}
           data-alpha-thin-describe={shownReview ? "" : undefined}
@@ -1202,7 +1227,8 @@ function VoiceNote(props: NoteDetailProps) {
           actions={<>
             {voice.can(back, "Owner") && <Button ref={shownReview ? bindDismissTranscript : undefined}
               data-alpha-thin-control={shownReview ? transcriptReturnLayer : undefined} variant="secondary" size="lg"
-              onClick={() => void voice.send(back, From.owner)}>Cancel</Button>}
+              data-screen-press-receipt={shownReview ? "" : undefined}
+              onClick={(event) => dismissTranscriptReview(event.currentTarget)}>Cancel</Button>}
             {voice.can(addTranscript, "Owner") && <Button data-screen-withheld="" size="lg" onClick={() => void voice.send(addTranscript, From.owner)}>Add to note</Button>}
           </>}
         >

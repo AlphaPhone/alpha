@@ -185,9 +185,9 @@ pure def alwaysTheTranscriptIsAPrefixOfTheAudio(v: VoiceNote): bool =
 On a saved voice note with a transcript already waiting, Ask Alpha can
 press Review transcript and then Cancel in that same sheet, at rest or
 during confirmed playback. The sheet shares its fixed title and Cancel
-label. The transcript and Add to note stay with the owner. Closing retains
-the unadded transcript, and the same playback can continue or finish on its
-own.
+label. The Launcher places Ask Alpha in that same sheet. The transcript and
+Add to note stay with the owner. Closing retains the unadded transcript, and
+the same playback can continue or finish on its own.
 
 ```quint
 pure def canShowTranscript(v: VoiceNote, by: Actor): bool =

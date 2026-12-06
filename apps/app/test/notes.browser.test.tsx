@@ -83,10 +83,10 @@ it('Works Launcher voice transcription (spec/app/notes/voice.md, "Story: Read an
   await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
   const noteRegion = page.getByRole("region", { name: title, exact: true });
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const askToPress = async (label: "Generate transcript" | "Try again" | "Cancel transcription", id: string) => {
-    const open = ask.getByRole("button", { name: "Open conversation", exact: true });
+  const askToPress = async (label: "Generate transcript" | "Try again" | "Cancel transcription" | "Review transcript" | "Cancel", id: string, scope = ask) => {
+    const open = scope.getByRole("button", { name: "Open conversation", exact: true });
     if (open.query() !== null) await open.click();
-    await ask.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    await scope.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Working on this recording."];
     world.ask.nextActions = () => {
@@ -94,7 +94,7 @@ it('Works Launcher voice transcription (spec/app/notes/voice.md, "Story: Read an
       alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
       return [directProposal(id)];
     };
-    await ask.getByRole("button", { name: "Send", exact: true }).click();
+    await scope.getByRole("button", { name: "Send", exact: true }).click();
     await expect.poll(() => world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
       expect.objectContaining({ role: "button", label }),
     ]));
@@ -119,9 +119,30 @@ it('Works Launcher voice transcription (spec/app/notes/voice.md, "Story: Read an
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "cancel-launcher-transcript", outcome: "applied" }));
   await expect.element(noteRegion.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
   held.resolve(words);
+  await later(alpha, 150);
   expect(noteRegion.element()).toBe(mounted);
-  await expect.element(noteRegion.getByRole("button", { name: "Review transcript", exact: true })).not.toBeInTheDocument();
+  const reviewTranscript = noteRegion.getByRole("button", { name: "Review transcript", exact: true });
+  await expect.element(reviewTranscript).not.toBeInTheDocument();
   expect({ requests, revision: world.notes.revision }).toEqual({ requests: 2, revision });
+  world.voice.noteTranscription = () => { requests += 1; return Promise.resolve(words); };
+  await askToPress("Try again", "stage-launcher-transcript");
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "stage-launcher-transcript", outcome: "applied" }));
+  await expect.element(reviewTranscript).toBeEnabled();
+  await askToPress("Review transcript", "review-launcher-transcript");
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "review-launcher-transcript", outcome: "applied" }));
+  const dialog = page.getByRole("dialog", { name: "Review transcript", exact: true });
+  await expect.element(dialog.getByText(words, { exact: true })).toBeVisible();
+  const reviewAsk = dialog.getByRole("region", { name: "Ask Alpha", exact: true });
+  await expect.element(reviewAsk, { timeout: 3_000 }).toBeInTheDocument();
+  await askToPress("Cancel", "dismiss-launcher-transcript", reviewAsk);
+  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", layer: "Review transcript", controls: [
+    { role: "button", label: "Cancel" },
+  ] } });
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "dismiss-launcher-transcript", outcome: "applied" }));
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(reviewTranscript).toBeEnabled();
+  expect(noteRegion.element()).toBe(mounted);
+  expect({ requests, revision: world.notes.revision }).toEqual({ requests: 3, revision });
   await close();
 });
 
