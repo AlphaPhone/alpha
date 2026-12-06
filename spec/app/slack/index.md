@@ -175,6 +175,12 @@ for the newest ticket. A cleared search, or a section or workspace chosen,
 reads the conversations at once: a search waits the whole typing pause
 when something is typed, and not at all when it is cleared.
 
+In a linked standalone Slack workspace, Ask Alpha can fill **Search Slack**
+and press **Clear search** in the same workspace and section. A request is
+confirmed when its accepted results or the empty state are visible. Changing
+the query, section or workspace retires the previous action. The offer
+contains the fixed control labels and leaves the query and results private.
+
 ```quint
 import read as R from "../../kit/read"
 

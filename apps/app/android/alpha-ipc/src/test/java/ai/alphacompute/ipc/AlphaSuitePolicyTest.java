@@ -1712,6 +1712,30 @@ public final class AlphaSuitePolicyTest {
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(contacts, edit, reviewJson.replace("contacts-new", "contacts-edit")));
     }
 
+    @Test public void admitsSearchAlongsidePublicSlackSections() {
+        var slack = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Slack"), ThinNotesObservation.APP_ACTION);
+        String offer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"slack","layer":"slack-sections","revision":8,"controls":[
+              {"role":"field","label":"Search Slack","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+              {"role":"button","label":"Clear search","id":"644ec0a6-e56e-4ed4-aaf0-53b384d24285"},
+              {"role":"tab","label":"All"},
+              {"role":"tab","label":"Channels","id":"bdeca617-7afb-4242-905f-ca38754fbceb"},
+              {"role":"tab","label":"DMs","id":"fdd69bcd-0dc4-4a9e-af16-67f7afa7bc49"}]}
+            """;
+        var allowed = ThinNotesObservation.offer(slack, offer);
+        assertNotNull(allowed);
+        assertEquals(List.of("Search Slack", "Clear search", "All", "Channels", "DMs"),
+            allowed.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.readsSlackSearch(slack, allowed.layer(), "field", "Search Slack"));
+        assertTrue(ThinNotesObservation.readsSlackSearch(slack, allowed.layer(), "button", "Clear search"));
+        assertFalse(ThinNotesObservation.needsActionFocus(slack, allowed.layer(), "button", "Clear search"));
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("slack-sections", "slack-thread")));
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("\"field\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("Clear search", "Private fixture query")));
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("\"label\":\"Search Slack\"", "\"label\":\"Search Slack\",\"value\":\"Private query\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(slack.app(), ThinNotesObservation.ACTION), offer));
+    }
+
     @Test public void admitsOnlyBackInASignedSlackThread() {
         var policy = AlphaSuitePolicy.defaults();
         var slack = new ThinNotesObservation.Profile(policy.ruleForView("Slack"), ThinNotesObservation.APP_ACTION);

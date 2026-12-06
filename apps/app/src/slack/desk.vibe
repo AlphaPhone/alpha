@@ -42,6 +42,7 @@ export interface SlackShown {
   readonly conversations: readonly SlackConversationView[]
   readonly more: string | undefined
   readonly matches: SlackSearchPage["matches"]
+  readonly loadedListTicket: number | undefined
   readonly open: SlackConversationView | undefined
   readonly messages: readonly SlackMessageView[]
   readonly older: string | undefined
@@ -58,11 +59,11 @@ export interface SlackShown {
 }
 
 const emptyWorkspace: Partial<SlackShown> = {
-  conversations: [], more: undefined, matches: [], open: undefined, messages: [], older: undefined, replies: [], people: [], told: undefined,
+  conversations: [], more: undefined, matches: [], loadedListTicket: undefined, open: undefined, messages: [], older: undefined, replies: [], people: [], told: undefined,
 }
 
 const nothingShown: SlackShown = {
-  screen: slackScreenInitial, signIn: "unknown", accounts: [], joining: false, trouble: undefined, conversations: [], more: undefined, matches: [],
+  screen: slackScreenInitial, signIn: "unknown", accounts: [], joining: false, trouble: undefined, conversations: [], more: undefined, matches: [], loadedListTicket: undefined,
   open: undefined, messages: [], older: undefined, replies: [], drafts: [], people: [], directory: {}, told: undefined, unreadIn: {},
   card: { connected: false, unread: 0, mentions: 0, rows: [], current: false },
 }
@@ -94,11 +95,17 @@ export function sectionCounts(shown: SlackShown, accountId: string | undefined):
   }
 }
 
+export interface SlackSearchRead {
+  readonly current: () => boolean
+  readonly started: (ticket: number) => void
+}
+
 /** The owner's Slack workspaces as the agent holds them, and what the Slack screen shows of them. */
 export service SlackDesk {
   readonly shown: Shelf<SlackShown>
   can(event: SlackScreenEvent): boolean
   act(event: SlackScreenEvent, stillOpen?: () => boolean): void!!
+  search(query: string, read?: SlackSearchRead): void!!
   /** The screen's number for the workspace, conversation or thread the agent names `id`, given it now if it has none. */
   numberOf(kind: "workspace" | "channel" | "thread", id: string): number
   /** The screen's number for a workspace, conversation or thread already shown, which every one is numbered as it is: what a screen draws with. */
@@ -327,9 +334,12 @@ effect function carryOne(ctx: CarryContext, fx: SlackScreenEffect, text: string,
       const page = ctx.client.conversations(account, sectionNames[fx.section], fx.query) catch () => undefined
       const found = fx.query === "" ? undefined : ctx.client.search(account, fx.query) catch () => undefined
       if (ctx.shown.get().screen.listTicket !== fx.ticket) return
+      try ctx.show({
+        ...(page === undefined ? {} : { conversations: page.conversations, more: page.nextCursor }),
+        matches: found?.matches ?? [],
+        loadedListTicket: page !== undefined && (fx.query === "" || found !== undefined) ? fx.ticket : undefined,
+      })
       try ctx.carry(try ctx.sent({ type: "listAnswered", ticket: fx.ticket }))
-      if (page !== undefined) try ctx.show({ conversations: page.conversations, more: page.nextCursor })
-      try ctx.show({ matches: found?.matches ?? [] })
       return
     }
     case "ReadSlackHistory": {
@@ -613,6 +623,12 @@ const made = effect {
     can: (event) => slackScreenEnabled(shown.get().screen, event),
     effect act(event, stillOpen) {
       try carry(try acted(event, stillOpen))
+    },
+    effect search(query, read) {
+      if (read?.current() === false) return
+      const out = try acted({ type: "search", query })
+      for (const emitted of out) if (emitted.tag === "ListSlackConversations") read?.started(emitted.ticket)
+      try carry(out)
     },
     numberOf: (kind, id) => numbers[kind].of(id),
     numberShown: (kind, id) => numbers[kind].known(id),

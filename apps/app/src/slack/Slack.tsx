@@ -1,4 +1,4 @@
-// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"
+// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: Search my Slack workspace"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"
 import {
   AppHeader,
   AssistantMessageDraftCard,
@@ -47,13 +47,14 @@ import type { ManagedRuntime } from "effect";
 import { Bell, BellOff, ChevronDown, Copy, Ellipsis, FileText, Hash, Image, Info, Lock, LogOut, MessageSquare, Plus, SquarePen, Users } from "lucide-react";
 import { type ChangeEvent, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { slackMentionOpensProfile, slackMentionReads } from "../../gen/app__slack.ts";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
-import { SlackDesk, type SlackPerson, type SlackShown, type SlackUploadOutcome, sectionCounts } from "./desk.vibe";
+import { SlackDesk, type SlackPerson, type SlackSearchRead, type SlackShown, type SlackUploadOutcome, sectionCounts } from "./desk.vibe";
 import {
   formatSlackSearchChannel,
   formatSlackText,
@@ -1091,6 +1092,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
   thinList?: string;
 }) {
   const bindList = useMessagingListVisit(thinList);
+  const standalone = use(StandaloneView) === "Slack";
   const [switching, setSwitching] = useState(false);
   const [writing, setWriting] = useState(false);
   const [leaving, setLeaving] = useState<string | undefined>(undefined);
@@ -1133,6 +1135,60 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
   const channelEntries = entries.filter((entry) => entry.kind === "channel-public" || entry.kind === "channel-private");
   const directEntries = entries.filter((entry) => entry.kind === "direct" || entry.kind === "group");
   const groupedAll = screen.section === "SlackAllSection" && !searching && channelEntries.length > 0 && directEntries.length > 0;
+  const loaded = !screen.listing && shown.loadedListTicket === screen.listTicket;
+  const offersSearch = standalone && loaded && account !== undefined && screen.workspace > 0 && !shown.joining
+    && shown.trouble === undefined && !switching && !writing && leaving === undefined;
+  let clearRead: SlackSearchRead | undefined;
+  const changeSearch = (next: string, read = clearRead) => {
+    clearRead = undefined;
+    const expected = next.trim();
+    setDraftQuery({ text: next, expected, fromTicket: screen.listTicket, fromQuery: screen.query });
+    if (desk.can({ type: "search", query: expected })) run(runtime, (d) => d.search(expected, read));
+  };
+  const prepareSearch = (input: HTMLInputElement, next: string) => {
+    const workspace = input.closest("[data-alpha-slack-list]");
+    if (!workspace) return undefined;
+    const expected = next.trim();
+    const sameWorkspace = (latest: SlackShown) => {
+      const linked = desk.accountShown();
+      return account !== undefined && linked?.accountId === account.accountId && linked.teamId === account.teamId
+        && linked.userId === account.userId && latest.screen.workspace === screen.workspace
+        && latest.screen.section === screen.section && latest.screen.channel === 0
+        && !latest.joining && latest.trouble === undefined && workspace.contains(input)
+        && workspace.closest("[hidden],[inert],[aria-hidden='true']") === null;
+    };
+    const current = () => {
+      const latest = desk.shown.get();
+      return sameWorkspace(latest) && latest.screen.listTicket === screen.listTicket
+        && latest.screen.query === screen.query && latest.loadedListTicket === screen.listTicket && !latest.screen.listing;
+    };
+    if (!offersSearch || !current() || input.value !== query || next.length > 4_000
+      || !desk.can({ type: "search", query: expected })) return undefined;
+    let ticket: number | undefined;
+    const read: SlackSearchRead = { current, started: (issued) => { ticket = issued; } };
+    const confirmed = () => {
+      const latest = desk.shown.get();
+      return ticket !== undefined && sameWorkspace(latest) && latest.screen.listTicket === ticket
+        && !latest.screen.listing && latest.loadedListTicket === ticket && latest.screen.query === expected && input.value === next
+        && workspace.getAttribute("data-alpha-slack-read") === String(ticket)
+        && workspace.querySelector("[data-alpha-slack-result]")?.checkVisibility() === true;
+    };
+    return { workspace, read, confirmed };
+  };
+  const bindSearch = (input: HTMLInputElement | null) => input === null ? undefined : bindScreenFill(input, (next) => {
+    const pending = prepareSearch(input, next);
+    return pending && { apply: () => changeSearch(next, pending.read), confirmed: pending.confirmed, retainedField: true };
+  });
+  const bindClear = (button: HTMLButtonElement | null) => {
+    if (button === null) return undefined;
+    return thinScreenDestination(button, () => {
+      const input = button.parentElement?.querySelector<HTMLInputElement>("input[type='search']");
+      const pending = input && prepareSearch(input, "");
+      if (!pending || !pending.workspace.contains(button)) return undefined;
+      clearRead = pending.read;
+      return (shown) => shown === pending.workspace && !button.isConnected && pending.confirmed();
+    }, String(screen.listTicket), "read");
+  };
   const openConversation = useCallback((id: string) => {
     const channel = desk.numberShown("channel", id);
     const opens: SlackScreenEvent | undefined = channel === undefined ? undefined : { type: "openConversation", channel };
@@ -1161,6 +1217,8 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
       )}
       className={launcherTop}
       data-alpha-slack-list
+      data-alpha-thin-layer={standalone ? "slack-sections" : undefined}
+      data-alpha-slack-read={standalone && loaded ? screen.listTicket : undefined}
       actions={(
         <div className="flex shrink-0 items-center">
           <Button variant="ghost" size="icon" aria-label="New message" disabled={account === undefined} onClick={() => setWriting(true)}>
@@ -1189,11 +1247,11 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
         placeholder="Search"
         clearLabel="Clear search"
         value={query}
-        onValueChange={(next) => {
-          setDraftQuery({ text: next, expected: next.trim(), fromTicket: screen.listTicket, fromQuery: screen.query });
-          const event: SlackScreenEvent = { type: "search", query: next.trim() };
-          if (desk.can(event)) run(runtime, (d) => d.act(event));
-        }}
+        ref={offersSearch ? bindSearch : undefined}
+        data-alpha-thin-control={offersSearch ? "" : undefined}
+        data-screen-value-withheld={standalone ? "" : undefined}
+        clearButtonProps={offersSearch && searching ? { ref: bindClear, "data-alpha-thin-control": "slack-sections", "data-consequence": "none" } : undefined}
+        onValueChange={changeSearch}
       />
       <Tabs
         value={screen.section}
@@ -1205,7 +1263,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
           if (desk.can(event)) run(runtime, (d) => d.act(event));
         }}
       >
-        <TabsList aria-label="Slack sections" data-alpha-thin-layer="slack-sections" className="max-w-full flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <TabsList aria-label="Slack sections" className="max-w-full flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {SECTION_TABS.map((tab) => {
             const showCount = tab.counted && counts[tab.value] > 0;
             return (
@@ -1231,11 +1289,11 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
           <Skeleton className="h-12 w-full" />
         </div>
       ) : shown.conversations.length === 0 && !searching ? (
-        <EmptyState title="No conversations" icon={<Hash />} />
+        <EmptyState title="No conversations" icon={<Hash />} data-alpha-slack-result="" />
       ) : shown.conversations.length === 0 && searching && shown.matches.length === 0 ? (
-        <EmptyState title="No results" icon={<Hash />} />
+        <EmptyState title="No results" icon={<Hash />} data-alpha-slack-result="" />
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2" data-alpha-slack-result={shown.conversations.length > 0 ? "" : undefined}>
           {groupedAll ? (
             <div role="region" aria-label="Slack conversations" className="flex flex-col gap-3">
               <div className="flex flex-col gap-0.5">
@@ -1258,7 +1316,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
         </div>
       )}
       {searching && shown.matches.length > 0 ? (
-        <ListGroup aria-label="Messages">
+        <ListGroup aria-label="Messages" data-alpha-slack-result="">
           {shown.matches.map((match) => {
             const channel = desk.numberShown("channel", match.channel);
             const opens: SlackScreenEvent | undefined = channel === undefined ? undefined : { type: "openConversation", channel };

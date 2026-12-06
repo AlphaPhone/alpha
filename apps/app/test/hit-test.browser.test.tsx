@@ -4671,6 +4671,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  // spec/app/slack/index.md, "Story: Search my Slack workspace"
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
   it('Uses thin messaging tabs and drafts (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
@@ -4922,10 +4923,49 @@ describe("Browser hit-test", () => {
       ts: "1700000100.000100", user: "U2", userName: "ana", text: "Slack history stays private", replyCount: 1,
       latestReply: "1700000101.000100", reactions: [], edited: false, own: false,
     }]);
-    await openOver(fakeWorld(slack), only("view:Slack", "notice"), { world: slack, surface: { mode: "app", view: "Slack" } });
+    const slackApp = await openOver(fakeWorld(slack), only("view:Slack", "notice"), { world: slack, surface: { mode: "app", view: "Slack" } });
     const channel = page.getByRole("button", { name: /fixture-confidential-channel/ });
     await expect.element(channel).toBeVisible();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["All", "Channels", "DMs"]);
+    const slackSearch = page.getByRole("searchbox", { name: "Search Slack", exact: true });
+    await expect.element(slackSearch).toBeEnabled();
+    const searchOffer = thinOffer();
+    expect(searchOffer?.controls.map(({ label }) => label)).toEqual(["Search Slack", "All", "Channels", "DMs"]);
+    const searchId = searchOffer?.controls.find(({ label }) => label === "Search Slack")?.id ?? "";
+    const heldSearch = Promise.withResolvers<void>();
+    slack.slack.holdConversations = new Map([[slackAccount, heldSearch.promise]]);
+    const query = "Slack history";
+    try {
+      expect(thinBridge()?.perform(searchId, query)).toBe("pending");
+      await expect.element(slackSearch).toHaveValue(query);
+      await expect.poll(async () => {
+        if (slack.slack.holdConversations?.has(slackAccount)) await later(slackApp.alpha, 100);
+        return slack.slack.holdConversations?.has(slackAccount);
+      }).toBe(false);
+      expect(thinBridge()?.status(searchId)).toBe("pending");
+      expect(slack.slack.searched).toEqual([]);
+    } finally {
+      heldSearch.resolve();
+    }
+    await expect.poll(() => slack.slack.searched).toEqual([query.toLowerCase()]);
+    const match = page.getByText("Slack history stays private", { exact: true });
+    await expect.element(match).toBeVisible();
+    await expect.poll(() => thinBridge()?.status(searchId)).toBe("applied");
+    const onSearch = thinOffer();
+    const retiredClear = onSearch?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+    expect(retiredClear).not.toBe("");
+    expect(JSON.stringify(onSearch)).not.toMatch(/Slack history|fixture-confidential-channel|T724311|U724392/u);
+    await slackSearch.fill("No matching confidential results");
+    await expect.poll(async () => {
+      if (slack.slack.searched.length < 2) await later(slackApp.alpha, 100);
+      return slack.slack.searched;
+    }).toEqual([query.toLowerCase(), "no matching confidential results"]);
+    await expect.element(page.getByText("No results", { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(retiredClear)).toBe("refused");
+    await actThin("Clear search");
+    await expect.element(slackSearch).toHaveValue("");
+    await expect.element(channel).toBeVisible();
+    await expect.element(match).not.toBeInTheDocument();
+    expect([slack.slack.searched, slack.slack.posted]).toEqual([[query.toLowerCase(), "no matching confidential results"], []]);
     expect(JSON.stringify(thinOffer())).not.toContain(workspace);
     await actThin("DMs");
     await expect.element(page.getByRole("tab", { name: "DMs", exact: true })).toHaveAttribute("aria-selected", "true");

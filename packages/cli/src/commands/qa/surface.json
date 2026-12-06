@@ -355,6 +355,8 @@
     {"id":"slack.open","area":"slack","kind":"open","what":"Open Slack","cases":["chat-apps.slack-open","screen.open-slack","chat-apps.slack-connect"],"journeys":["slack.test.tsx"]},
     {"id":"slack.see","area":"slack","kind":"see","what":"What is on Slack, as the agent reads it","cases":["screen.see-slack"],"journeys":[]},
     {"id":"slack.standalone-conversation-back","area":"slack","kind":"button","what":"Return from an ordinary Slack conversation with an empty draft to the same workspace and section","cases":[],"journeys":["hit-test.browser.test.tsx"]},
+    {"id":"slack.standalone-search","area":"slack","kind":"field","what":"Fill Search Slack in the active workspace and confirm its visible results","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
+    {"id":"slack.standalone-clear-search","area":"slack","kind":"button","what":"Clear the current Slack search and return to the same workspace and section","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"slack.send","area":"slack","kind":"crud-create","resource":"slack message","what":"Send a message after a review","cases":["chat-apps.slack-send"],"journeys":["slack.test.tsx"]},
     {"id":"slack.today","area":"slack","kind":"crud-read","resource":"slack message","what":"Say who messaged me today","cases":["chat-apps.slack-today"],"journeys":[]},
     {"id":"slack.summarize","area":"slack","kind":"crud-read","resource":"slack message","what":"Summarize my messages","cases":["chat-apps.slack-summarize"],"journeys":[]},

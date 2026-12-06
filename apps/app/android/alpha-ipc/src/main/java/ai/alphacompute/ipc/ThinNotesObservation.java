@@ -156,6 +156,12 @@ public final class ThinNotesObservation {
             && "button".equals(role) && "Clear filter".equals(label);
     }
 
+    public static boolean readsSlackSearch(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "slack".equals(profile.app().id())
+            && "slack-sections".equals(layer) && ("field".equals(role) && "Search Slack".equals(label)
+                || "button".equals(role) && "Clear search".equals(label));
+    }
+
     public static boolean stepsBrowserFind(Profile profile, String layer, String role, String label) {
         return profile != null && "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "browser-find".equals(layer) && "button".equals(role) && label != null && BROWSER_FIND_STEPS.contains(label);
@@ -246,6 +252,8 @@ public final class ThinNotesObservation {
             boolean telegramChat = "telegram-chat".equals(layer);
             boolean telegramMenu = "telegram-chat-options".equals(layer);
             boolean telegramSearch = "telegram-chat-search".equals(layer);
+            boolean slackApp = "slack".equals(profile.app().id());
+            boolean slackSections = "slack-sections".equals(layer);
             boolean slackThread = "slack-thread".equals(layer);
             boolean mapsSearch = "maps-search".equals(layer);
             boolean directions = "maps-directions".equals(layer);
@@ -294,7 +302,8 @@ public final class ThinNotesObservation {
             if (inboxList && !inbox) return null;
             if (inboxMessage && (!inbox || controls.length() != 1)) return null;
             if (inboxSearch && (!inbox || controls.length() != 2)) return null;
-            if (slackThread && (!"slack".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if (slackSections && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() > 5)) return null;
+            if (slackThread && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (directions && (!maps(profile) || controls.length() > 3)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
             if ((telegramChat || telegramMenu) && (!telegram || controls.length() != 1)) return null;
@@ -413,6 +422,9 @@ public final class ThinNotesObservation {
                 boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
                 boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;
                 boolean clearPhotoFilter = id != null && !disabled && consequence == null && clearsPhotoFilter(profile, layer, role, label);
+                boolean slackSearch = id != null && !disabled && consequence == null && readsSlackSearch(profile, layer, role, label);
+                boolean slackSection = "tab".equals(role) && !disabled && consequence == null
+                    && ("All".equals(label) || "Channels".equals(label) || "DMs".equals(label));
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
@@ -474,6 +486,8 @@ public final class ThinNotesObservation {
                         || (("Close chat search".equals(label) || "Clear chat search".equals(label)) && !telegramSearch)
                         || ("Search in chat".equals(label) && !telegramMenu && !telegramSearch)))
                     || (slackThread && (id == null || !"button".equals(role) || !"Back to channel".equals(label)))
+                    || (slackSections && !(slackSection || slackSearch))
+                    || (slackApp && ("Search Slack".equals(label) || "Clear search".equals(label)) && !slackSearch)
                     || (cityPicker && (id == null || !("field".equals(role) && "Search cities".equals(label))
                         && !("button".equals(role) && ("Clear".equals(label) || "Close add city".equals(label)))))
                     || (browserLibrary && "Retry".equals(label) && id == null)

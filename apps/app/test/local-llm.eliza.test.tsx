@@ -359,6 +359,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Chat options" },
       },
       {
+        text: "Fill Search Slack with fixture roadmap", view: "slack", layer: "slack-sections",
+        controls: [{ role: "field", label: "Search Slack" }, { role: "tab", label: "Channels" }],
+        operation: { type: "screen_fill", label: "Search Slack", value: "fixture roadmap" },
+      },
+      {
+        text: "Press Clear search", view: "slack", layer: "slack-sections",
+        controls: [{ role: "field", label: "Search Slack" }, { role: "button", label: "Clear search" }],
+        operation: { type: "screen_press", label: "Clear search" },
+      },
+      {
         text: "Press Search in chat", view: "telegram", layer: "telegram-chat-options",
         controls: [{ role: "button", label: "Search in chat" }],
         operation: { type: "screen_press", label: "Search in chat" },
