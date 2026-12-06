@@ -281,6 +281,7 @@ public final class ThinNotesObservation {
             boolean fileSelection = singleFileSelection || "files-selection".equals(layer) || "files-selection-empty".equals(layer);
             int filesControlLimit = singleFileSelection ? 4 : fileSelection ? 2 : 1;
             boolean fileSelectedDetails = "files-selection-details".equals(layer);
+            boolean fileDestinationFolderDraft = "files-destination-folder-draft".equals(layer);
             String fileDestinationTitle = switch (layer) {
                 case "files-copy-to" -> "Copy to";
                 case "files-move-to" -> "Move to";
@@ -375,6 +376,7 @@ public final class ThinNotesObservation {
             if ((fileTrash || fileSelection || fileSelectedDetails || fileDestinationTitle != null) && (!files || !APP_ACTION.equals(profile.carrier())
                 || controls.length() < 1 || controls.length() > filesControlLimit)) return null;
             if (fileTrashItem && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if (fileDestinationFolderDraft && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 2)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if (browserSwitcher && (!browser || controls.length() > 2)) return null;
             if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
@@ -444,6 +446,7 @@ public final class ThinNotesObservation {
                 case "files-preview-options" -> fileActions ? "File actions" : null;
                 case "files-preview-details" -> fileDetails ? "File details" : null;
                 case "files-selection-details" -> "File details";
+                case "files-destination-folder-draft" -> "New folder";
                 case "files-filter" -> "Filter files";
                 case "files-trash" -> "Trash";
                 case "files-trash-item" -> "Trash item";
@@ -655,6 +658,8 @@ public final class ThinNotesObservation {
                     || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role)
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
+                    || (fileDestinationFolderDraft && (id == null || disabled || consequence != null
+                        || !(index == 0 && "field".equals(role) && "Name".equals(label) || index == 1 && "button".equals(role) && "Cancel".equals(label))))
                     || (files && ("Cancel selection".equals(label) || "Select all".equals(label)) && !fileSelection)
                     || (browserFindStep && (controls.length() != 4 || id == null || disabled || consequence != null
                         || !stepsBrowserFind(profile, layer, role, label)))

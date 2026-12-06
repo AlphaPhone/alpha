@@ -11,6 +11,12 @@ holds it, offers its volumes at the start, and starts the
 > told while it loads, when it could not be read or is empty, and move or
 > copy only into a folder as I was shown it.
 
+When the owner opens New folder inside a loaded Copy to or Move to
+picker, Ask Alpha can fill the visible Name field and press Cancel in
+Launcher and standalone Files. Cancel returns to the same picker,
+folder read and selection. The name stays in that draft, and these
+controls start no storage operation. Create remains the owner's action.
+
 ### The sheet holds whether it is open, the path it shows from a volume down, its reading, and the folders and names that reading found
 
 The path is empty while the sheet shows the volumes.

@@ -2703,6 +2703,28 @@ describe("Browser hit-test", () => {
     const destinationPath = copyDialog.getByRole("navigation", { name: "Destination path", exact: true });
     const destinationFolder = () => destinationPath.element().querySelector('[aria-current="location"]')?.textContent?.split(" › ").at(-1);
     await openCopy();
+    const keptPicker = copyDialog.element();
+    const beforeFolderDraft = library.files.calls.length;
+    await copyDialog.getByRole("button", { name: "New folder", exact: true }).click();
+    const nestedFolder = page.getByRole("dialog", { name: "New folder", exact: true });
+    const nestedField = nestedFolder.getByRole("textbox", { name: "Name", exact: true });
+    await expect.element(nestedField).toBeVisible();
+    const folderOffer = thinOffer();
+    expect(folderOffer).toMatchObject({ view: "files", layer: "files-destination-folder-draft", controls: [
+      { role: "field", label: "Name", id: expect.any(String) }, { role: "button", label: "Cancel", id: expect.any(String) },
+    ] });
+    const retainedName = folderOffer?.controls[0]?.id ?? "";
+    await nestedFolder.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(nestedFolder).not.toBeInTheDocument();
+    await copyDialog.getByRole("button", { name: "New folder", exact: true }).click();
+    expect(thinBridge()?.perform(retainedName, "Stale folder")).toBe("refused");
+    await actThin("Name", "Unsubmitted folder");
+    await expect.element(nestedField).toHaveValue("Unsubmitted folder");
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Unsubmitted folder|Create|Private download folder/u);
+    await actThin("Cancel");
+    await expect.element(nestedFolder).not.toBeInTheDocument();
+    await expect.element(copyDialog).toBeVisible();
+    expect([copyDialog.element() === keptPicker, library.files.calls.slice(beforeFolderDraft), paths()]).toEqual([true, [], original]);
     const copyOffer = thinOffer();
     expect(copyOffer).toMatchObject({ view: "files", layer: "files-copy-to", controls: [
       { role: "button", label: "Cancel", id: expect.any(String) },

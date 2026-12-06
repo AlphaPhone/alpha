@@ -34,7 +34,7 @@ import { Scan } from "./Scan.tsx";
 import { fileRowHeld, selectListedFile } from "./files.vibe";
 import { type scan, startScan } from "./scan.vibe";
 import { From } from "../runtime/index.vibe";
-import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenFill, fillElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import { type Answers, commitScreenFolder, prepareScreenFolder } from "./agent.vibe";
 
@@ -89,9 +89,10 @@ function dateRange(filter: Filter): string {
   if (filter.from === everything.from) return filter.to === everything.to ? "" : `Through ${date(filter.to)}`;
   return filter.to === everything.to ? `Since ${date(filter.from)}` : `${date(filter.from)} – ${date(filter.to)}`;
 }
+type FolderDraftParent = Pick<FilesState, "sheet" | "picked" | "items"> & { readonly picker: Element; readonly mode: "copy" | "move" };
 type Naming =
-  | { readonly work: Work; readonly name: string; readonly place: string; readonly destinationRead?: never }
-  | { readonly work: "NewFolder"; readonly name: string; readonly place?: never; readonly destinationRead: number };
+  | { readonly work: Work; readonly name: string; readonly place: string; readonly destination?: never }
+  | { readonly work: "NewFolder"; readonly name: string; readonly place?: never; readonly destination: FolderDraftParent; readonly edits: number };
 const changeWords: Record<Work, string> = { NewFolder: "make the folder", Rename: "rename it", MoveTo: "move them", CopyTo: "copy them" };
 
 /** The name the phone's storage gives a number: its volume's name at a volume's root, else the last step of its path. */
@@ -176,6 +177,7 @@ const singleSelectionLayer = "files-selection-single";
 const selectedDetailsLayer = "files-selection-details";
 const selectedDetailsDialog = `[role='dialog'][data-alpha-thin-layer='${selectedDetailsLayer}']`;
 const destinationLayers = { copy: "files-copy-to", move: "files-move-to" } as const;
+const destinationFolderDraftLayer = "files-destination-folder-draft";
 type ListingDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
 type Sort = Pick<ListingDisplay, "order" | "reversed">;
 type ListingChange = { readonly kind: "layout"; readonly layout: ListingDisplay["layout"]; readonly rows: number }
@@ -581,7 +583,7 @@ export function Files({ runtime, alpha }: FilesProps) {
   const ended = change.attempt.outcome;
   const currentPlace = libraryPlaceKey(state);
   const activeNaming = naming === undefined ? undefined
-    : naming.destinationRead !== undefined ? (state.sheet.open ? naming : undefined)
+    : naming.destination !== undefined ? (state.sheet.open ? naming : undefined)
     : naming.place === currentPlace || (atTop && primary !== undefined && naming.place === String(primary.id)) ? naming
     : undefined;
   const changeLayout = { type: "showAs", layout: grid ? "Rows" : "Grid" } as const;
@@ -1063,16 +1065,57 @@ function seesDetails(dialog: Element): boolean {
 function FileLayers({ runtime, state, destination, destinationCancel, closeDestination, onMoved, picked, naming, namingBack, selectedDetailsClose, closeDetails, setNaming, owner, tell, label, location }: FileLayersProps & Pick<FilesProps, "runtime">) {
   const [details] = detailed(state);
   const { change } = state;
-  const namingEvent = naming === undefined ? undefined : naming.destinationRead === undefined
+  const parent = naming?.destination;
+  const namingEvent = naming === undefined ? undefined : parent === undefined
     ? { type: "begin", work: naming.work, name: naming.name.trim() } as const
-    : { type: "beginDestinationFolder", destinationTicket: naming.destinationRead, name: naming.name.trim() } as const;
+    : { type: "beginDestinationFolder", destinationTicket: parent.sheet.reading.ticket, name: naming.name.trim() } as const;
   const newDestination = { type: "beginDestinationFolder", destinationTicket: state.sheet.reading.ticket, name: unnamed } as const;
   const destinationFolderFailed = change.work === "NewFolder" && change.folder === state.sheet.trail.at(-1)
     && (change.attempt.outcome === "Refused" || change.attempt.outcome === "Unknown");
   const renamedFrom = naming?.work === "Rename" ? picked[0]?.name : undefined;
   const validDraft = namingEvent !== undefined && validFileName(namingEvent.name) !== undefined && owner(namingEvent);
   const destinationTitle = destination === "copy" ? "Copy to" : "Move to";
-  const closeNaming = () => setNaming((draft) => draft === naming ? undefined : draft);
+  const sameDestination = (current: FilesState) => parent !== undefined && parent.mode === destination && parent.picker.isConnected
+    && current.sheet === parent.sheet && current.picked === parent.picked && current.items === parent.items && destinationReturnVisit(current) !== undefined;
+  const nestedDraft = naming?.destination !== undefined && sameDestination(state) ? naming : undefined;
+  const draftInFront = (control: HTMLElement) => {
+    const dialog = control.closest(`[role='dialog'][data-alpha-thin-layer='${destinationFolderDraftLayer}']`);
+    return dialog !== null && seeScreen(control.ownerDocument)?.root === dialog
+      && sameDestination(runtime.runSync(Machine.use((files) => files.get()))) ? dialog : undefined;
+  };
+  const bindDestinationName = (input: HTMLInputElement | null) => {
+    if (!input || !nestedDraft) return;
+    return bindScreenFill(input, (value) => {
+      const dialog = draftInFront(input);
+      if (!dialog || value.length > input.maxLength || /[\r\n\t]/u.test(value)) return undefined;
+      let entered = false;
+      return { apply: () => { entered = fillElement(input, value); }, retainedField: true,
+        confirmed: () => entered && draftInFront(input) === dialog && input.value === value };
+    });
+  };
+  const cancelDestinationDraft = (button: HTMLButtonElement) => {
+    const dialog = draftInFront(button);
+    if (!nestedDraft || !dialog) return undefined;
+    const { picker, mode } = nestedDraft.destination;
+    return (anchor: Element) => anchor === picker && !dialog.isConnected && picker.getAttribute("data-alpha-thin-layer") === destinationLayers[mode]
+      && sameDestination(runtime.runSync(Machine.use((files) => files.get())));
+  };
+  const closeNaming = (button?: HTMLButtonElement) => {
+    const arrived = button && nestedDraft ? cancelDestinationDraft(button) : undefined;
+    if (button && nestedDraft && arrived === undefined) {
+      reportScreenPress(button, Promise.resolve(false));
+      return;
+    }
+    setNaming((draft) => draft === naming ? undefined : draft);
+    if (button && arrived) reportScreenPress(button, Promise.resolve(() => {
+      const root = seeScreen(button.ownerDocument)?.root;
+      return root !== undefined && arrived(root);
+    }));
+  };
+  const bindDestinationDraftCancel = (button: HTMLButtonElement | null) => {
+    if (!button || !nestedDraft) return;
+    return thinScreenDestination(button, () => cancelDestinationDraft(button), nestedDraft, "local-draft");
+  };
   const submitName = () => {
     if (validDraft) { tell(namingEvent); closeNaming(); }
   };
@@ -1123,10 +1166,12 @@ function FileLayers({ runtime, state, destination, destinationCancel, closeDesti
           data-alpha-thin-control={selectedDetailsClose === undefined ? undefined : singleSelectionLayer}>Close</button></div>
       </FilesCard>
       <FilesCard
-        screen="draft"
-        thinDraft={naming?.destinationRead === undefined ? { layer: naming?.work === "Rename" ? "files-rename" : "files-new-folder", back: namingBack, confirmRef: offerCreate } : undefined}
+        screen={parent !== undefined && nestedDraft === undefined ? "withheld" : "draft"}
+        thinDraft={parent === undefined ? { layer: naming?.work === "Rename" ? "files-rename" : "files-new-folder", back: namingBack, confirmRef: offerCreate }
+          : nestedDraft === undefined ? undefined : { layer: destinationFolderDraftLayer, back: destinationLayers[parent.mode],
+            cancel: { ref: bindDestinationDraftCancel, press: closeNaming }, withholdConfirm: true, revision: nestedDraft.edits }}
         open={naming !== undefined}
-        onOpenChange={(open) => { if (!open) setNaming(undefined); }}
+        onOpenChange={(open) => { if (!open) closeNaming(); }}
         title={naming?.work === "Rename" ? "Rename" : "New folder"}
         cancelLabel="Cancel"
         confirmLabel={naming?.work === "Rename" ? "Rename" : "Create"}
@@ -1135,8 +1180,10 @@ function FileLayers({ runtime, state, destination, destinationCancel, closeDesti
       >
         <form onSubmit={(event) => { event.preventDefault(); submitName(); }}>
           <Input
+            ref={bindDestinationName}
             aria-label="Name"
             data-alpha-thin-control=""
+            data-screen-value-withheld={parent === undefined ? undefined : ""}
             maxLength={255}
             value={naming?.name ?? ""}
             invalid={namingEvent !== undefined && namingEvent.name !== "" && namingEvent.name !== renamedFrom && (validFileName(namingEvent.name) === undefined || !owner(namingEvent))}
@@ -1144,7 +1191,10 @@ function FileLayers({ runtime, state, destination, destinationCancel, closeDesti
               const dot = naming?.work === "Rename" && picked[0]?.kind !== "Folder" ? event.target.value.lastIndexOf(".") : -1;
               event.target.setSelectionRange(0, dot > 0 ? dot : event.target.value.length);
             }}
-            onChange={(event) => setNaming(naming && { ...naming, name: event.target.value })}
+            onChange={(event) => {
+              const name = event.target.value;
+              setNaming(naming && (naming.destination === undefined ? { ...naming, name } : { ...naming, name, edits: naming.edits + 1 }));
+            }}
             className="rounded-md"
           />
         </form>
@@ -1175,7 +1225,10 @@ function FileLayers({ runtime, state, destination, destinationCancel, closeDesti
           <nav aria-label="Destination path" className="flex min-h-10 items-center gap-1 text-meta text-muted-foreground">
             {state.sheet.trail.length > 0 && owner({ type: "moveUp", depth: state.sheet.trail.length - 1 }) && <Button variant="ghost" size="icon" aria-label="Parent folder" onClick={() => tell({ type: "moveUp", depth: state.sheet.trail.length - 1 })}><ChevronLeft /></Button>}
             <span aria-current="location" className="min-w-0 flex-1 wrap-anywhere">{state.sheet.trail.length === 0 ? "Storage" : state.sheet.trail.map(label).join(" › ")}</span>
-            {owner(newDestination) && <button type="button" className={cn(filesCardCancel, "shrink-0 px-3 text-sm font-semibold text-foreground")} onClick={() => setNaming({ work: "NewFolder", name: "", destinationRead: newDestination.destinationTicket })}>New folder</button>}
+            {owner(newDestination) && <button type="button" className={cn(filesCardCancel, "shrink-0 px-3 text-sm font-semibold text-foreground")} onClick={(event) => {
+              const picker = event.currentTarget.closest("[role='dialog']");
+              if (picker) setNaming({ work: "NewFolder", name: "", edits: 0, destination: { picker, sheet: state.sheet, picked: state.picked, items: state.items, mode: destination } });
+            }}>New folder</button>}
           </nav>
           {destinationFolderFailed && <Alert variant="warn">{change.attempt.outcome === "Unknown" ? "Couldn't confirm folder" : "Couldn't create folder"}</Alert>}
           {state.sheet.reading.status === "Loading" && <Spinner label="Reading the folder" />}
