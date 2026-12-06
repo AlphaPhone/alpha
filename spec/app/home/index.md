@@ -838,6 +838,12 @@ may press that exact visible control on the owner's behalf. The owner's
 request and Home visit must still be current. An unrequested action,
 a different control or a generic fill has no such authority.
 
+Beside the quiet landscape Ask sheet, an exact press of Add to Home or
+Done takes the same owner path as a tap. Add to Home is confirmed when
+that press opens its own mounted sheet on the same Home. Done is confirmed
+when that press ends editing on the same mounted Home. The tiles keep their
+order. A press from an earlier editing visit cannot act on a reopened one.
+
 ```quint
 pure def lawTheAgentChangesNothingOnHome(home: Home, shell: S::Shell, drawer: D::Drawer, app: str, tile: T::Tile, onto: T::Tile, view: S::View, landscapePhone: bool): bool =
   not(canOpenTile(home, view, shell, Agent)) and not(canOpenTileBeside(home, view, shell, landscapePhone, Agent))

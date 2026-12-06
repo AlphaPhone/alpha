@@ -46,7 +46,7 @@ export effect function openAddHome(route: number, beside: boolean, mounted: () =
   const shell = try Shell
   const layers = try Layers.Machine
   const current = try surface(route, beside, mounted)
-  try Semaphore.withPermit(owner.turn, effect {
+  return try Semaphore.withPermit(owner.turn, effect {
     if ((try Ref.get(owner.visit)) !== undefined || !current()) return
     const where = try shell.get()
     const clear = (over: Layers.Layers) => !Layers.pageInert(over) && current()
@@ -60,6 +60,7 @@ export effect function openAddHome(route: number, beside: boolean, mounted: () =
     if (try contained(layers.send({ type: "openLayer", id, kind: "SheetLayer", covers: !beside },
       (over) => clear(over) && Effect.runSync(home.get()).adding), "layering Add to Home")) {
       try Ref.set(owner.visit, { id, route, beside, mounted })
+      return id
     } else {
       try ignore(home.send({ type: "backOut" }, From.owner, (state) => state.adding))
     }

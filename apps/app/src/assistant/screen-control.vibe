@@ -5,7 +5,7 @@ import { Machine as Conversation, type Showing } from "../../gen/app__assistant.
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -231,6 +231,17 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       !after.context.sensitive && after.turn.send.id === turn.send.id && !after.turn.stopping
     return confirmed && stillFront ? { kind: "applied" } as const : refused
   } else {
+    const { receipt } = try Effect.sync(() => ({ receipt: pressWithScreenReceipt(target.element) }))
+    if (receipt !== undefined) {
+      const confirmed = tryPromise(() => receipt) catch () => undefined
+      if (confirmed === false) return refused
+      if (confirmed === undefined) return undefined
+      try sleep(Duration.millis(settleMillis))
+      const after = try conversation.get()
+      if (viewNamed(after.context.showing) !== view || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
+      const appeared = Effect.try(confirmed) catch () => false
+      return appeared ? { kind: "applied" } as const : undefined
+    }
     pressElement(target.element)
   }
   try sleep(Duration.millis(settleMillis))

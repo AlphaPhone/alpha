@@ -477,6 +477,30 @@ export function pressElement(element: HTMLElement): void {
   element.click();
 }
 
+type ScreenPressReceipt = false | (() => boolean);
+type PressReceiptSlot = { result?: Promise<ScreenPressReceipt> };
+const pressReceipts = new WeakMap<HTMLElement, PressReceiptSlot>();
+
+/** Supplies the exact result of the owner handler reached by the current synthetic press. @throws {never} */
+export function reportScreenPress(element: HTMLElement, result: Promise<ScreenPressReceipt>): void {
+  const slot = pressReceipts.get(element);
+  if (slot !== undefined && slot.result === undefined) slot.result = result;
+  else void result.catch(() => undefined);
+}
+
+/** Presses a control that requires its owner handler's receipt, when the control declares one. @throws {never} */
+export function pressWithScreenReceipt(element: HTMLElement): Promise<ScreenPressReceipt> | undefined {
+  if (!element.hasAttribute("data-screen-press-receipt")) return undefined;
+  const slot: PressReceiptSlot = {};
+  pressReceipts.set(element, slot);
+  try {
+    pressElement(element);
+  } finally {
+    pressReceipts.delete(element);
+  }
+  return slot.result ?? Promise.resolve(false);
+}
+
 function sameWords(one: string, other: string): boolean {
   return plain(one).toLowerCase() === plain(other).toLowerCase();
 }

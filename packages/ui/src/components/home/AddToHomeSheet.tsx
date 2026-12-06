@@ -7,6 +7,8 @@ import type { HomeTileItem } from "./HomeTileGrid.tsx";
 export type AddToHomeSheetProps = {
   /** Add to Home is open; the parent keeps it. */
   open: boolean;
+  /** Matches the rendered sheet to the parent's current visit. */
+  visit?: string;
   /** The mounted Alpha frame when the sheet leaves the neighboring Ask pane available. */
   inFrame?: HTMLElement;
   /** Alpha's own apps this phone admits and Home does not hold, in Home order. */
@@ -18,11 +20,12 @@ export type AddToHomeSheetProps = {
 };
 
 /** The sheet, while Home is being edited, of Alpha's own apps that can be put back on Home. */
-export function AddToHomeSheet({ open, inFrame, apps, onAdd, onClose }: AddToHomeSheetProps) {
+export function AddToHomeSheet({ open, visit, inFrame, apps, onAdd, onClose }: AddToHomeSheetProps) {
   return (
     <Sheet open={open} modal={!inFrame} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent
         title="Add to Home"
+        data-home-add-visit={visit}
         data-alpha-own-gesture=""
         overlayClassName="z-50 bg-foreground/25 motion-safe:animate-none dark:bg-background/55"
         frame={inFrame && { container: inFrame, backdrop: <div aria-hidden className="absolute inset-y-0 left-0 right-[calc(var(--alpha-home-ask-width)+--spacing(4))] z-20 bg-foreground/25 dark:bg-background/55" /> }}

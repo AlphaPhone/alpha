@@ -13,6 +13,7 @@ import { Machine as Search } from "../gen/app__assistant__search.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
+import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import type { Detent, Event as ShellEvent } from "../gen/app__shell.ts";
 import { Machine as Layers, listed as layerListed } from "../gen/app__shell__layers.effect.vibe";
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
@@ -424,6 +425,79 @@ it('Describe Home, then press the Notes control explicitly named by the owner (s
       expect.objectContaining({ operationId: "press-notes" }), expect.objectContaining({ outcome: "applied", operationId: "press-new-note" }),
     ]);
   }, { timeout: 10_000 });
+});
+
+it('Confirms the Home edit buttons from the landscape Ask sheet when Home performs their work (spec/app/home/index.md, "Story: What Alpha\'s agent may do on Home"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  const review = textReview(world.notes.owner, "home-add-unavailable", { type: "screen_press", label: "Add to Home" });
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, only("home", "assistant"));
+  const runtime = assistant.runtime(alpha);
+  const homes = home.runtime(alpha);
+  const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  const height = Object.getOwnPropertyDescriptor(window, "innerHeight");
+  onTestFinished(() => {
+    if (width) Object.defineProperty(window, "innerWidth", width);
+    else Reflect.deleteProperty(window, "innerWidth");
+    if (height) Object.defineProperty(window, "innerHeight", height);
+    else Reflect.deleteProperty(window, "innerHeight");
+  });
+  await drawn(() => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 844 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 390 });
+    window.dispatchEvent(new Event("resize"));
+  });
+  await until(alpha, alpha.runtime, Canvas, (state) => state.landscape);
+  await until(alpha, homes, Home, (state) => state.tiles.load.status === "Loaded");
+  await until(alpha, runtime, Conversation, (state) => state.ready);
+  await until(alpha, alpha.runtime, Prefs.Machine, (state) => state.document.read.status === "Loaded");
+  await press("Open conversation");
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+  await drawn(() => button("Notes")?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  await until(alpha, homes, Home, (state) => state.editing);
+  const add = button("Add to Home");
+  expect(add?.disabled).toBe(false);
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  onTestFinished(() => visibility.mockRestore());
+  let lostForeground = false;
+  add?.addEventListener("pointerdown", () => {
+    lostForeground = true;
+    visibility.mockReturnValue("hidden");
+  }, { once: true });
+  const askToPress = async (id: string, label: string) => {
+    Object.assign(review.proposal, { id, state: "pending" });
+    review.proposal.payload.operation = { type: "screen_press", label };
+    world.ask.nextReplyChunks = [`Pressing ${label}.`];
+    world.ask.nextActions = () => {
+      review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+      return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+    };
+    await until(alpha, runtime, Composer, (state) => state.slot === "Open" && state.away === "Free");
+    write(`Press ${label}`);
+    await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept" && state.editor.text);
+    await press("Send");
+    await vi.waitFor(() => expect(review.claims).toContain(id));
+    await later(alpha, 600);
+    await until(alpha, runtime, Conversation, (state) => state.turn.reply === "Complete");
+  };
+  await askToPress("home-add-unavailable", "Add to Home");
+  expect(lostForeground).toBe(true);
+  expect((await homes.runPromise(Home.use((machine) => machine.get()))).adding).toBe(false);
+  expect(review.receipts).not.toContainEqual(expect.objectContaining({ operationId: "home-add-unavailable", outcome: "applied" }));
+  visibility.mockRestore();
+
+  const tileOrder = () => [...document.querySelectorAll("nav[aria-label='Apps on Home'] [data-home-tile]")].map((tile) => tile.getAttribute("data-home-tile"));
+  const original = tileOrder();
+  const saved = localStorage.getItem(savedKey);
+  await askToPress("home-add-open", "Add to Home");
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe("Add to Home"));
+  expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "home-add-open", outcome: "applied" }));
+  await hardware("back");
+  await until(alpha, homes, Home, (state) => state.editing && !state.adding);
+  await askToPress("home-done", "Done");
+  await until(alpha, homes, Home, (state) => !state.editing);
+  expect([button("Done"), tileOrder(), localStorage.getItem(savedKey)]).toEqual([undefined, original, saved]);
+  expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: "home-done", outcome: "applied" }));
 });
 
 it('Works the labeled controls of foreground native apps through Ask Alpha (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
