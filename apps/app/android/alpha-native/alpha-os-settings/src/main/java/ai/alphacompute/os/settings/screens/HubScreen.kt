@@ -225,7 +225,7 @@ internal fun HubScreen(
                     val avfPill = if (bridgeRunning) {
                         "CLI :${state.linuxBridge.port}"
                     } else {
-                        state.avfTerminal.statusLabel
+                        resolveAvfStatusBadgeLabel(state.avfTerminal)
                     }
                     val avfSummary = if (bridgeRunning) {
                         "${state.avfTerminal.statusLabel} - alpha CLI bridge on 127.0.0.1:${state.linuxBridge.port}"
