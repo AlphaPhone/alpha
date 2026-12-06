@@ -170,17 +170,11 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
 
  /** Recognize one selected Notes recording window without transferring audio to the renderer. */
  @PluginMethod public void transcribeSavedNote(PluginCall call) {
-  String request = call.getString("requestId", "");
   final String recordingId = call.getString("recordingId");
   final String noteId = call.getString("noteId");
   final Long offset = noteMilliseconds(call, "offsetMs");
   final Long duration = noteMilliseconds(call, "durationMs");
-  if (!request.startsWith("notes-") || !speechInFront()) {
-   call.reject("Open Notes to transcribe the recording.");
-   return;
-  }
-  call.getData().put("replace", false);
-  transcribeSuppliedWav(call, cancelled -> {
+  transcribeNoteWindow(call, cancelled -> {
    BooleanSupplier retired = () -> cancelled.getAsBoolean() || !speechInFront();
    if (retired.getAsBoolean() || AlphaNotesPlugin.inCall(getContext())) throw new IOException();
    try (RecordingWindow window = RecordingWindow.open(AlphaNotesPlugin.recordings(getContext()), getContext().getCacheDir(),
@@ -197,6 +191,15 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
     }
    }
   });
+ }
+
+ void transcribeNoteWindow(PluginCall call, WavSource source) {
+  if (!call.getString("requestId", "").startsWith("notes-") || !speechInFront()) {
+   call.reject("Open Notes to transcribe the recording.");
+   return;
+  }
+  call.getData().put("replace", false);
+  transcribeSuppliedWav(call, source);
  }
 
  private static Long noteMilliseconds(PluginCall call, String key) {

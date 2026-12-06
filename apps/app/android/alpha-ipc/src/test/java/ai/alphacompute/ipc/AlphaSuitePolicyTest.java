@@ -16,6 +16,19 @@ import org.junit.Test;
 
 /** Unit tests for least-privilege package authorization in {@link AlphaSuitePolicy}. */
 public final class AlphaSuitePolicyTest {
+    // spec/app/notes/voice.md, "The phone transcribes all the audio not yet transcribed, one request at a time, shown or not, until the owner cancels or a transcription fails"
+    @Test public void savedNoteRecognizerAdmitsOnlyTheBoundedNativeNotesRequest() {
+        String request = "notes-c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        int window = SavedNoteSpeech.MAX_WAV_BYTES;
+        assertTrue(SavedNoteSpeech.admits("ai.alphacompute.notes", request, window));
+        assertFalse(SavedNoteSpeech.admits("ai.alphacompute.alphaphone", request, window));
+        assertFalse(SavedNoteSpeech.admits("ai.alphacompute.wallet", request, window));
+        assertFalse(SavedNoteSpeech.admits("ai.alphacompute.notes", "dictation-c54c40df-7eb4-4cfe-ad11-6095294b63c2", window));
+        assertFalse(SavedNoteSpeech.admits("ai.alphacompute.notes", request, 44));
+        assertFalse(SavedNoteSpeech.admits("ai.alphacompute.notes", request, window - 1));
+        assertFalse(SavedNoteSpeech.admits("ai.alphacompute.notes", request, window + 2));
+    }
+
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test public void nativeSettingsCanPublishControlsWithoutAThinAppReviewPolicy() {
         assertNull(ThinNotesObservation.ownerReviewConsequence(null, "settings-os-themes", "button", "Back"));

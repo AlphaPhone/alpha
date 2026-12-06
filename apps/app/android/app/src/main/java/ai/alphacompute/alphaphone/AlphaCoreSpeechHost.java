@@ -79,7 +79,31 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
         } catch (JSONException malformed) {
             data = new JSObject();
         }
-        PluginCall call = new PluginCall(null, pluginName, callId, methodName, data) {
+        PluginCall call = speechCall(pluginName, callId, methodName, data, resolve, reject);
+        try {
+            method.invoke(target, call);
+        } catch (InvocationTargetException failure) {
+            Throwable cause = failure.getTargetException();
+            reject.accept("ERROR", cause == null ? "Speech call failed" : String.valueOf(cause.getMessage()));
+        } catch (IllegalAccessException | RuntimeException failure) {
+            reject.accept("ERROR", failure.getMessage() == null ? "Speech call failed" : failure.getMessage());
+        }
+        return true;
+    }
+
+    public void transcribeSavedNoteWindow(String request, AlphaLocalSpeechPlugin.WavSource source,
+        Consumer<JSONObject> resolve, BiConsumer<String, String> reject) {
+        if (closed) {
+            reject.accept("UNAVAILABLE", "The local recognizer is unavailable");
+            return;
+        }
+        var options = new JSObject().put("requestId", request);
+        localSpeech.transcribeNoteWindow(speechCall("AlphaVoiceCloud", request, "transcribeSavedNote", options, resolve, reject), source);
+    }
+
+    private static PluginCall speechCall(String pluginName, String callId, String method, JSObject data,
+        Consumer<JSONObject> resolve, BiConsumer<String, String> reject) {
+        return new PluginCall(null, pluginName, callId, method, data) {
             @Override public void resolve(JSObject result) {
                 resolve.accept(result == null ? new JSONObject() : result);
             }
@@ -92,15 +116,6 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
                 reject.accept(code == null || code.isEmpty() ? "ERROR" : code, message == null ? "Speech error" : message);
             }
         };
-        try {
-            method.invoke(target, call);
-        } catch (InvocationTargetException failure) {
-            Throwable cause = failure.getTargetException();
-            reject.accept("ERROR", cause == null ? "Speech call failed" : String.valueOf(cause.getMessage()));
-        } catch (IllegalAccessException | RuntimeException failure) {
-            reject.accept("ERROR", failure.getMessage() == null ? "Speech call failed" : failure.getMessage());
-        }
-        return true;
     }
 
     /** Notifies both speech pipelines that the Ask Alpha overlay became visible. */

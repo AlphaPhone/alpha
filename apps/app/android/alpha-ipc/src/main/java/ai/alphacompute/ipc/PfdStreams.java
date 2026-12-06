@@ -70,6 +70,11 @@ public final class PfdStreams {
         if (!shouldUsePfd(data)) {
             return new Payload(data, null);
         }
+        return pipe(data);
+    }
+
+    /** Opens a one-way pipe when the protocol always transfers data outside the Binder message. */
+    public static Payload pipe(byte[] data) throws IOException {
         ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
         ParcelFileDescriptor readEnd = pipe[0];
         ParcelFileDescriptor writeEnd = pipe[1];

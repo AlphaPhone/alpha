@@ -114,6 +114,10 @@ transcript or Try again when the corresponding control is visible. A receipt
 requires the same note to show the new request in progress or its staged
 transcript ready to review. The embedded Notes view and the Notes APK both
 require this confirmation. The recording and staged words stay on the phone.
+The Notes APK selects each bounded recording window from its own encrypted
+store and sends it through a native descriptor to the signed Core recognizer.
+Core accepts only the live Notes window, and only the corresponding words
+return to Notes. An abandoned visit retires both the window and its result.
 
 ```quint
 pure def canTranscribe(v: VoiceNote, by: Actor): bool =
