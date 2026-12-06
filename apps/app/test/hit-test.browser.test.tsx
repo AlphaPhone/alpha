@@ -6935,6 +6935,93 @@ describe("Browser hit-test", () => {
     expect((await wallet.runtime(alpha).runPromise(Effect.flatMap(Passes, (machine) => machine.get()))).items).toEqual([]);
   }, 30_000);
 
+  async function walletPassDetail(standalone: boolean) {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    world.wallet.custody = "ready";
+    holdHomeRole(world);
+    const operation = { type: "screen_press", label: "Close pass" } as const;
+    const review = textReview(world.notes.owner, "close-wallet-pass-detail", operation);
+    world.telephony.textReview = review;
+    const { alpha } = standalone
+      ? await openOver(fakeWorld(world), only("view:Wallet", "notice"), { world, surface: { mode: "app", view: "Wallet" } })
+      : await open(world, only("home", "assistant", "notice", "view:Wallet"));
+    if (!standalone) {
+      await coverLifted(alpha);
+      await setAskFirst(alpha, false);
+      await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Wallet" })));
+    }
+    const passes = page.getByRole("tab", { name: "Passes & Cards", exact: true });
+    await passes.click();
+    const deck = passes.element().closest("[data-alpha-wallet-sections]");
+    expect(deck).not.toBeNull();
+    const title = "Private gallery pass";
+    const privateValue = "Gallery QR Payload Fixture";
+    const add = page.getByRole("button", { name: "Add pass", exact: true });
+    const draft = page.getByRole("dialog", { name: "Add to Passes", exact: true });
+    for (const issuer of ["First private issuer", "Second private issuer"]) {
+      await add.click();
+      await draft.getByRole("textbox", { name: "Pass title", exact: true }).fill(title);
+      await draft.getByRole("textbox", { name: "Issuer", exact: true }).fill(issuer);
+      await draft.getByRole("textbox", { name: "Barcode or member code", exact: true }).fill(privateValue);
+      await draft.getByRole("button", { name: "Save pass", exact: true }).click();
+      await expect.element(draft).not.toBeInTheDocument();
+    }
+    const rows = page.getByRole("button", { name: `Open ${title}`, exact: true });
+    const first = rows.filter({ hasText: "First private issuer" });
+    const second = rows.filter({ hasText: "Second private issuer" });
+    const details = page.getByRole("dialog", { name: title, exact: true });
+    const close = details.getByRole("button", { name: "Close pass", exact: true });
+    const state = () => wallet.runtime(alpha).runPromise(Effect.flatMap(Passes, (machine) => machine.get()));
+    const kept = (await state()).items;
+    await first.click();
+    await expect.element(details.getByText(privateValue, { exact: true })).toBeVisible();
+    await expect.element(close).toBeEnabled();
+
+    if (standalone) {
+      const offer = thinOffer();
+      expect(offer).toMatchObject({ layer: "wallet-pass-detail", controls: [{ role: "button", label: "Close pass", id: expect.any(String) }] });
+      expect(JSON.stringify(offer)).not.toMatch(/Private gallery pass|Gallery QR Payload Fixture|private issuer|Pin|Archive|Delete/u);
+      const old = offer?.controls[0]?.id ?? "";
+      await close.click();
+      await second.click();
+      await expect.element(details.getByText("Second private issuer", { exact: true })).toBeVisible();
+      expect(thinBridge()?.perform(old)).toBe("refused");
+      const beforeDelete = thinOffer()?.controls[0]?.id ?? "";
+      await details.getByRole("button", { name: "Delete", exact: true }).click();
+      const deletePass = page.getByRole("alertdialog", { name: "Delete pass?", exact: true });
+      await expect.element(deletePass.getByRole("button", { name: "Delete pass", exact: true })).toBeEnabled();
+      expect(thinOffer()).toBeUndefined();
+      expect(thinBridge()?.perform(beforeDelete)).toBe("refused");
+      await deletePass.getByRole("button", { name: "Cancel", exact: true }).click();
+      await actThin("Close pass");
+    } else {
+      const dock = details.getByRole("region", { name: "Ask Alpha", exact: true });
+      await expect.element(dock).toBeVisible();
+      await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+      world.ask.metadata = [];
+      world.ask.nextReplyChunks = ["Closing the current pass."];
+      world.ask.nextActions = () => {
+        alsoPending(review, "close-current-wallet-pass", operation, lastOwnerTurn(world).messageId);
+        return [directProposal("close-current-wallet-pass")];
+      };
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Close pass");
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "close-current-wallet-pass" }));
+      const metadata = world.ask.metadata.at(-1);
+      expect(metadata).toMatchObject({ screen: { view: "wallet", layer: "wallet-pass-detail", text: "Pass details", controls: [{ role: "button", label: "Close pass" }] } });
+      expect(JSON.stringify(metadata)).not.toMatch(/Private gallery pass|Gallery QR Payload Fixture|private issuer|Pin|Archive|Delete/u);
+    }
+    await expect.element(details).not.toBeInTheDocument();
+    await expect.element(passes).toHaveAttribute("aria-selected", "true");
+    expect(passes.element().closest("[data-alpha-wallet-sections]")).toBe(deck);
+    expect(await state()).toMatchObject({ items: kept, selected: "", brightnessBoosted: false, nfc: "NfcIdle" });
+    expect(world.wallet.operations).toEqual([]);
+  }
+
+  it('Closes the APK Wallet pass (spec/app/wallet/passes.md, "Story: Present a pass with scannable barcode, brightness boost, and NFC tap")', () => walletPassDetail(true), 30_000);
+  it('Closes the Launcher Wallet pass (spec/app/wallet/passes.md, "Story: Present a pass with scannable barcode, brightness boost, and NFC tap")', () => walletPassDetail(false), 30_000);
+
   // spec/app/calendar/index.md, "The owner reads again whenever a source can be read"
   it('Retries a failed standalone Calendar day (spec/app/calendar/index.md, "Story: See my days")', async () => {
     await page.viewport(390, 844);

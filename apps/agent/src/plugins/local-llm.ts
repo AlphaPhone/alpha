@@ -872,6 +872,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["wallet", new Map([
     ["wallet-sections", "Wallet sections"],
     ["wallet-add-pass", "Add to Passes"],
+    ["wallet-pass-detail", "Pass details"],
   ])],
   ["workflows", new Map([
     ["workflows-digests", "Scheduled digests"],

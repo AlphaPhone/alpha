@@ -156,6 +156,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_fill", label: "Subtitle", value: "Synthetic afternoon visit" },
       },
       {
+        text: "Press Close pass", view: "wallet", layer: "wallet-pass-detail",
+        controls: [{ role: "button", label: "Close pass" }],
+        operation: { type: "screen_press", label: "Close pass" },
+      },
+      {
         text: "Press Retry map", view: "maps", layer: "maps-browse",
         controls: [{ role: "button", label: "Search" }, { role: "button", label: "Retry map" }],
         operation: { type: "screen_press", label: "Retry map" },
@@ -792,6 +797,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "wallet", layer: "wallet-add-pass", title: "Private pass title fixture",
           question: controlsWithoutArticle,
           reply: "The current view is Wallet." },
+        { view: "wallet", layer: "wallet-pass-detail", title: "Pass details", button: "Close pass",
+          reply: "Pass details is open in Wallet. I can see Close pass." },
         { view: "settings", layer: "settings-os-notifications", title: "Notifications", button: "Back",
           options: [{ role: "toggle" as const, label: "Notification summaries", value: "on" },
             { role: "toggle" as const, label: "Smart bundles", value: "off" },

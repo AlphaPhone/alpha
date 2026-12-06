@@ -21,6 +21,7 @@ export interface SeenScreen {
 
 export const walletSectionsLayer = "wallet-sections";
 export const walletPassDraftLayer = "wallet-add-pass";
+export const walletPassDetailLayer = "wallet-pass-detail";
 export const walletPassDraftFields = ["Pass title", "Issuer", "Subtitle"] as const;
 export const mapsCreditsLayer = "maps-credits";
 const contactsCardLayer = "contacts-detail";
@@ -397,7 +398,15 @@ export function walletSections(page: ParentNode): Element | null {
 function walletScreen(page: Element, front: Element | undefined): SeenScreen {
   const unavailable = { controls: [], text: "" };
   if (front !== undefined) {
-    if (!front.matches(`[data-alpha-thin-layer="${walletPassDraftLayer}"][data-state="open"]`) || front.closest(withheld) !== null) return unavailable;
+    if (!front.matches('[data-state="open"]') || front.closest(withheld) !== null) return unavailable;
+    if (front.getAttribute("data-alpha-thin-layer") === walletPassDetailLayer) {
+      const [close, second] = front.querySelectorAll('button[aria-label="Close pass"][data-screen-press-receipt]');
+      const seen = close === undefined || second !== undefined ? undefined : controlOf(close, visibleSurface(front));
+      const controls = seen?.near && !seen.control.disabled && seen.control.role === "button" && seen.control.label === "Close pass"
+        && seen.control.value === undefined && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element) ? [seen] : [];
+      return { root: front, layer: walletPassDetailLayer, controls, text: "Pass details" };
+    }
+    if (front.getAttribute("data-alpha-thin-layer") !== walletPassDraftLayer) return unavailable;
     const surface = visibleSurface(front);
     const fields = [
       ['button[aria-label="Close add pass"][data-screen-press-receipt]', "button", "Close add pass"],
@@ -491,6 +500,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
 
 /** Where `target` stands on `seen`, in the words its review card shows and its approval is bound to: the layer, tab and heading in front, the group it sits in (by its name or heading, or a row by its words), and the fields of that group with their values. @throws {never} */
 export function screenSpot(seen: SeenScreen, target: SeenControl): string {
+  if (seen.layer === walletPassDetailLayer) return "Pass details";
   const group = target.element.parentElement?.closest(groups) ?? undefined;
   const page = frontShellPage(target.element.ownerDocument);
   const layer = target.element.closest(layers);

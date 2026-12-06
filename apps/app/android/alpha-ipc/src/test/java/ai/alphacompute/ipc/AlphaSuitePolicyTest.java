@@ -37,7 +37,7 @@ public final class AlphaSuitePolicyTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    @Test public void acceptsOnlyPublicWalletSectionsAndTheManualPassDraft() {
+    @Test public void acceptsOnlyPublicWalletSectionsAndPassControls() {
         var policy = AlphaSuitePolicy.defaults();
         var wallet = new ThinNotesObservation.Profile(policy.ruleForView("Wallet"), ThinNotesObservation.APP_ACTION);
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
@@ -100,6 +100,20 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, draft.replace("\"view\":\"wallet\"", "\"view\":\"notes\"")));
         var blank = draft.substring(0, draft.indexOf("\"controls\"")) + "\"controls\":[]}";
         assertEquals(List.of(), ThinNotesObservation.offer(wallet, blank).controls());
+
+        var details = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"wallet","layer":"wallet-pass-detail","revision":6,
+             "controls":[{"role":"button","label":"Close pass","id":"%s"}]}
+            """.formatted(close);
+        var selected = ThinNotesObservation.offer(wallet, details);
+        assertNotNull(selected);
+        assertEquals("Pass details", selected.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(close, "button", "Close pass", null, false)), selected.controls());
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(wallet.app(), ThinNotesObservation.ACTION), details));
+        assertNull(ThinNotesObservation.offer(wallet, details.replace("Close pass", "Delete pass")));
+        assertNull(ThinNotesObservation.offer(wallet, details.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(wallet, details.replace("\"id\"", "\"value\"")));
+        assertNull(ThinNotesObservation.offer(notes, details.replace("\"view\":\"wallet\"", "\"view\":\"notes\"")));
     }
 
     @Test public void admitsOnlyTheFixedActionsForTheSignedPhotosSelectionAndAlbumChooser() {

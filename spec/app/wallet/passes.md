@@ -218,6 +218,11 @@ selects it, closes the add sheet and stops any NFC tap. Brightness is
 boosted if that pass has a barcode and restored if it has none. Closing
 the pass detail clears the selection, restores brightness and stops NFC.
 While a pass is open, the owner can turn the brightness boost on or off.
+While this same pass detail is in front, Ask Alpha describes it as **Pass
+details** and can press its **Close pass** control. The app confirms the
+close after the same Passes & Cards deck returns. A replaced pass or sheet
+retires the offer. Pass details, barcodes, NFC, bank addresses, and the
+owner's other pass controls stay private.
 
 ```quint
 pure def canSelectPass(s: Passes, id: str): bool =

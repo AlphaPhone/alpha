@@ -925,10 +925,13 @@ names nothing on it. On the unobstructed Wallet page, the description is
 their selection. Ask Alpha can press the other tab using the page's own
 selection and confirms after that tab is drawn selected. On **Passes & Cards**,
 its enabled **Add pass** opens the ordinary manual **Add to Passes** sheet.
-Ask Alpha can press **Close add pass** or fill **Pass title** while that manual
-draft is pristine. A fill changes only the retained local input and refuses
-payment-card data. Close returns to the same Passes & Cards tab. The manual
-sheet describes only its fixed title and these controls. Wallet balances,
+Ask Alpha can press **Close add pass** while the manual draft is pristine.
+**Pass title**, **Issuer**, and **Subtitle** are available individually while
+blank in that same safe draft. A fill changes only the retained local input
+and refuses payment-card data. Close returns to the same Passes & Cards tab.
+The manual sheet describes only its fixed title and these controls. A selected
+pass sheet describes **Pass details** and its **Close pass** button, which
+returns to the same deck. Wallet balances,
 addresses, pass contents, payment controls, file import, bank links, barcode,
 NFC, saving and the owner's other Wallet sheets stay outside the description.
 When there is more than fits, the controls on the visible part of the
@@ -956,7 +959,7 @@ and a photo's "Remove from
 favorites" only unmarks it, as "Favorite" marks it again.
 
 ```quint
-type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | WithheldView
+type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | WalletPassDetail | WithheldView
 
 pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
   observed and not(sensitive) and shown != WithheldView and peer.takes
@@ -1054,7 +1057,8 @@ when it runs the step, and the model does not check it.
 
 ```quint
 pure def screenStepAllowed(sensitive: bool, shown: ScreenView, stillAsked: bool, explicitHomePress: bool): bool =
-  not(sensitive) and stillAsked and (shown == OrdinaryView or shown == WalletSections or shown == WalletPassDraft or (shown == HomeView and explicitHomePress))
+  not(sensitive) and stillAsked and (shown == OrdinaryView or shown == WalletSections or shown == WalletPassDraft
+    or shown == WalletPassDetail or (shown == HomeView and explicitHomePress))
 
 pure def lawOnlyTheOwnersNamedPressWorksOnHome(peer: Peer, explicitHomePress: bool): bool =
   (describesScreen(true, false, HomeView, peer) iff peer.takes)

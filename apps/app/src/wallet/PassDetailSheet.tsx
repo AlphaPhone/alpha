@@ -1,8 +1,10 @@
 // spec/app/wallet/passes.md, "Story: Present a pass with scannable barcode, brightness boost, and NFC tap"; spec/app/wallet/passes.md, "Story: Pin, archive, delete passes, and open safe banking quick-links"
 import { Alert, Button, ConfirmDialog, ListGroup, ListRow, Sheet, SheetContent, StatusDot, WalletQr } from "@repo/ui";
 import { Archive, ArchiveRestore, ExternalLink, Nfc, Pin, PinOff, Sun, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { BarcodeFormat, PassKind } from "../../gen/app__wallet__passes.ts";
+import { bindScreenControlVisit, reportScreenPress, seeScreen, walletPassDetailLayer, walletSections, walletSectionsLayer } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { encodeAztec, encodeCode128, encodePdf417 } from "./barcode.ts";
 import type { Passing } from "./machines.ts";
 import type { PassField, PassRecord } from "./pkpass.ts";
@@ -11,6 +13,8 @@ import type { PassField, PassRecord } from "./pkpass.ts";
 export interface PassDetailSheetProps {
   readonly passing: Passing;
   readonly record: PassRecord;
+  /** Looks up the currently selected record in the same ordinary Wallet deck. */
+  readonly selectedForScreen: (() => PassRecord | undefined) | undefined;
 }
 
 const KIND_LABELS: Record<PassKind, string> = {
@@ -87,9 +91,11 @@ function FieldGrid({ fields, label }: { readonly fields: readonly PassField[]; r
  * NFC pass tap handoff, structured pass fields, and pin/archive/delete actions.
  * @model spec/app/wallet/passes.md
  */
-export function PassDetailSheet({ passing, record }: PassDetailSheetProps) {
+export function PassDetailSheet({ passing, record, selectedForScreen }: PassDetailSheetProps) {
   const { state, can, send } = passing;
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const sheet = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
 
   const close = { type: "closeDetail" } as const;
   const toggleBright = { type: "toggleBrightness" } as const;
@@ -99,6 +105,38 @@ export function PassDetailSheet({ passing, record }: PassDetailSheetProps) {
   const archive = { type: "archivePass", id: record.id, archived: !record.archived } as const;
   const remove = { type: "deletePass", id: record.id } as const;
   const openBank = { type: "openBankLink", id: record.id } as const;
+  const offered = selectedForScreen !== undefined && !confirmDelete && state.selected === record.id && can(close);
+
+  const returnedToDeck = (button: HTMLButtonElement) => {
+    const panel = sheet.current;
+    const deck = walletSections(button.ownerDocument);
+    if (!offered || selectedForScreen?.() !== record || !panel?.contains(button) || deck === null
+      || panel.getAttribute("data-state") !== "open" || seeScreen(button.ownerDocument)?.root !== panel) return undefined;
+    return (anchor: Element) => anchor === deck && !panel.isConnected && deck.getAttribute("data-state") === "open"
+      && deck.querySelector('[data-alpha-wallet-tab="PassesTab"][aria-selected="true"]') !== null;
+  };
+  const bindClose = (button: HTMLButtonElement | null) => {
+    if (button === null) return;
+    closeButton.current = button;
+    const retireVisit = bindScreenControlVisit(button, record);
+    const retireDestination = thinScreenDestination(button, () => returnedToDeck(button), record);
+    return () => {
+      retireDestination();
+      retireVisit();
+      if (closeButton.current === button) closeButton.current = null;
+    };
+  };
+  const onClose = () => {
+    if (!can(close)) return;
+    const button = closeButton.current;
+    const returned = button === null ? undefined : returnedToDeck(button);
+    const closed = send(close);
+    if (button === null || returned === undefined) { void closed; return; }
+    reportScreenPress(button, closed.then(() => () => {
+      const latest = seeScreen(button.ownerDocument)?.root;
+      return latest !== undefined && returned(latest);
+    }));
+  };
 
   const summaryFields = [...record.headerFields, ...record.primaryFields, ...record.secondaryFields, ...record.auxiliaryFields];
   const cardStyle = record.backgroundColor
@@ -107,9 +145,12 @@ export function PassDetailSheet({ passing, record }: PassDetailSheetProps) {
 
   return (
     <>
-      <Sheet open onOpenChange={(open) => { if (!open && can(close)) void send(close); }}>
-        <SheetContent title={record.title} description={KIND_LABELS[record.kind]} closeLabel="Close pass">
-          <div className="flex flex-col gap-4 pb-2">
+      <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
+        <SheetContent ref={sheet} title={<span data-screen-withheld="">{record.title}</span>}
+          description={<span data-screen-withheld="">{KIND_LABELS[record.kind]}</span>} closeLabel="Close pass" withAskAlpha={offered}
+          data-alpha-thin-layer={offered ? walletPassDetailLayer : undefined}
+          closeButtonProps={offered ? { ref: bindClose, "data-alpha-thin-control": walletSectionsLayer, "data-screen-press-receipt": "" } : undefined}>
+          <div className="flex flex-col gap-4 pb-2" data-screen-withheld="">
             <div className="overflow-hidden rounded-xl border border-border/60 bg-card p-4" style={cardStyle}>
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2.5">
@@ -223,6 +264,7 @@ export function PassDetailSheet({ passing, record }: PassDetailSheetProps) {
         title="Delete pass?"
         confirmLabel="Delete pass"
         destructive
+        withheld
         onConfirm={() => {
           setConfirmDelete(false);
           if (can(remove)) void send(remove);

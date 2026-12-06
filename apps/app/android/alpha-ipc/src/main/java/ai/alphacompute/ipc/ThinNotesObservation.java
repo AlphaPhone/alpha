@@ -52,6 +52,7 @@ public final class ThinNotesObservation {
     public static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final String WALLET_SECTIONS = "wallet-sections";
     private static final String WALLET_ADD_PASS = "wallet-add-pass";
+    private static final String WALLET_PASS_DETAIL = "wallet-pass-detail";
     private static final Map<String, Integer> WALLET_PASS_TEXT_LIMITS = Map.of("Pass title", 120, "Issuer", 100, "Subtitle", 140);
     private static final List<String> WALLET_TABS = List.of("Crypto", "Passes & Cards");
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
@@ -294,11 +295,15 @@ public final class ThinNotesObservation {
                     || !(close.opt(ID) instanceof String id) || !validHandle(id)) return null;
                 return new Offer(revision.longValue(), layer, List.of(new Control(id, "button", "Close calendars", null, false)), "Calendars");
             }
-            if (wallet || WALLET_SECTIONS.equals(layer) || WALLET_ADD_PASS.equals(layer)) {
+            if (wallet || WALLET_SECTIONS.equals(layer) || WALLET_ADD_PASS.equals(layer) || WALLET_PASS_DETAIL.equals(layer)) {
                 if (!wallet || !APP_ACTION.equals(profile.carrier())) return null;
                 return switch (layer) {
                     case WALLET_SECTIONS -> walletSections(revision.longValue(), controls);
                     case WALLET_ADD_PASS -> walletAddPass(revision.longValue(), controls);
+                    case WALLET_PASS_DETAIL -> {
+                        var close = controls.length() == 1 ? walletControl(controls.optJSONObject(0), "button", "Close pass") : null;
+                        yield close == null ? null : new Offer(revision.longValue(), layer, List.of(close), "Pass details");
+                    }
                     default -> null;
                 };
             }
