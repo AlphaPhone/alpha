@@ -12,6 +12,10 @@ first save lands.
 > As the owner, I want to share a saved note to an explicit destination
 > without Notes sending anything itself.
 
+Ask Alpha can open Share note from the current saved editor’s Note actions
+menu. The preview offers Close share, which returns to that same mounted
+menu. The owner chooses the destination.
+
 ### The menu holds the owner, the note it is over with the source the note links to, whether it is open, and what it is sharing
 
 ```quint

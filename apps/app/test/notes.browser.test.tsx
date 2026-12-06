@@ -699,7 +699,7 @@ it('Opens and returns from Recently deleted with Ask Alpha (spec/app/notes/trash
   await close();
 });
 
-// spec/app/notes/actions.md, "The owner opens the menu over the note the editor shows saved, with nothing else of Notes over it"
+// spec/app/notes/actions.md, "The owner opens the menu over the note the editor shows saved, with nothing else of Notes over it"; spec/app/notes/actions.md, "Story: Share a note"
 it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
@@ -777,6 +777,8 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   const revision = world.notes.revision;
   await more.click();
   await expect.element(actions).toBeVisible();
+  const staleOpen = offered("Share note")?.id ?? "";
+  expect(staleOpen).not.toBe("");
   await userEvent.keyboard("{Escape}");
   await expect.element(actions).not.toBeInTheDocument();
   expect(host.alphaThinScreen?.perform(savedMore?.id ?? "")).toBe("refused");
@@ -789,8 +791,12 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   const shareNote = page.getByRole("menuitem", { name: "Share note", exact: true });
   await expect.element(shareNote).toBeVisible();
   await expect.element(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
-  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) });
+  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [
+    { id: expect.any(String), role: "button", label: "Share note" },
+  ] }) });
   const actionsMenu = actions.element();
+  const previewItem = shareNote.element();
+  expect(host.alphaThinScreen?.perform(staleOpen)).toBe("refused");
   const share = page.getByRole("dialog", { name: "Share", exact: true });
   const closeShare = share.getByRole("button", { name: "Close share", exact: true });
   await shareNote.click();
@@ -800,7 +806,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await expect.element(actions).toBeVisible();
   expect(actions.element()).toBe(actionsMenu);
 
-  await shareNote.click();
+  await pressNamed("Share note");
   await expect.element(closeShare).toBeEnabled();
   const oldShare = share.element();
   await expect.element(share.getByRole("button", { name: "Copy text", exact: true })).toBeVisible();
@@ -811,7 +817,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   expect(staleClose).not.toBe("");
   await closeShare.click();
   await expect.element(actions).toBeVisible();
-  await shareNote.click();
+  await pressNamed("Share note");
   await expect.element(closeShare).toBeVisible();
   expect(share.element()).not.toBe(oldShare);
   expect(host.alphaThinScreen?.perform(staleClose)).toBe("refused");
@@ -819,7 +825,10 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await expect.element(share).not.toBeInTheDocument();
   await expect.element(actions).toBeVisible();
   expect(actions.element()).toBe(actionsMenu);
-  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) });
+  expect(shareNote.element()).toBe(previewItem);
+  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [
+    { id: expect.any(String), role: "button", label: "Share note" },
+  ] }) });
   expect([world.settings.shared, world.settings.copied, world.notes.saved]).toEqual([[], [], []]);
   await userEvent.keyboard("{Escape}");
   await expect.element(actions).not.toBeInTheDocument();
@@ -1036,9 +1045,11 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(actions.element().id).toBe(trigger.getAttribute("aria-controls"));
   const shareNote = page.getByRole("menuitem", { name: "Share note", exact: true });
   await expect.element(shareNote).toBeVisible();
-  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) });
+  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [
+    { id: expect.any(String), role: "button", label: "Share note" },
+  ] }) });
   const originalMenu = actions.element();
-  await shareNote.click();
+  await pressNamed("Share note");
   await expect.element(page.getByRole("button", { name: "Close share", exact: true })).toBeVisible();
   expect(JSON.stringify(read())).not.toContain(item);
   await pressNamed("Close share");

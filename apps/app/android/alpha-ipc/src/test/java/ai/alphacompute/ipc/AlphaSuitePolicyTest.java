@@ -2060,13 +2060,24 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, shape.formatted("notes-list", more)));
         assertNull(ThinNotesObservation.offer(notes, editor.replace("button", "field")));
         assertNull(ThinNotesObservation.offer(notes, editor.replace("\"label\":\"More\"", "\"label\":\"More\",\"disabled\":true")));
+        String share = more.replace("More", "Share note");
+        var preview = ThinNotesObservation.offer(notes, shape.formatted("notes-editor-actions", share));
+        assertNotNull(preview);
+        assertEquals("Note actions", preview.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Share note", null, false)), preview.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted("notes-editor-actions", share)));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted("notes-editor-actions", share.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted("notes-editor-actions", share + "," + share)));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted("notes-editor-actions", share.replace("\"label\":\"Share note\"",
+            "\"label\":\"Share note\",\"consequence\":\"outward\""))));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted("notes-detail-actions", share)));
         for (String layer : List.of("notes-editor-actions", "notes-detail-actions")) {
             var menu = ThinNotesObservation.offer(notes, shape.formatted(layer, ""));
             assertNotNull(menu);
             assertEquals("Note actions", menu.publicTitle());
             assertEquals(List.of(), menu.controls());
             assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(layer, "")));
-            for (String label : List.of("More", "Share note", "Pin", "Delete", "Move to private folder", "Screen draft title")) {
+            for (String label : List.of("More", "Email", "Copy text", "Save file", "Pin", "Delete", "Move to private folder", "Screen draft title")) {
                 assertNull(ThinNotesObservation.offer(notes, shape.formatted(layer, more.replace("More", label))));
             }
         }

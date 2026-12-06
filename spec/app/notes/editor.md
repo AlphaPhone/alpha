@@ -188,7 +188,7 @@ title and pending text. The same editor shows one new unticked row and an empty
 New item field. The ordinary writer saves the edit on its own schedule.
 The checklist's More button opens the same Note actions menu as a saved
 text note, with the pending item still in the field. Ask Alpha can describe
-the menu title. Its choices remain available to the owner.
+the menu title and press Share note to open the same saved note’s preview.
 Ask Alpha can press Done in a saved text note or checklist after the owner
 approves that exact press. The saved checklist also offers its Back to notes
 button with the same approval requirement. Both controls keep the editor's

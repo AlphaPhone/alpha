@@ -587,12 +587,10 @@ Check item and Uncheck item need approval for one row and confirm its visible
 checkmark. Their labels use the row’s position and keep its text on the phone.
 Note titles, contents, privately entered values, recording, linked
 editors, deletion, and review surfaces stay on the phone.
-In the current saved plain-text editor, Ask Alpha can press More and
-describe the fixed Note actions title. The menu's actions remain with
-the owner.
-When the owner opens Share from a saved note editor, Ask Alpha can
-describe Share and press Close share. Closing returns to the same Note
-actions menu and leaves the note and share destinations with the owner.
+In the current saved plain-text or checklist editor, Ask Alpha can press
+More, read the fixed Note actions title, and press Share note to open the
+local preview. Close share returns to the same mounted Note actions menu.
+The owner chooses the destination from the preview.
 In a saved voice note, Close share returns to the same voice note and its
 More control during or after playback. The action leaves playback and all
 share destinations with the owner.

@@ -231,7 +231,8 @@ public final class ThinNotesObservation {
                     ? walletSections(revision.longValue(), controls) : null;
             }
             boolean notesOptions = "notes-options".equals(layer);
-            boolean notesActionsMenu = "notes-editor-actions".equals(layer) || "notes-detail-actions".equals(layer);
+            boolean notesEditorActions = "notes-editor-actions".equals(layer);
+            boolean notesActionsMenu = notesEditorActions || "notes-detail-actions".equals(layer);
             boolean notesFolderRename = "notes-folder-rename".equals(layer);
             boolean notesChecklist = "notes-checklist-draft".equals(layer);
             boolean notesShare = "notes-share".equals(layer);
@@ -252,7 +253,8 @@ public final class ThinNotesObservation {
             if (notesChecklist && !notesChecklistView(profile, layer)) return null;
             if (((notesSelection || notesShare || notesTranscriptReview) && controls.length() != 1)
                 || ((notesDetail || notesVoicePlayback) && controls.length() == 0)) return null;
-            if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
+            if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
+                || controls.length() > (notesEditorActions ? 1 : 0))) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
             boolean fileDetails = files && "files-preview-details".equals(layer);
@@ -585,6 +587,7 @@ public final class ThinNotesObservation {
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
                         && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label) || "Select".equals(label)))))
+                    || (notesEditorActions && (id == null || disabled || consequence != null || !"button".equals(role) || !"Share note".equals(label)))
                     || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
                     || ((notesShare || (VIEW.equals(profile.app().id()) && "Close share".equals(label)))
                         && (!notesShare || id == null || disabled || consequence != null || !"button".equals(role) || !"Close share".equals(label)))
