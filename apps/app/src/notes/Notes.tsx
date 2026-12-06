@@ -45,7 +45,7 @@ import { Previous } from "./Previous.tsx";
 import { clock, dated, preview, titleOf } from "./present.ts";
 import { MicrophoneUnavailable, Recording } from "./Recording.tsx";
 import { RecentlyDeleted } from "./RecentlyDeleted.tsx";
-import { VoiceReview, copyTranscript, generateTranscript, pageOf, voicePlaybackRequest, type TranscriptionRequest } from "./sides.vibe";
+import { VoiceReview, confirmedVoicePlayback, copyTranscript, generateTranscript, pageOf, voicePlaybackRequest, type TranscriptionRequest } from "./sides.vibe";
 import { From } from "../runtime/index.vibe";
 
 type Runtime = Alpha["runtime"];
@@ -1157,39 +1157,61 @@ function VoiceNote(props: NoteDetailProps) {
       return restored && ((anchor) => anchor === restored());
     }, state, undefined, shareReturnLayer === voicePlaybackLayer ? voiceNoteLayer : undefined);
   };
+  const capturePlay = (button: HTMLButtonElement) => {
+    if (!starting) return undefined;
+    const pane = button.closest(`[data-alpha-thin-layer="${voiceNoteLayer}"]`);
+    const before = readVoice();
+    if (!pane || before !== state || !sameClip(before)) return undefined;
+    const ticket = before.play.ticket + 1;
+    const request = voicePlaybackRequest(before, ticket);
+    return () => {
+      const after = readVoice();
+      return pane.isConnected && pane.getAttribute("data-alpha-thin-layer") === voicePlaybackLayer && pane.contains(button)
+        && button.getAttribute("aria-label") === "Stop recording playback" && !button.disabled
+        && sameClip(after) && after.play.ticket === ticket && after.play.status === "Loading" && after.from === 0
+        && !after.halting && !after.unconfirmed && runtime.runSync(device.playbackStarted(request)) ? pane : undefined;
+    };
+  };
   const bindPlay = (button: HTMLButtonElement | null) => {
     if (!button || !starting) return;
     return thinScreenDestination(button, () => {
-      const pane = button.closest(`[data-alpha-thin-layer="${voiceNoteLayer}"]`);
-      const before = readVoice();
-      if (!pane || before !== state || !sameClip(before)) return undefined;
-      const ticket = before.play.ticket + 1;
-      const request = voicePlaybackRequest(before, ticket);
-      return (anchor) => {
-        const after = readVoice();
-        return anchor === pane && pane.getAttribute("data-alpha-thin-layer") === voicePlaybackLayer && pane.contains(button)
-          && button.getAttribute("aria-label") === "Stop recording playback" && !button.disabled
-          && sameClip(after) && after.play.ticket === ticket && after.play.status === "Loading" && after.from === 0
-          && !after.halting && !after.unconfirmed && runtime.runSync(device.playbackStarted(request));
-      };
+      const shown = capturePlay(button);
+      return shown && ((anchor) => anchor === shown());
     }, state, "read");
+  };
+  const captureStop = (button: HTMLButtonElement) => {
+    if (!stopping) return undefined;
+    const pane = button.closest(`[data-alpha-thin-layer="${voicePlaybackLayer}"]`);
+    const before = readVoice();
+    if (!pane || !sameClip(before) || before.play.ticket !== state.play.ticket || before.play.status !== "Loading" || before.halting
+      || before.listen.status === "Loading" || before.writing.outcome === "Sent" || before.handoff.status === "Loading"
+      || before.review.showing || before.sharing) return undefined;
+    return () => {
+      const after = readVoice();
+      return pane.isConnected && pane.contains(button) && button.getAttribute("aria-label") === "Play recording" && !button.disabled
+        && sameClip(after) && after.play.ticket === state.play.ticket && after.play.status === "Idle" && !after.halting && !after.unconfirmed
+        ? pane : undefined;
+    };
   };
   const bindStop = (button: HTMLButtonElement | null) => {
     if (!button || !stopping) return;
     return thinScreenDestination(button, () => {
-      const pane = button.closest(`[data-alpha-thin-layer="${voicePlaybackLayer}"]`);
-      const before = readVoice();
-      if (!pane || !sameClip(before) || before.play.ticket !== state.play.ticket || before.play.status !== "Loading" || before.halting
-        || before.listen.status === "Loading" || before.writing.outcome === "Sent" || before.handoff.status === "Loading"
-        || before.review.showing || before.sharing) return undefined;
-      return (anchor) => {
-        const after = readVoice();
-        return anchor === pane && pane.contains(button) && button.getAttribute("aria-label") === "Play recording" && !button.disabled
-          && sameClip(after) && after.play.ticket === state.play.ticket && after.play.status === "Idle" && !after.halting && !after.unconfirmed;
-      };
+      const shown = captureStop(button);
+      return shown && ((anchor) => anchor === shown());
     }, JSON.stringify([state.owner, state.note, state.opened, state.revision, state.play.ticket]), "read");
   };
-  const toggle = voice.can(stop, "Owner") ? () => void voice.send(stop, From.owner) : canPlay ? () => { review.seekTo(undefined); void voice.send(play, From.owner); } : undefined;
+  const toggle = voice.can(stop, "Owner") || canPlay ? (button: HTMLButtonElement) => {
+    const stopNow = voice.can(stop, "Owner");
+    const shown = stopNow ? captureStop(button) : capturePlay(button);
+    if (!stopNow) review.seekTo(undefined);
+    const accepted = voice.send(stopNow ? stop : play, From.owner);
+    reportScreenPress(button, accepted.then(async (result) => {
+      if (!Exit.isSuccess(result)) return false;
+      if (!shown) return () => false;
+      const confirmed = await runtime.runPromise(confirmedVoicePlayback(state, result.value.state.play.ticket, stopNow ? "Stop" : "Play"));
+      return () => confirmed && shown() !== undefined;
+    }));
+  } : undefined;
   const segments = Array.isArray(data?.segments) ? data.segments : undefined;
   const seek = canPlay && segments !== undefined && segments.length > 0 && saved !== undefined ? (lineIndex: number) => {
     const line = saved.lines[lineIndex];
@@ -1209,6 +1231,7 @@ function VoiceNote(props: NoteDetailProps) {
       toggleProps: stopping || starting ? {
         ref: stopping ? bindStop : bindPlay,
         "data-alpha-thin-control": stopping ? voiceNoteLayer : voicePlaybackLayer,
+        "data-screen-press-receipt": "",
       } : undefined,
     } : undefined}
     summary={saved?.summary}

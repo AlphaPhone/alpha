@@ -3,6 +3,7 @@ import type { NotesTrashRecordingCleanup } from "@elizaos/plugin-notes-client"
 import type { Command } from "../../gen/app__notes__recording.effect.vibe"
 import type { Grant } from "../../gen/kit__permission.ts"
 import { fresh } from "../runtime/index.vibe"
+import { createShelf, shelfChanges } from "../runtime/shelf.vibe"
 import { registered } from "./device.vibe"
 import { subscribePluginListener } from "./capacitor.ts"
 import { Agent } from "./agent.vibe"
@@ -79,6 +80,7 @@ const EarlierPresence = Schema.Struct({ present: Schema.Boolean })
 const EarlierText = Schema.Struct({ text: Schema.NullOr(Schema.String) })
 export type Tape = typeof TapeReply.Type
 export type Recorded = typeof RecordedReply.Type
+type Playback = { readonly request: string, readonly nativeRequest: string, readonly started: boolean }
 
 export error RecordingUnavailable
 
@@ -90,6 +92,7 @@ export service NoteDevice {
   readonly canTranscribe: boolean
   readonly changed: Stream.Stream<Tape>
   readonly openAsked: Stream.Stream<void>
+  readonly playbackStarts: Stream.Stream<string>
   permission(): Grant!!
   request(): Grant!!
   status(ownerDigest?: string): Tape!RecordingUnavailable
@@ -153,9 +156,11 @@ export const noteDevice = Layer.effect(NoteDevice, effect {
     (remove) => sync(remove),
   )))
   const openAsked = listen<void>("openRequested", (_raw, emit) => emit(undefined))
-  let playback: { readonly request: string; started: boolean } | undefined
+  const playback = createShelf<Playback | undefined>(undefined)
+  const playbackStarts = Stream.map(Stream.filter(shelfChanges(playback), (item): item is Playback => item?.started === true),
+    (item) => item.request)
   return {
-    available, onWeb: browser !== undefined, canPurge, canPlay: api !== undefined || browser !== undefined, canTranscribe, changed, openAsked,
+    available, onWeb: browser !== undefined, canPurge, canPlay: api !== undefined || browser !== undefined, canTranscribe, changed, openAsked, playbackStarts,
     permission: () => granted(browser === undefined ? read(Permission, (native) => native.permission()) : web(() => browser.permission())),
     request: () => granted(browser === undefined ? read(Permission, (native) => native.requestMicrophone()) : web(() => browser.request())),
     status: (ownerDigest?: string) => browser !== undefined ? web(() => browser.status(ownerDigest))
@@ -199,27 +204,33 @@ export const noteDevice = Layer.effect(NoteDevice, effect {
       return (try decoded(Heard, raw)).text
     },
     effect play(audioId: string, noteId: string, offsetMs: number, request: string) {
-      const current = { request, started: false }
-      playback = current
-      const started = () => { if (playback === current) current.started = true }
       const requestId = fresh()
+      playback.set({ request, nativeRequest: requestId, started: false })
+      const active = () => playback.get()?.nativeRequest === requestId
+      const started = () => {
+        const current = playback.get()
+        if (current?.nativeRequest === requestId && !current.started) playback.set({ ...current, started: true })
+      }
       const stopWatching = api === undefined ? undefined : subscribePluginListener((active) => api.addListener("playbackStarted", (raw) => {
         if (!active()) return
         const report = Schema.decodeUnknownOption(PlaybackStarted)(raw)
         if (Option.isSome(report) && report.value.requestId === requestId) started()
       }))
       const playing = browser === undefined
-        ? Effect.orElseSucceed(Effect.map(read(Played, (native) => playback === current
+        ? Effect.orElseSucceed(Effect.map(read(Played, (native) => active()
             ? native.play({ audioId, noteId, offsetMs, requestId }) : Promise.resolve({ ok: false })), ({ ok }) => ok), () => false)
         : Effect.orElseSucceed(tryPromise(() => browser.play(audioId, noteId, offsetMs, started)), () => false)
       return try Effect.ensuring(playing, sync(() => {
-        if (playback === current) playback = undefined
+        if (active()) playback.reset()
         stopWatching?.()
       }))
     },
-    playbackStarted: (request: string) => sync(() => playback?.request === request && playback.started),
+    playbackStarted: (request: string) => sync(() => {
+      const current = playback.get()
+      return current?.request === request && current.started
+    }),
     effect halt() {
-      playback = undefined
+      playback.reset()
       if (browser !== undefined) return try sync(() => browser.halt())
       const result = read(Played, (native) => native.halt()) catch () => undefined
       return result?.ok === true

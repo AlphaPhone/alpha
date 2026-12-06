@@ -192,6 +192,29 @@ export function voicePlaybackRequest(voice: VoiceNote, ticket: number): string {
   return JSON.stringify([voice.owner, voice.note, voice.opened, voice.revision, ticket])
 }
 
+/** Wait for the admitted player's actual reply while its voice note and ticket stay current. */
+export effect function confirmedVoicePlayback(source: VoiceNote, ticket: number, action: "Play" | "Stop"): boolean!!(NoteDevice | Voice.Machine) {
+  const voice = try Voice.Machine
+  const same = (state: VoiceNote) => state.showing && state.owner === source.owner && state.note === source.note
+    && state.opened === source.opened && state.revision === source.revision && state.play.ticket === ticket
+  const before = try voice.get()
+  if (!same(before)) return false
+  if (action === "Stop") {
+    const settled = (state: VoiceNote) => !same(state) || !state.halting
+    const after = settled(before) ? before : Option.getOrUndefined(Option.flatten(try Effect.timeoutOption(
+      Stream.runHead(Stream.filter(voice.changes, settled)), "4 seconds")))
+    return after !== undefined && same(after) && after.play.status === "Idle" && !after.halting && !after.unconfirmed
+  }
+  const playing = (state: VoiceNote) => same(state) && state.play.status === "Loading" && !state.halting && !state.unconfirmed
+  if (!playing(before)) return false
+  const device = try NoteDevice
+  const request = voicePlaybackRequest(source, ticket)
+  const started = Effect.map(Stream.runHead(Stream.filter(device.playbackStarts, (one) => one === request)), Option.isSome)
+  const retired = Effect.as(Stream.runHead(Stream.filter(voice.changes, (state) => !playing(state))), false)
+  const heard = try Effect.timeoutOption(Effect.raceFirst(started, retired), "4 seconds")
+  return Option.getOrElse(heard, () => false) && playing(try voice.get()) && (try device.playbackStarted(request))
+}
+
 effect function played(fx: Extract<Voice.Effect, { readonly tag: "Plays" }>): Voice.Event!!(Agent | NoteContent | NoteDevice | Shell | Voice.Machine | VoiceReview) {
   const failed: Voice.Event = { type: "played", ticket: fx.ticket, ok: false }
   const explicitOffset = (try VoiceReview).takeSeek()

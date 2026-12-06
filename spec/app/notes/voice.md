@@ -416,7 +416,7 @@ screen offers playback controls when the note has retained audio the phone
 or browser can play. Before making a browser clip audible, the browser
 matches its saved recording and note IDs against the current selection.
 Leaving the page stops playback and retires the clip URL.
-In standalone Notes, Ask Alpha can press Play recording for the current saved
+In Notes, Ask Alpha can press Play recording for the current saved
 voice note. It confirms the same playback request only after the player
 starts and the same note displays Stop recording playback.
 
@@ -441,7 +441,7 @@ Until then the voice note is still playing, and nothing records
 ([Recording](./recording.md), "Capture starts or goes on only while the
 microphone is allowed and free, nothing of Notes plays, the phone is in no
 call, and Notes is in front").
-In standalone Notes, Ask Alpha can press Stop recording playback for the
+In Notes, Ask Alpha can press Stop recording playback for the
 current saved voice note. A confirmed stop retires playback still being
 prepared and returns the same note to its Play recording control.
 
