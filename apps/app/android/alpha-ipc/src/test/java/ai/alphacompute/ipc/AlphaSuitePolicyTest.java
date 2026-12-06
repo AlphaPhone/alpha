@@ -16,6 +16,13 @@ import org.junit.Test;
 
 /** Unit tests for least-privilege package authorization in {@link AlphaSuitePolicy}. */
 public final class AlphaSuitePolicyTest {
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void nativeSettingsCanPublishControlsWithoutAThinAppReviewPolicy() {
+        assertNull(ThinNotesObservation.ownerReviewConsequence(null, "settings-os-themes", "button", "Back"));
+        assertNull(ThinNotesObservation.ownerReviewConsequence(null, "settings-os-themes", "option", "Tokyo Night"));
+        assertNull(ThinNotesObservation.ownerReviewConsequence(null, "settings-os-notifications", "toggle", "Smart bundles"));
+    }
+
     @Test public void admitsOnlyTheFixedActionsForTheSignedPhotosSelectionAndAlbumChooser() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
