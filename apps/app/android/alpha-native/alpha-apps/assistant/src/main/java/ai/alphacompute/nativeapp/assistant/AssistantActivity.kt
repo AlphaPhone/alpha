@@ -22,7 +22,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AssistantActivity : ComponentActivity() {
     private lateinit var transport: AlphaAgentTransport
@@ -30,6 +33,7 @@ class AssistantActivity : ComponentActivity() {
     private lateinit var database: AlphaAssistantDatabase
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var store: AssistantStore
+    private var screenshotDecodeJob: Job? = null
     private var isActivityResumed by mutableStateOf(false)
 
     private val audioPermissionLauncher = registerForActivityResult(
@@ -90,6 +94,8 @@ class AssistantActivity : ComponentActivity() {
                             lifecycleScope.launch { transport.refreshRuntimeStatus() }
                         }
                     },
+                    onRemoveScreenshot = store::removeScreenshot,
+                    onRetryLastPrompt = { lifecycleScope.launch { store.retryLastPrompt() } },
                 )
             }
         }
@@ -119,6 +125,8 @@ class AssistantActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        screenshotDecodeJob?.cancel()
+        screenshotDecodeJob = null
         store.closeVoiceSheet()
         contextPublisher.disconnect()
         transport.disconnect()
@@ -154,12 +162,38 @@ class AssistantActivity : ComponentActivity() {
         }
         val explicitPrompt = intent.getStringExtra(EXTRA_PROMPT)
             ?: intent.getStringExtra(EXTRA_LEGACY_INITIAL_QUERY)
+        val streamUris = extractStreamUris(intent)
+        val sourcePackage = intent.getStringExtra(AssistantScreenshotCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
+            ?: intent.getStringExtra(AssistantScreenshotCodec.EXTRA_LEGACY_SOURCE_PACKAGE)
+        val sharePayload = AssistantShareIntentParser.extractSharePayload(
+            action = intent.action,
+            mimeType = intent.type,
+            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            streamUris = streamUris,
+            explicitPrompt = explicitPrompt,
+            sourcePackage = sourcePackage,
+        )
+        if (sharePayload != null && (sharePayload.isScreenshotAction || sharePayload.imageUris.isNotEmpty())) {
+            if (!sharePayload.blockedSelfCapture && sharePayload.imageUris.isNotEmpty()) {
+                if (sharePayload.draftText.isNotEmpty()) {
+                    store.applySharedDraft(sharePayload.draftText)
+                }
+                decodeAndAttachScreenshots(
+                    rawUris = sharePayload.imageUris,
+                    suggestedDisplayName = sharePayload.suggestedDisplayName,
+                )
+            } else if (sharePayload.draftText.isNotEmpty()) {
+                store.applySharedDraft(sharePayload.draftText)
+            }
+            return
+        }
         val draft = AssistantShareIntentParser.extractDraft(
             action = intent.action,
             mimeType = intent.type,
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
             text = intent.getStringExtra(Intent.EXTRA_TEXT),
-            streamUris = extractStreamUris(intent),
+            streamUris = streamUris,
             explicitPrompt = explicitPrompt,
         )
         if (!draft.isNullOrBlank()) {
@@ -173,16 +207,44 @@ class AssistantActivity : ComponentActivity() {
         }
     }
 
+    private fun decodeAndAttachScreenshots(
+        rawUris: List<String>,
+        suggestedDisplayName: String? = null,
+    ) {
+        if (rawUris.isEmpty()) return
+        screenshotDecodeJob?.cancel()
+        val parsedUris = rawUris
+            .take(AssistantScreenshotCodec.MAX_ATTACHMENTS)
+            .mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+        if (parsedUris.isEmpty()) return
+        screenshotDecodeJob = lifecycleScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                parsedUris.mapIndexedNotNull { index, uri ->
+                    AssistantScreenshotCodec.decodeFromContentUri(
+                        context = applicationContext,
+                        uri = uri,
+                        fallbackIndex = index + 1,
+                        suggestedDisplayName = suggestedDisplayName,
+                    )
+                }
+            }
+            if (decoded.isNotEmpty()) {
+                store.attachScreenshots(decoded)
+            }
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun extractStreamUris(intent: Intent): List<String> {
-        return when (intent.action) {
-            Intent.ACTION_SEND -> {
+        val collected = LinkedHashSet<String>()
+        when (intent.action) {
+            Intent.ACTION_SEND, AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT -> {
                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
                 }
-                listOfNotNull(uri?.toString())
+                if (uri != null) collected += uri.toString()
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -190,10 +252,20 @@ class AssistantActivity : ComponentActivity() {
                 } else {
                     intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
                 }
-                uris?.map { it.toString() }.orEmpty()
+                uris?.forEach { collected += it.toString() }
             }
-            else -> emptyList()
         }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (index in 0 until clip.itemCount) {
+                clip.getItemAt(index)?.uri?.let { collected += it.toString() }
+            }
+        }
+        val dataUri = intent.data
+        if (dataUri != null && "content".equals(dataUri.scheme, ignoreCase = true)) {
+            collected += dataUri.toString()
+        }
+        return collected.toList()
     }
 
     companion object {

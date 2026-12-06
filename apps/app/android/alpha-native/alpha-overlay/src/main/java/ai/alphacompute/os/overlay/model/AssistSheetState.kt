@@ -30,6 +30,7 @@ data class AssistTurn(
     val answer: String,
     val isPending: Boolean = false,
     val isError: Boolean = false,
+    val attachments: List<ScreenshotAttachment> = emptyList(),
 )
 
 /** Immutable state for the pure native Ask Alpha System Bottom Sheet. */
@@ -39,6 +40,7 @@ data class AssistSheetState(
     val turns: List<AssistTurn> = emptyList(),
     val composerText: String = "",
     val sharedAttachments: List<String> = emptyList(),
+    val attachedScreenshots: List<ScreenshotAttachment> = emptyList(),
     val isVoiceListening: Boolean = false,
     val isSending: Boolean = false,
     val brokerConnected: Boolean = false,
@@ -47,6 +49,9 @@ data class AssistSheetState(
 ) {
     val activeContext: ActiveAppContext?
         get() = contexts.getOrNull(activeContextIndex)
+
+    val canSendPrompt: Boolean
+        get() = !isSending && (composerText.isNotBlank() || attachedScreenshots.isNotEmpty())
 
     companion object {
         fun defaultState(): AssistSheetState = AssistSheetState()
@@ -107,6 +112,36 @@ object AssistSheetReducer {
         )
     }
 
+    fun attachScreenshots(
+        state: AssistSheetState,
+        incoming: List<ScreenshotAttachment>,
+        draftText: String? = null,
+    ): AssistSheetState {
+        if (incoming.isEmpty() && draftText.isNullOrBlank()) return state
+        val existingBySource = state.attachedScreenshots.mapNotNull { it.sourceUri }.toMutableSet()
+        val combined = state.attachedScreenshots.toMutableList()
+        for (shot in incoming) {
+            if (shot.sourceUri != null && shot.sourceUri in existingBySource) continue
+            if (!ScreenshotAttachmentCodec.batchFits(combined, shot)) continue
+            combined += shot
+            if (shot.sourceUri != null) existingBySource += shot.sourceUri
+        }
+        val nextText = if (!draftText.isNullOrBlank()) draftText.trim() else state.composerText
+        return state.copy(
+            attachedScreenshots = combined,
+            composerText = nextText,
+        )
+    }
+
+    fun removeScreenshot(state: AssistSheetState, attachmentId: String): AssistSheetState {
+        val filtered = state.attachedScreenshots.filterNot { it.id == attachmentId }
+        if (filtered.size == state.attachedScreenshots.size) return state
+        return state.copy(attachedScreenshots = filtered)
+    }
+
+    fun clearScreenshots(state: AssistSheetState): AssistSheetState =
+        if (state.attachedScreenshots.isEmpty()) state else state.copy(attachedScreenshots = emptyList())
+
     fun cycleContext(state: AssistSheetState): AssistSheetState {
         if (state.contexts.size <= 1) return state
         return state.copy(activeContextIndex = (state.activeContextIndex + 1) % state.contexts.size)
@@ -117,21 +152,28 @@ object AssistSheetReducer {
         state: AssistSheetState,
         rawPrompt: String = state.composerText,
     ): Pair<AssistSheetState, Int>? {
-        val prompt = rawPrompt.trim()
-        if (prompt.isEmpty() || state.isSending) return null
+        if (state.isSending) return null
+        val trimmed = rawPrompt.trim()
+        val screenshots = state.attachedScreenshots
+        if (trimmed.isEmpty() && screenshots.isEmpty()) return null
+        val effectivePrompt = trimmed.ifEmpty {
+            ScreenshotAttachmentCodec.defaultPromptForAttachments(screenshots.size)
+        }
         val nextId = (state.turns.maxOfOrNull { it.id } ?: 0) + 1
         val pendingTurn = AssistTurn(
             id = nextId,
-            userPrompt = prompt,
+            userPrompt = effectivePrompt,
             receipts = emptyList(),
             answer = "",
             isPending = true,
             isError = false,
+            attachments = screenshots,
         )
         val nextState = state.copy(
             turns = state.turns + pendingTurn,
             composerText = "",
             sharedAttachments = emptyList(),
+            attachedScreenshots = emptyList(),
             isVoiceListening = false,
             isSending = true,
             statusMessage = null,
@@ -167,15 +209,17 @@ object AssistSheetReducer {
         )
     }
 
-    /** Settles a pending turn with an honest disconnected or error message (zero fake receipts). */
+    /** Settles a pending turn with an honest disconnected or error message, restoring screenshots for retry. */
     fun failSubmission(
         state: AssistSheetState,
         turnId: Int,
         errorMessage: String,
     ): AssistSheetState {
         val message = errorMessage.trim().ifEmpty { "Alpha Core is unavailable." }
+        var failedAttachments: List<ScreenshotAttachment> = emptyList()
         val updatedTurns = state.turns.map { turn ->
             if (turn.id == turnId) {
+                failedAttachments = turn.attachments
                 turn.copy(
                     receipts = emptyList(),
                     answer = message,
@@ -186,8 +230,14 @@ object AssistSheetReducer {
                 turn
             }
         }
+        val restoredScreenshots = if (state.attachedScreenshots.isEmpty() && failedAttachments.isNotEmpty()) {
+            failedAttachments
+        } else {
+            state.attachedScreenshots
+        }
         return state.copy(
             turns = updatedTurns,
+            attachedScreenshots = restoredScreenshots,
             isSending = false,
             statusMessage = message,
         )
@@ -199,18 +249,29 @@ object AssistSheetReducer {
         transport: OverlayChatTransport,
         rawPrompt: String = state.composerText,
     ): AssistSheetState {
-        val attachments = state.sharedAttachments
+        val images = state.attachedScreenshots.map { it.toWireImage() }
+        val attachments = state.sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val activeContext = state.activeContext
         val started = beginSubmission(state, rawPrompt) ?: return state
         val (pendingState, turnId) = started
-        val prompt = rawPrompt.trim()
+        val prompt = pendingState.turns.lastOrNull { it.id == turnId }?.userPrompt ?: rawPrompt.trim()
         return when (
-            val outcome = transport.sendChat(
-                prompt = prompt,
-                activeContext = activeContext,
-                sharedAttachments = attachments,
-                nextSnapId = pendingState.nextSnapId,
-            )
+            val outcome = if (images.isNotEmpty()) {
+                transport.sendChat(
+                    prompt = prompt,
+                    activeContext = activeContext,
+                    sharedAttachments = attachments,
+                    images = images,
+                    nextSnapId = pendingState.nextSnapId,
+                )
+            } else {
+                transport.sendChat(
+                    prompt = prompt,
+                    activeContext = activeContext,
+                    sharedAttachments = attachments,
+                    nextSnapId = pendingState.nextSnapId,
+                )
+            }
         ) {
             is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success ->
                 completeSubmission(pendingState, turnId, outcome.reply)

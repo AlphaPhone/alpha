@@ -63,6 +63,7 @@ import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.AssistToolReceipt
 import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.ControlLadderTier
+import ai.alphacompute.os.overlay.ui.components.ScreenshotAttachmentStrip
 import ai.alphacompute.os.overlay.ui.components.VoiceWaveformOrb
 import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayStatusColors
 
@@ -83,6 +84,7 @@ fun AssistSheetScreen(
     onCycleContext: () -> Unit,
     onOpenPhoneUseHud: () -> Unit,
     onDismiss: () -> Unit,
+    onRemoveScreenshot: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
@@ -248,6 +250,14 @@ fun AssistSheetScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
+                if (state.attachedScreenshots.isNotEmpty()) {
+                    ScreenshotAttachmentStrip(
+                        attachments = state.attachedScreenshots,
+                        onRemove = onRemoveScreenshot,
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                }
+
                 // Clean single-row rounded Material 3 input bar paired with minimal voice waveform orb.
                 // Zero suggestion chips and zero helper/status clutter near the composer.
                 Row(
@@ -265,6 +275,7 @@ fun AssistSheetScreen(
 
                     SingleRowComposerBar(
                         value = state.composerText,
+                        hasAttachments = state.attachedScreenshots.isNotEmpty(),
                         isVoiceListening = state.isVoiceListening,
                         isSending = state.isSending,
                         onValueChange = onComposerChanged,
@@ -344,12 +355,23 @@ private fun AssistTurnSection(
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                 modifier = Modifier.widthIn(max = 310.dp),
             ) {
-                Text(
-                    text = turn.userPrompt,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                Column(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (turn.attachments.isNotEmpty()) {
+                        ScreenshotAttachmentStrip(
+                            attachments = turn.attachments,
+                            onRemove = null,
+                            thumbnailSize = 54.dp,
+                        )
+                    }
+                    Text(
+                        text = turn.userPrompt,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
 
@@ -470,6 +492,7 @@ private fun ReceiptRow(
 @Composable
 private fun SingleRowComposerBar(
     value: String,
+    hasAttachments: Boolean,
     isVoiceListening: Boolean,
     isSending: Boolean,
     onValueChange: (String) -> Unit,
@@ -477,7 +500,7 @@ private fun SingleRowComposerBar(
     onToggleVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val canSend = value.isNotBlank() && !isSending
+    val canSend = (value.isNotBlank() || hasAttachments) && !isSending
 
     Surface(
         modifier = modifier.heightIn(min = 50.dp),
@@ -500,7 +523,11 @@ private fun SingleRowComposerBar(
             ) {
                 if (value.isEmpty()) {
                     Text(
-                        text = if (isVoiceListening) "Listening…" else "Ask Alpha",
+                        text = when {
+                            isVoiceListening -> "Listening..."
+                            hasAttachments -> "Add a note or send screenshot"
+                            else -> "Ask Alpha"
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                         maxLines = 1,
