@@ -328,6 +328,24 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
   return { pins, here, following, compass, mapEvents, style, opening, coverage, tiles };
 }
 
+function mapsFloatLayout(now: ReturnType<typeof mode>, state: State, spot: Spot | undefined, alternativeCount: number) {
+  const cardHeight = now === "Place"
+    ? (state.sheet === "Full" ? sheetHeights.Full : state.sheet === "Peek" ? 250 : (spot?.phone === undefined ? 400 : 452))
+    : now === "Directions"
+      ? (state.sheet === "Full" ? sheetHeights.Full : state.sheet === "Peek" ? 250 : 300 + 50 * alternativeCount)
+      : 0;
+  const numericFloat = now === "Search" ? (state.sheet === "Peek" ? 250 : 520) : typeof cardHeight === "number" && cardHeight > 0 ? cardHeight : 110;
+  return { cardHeight, floatBottom: numericFloat + 14 };
+}
+
+function spotInsideCoverage(spot: Spot | undefined, coverage: { readonly available: boolean; readonly regions: ReadonlyArray<{ readonly bounds: readonly [number, number, number, number] }> } | undefined): boolean {
+  return spot === undefined || !coverage?.available || coverage.regions.some(({ bounds: [west, south, east, north] }) => {
+    const at = degreesOf(spot.at);
+    const lng = normalizeLng(at.lng);
+    return lng >= west && lng <= east && at.lat >= south && at.lat <= north;
+  });
+}
+
 /**
  * Maps: the map with its credits, the search and its results, a place's card, its directions and guidance along them,
  * the saved places and the agent's questions. Each control is offered exactly when its event is.
@@ -383,13 +401,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     void send({ type: "goBack" }).then(() => send({ type: "search", query: "", chars: 0 }));
   };
   const alternatives = seen.ways.get(state.trip.route) ?? [];
-  const cardHeight = now === "Place"
-    ? (state.sheet === "Full" ? sheetHeights.Full : state.sheet === "Peek" ? 250 : (spot?.phone === undefined ? 400 : 452))
-    : now === "Directions"
-      ? (state.sheet === "Full" ? sheetHeights.Full : state.sheet === "Peek" ? 250 : 300 + 50 * alternatives.length)
-      : 0;
-  const numericFloat = now === "Search" ? (state.sheet === "Peek" ? 250 : 520) : typeof cardHeight === "number" && cardHeight > 0 ? cardHeight : 110;
-  const floatBottom = numericFloat + 14;
+  const { cardHeight, floatBottom } = mapsFloatLayout(now, state, spot, alternatives.length);
   const goBack = offer(screen, { type: "goBack" });
   const back = info.infoOpen && credits.can({ type: "closeInfo" })
     ? () => void credits.send({ type: "closeInfo" })
@@ -398,11 +410,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const openSearch = opened && (() => { setTyped(""); opened(); });
   const leave = back && (() => { if (now === "Search") setTyped(""); back(); });
   const placeName = spot === undefined ? "" : titleOf(spot, kept, state);
-  const inside = spot === undefined || !coverage?.available || coverage.regions.some(({ bounds: [west, south, east, north] }) => {
-    const at = degreesOf(spot.at);
-    const lng = normalizeLng(at.lng);
-    return lng >= west && lng <= east && at.lat >= south && at.lat <= north;
-  });
+  const inside = spotInsideCoverage(spot, coverage);
   const retryMap = offer(screen, { type: "retryMap" });
   const refused = now === "Browse" && needsSettings(state.link);
   const myLocation = offer(screen, { type: "useMyLocation" });

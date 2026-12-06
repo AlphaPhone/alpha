@@ -73,6 +73,8 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const phone = usePhone(runtime).state;
   const unheard = useVoicemail(runtime, unheardOf).state;
   const returningRef = useRef<{ tab: Tab } | undefined>(undefined);
+  const retryGuardRef = useRef<((latest: ContactsState) => boolean) | undefined>(undefined);
+  const moreGuardRef = useRef<((latest: ContactsState) => boolean) | undefined>(undefined);
   const shell = useShell(runtime, shellOf, shallow).state;
   const firstPageBack = useFirstPageBack(alpha);
   const standalone = use(StandaloneView) === "Contacts";
@@ -112,55 +114,59 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const listVisit = visitOfList(state);
   const listLoaded = ordinaryList(state) && listed.length === state.rows ? listVisit : undefined;
   const listBodyVisit = standalone && !fromPhone ? listLoaded : undefined;
-  const listRead = (kind: "refresh" | "loadMore") => {
+  const bindListRead = (
+    kind: "refresh" | "loadMore",
+    guardRef: { current: ((latest: ContactsState) => boolean) | undefined },
+    button: HTMLButtonElement | null,
+  ) => {
     const paging = kind === "loadMore";
-    const event = paging ? { type: "loadMore" } as const : { type: "refresh" } as const;
     const eligible = (latest: ContactsState) => unfilteredGrantedList(latest) && (paging ? canLoadMore(latest) : listFailed(latest));
     const visit = standalone && !fromPhone && eligible(state) ? listVisit : undefined;
-    let guard: ((latest: ContactsState) => boolean) | undefined;
-    return {
-      event,
-      press: () => {
-        const current = guard;
-        guard = undefined;
-        void runtime.runPromiseExit(ContactsMachine.use((machine) => machine.send(event, current)));
-      },
-      ref: visit === undefined ? undefined : (button: HTMLButtonElement | null) => {
-        if (!button) return undefined;
-        return thinScreenDestination(button, () => {
-          const list = button.closest("[data-alpha-thin-layer='contacts-list']");
-          const notice = button.closest("[role='note']");
-          if (!list || (!paging && !notice)) return undefined;
-          const read = () => runtime.runSync(ContactsMachine.use((machine) => machine.get()));
-          const before = read();
-          const held = book.snapshot();
-          const mountedRows = () => Array.from(list.querySelectorAll("[data-alpha-contacts-list-body] [data-alpha-contacts-row]"));
-          const original = paging ? mountedRows() : [];
-          const current = (latest: ContactsState) => {
-            const visible = book.snapshot();
-            return eligible(latest) && visitOfList(latest) === visit && shallow(latest.access, before.access)
-              && visible.sought === held.sought && visible.rows === held.rows && visible.next === held.next && list.contains(button);
-          };
-          if (!current(before) || (paging && (held.next === undefined || listBodyVisit !== visit || original.length !== before.rows))) return undefined;
-          const expected = visitOfList((paging ? loadMore(before) : refresh(before)).state);
-          guard = current;
-          return (drawn) => {
-            const after = read();
-            const visible = book.snapshot();
-            if (drawn !== list || !ordinaryList(after) || visitOfList(after) !== expected
-              || !shallow(after.access, before.access) || visible.sought !== held.sought || visible.rows === held.rows || visible.rows.length !== after.rows
-              || drawn.querySelector("[data-alpha-contacts-list-body]")?.getAttribute("data-alpha-contacts-list-body") !== expected) return false;
-            if (!paging) return notice?.isConnected === false;
-            const drawnRows = new Set(mountedRows());
-            return visible.next !== held.next && after.rows > before.rows && drawnRows.size === after.rows
-              && held.rows.every((row, index) => visible.rows[index]?.id === row.id) && original.every((row) => drawnRows.has(row));
-          };
-        }, visit, "read");
-      },
-    };
+    if (!button || visit === undefined) return undefined;
+    return thinScreenDestination(button, () => {
+      const list = button.closest("[data-alpha-thin-layer='contacts-list']");
+      const notice = button.closest("[role='note']");
+      if (!list || (!paging && !notice)) return undefined;
+      const read = () => runtime.runSync(Effect.flatMap(ContactsMachine, (machine) => machine.get()));
+      const before = read();
+      const held = book.snapshot();
+      const mountedRows = () => Array.from(list.querySelectorAll("[data-alpha-contacts-list-body] [data-alpha-contacts-row]"));
+      const original = paging ? mountedRows() : [];
+      const current = (latest: ContactsState) => {
+        const visible = book.snapshot();
+        return eligible(latest) && visitOfList(latest) === visit && shallow(latest.access, before.access)
+          && visible.sought === held.sought && visible.rows === held.rows && visible.next === held.next && list.contains(button);
+      };
+      if (!current(before) || (paging && (held.next === undefined || listBodyVisit !== visit || original.length !== before.rows))) return undefined;
+      const expected = visitOfList((paging ? loadMore(before) : refresh(before)).state);
+      guardRef.current = current;
+      return (drawn) => {
+        const after = read();
+        const visible = book.snapshot();
+        if (drawn !== list || !ordinaryList(after) || visitOfList(after) !== expected
+          || !shallow(after.access, before.access) || visible.sought !== held.sought || visible.rows === held.rows || visible.rows.length !== after.rows
+          || drawn.querySelector("[data-alpha-contacts-list-body]")?.getAttribute("data-alpha-contacts-list-body") !== expected) return false;
+        if (!paging) return notice?.isConnected === false;
+        const drawnRows = new Set(mountedRows());
+        return visible.next !== held.next && after.rows > before.rows && drawnRows.size === after.rows
+          && held.rows.every((row, index) => visible.rows[index]?.id === row.id) && original.every((row) => drawnRows.has(row));
+      };
+    }, visit, "read");
   };
-  const retry = listRead("refresh");
-  const more = listRead("loadMore");
+  const retryEvent = { type: "refresh" } as const;
+  const moreEvent = { type: "loadMore" } as const;
+  const thinRetry = standalone && !fromPhone && unfilteredGrantedList(state) && listFailed(state);
+  const thinMore = standalone && !fromPhone && unfilteredGrantedList(state) && canLoadMore(state);
+  const pressRetry = () => {
+    const current = retryGuardRef.current;
+    retryGuardRef.current = undefined;
+    void runtime.runPromiseExit(Effect.flatMap(ContactsMachine, (machine) => machine.send(retryEvent, current)));
+  };
+  const pressMore = () => {
+    const current = moreGuardRef.current;
+    moreGuardRef.current = undefined;
+    void runtime.runPromiseExit(Effect.flatMap(ContactsMachine, (machine) => machine.send(moreEvent, current)));
+  };
   const clearEvent = { type: "clearFilter" } as const;
   const canClear = can(clearEvent);
   const clearVisit = standalone && !fromPhone && listLoaded !== undefined && query !== "" && canClear
@@ -245,14 +251,14 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
               </Chip>
             </div>
           )}
-          {can(more.event) && <div className="flex shrink-0 justify-center">
-            <Button variant="secondary" size="icon" aria-label="More contacts" ref={more.ref}
-              data-alpha-thin-control={more.ref ? "contacts-list" : undefined} onClick={more.press}><ChevronDown className="size-5" /></Button>
+          {can(moreEvent) && <div className="flex shrink-0 justify-center">
+            <Button variant="secondary" size="icon" aria-label="More contacts" ref={thinMore ? (button) => bindListRead("loadMore", moreGuardRef, button) : undefined}
+              data-alpha-thin-control={thinMore ? "contacts-list" : undefined} onClick={pressMore}><ChevronDown className="size-5" /></Button>
           </div>}
           {state.list.status === "Loading" && state.rows === 0 && <div className="flex justify-center py-8"><Spinner label="Reading contacts" /></div>}
-          {listFailed(state) && <Banner variant="destructive" action={can(retry.event) && (
-            <Button size="sm" variant="outline" data-alpha-thin-control={retry.ref ? "contacts-list" : undefined}
-              ref={retry.ref} onClick={retry.press}>Retry</Button>
+          {listFailed(state) && <Banner variant="destructive" action={can(retryEvent) && (
+            <Button size="sm" variant="outline" data-alpha-thin-control={thinRetry ? "contacts-list" : undefined}
+              ref={thinRetry ? (button) => bindListRead("refresh", retryGuardRef, button) : undefined} onClick={pressRetry}>Retry</Button>
           )}>Couldn’t load contacts</Banner>}
           {(listedEmpty(state) || noMatches(state)) && <EmptyState icon={<Users />} title={noMatches(state) ? "No matches" : "No contacts"}
             data-alpha-contacts-list-body={listBodyVisit} />}

@@ -1137,6 +1137,66 @@ function WorkspacesSheet({
   );
 }
 
+function buildSlackSearchBindings({
+  desk, screen, account, query, offersSearch, clearReadRef, changeSearch,
+}: {
+  readonly desk: Desk;
+  readonly screen: SlackScreen;
+  readonly account: ReturnType<Desk["accountShown"]>;
+  readonly query: string;
+  readonly offersSearch: boolean;
+  readonly clearReadRef: { current: SlackSearchRead | undefined };
+  readonly changeSearch: (next: string, read?: SlackSearchRead) => void;
+}) {
+  const prepareSearch = (input: HTMLInputElement, next: string) => {
+    const workspace = input.closest("[data-alpha-slack-list]");
+    if (!workspace) return undefined;
+    const expected = next.trim();
+    const sameWorkspace = (latest: SlackShown) => {
+      const linked = desk.accountShown();
+      return account !== undefined && linked?.accountId === account.accountId && linked.teamId === account.teamId
+        && linked.userId === account.userId && latest.screen.workspace === screen.workspace
+        && latest.screen.section === screen.section && latest.screen.channel === 0
+        && !latest.joining && latest.trouble === undefined && workspace.contains(input)
+        && workspace.closest("[hidden],[inert],[aria-hidden='true']") === null;
+    };
+    const current = () => {
+      const latest = desk.shown.get();
+      return sameWorkspace(latest) && latest.screen.listTicket === screen.listTicket
+        && latest.screen.query === screen.query && latest.loadedListTicket === screen.listTicket && !latest.screen.listing;
+    };
+    if (!offersSearch || !current() || input.value !== query || next.length > 4_000
+      || !desk.can({ type: "search", query: expected })) return undefined;
+    let ticket: number | undefined;
+    const read: SlackSearchRead = { current, started: (issued) => { ticket = issued; } };
+    const confirmed = () => {
+      const latest = desk.shown.get();
+      return ticket !== undefined && sameWorkspace(latest) && latest.screen.listTicket === ticket
+        && !latest.screen.listing && latest.loadedListTicket === ticket && latest.screen.query === expected && input.value === next
+        && workspace.getAttribute("data-alpha-slack-read") === String(ticket)
+        && workspace.querySelector("[data-alpha-slack-result]")?.checkVisibility() === true;
+    };
+    return { workspace, read, confirmed };
+  };
+  return {
+    bindSearch: (input: HTMLInputElement | null) => input === null ? undefined : bindScreenFill(input, (next) => {
+      const pending = prepareSearch(input, next);
+      if (!pending) return undefined;
+      return { retainedField: true, apply: () => changeSearch(next, pending.read), confirmed: pending.confirmed };
+    }),
+    bindClear: (button: HTMLButtonElement | null) => {
+      if (button === null) return undefined;
+      return thinScreenDestination(button, () => {
+        const input = button.parentElement?.querySelector<HTMLInputElement>("input[type='search']");
+        const pending = input && prepareSearch(input, "");
+        if (!pending || !pending.workspace.contains(button)) return undefined;
+        clearReadRef.current = pending.read;
+        return (shown) => shown === pending.workspace && !button.isConnected && pending.confirmed();
+      }, String(screen.listTicket), "read");
+    },
+  };
+}
+
 function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinList }: {
   runtime: SlackRuntime;
   desk: Desk;
@@ -1151,6 +1211,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
   const [switching, setSwitching] = useState(false);
   const [writing, setWriting] = useState(false);
   const [leaving, setLeaving] = useState<string | undefined>(undefined);
+  const clearReadRef = useRef<SlackSearchRead | undefined>(undefined);
   const [draftQuery, setDraftQuery] = useState<{
     readonly text: string;
     readonly expected: string;
@@ -1193,57 +1254,13 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
   const loaded = !screen.listing && shown.loadedListTicket === screen.listTicket;
   const offersSearch = standalone && loaded && account !== undefined && screen.workspace > 0 && !shown.joining
     && shown.trouble === undefined && !switching && !writing && leaving === undefined;
-  let clearRead: SlackSearchRead | undefined;
-  const changeSearch = (next: string, read = clearRead) => {
-    clearRead = undefined;
+  const changeSearch = (next: string, read = clearReadRef.current) => {
+    clearReadRef.current = undefined;
     const expected = next.trim();
     setDraftQuery({ text: next, expected, fromTicket: screen.listTicket, fromQuery: screen.query });
     if (desk.can({ type: "search", query: expected })) run(runtime, (d) => d.search(expected, read));
   };
-  const prepareSearch = (input: HTMLInputElement, next: string) => {
-    const workspace = input.closest("[data-alpha-slack-list]");
-    if (!workspace) return undefined;
-    const expected = next.trim();
-    const sameWorkspace = (latest: SlackShown) => {
-      const linked = desk.accountShown();
-      return account !== undefined && linked?.accountId === account.accountId && linked.teamId === account.teamId
-        && linked.userId === account.userId && latest.screen.workspace === screen.workspace
-        && latest.screen.section === screen.section && latest.screen.channel === 0
-        && !latest.joining && latest.trouble === undefined && workspace.contains(input)
-        && workspace.closest("[hidden],[inert],[aria-hidden='true']") === null;
-    };
-    const current = () => {
-      const latest = desk.shown.get();
-      return sameWorkspace(latest) && latest.screen.listTicket === screen.listTicket
-        && latest.screen.query === screen.query && latest.loadedListTicket === screen.listTicket && !latest.screen.listing;
-    };
-    if (!offersSearch || !current() || input.value !== query || next.length > 4_000
-      || !desk.can({ type: "search", query: expected })) return undefined;
-    let ticket: number | undefined;
-    const read: SlackSearchRead = { current, started: (issued) => { ticket = issued; } };
-    const confirmed = () => {
-      const latest = desk.shown.get();
-      return ticket !== undefined && sameWorkspace(latest) && latest.screen.listTicket === ticket
-        && !latest.screen.listing && latest.loadedListTicket === ticket && latest.screen.query === expected && input.value === next
-        && workspace.getAttribute("data-alpha-slack-read") === String(ticket)
-        && workspace.querySelector("[data-alpha-slack-result]")?.checkVisibility() === true;
-    };
-    return { workspace, read, confirmed };
-  };
-  const bindSearch = (input: HTMLInputElement | null) => input === null ? undefined : bindScreenFill(input, (next) => {
-    const pending = prepareSearch(input, next);
-    return pending && { apply: () => changeSearch(next, pending.read), confirmed: pending.confirmed, retainedField: true };
-  });
-  const bindClear = (button: HTMLButtonElement | null) => {
-    if (button === null) return undefined;
-    return thinScreenDestination(button, () => {
-      const input = button.parentElement?.querySelector<HTMLInputElement>("input[type='search']");
-      const pending = input && prepareSearch(input, "");
-      if (!pending || !pending.workspace.contains(button)) return undefined;
-      clearRead = pending.read;
-      return (shown) => shown === pending.workspace && !button.isConnected && pending.confirmed();
-    }, String(screen.listTicket), "read");
-  };
+  const { bindSearch, bindClear } = buildSlackSearchBindings({ desk, screen, account, query, offersSearch, clearReadRef, changeSearch });
   const openConversation = useCallback((id: string) => {
     const channel = desk.numberShown("channel", id);
     const opens: SlackScreenEvent | undefined = channel === undefined ? undefined : { type: "openConversation", channel };

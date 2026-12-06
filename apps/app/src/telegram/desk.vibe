@@ -491,6 +491,25 @@ function makeMediaReaders(deps: {
   }
 }
 
+effect function startTelegramListRead(
+  lists: ChatListScreen,
+  shown: Shelf<TelegramShown>,
+  event: TrackedListRead,
+  read: TelegramListRead,
+): boolean!! {
+  const visible = shown.get().list.state
+  const actual = (try lists.view()).state
+  if (!read.current() || actual.list.status !== "Loaded" || actual.list.ticket !== visible.list.ticket
+    || actual.credentialRev !== visible.credentialRev || actual.cursor !== visible.cursor || actual.selected.tab !== visible.selected.tab
+    || actual.selected.folderId !== visible.selected.folderId || actual.selected.query !== visible.selected.query
+    || !ChatListMachine.enabled(actual, event)) return false
+  const next = event.type === "loadMore" ? ChatListMachine.loadMore(actual) : ChatListMachine.search(actual, event.query)
+  const issued = next.out.find((request) => request.tag === "ReadChats")
+  if (issued === undefined) return false
+  read.started(issued.ticket)
+  return true
+}
+
 const made = effect {
   const time = try Time
   const client = clientOver(try Agent)
@@ -514,20 +533,6 @@ const made = effect {
 
   effect function show(patch: Partial<TelegramShown>): void!! {
     shown.set({ ...shown.get(), ...patch, list: try lists.view(), conversation: try chats.view() })
-  }
-
-  effect function startListRead(event: TrackedListRead, read: TelegramListRead): boolean!! {
-    const visible = shown.get().list.state
-    const actual = (try lists.view()).state
-    if (!read.current() || actual.list.status !== "Loaded" || actual.list.ticket !== visible.list.ticket
-      || actual.credentialRev !== visible.credentialRev || actual.cursor !== visible.cursor || actual.selected.tab !== visible.selected.tab
-      || actual.selected.folderId !== visible.selected.folderId || actual.selected.query !== visible.selected.query
-      || !ChatListMachine.enabled(actual, event)) return false
-    const next = event.type === "loadMore" ? ChatListMachine.loadMore(actual) : ChatListMachine.search(actual, event.query)
-    const issued = next.out.find((request) => request.tag === "ReadChats")
-    if (issued === undefined) return false
-    read.started(issued.ticket)
-    return true
   }
 
   function setPhotoAccount(account: string): boolean {
@@ -649,7 +654,7 @@ const made = effect {
     readMedia,
     listCan: (event) => ChatListMachine.enabled(shown.get().list.state, event),
     effect list(event, read) {
-      if (read !== undefined && (event.type !== "loadMore" || !(try startListRead(event, read)))) return
+      if (read !== undefined && (event.type !== "loadMore" || !(try startTelegramListRead(lists, shown, event, read)))) return
       if (event.type === "search" || event.type === "chooseFilter") typed += 1
       try lists.send(event)
       try show({})
@@ -718,7 +723,7 @@ const made = effect {
       if (!telegramSearchGoesOut(mine, typed) || read?.current() === false) return
       const searching = { type: "search", query } as const
       const enabled = ChatListMachine.enabled(shown.get().list.state, searching)
-      if (read !== undefined && (!enabled || !(try startListRead(searching, read)))) return
+      if (read !== undefined && (!enabled || !(try startTelegramListRead(lists, shown, searching, read)))) return
       const listed = effect {
         if (enabled) try lists.send(searching)
         try show({})

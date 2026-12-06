@@ -8,9 +8,9 @@ import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import { holdHomeRole, scene, services } from "./fakes/scene.ts";
-import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
-import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, proposeDirect, reviewProposal, setAskFirst } from "./review-support.tsx";
+import { bindDirect, deviceReceipts, directProposal, proposeDirect, reviewProposal, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
@@ -165,7 +165,7 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
     expect(currentBridge.perform(id)).toBe("refused");
     expect(currentBridge.prepare(id)).toBe("pending");
     await expect.poll(() => currentBridge.reviewStatus(id)).toMatchObject({ status: "prepared", reviewTitle: "Save list",
-      reviewDetail: expect.stringContaining(`Save “${previousName}” as “${nextName}”.`) });
+      reviewDetail: expect.stringContaining(`Save “${previousName}” as “${nextName}”.`) as unknown });
     const review = currentBridge.reviewStatus(id);
     if (typeof review === "string") throw new Error("The exact list review was not prepared");
     return { currentBridge, nonce: review.reviewNonce };
@@ -223,7 +223,7 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
   expect(createBridge.perform(createId)).toBe("refused");
   expect(createBridge.prepare(createId)).toBe("pending");
   await expect.poll(() => createBridge.reviewStatus(createId)).toMatchObject({ status: "prepared", reviewTitle: "Create list",
-    reviewDetail: expect.stringContaining('Create “Review fixture errands”.') });
+    reviewDetail: expect.stringContaining('Create “Review fixture errands”.') as unknown });
   const createReview = createBridge.reviewStatus(createId);
   if (typeof createReview === "string") throw new Error("The exact new list review was not prepared");
   expect(world.reminders.lists).toHaveLength(2);

@@ -3,7 +3,7 @@ import type { ListedVoicemail } from "@elizaos/os-bridges";
 import { Banner, Button, EmptyState, Slider, Spinner, cn, focusRing } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { Phone as Handset, Play, Trash2, Voicemail } from "lucide-react";
-import { memo, useCallback, useMemo, useSyncExternalStore } from "react";
+import { memo, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import { clear, type Phone as PhoneState } from "../../gen/app__phone.ts";
@@ -99,6 +99,7 @@ function OpenVoicemail({ runtime, thinPlayback, row, label, title, date }: Pick<
   const phone = usePhone(runtime);
   const route = useShell(runtime, routeOf).state;
   const transcript = useStore(useHeard(runtime), transcriptOf);
+  const pendingPlaybackRef = useRef<PlaybackSource | undefined>(undefined);
   if (!state || !phone.state) return null;
   const busy = state.removal.outcome === "Sent";
   const live = phone.state.telecom === "OrdinaryCall" || phone.state.telecom === "MaybeEmergencyCall";
@@ -106,10 +107,9 @@ function OpenVoicemail({ runtime, thinPlayback, row, label, title, date }: Pick<
   const pause = { type: "pause" } as const;
   const playback = can(pause) ? pause : play;
   const playbackVisit = thinPlayback && row.heard ? String(state.audio.ticket) : undefined;
-  let pendingPlayback: PlaybackSource | undefined;
   const togglePlayback = () => {
-    const source = pendingPlayback;
-    pendingPlayback = undefined;
+    const source = pendingPlaybackRef.current;
+    pendingPlaybackRef.current = undefined;
     void runtime.runPromiseExit(Effect.flatMap(VoicemailMachine, (machine) => machine.send(playback, source)));
   };
   const message = { type: "reach", how: "Message" } as const;
@@ -138,7 +138,7 @@ function OpenVoicemail({ runtime, thinPlayback, row, label, title, date }: Pick<
           <Button size="icon" className={cn("bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80", state.confirming && "disabled:opacity-100")} data-alpha-phone-play=""
             aria-label={state.playback === "Playing" ? "Pause" : "Play"} disabled={!can(pause) && !can(play)}
             data-alpha-thin-control={playbackVisit === undefined ? undefined : playbackLayer} data-alpha-thin-ready={playbackVisit}
-            ref={playbackVisit === undefined ? undefined : (button) => bindVoicemailPlayback(button, runtime, row, state, playback, (source) => { pendingPlayback = source; })}
+            ref={playbackVisit === undefined ? undefined : (button) => bindVoicemailPlayback(button, runtime, row, state, playback, (source) => { pendingPlaybackRef.current = source; })}
             onClick={togglePlayback}>
             {state.playback === "Playing" ? <PauseGlyph className="size-4.5" /> : <Play className="size-4.5" />}
           </Button>

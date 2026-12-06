@@ -434,6 +434,103 @@ function bindViewerInfo(
   });
 }
 
+function buildClipThinBindings({
+  runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera,
+  canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded, allows, replay, toggle,
+}: {
+  readonly runtime: Props["runtime"];
+  readonly state: ViewerState;
+  readonly current: MediaView;
+  readonly mediaShelf: { snapshot(): MediaView };
+  readonly videoRef: RefObject<HTMLVideoElement | null>;
+  readonly viewerRef: RefObject<HTMLDivElement | null>;
+  readonly showing: boolean;
+  readonly clipEditor: boolean;
+  readonly inTrash: boolean;
+  readonly backToCamera: boolean;
+  readonly canEditClip: boolean;
+  readonly preview: EditView | undefined;
+  readonly edited: EditView | undefined;
+  readonly standalone: boolean;
+  readonly stillScreenAllowed: boolean;
+  readonly chrome: boolean;
+  readonly decodingLoaded: boolean;
+  readonly allows: (event: Event) => boolean;
+  readonly replay: boolean;
+  readonly toggle: () => Promise<boolean> | undefined;
+}) {
+  const thinClip = showing && state.kind === "Clip" && !inTrash && !backToCamera ? (clipEditor ? "photos-clip-editor" : "photos-clip-viewer") : undefined;
+  const thinEditReady = thinClip === "photos-clip-editor" && canEditClip && preview !== undefined && preview.image === current.uri;
+  const thinOpeningReady = thinEditReady && edited?.image === current.uri
+    && state.preview.showing && state.preview.shown === state.preview.revision;
+  const ordinaryOwnerClip = standalone && stillScreenAllowed && !state.secure && current.uri !== ""
+    && state.openedBy === "Owner" && state.origin === "LibraryItem";
+  const clipEditVisit = JSON.stringify([state.open, state.read.ticket, state.revision, state.preview.revision, current.uri]);
+  const mountedClip = (button: HTMLButtonElement) => {
+    const player = videoRef.current;
+    const viewer = viewerRef.current;
+    if (!player || !viewer?.contains(player) || !viewer.contains(button)) return undefined;
+    const read = () => {
+      const live = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+      const media = mediaShelf.snapshot();
+      return videoRef.current === player && viewerRef.current === viewer && player.isConnected && player.getAttribute("src") === current.uri
+        && media.photo === state.open && media.uri === current.uri && live.visible && !live.gone && !live.secure
+        && live.kind === "Clip" && live.open === state.open && live.read.status === "Loaded" && live.read.ticket === state.read.ticket
+        && live.revision === state.revision ? live : undefined;
+    };
+    return { player, viewer, read };
+  };
+  const canPlayOrPause = allows({ type: "play" }) || allows({ type: "pause" });
+  const canPreview = canEditClip && (canPlayOrPause || replay);
+  const originalPlayback = thinClip === "photos-clip-viewer" && chrome && !state.info && decodingLoaded && canPlayOrPause;
+  const playbackRange = originalPlayback ? { start: 0, end: state.duration } : thinOpeningReady && canPreview ? state.edit : undefined;
+  const playbackWitness = ordinaryOwnerClip && playbackRange !== undefined ? JSON.stringify([
+    clipEditVisit, state.editing, playbackRange.start, playbackRange.end, state.playing, state.playing ? null : state.position,
+  ]) : undefined;
+  const bindPlayback = (button: HTMLButtonElement | null) => {
+    if (!button || playbackWitness === undefined || playbackRange === undefined) return undefined;
+    return thinScreenConfirmation(button, playbackWitness, async (press) => {
+      const mounted = mountedClip(button);
+      if (!mounted) return false;
+      const exact = (playing: boolean) => {
+        const live = mounted.read();
+        const player = mounted.player;
+        if (live === undefined || live.editing !== state.editing || live.preview.revision !== state.preview.revision
+          || live.playing !== playing || player.paused === playing) return false;
+        if (originalPlayback) {
+          if (!live.chrome || live.info || live.duration !== playbackRange.end
+            || button.getAttribute("aria-label") !== (playing ? "Pause video" : "Play video")) return false;
+        } else if (!live.preview.showing || live.preview.shown !== state.preview.shown
+          || live.edit.start !== playbackRange.start || live.edit.end !== playbackRange.end) return false;
+        return !playing || (player.currentTime >= playbackRange.start / 10 && player.currentTime < playbackRange.end / 10);
+      };
+      if (!exact(state.playing)) return false;
+      let finished: Promise<boolean> | undefined;
+      if (!press(() => { finished = toggle(); })) return false;
+      return (await finished) === true ? () => exact(!state.playing) : false;
+    });
+  };
+  const clipCancel = thinClip === "photos-clip-editor" && (thinEditReady || ordinaryOwnerClip) && allows({ type: "cancelEdit" });
+  const bindClipCancel = (button: HTMLButtonElement | null) => {
+    if (!button || !clipCancel) return undefined;
+    return thinScreenDestination(button, () => {
+      const mounted = mountedClip(button);
+      const before = mounted?.read();
+      if (!mounted || !before || before.preview.revision !== state.preview.revision || !canCancelEdit(before, "Owner")) return undefined;
+      const closed = cancelEdit(before, "Owner");
+      return (shown) => {
+        const after = mounted.read();
+        return shown === mounted.viewer && after !== undefined && !after.editing && !after.playing && mounted.player.paused
+          && shallow(after.preview, closed.preview);
+      };
+    }, clipEditVisit);
+  };
+  return {
+    thinClip, thinEditReady, thinOpeningReady, canPlayOrPause, canPreview,
+    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel,
+  };
+}
+
 /** The photo or video shown at full size, with its metadata, owner actions and preview. */
 export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenAllowed, albumNamesFor, onBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete }: Props) {
   const { state, can, send } = useMachine(runtime, wholeView, samePlaying);
@@ -566,72 +663,13 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const editStatus = state.save.outcome === "Sent" ? "Saving…" : decoding?.loaded === false ? "Couldn’t load"
     : decoding === undefined ? "Loading…" : state.unavailable ? "Preview failed" : state.save.outcome === "Refused" ? "Not saved" : undefined;
   const edited = preview !== undefined && preview.revision === state.preview.revision && state.editing && !state.unavailable ? preview : undefined;
-  const thinClip = showing && state.kind === "Clip" && !inTrash && !backToCamera ? (clipEditor ? "photos-clip-editor" : "photos-clip-viewer") : undefined;
-  const thinEditReady = thinClip === "photos-clip-editor" && canEditClip && preview !== undefined && preview.image === current.uri;
-  const thinOpeningReady = thinEditReady && edited?.image === current.uri
-    && state.preview.showing && state.preview.shown === state.preview.revision;
-  const ordinaryOwnerClip = standalone && stillScreenAllowed && !state.secure && current.uri !== ""
-    && state.openedBy === "Owner" && state.origin === "LibraryItem";
-  const clipEditVisit = JSON.stringify([state.open, state.read.ticket, state.revision, state.preview.revision, current.uri]);
-  const mountedClip = (button: HTMLButtonElement) => {
-    const player = videoRef.current;
-    const viewer = viewerRef.current;
-    if (!player || !viewer?.contains(player) || !viewer.contains(button)) return undefined;
-    const read = () => {
-      const live = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
-      const media = shelves.media.snapshot();
-      return videoRef.current === player && viewerRef.current === viewer && player.isConnected && player.getAttribute("src") === current.uri
-        && media.photo === state.open && media.uri === current.uri && live.visible && !live.gone && !live.secure
-        && live.kind === "Clip" && live.open === state.open && live.read.status === "Loaded" && live.read.ticket === state.read.ticket
-        && live.revision === state.revision ? live : undefined;
-    };
-    return { player, viewer, read };
-  };
-  const canPlayOrPause = allows({ type: "play" }) || allows({ type: "pause" });
-  const canPreview = canEditClip && (canPlayOrPause || replay);
-  const originalPlayback = thinClip === "photos-clip-viewer" && chrome && !state.info && decoding?.loaded === true && canPlayOrPause;
-  const playbackRange = originalPlayback ? { start: 0, end: state.duration } : thinOpeningReady && canPreview ? state.edit : undefined;
-  const playbackWitness = ordinaryOwnerClip && playbackRange !== undefined ? JSON.stringify([
-    clipEditVisit, state.editing, playbackRange.start, playbackRange.end, state.playing, state.playing ? null : state.position,
-  ]) : undefined;
-  const bindPlayback = (button: HTMLButtonElement | null) => {
-    if (!button || playbackWitness === undefined || playbackRange === undefined) return undefined;
-    return thinScreenConfirmation(button, playbackWitness, async (press) => {
-      const mounted = mountedClip(button);
-      if (!mounted) return false;
-      const exact = (playing: boolean) => {
-        const live = mounted.read();
-        const player = mounted.player;
-        if (live === undefined || live.editing !== state.editing || live.preview.revision !== state.preview.revision
-          || live.playing !== playing || player.paused === playing) return false;
-        if (originalPlayback) {
-          if (!live.chrome || live.info || live.duration !== playbackRange.end
-            || button.getAttribute("aria-label") !== (playing ? "Pause video" : "Play video")) return false;
-        } else if (!live.preview.showing || live.preview.shown !== state.preview.shown
-          || live.edit.start !== playbackRange.start || live.edit.end !== playbackRange.end) return false;
-        return !playing || (player.currentTime >= playbackRange.start / 10 && player.currentTime < playbackRange.end / 10);
-      };
-      if (!exact(state.playing)) return false;
-      let finished: Promise<boolean> | undefined;
-      if (!press(() => { finished = toggle(); })) return false;
-      return (await finished) === true ? () => exact(!state.playing) : false;
-    });
-  };
-  const clipCancel = thinClip === "photos-clip-editor" && (thinEditReady || ordinaryOwnerClip) && allows({ type: "cancelEdit" });
-  const bindClipCancel = (button: HTMLButtonElement | null) => {
-    if (!button || !clipCancel) return undefined;
-    return thinScreenDestination(button, () => {
-      const mounted = mountedClip(button);
-      const before = mounted?.read();
-      if (!mounted || !before || before.preview.revision !== state.preview.revision || !canCancelEdit(before, "Owner")) return undefined;
-      const closed = cancelEdit(before, "Owner");
-      return (shown) => {
-        const after = mounted.read();
-        return shown === mounted.viewer && after !== undefined && !after.editing && !after.playing && mounted.player.paused
-          && shallow(after.preview, closed.preview);
-      };
-    }, clipEditVisit);
-  };
+  const {
+    thinClip, thinEditReady, thinOpeningReady, canPlayOrPause, canPreview,
+    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel,
+  } = buildClipThinBindings({
+    runtime, state, current, mediaShelf: shelves.media, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera,
+    canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded: decoding?.loaded === true, allows, replay, toggle,
+  });
   const clipOpening = `${state.open}:${state.read.ticket}:${state.preview.revision + (clipEditor ? 0 : 1)}`;
   const offersClipOpening = thinClip === "photos-clip-viewer" && chrome && current.item?.kind === "video";
   const thinStillAllowed = showing && state.kind === "Still" && stillScreenAllowed && !state.secure && !inTrash && !backToCamera

@@ -10,7 +10,11 @@ import type { Shell as ShellState } from "../../gen/app__shell.ts";
 import { at } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
 import type { Alpha } from "../../src/runtime/area.tsx";
+import { attachCoreScreen } from "../../src/assistant/core-screen.vibe";
+import { fresh } from "../../src/platform/preferenceDocuments.vibe";
 import { button, closeAll, drawn, fill, hardware, only, openOver, press, underAct, until } from "../alpha.tsx";
+import { plugIn } from "../fakes/phone.ts";
+import { plugins } from "../fakes/plugins.ts";
 import { scene } from "../fakes/scene.ts";
 import { fakeWorld } from "../fakes/world.vibe";
 import { type Exchange, forward } from "./forward.ts";
@@ -130,4 +134,71 @@ export async function createResidentConversation(mine: Awaited<ReturnType<typeof
   }));
   const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
   return { world, enrollment, exchanges, agent, conversation };
+}
+
+export interface CoreScreenReply {
+  readonly id?: string;
+  readonly kind: string;
+  readonly text?: string;
+}
+
+export interface CoreScreenCard {
+  readonly id: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly action?: unknown;
+}
+
+/** Mount `attachCoreScreen` against a real resident conversation with scripted native screen & review hooks. */
+export async function mountCoreScreen(
+  mine: Awaited<ReturnType<typeof owned>>,
+  options: {
+    readonly askFirst?: boolean;
+    readonly wrapAgent?: (route: ReturnType<typeof forward>) => ReturnType<typeof forward>;
+    readonly isCurrent: (lease: string) => boolean;
+    readonly getNativeScreen: () => unknown;
+    readonly performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) => { applied: boolean };
+  },
+) {
+  const { world } = enrolledPhone();
+  const exchanges: Exchange[] = [];
+  const route = forward(mine.agent.origin, mine.agent.token, exchanges);
+  const agent = options.wrapAgent ? options.wrapAgent(route) : route;
+  const created = await agent(new Request("http://agent.phone/api/conversations", {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+  }));
+  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
+  let emitEvent: ((name: string, value: unknown) => void) | undefined;
+  let reviewCard: CoreScreenCard | undefined;
+  let decideReview: ((result: { approved: boolean }) => void) | undefined;
+  const replies: CoreScreenReply[] = [];
+  const preferences = options.askFirst === undefined ? undefined : JSON.stringify({ ...fresh, askFirst: options.askFirst });
+  const unplug = plugIn({
+    ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
+    ...(preferences === undefined ? {} : { AlphaPreferences: () => ({ get: () => Promise.resolve({ found: true, value: preferences }) }) }),
+    AlphaCoreScreen: (emit) => {
+      emitEvent = emit;
+      return {
+        ready: () => Promise.resolve(undefined),
+        current: ({ lease }: { lease: string }) => Promise.resolve({ current: options.isCurrent(lease) }),
+        review: (asked: CoreScreenCard) => new Promise((resolve) => { reviewCard = asked; decideReview = resolve; }),
+        reply: (entry: CoreScreenReply) => { replies.push(entry); return Promise.resolve(); },
+      };
+    },
+    AlphaOverlayHost: () => ({
+      getNativeScreen: () => Promise.resolve({ screen: options.getNativeScreen() }),
+      performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) =>
+        Promise.resolve(options.performNativeScreenAction(asked)),
+    }),
+  });
+  await attachCoreScreen();
+  return {
+    conversation,
+    exchanges,
+    replies,
+    unplug,
+    turn: (id: string, text: string) => emitEvent?.("turn", { id, text, conversation }),
+    card: () => reviewCard,
+    decide: (approved: boolean) => decideReview?.({ approved }),
+  };
 }

@@ -344,7 +344,7 @@ function useBrowserThinBindings({
     });
   };
   return {
-    browserRootRef, thinBlank, thinSearch, blankEdit, loadedPage, findPage, addressPage, loadedLayer, menuInFront, loadedVisit,
+    browserRootRef, thinBlank, thinSearch, blankEdit, loadedPage, findPage, addressPage, loadedLayer, menuInFront, loadedVisit, currentLoadedVisit,
     bindMenuDestination, bindBlankEdit, bindMenuClose, bindAddressDestination, bindAddressField, bindAddressClear, bindNewTab,
     bindFindOpen, bindFindField, bindFindClose,
   };
@@ -444,10 +444,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: BrowserProps 
   const menu = () => void browser.send({ type: "cover", layer: "Menu" }).then(() => {
     if (hasLibrary && (tabHost.web !== undefined || library.state?.read.status !== "Loaded")) void loadLibrary(runtime);
   });
-  const libraryNotice = library.state?.notice === "NotSecure" ? "HTTPS only"
-    : library.state?.notice === "Full" ? "Bookmarks full"
-      : library.state?.notice === "Failed" ? "Couldn't update bookmark"
-        : library.state?.notice === "HistoryFailed" ? "Couldn't update history" : undefined;
+  const libraryNotice = ({ NotSecure: "HTTPS only", Full: "Bookmarks full", Failed: "Couldn't update bookmark", HistoryFailed: "Couldn't update history" } as Record<string, string>)[library.state?.notice ?? ""];
   const readingPage = review.held;
   const readingNotice = readingPage?.purpose === "Aloud" ? undefined : reader.state?.phase === "Blocked" ? SENSITIVE_READING_MESSAGE : reader.state?.phase === "Unavailable"
     ? readingPage === undefined && reader.state.purpose === "Ask" ? "HTTPS page required" : "Page reading unavailable" : undefined;
@@ -479,7 +476,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: BrowserProps 
     native, hasLibrary, standalone, editing, findShown, finding, screenWithheld, shownAddress, nativePage, draft, changeDraft, seek,
   });
   const {
-    browserRootRef, thinBlank, thinSearch, blankEdit, loadedPage, findPage, addressPage, loadedLayer, menuInFront, loadedVisit,
+    browserRootRef, thinBlank, thinSearch, blankEdit, loadedPage, findPage, addressPage, loadedLayer, menuInFront, loadedVisit, currentLoadedVisit,
     bindMenuDestination, bindBlankEdit, bindMenuClose, bindAddressDestination, bindAddressField, bindAddressClear, bindNewTab,
     bindFindOpen, bindFindField, bindFindClose,
   } = thin;

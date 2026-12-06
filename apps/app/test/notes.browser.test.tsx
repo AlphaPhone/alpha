@@ -127,7 +127,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(selectingRow).toHaveAttribute("aria-pressed", "false");
   expect(selectingRow.element()).toBe(row);
   const selectingOffer = read()?.offer;
-  expect(selectingOffer).toMatchObject({ layer: "notes-selection-empty", controls: [{ id: expect.any(String), role: "button", label: "Done" }] });
+  expect(selectingOffer).toMatchObject({ layer: "notes-selection-empty", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Done" }] });
   expect(JSON.stringify(selectingOffer)).not.toContain(refreshedTitle);
   const oldDone = selectingOffer?.controls[0]?.id ?? "";
   await selectingRow.click();
@@ -139,7 +139,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(selectingRow).toHaveAttribute("aria-pressed", "true");
   await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
   const picked = read();
-  expect(picked?.offer).toMatchObject({ layer: "notes-selection", controls: [{ id: expect.any(String), role: "button", label: "Done" }] });
+  expect(picked?.offer).toMatchObject({ layer: "notes-selection", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Done" }] });
   expect(JSON.stringify(picked)).not.toMatch(/1 selected|Private note|Another private note|Delete selected notes/);
   const heldDone = picked?.offer?.controls[0]?.id ?? "";
   const done = page.getByRole("button", { name: "Done", exact: true });
@@ -199,9 +199,9 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(field).toHaveValue(otherFolder);
   const renameDraft = read();
   expect(renameDraft).toEqual({ offer: expect.objectContaining({ layer: "notes-folder-rename", controls: [
-    { id: expect.any(String), role: "field", label: "Folder name" },
-    { id: expect.any(String), role: "button", label: "Cancel" },
-  ] }) });
+    { id: expect.any(String) as unknown, role: "field", label: "Folder name" },
+    { id: expect.any(String) as unknown, role: "button", label: "Cancel" },
+  ] }) as unknown });
   expect(JSON.stringify(renameDraft)).not.toContain(otherFolder);
   const oldName = renameDraft?.offer?.controls.find(({ role }) => role === "field")?.id ?? "";
   await field.fill("Owner started editing");
@@ -220,7 +220,7 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(clear).toBeEnabled();
   const fromOtherFolder = clear.element();
   const initialClear = read()?.offer?.controls.find(({ label }) => label === "Clear filter");
-  expect(initialClear).toMatchObject({ id: expect.any(String), role: "button" });
+  expect(initialClear).toMatchObject({ id: expect.any(String) as unknown, role: "button" });
   await pick(firstFolder).click();
   await expect.element(page.getByRole("status").filter({ hasText: firstFolder })).toBeVisible();
   expect(clear.element()).toBe(fromOtherFolder);
@@ -239,6 +239,40 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   expect(host.alphaThinScreen).toBeUndefined();
 });
 
+async function openNotesAppTrackingMutations(world: ReturnType<typeof scene>) {
+  const mutations: string[] = [];
+  const { agent } = services(world);
+  const opened = await openOver(fakeWorld(world, { agent: (request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
+    return agent(request);
+  } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  return { ...opened, mutations };
+}
+
+async function openNotesOptionsMenu() {
+  const options = page.getByRole("button", { name: "Notes options", exact: true });
+  await expect.element(options).toBeEnabled();
+  const original = options.element();
+  await options.click();
+  return { options, original };
+}
+
+async function verifyEditorActionsMenu(trigger: Element, more: ReturnType<typeof page.getByRole>, actions: ReturnType<typeof page.getByRole>, staleMoreId: string, openMenu: () => Promise<void>) {
+  await more.click();
+  await expect.element(actions).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(actions).not.toBeInTheDocument();
+  expect(host.alphaThinScreen?.perform(staleMoreId)).toBe("refused");
+  await openMenu();
+  await expect.element(actions).toBeVisible();
+  expect(actions.element().id).toBe(trigger.getAttribute("aria-controls"));
+  const shareNote = page.getByRole("menuitem", { name: "Share note", exact: true });
+  await expect.element(shareNote).toBeVisible();
+  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) as unknown });
+  return shareNote;
+}
+
 // spec/app/notes/previous.md, "Story: Look at the notes from before"
 it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
   onTestFinished(closeAll);
@@ -253,10 +287,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
     failing: false,
   };
   const { close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
-  const options = page.getByRole("button", { name: "Notes options", exact: true });
-  await expect.element(options).toBeEnabled();
-  const original = options.element();
-  await options.click();
+  const { options, original } = await openNotesOptionsMenu();
   const previous = page.getByRole("menuitem", { name: "Previous notes", exact: true });
   await expect.element(previous).toBeEnabled();
   expect(read()?.offer?.controls.some(({ label }) => label === "Previous notes")).toBe(false);
@@ -266,7 +297,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await expect.element(earlier).toBeVisible();
   await expect.element(page.getByText(deleted, { exact: true })).toBeVisible();
   const list = read()?.offer;
-  expect(list).toMatchObject({ layer: "notes-previous-list", controls: [{ id: expect.any(String), role: "button", label: "Return to Notes" }] });
+  expect(list).toMatchObject({ layer: "notes-previous-list", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Return to Notes" }] });
   expect(JSON.stringify(list)).not.toMatch(/Private/u);
   const oldReturn = list?.controls[0]?.id ?? "";
 
@@ -274,7 +305,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await expect.element(page.getByRole("article").getByText(body, { exact: true })).toBeVisible();
   expect(host.alphaThinScreen?.perform(oldReturn)).toBe("refused");
   const note = read()?.offer;
-  expect(note).toMatchObject({ layer: "notes-previous-note", controls: [{ id: expect.any(String), role: "button", label: "Back to previous notes" }] });
+  expect(note).toMatchObject({ layer: "notes-previous-note", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Back to previous notes" }] });
   expect(JSON.stringify(note)).not.toMatch(/Private/u);
   await pressNamed("Back to previous notes");
   await expect.element(page.getByRole("article")).not.toBeInTheDocument();
@@ -298,13 +329,7 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
     : item);
   const openPage = vi.spyOn(window, "open").mockReturnValue(null);
   onTestFinished(() => openPage.mockRestore());
-  const mutations: string[] = [];
-  const { agent } = services(world);
-  const { close } = await openOver(fakeWorld(world, { agent: (request) => {
-    const path = new URL(request.url).pathname;
-    if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
-    return agent(request);
-  } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  const { close, mutations } = await openNotesAppTrackingMutations(world);
   const linkTitle = "The case for on-device agents";
   const voiceTitle = "Design sync";
   const link = page.getByRole("button", { name: `Open ${linkTitle}`, exact: true });
@@ -317,9 +342,9 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   const offeredBack = (layer: string) => {
     const offer = read()?.offer;
     expect(offer).toMatchObject({ layer, controls: [
-      { id: expect.any(String), role: "button", label: "Back to notes" },
-      { id: expect.any(String), role: "button", label: "More" },
-      ...(layer === "notes-voice-note" ? [{ id: expect.any(String), role: "button", label: "Play recording" }] : []),
+      { id: expect.any(String) as unknown, role: "button", label: "Back to notes" },
+      { id: expect.any(String) as unknown, role: "button", label: "More" },
+      ...(layer === "notes-voice-note" ? [{ id: expect.any(String) as unknown, role: "button", label: "Play recording" }] : []),
     ] });
     expect(JSON.stringify(offer)).not.toMatch(/on-device agents|Design sync|https:|transcript/i);
     return offer?.controls[0]?.id ?? "";
@@ -340,7 +365,7 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
     await expect.element(menu).toBeVisible();
     expect(menu.element().id).toBe(trigger.getAttribute("aria-controls"));
     await expect.element(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
-    expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-detail-actions", controls: [] }) });
+    expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-detail-actions", controls: [] }) as unknown });
     await userEvent.keyboard("{Escape}");
     await expect.element(menu).not.toBeInTheDocument();
     expect(more.element()).toBe(trigger);
@@ -404,7 +429,7 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   expect(host.alphaThinScreen?.perform(beforePlaying)).toBe("refused");
   const stopOffer = () => read()?.offer;
   expect(stopOffer()).toMatchObject({ layer: "notes-voice-playback", controls: [
-    { id: expect.any(String), role: "button", label: "Stop recording playback" },
+    { id: expect.any(String) as unknown, role: "button", label: "Stop recording playback" },
   ] });
   expect(JSON.stringify(stopOffer())).not.toContain(voiceTitle);
   const stopHandle = () => stopOffer()?.controls[0]?.id ?? "";
@@ -471,26 +496,17 @@ it('Opens and returns from Recently deleted with Ask Alpha (spec/app/notes/trash
   const body = "Private deleted words";
   const entry = { note: note("deleted-1", title, body, world.now - 120_000), deletedAt: new Date(world.now - 60_000).toISOString() };
   world.notes.trash.push(entry);
-  const mutations: string[] = [];
-  const { agent } = services(world);
-  const { close } = await openOver(fakeWorld(world, { agent: (request) => {
-    const path = new URL(request.url).pathname;
-    if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
-    return agent(request);
-  } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
-  const options = page.getByRole("button", { name: "Notes options", exact: true });
-  await expect.element(options).toBeEnabled();
-  const original = options.element();
-  await options.click();
+  const { close, mutations } = await openNotesAppTrackingMutations(world);
+  const { options, original } = await openNotesOptionsMenu();
   const openTrash = page.getByRole("menuitem", { name: "Recently deleted", exact: true });
   await expect.element(openTrash).toBeEnabled();
-  expect(read()?.offer?.controls.find(({ label }) => label === "Recently deleted")).toMatchObject({ role: "button", id: expect.any(String) });
+  expect(read()?.offer?.controls.find(({ label }) => label === "Recently deleted")).toMatchObject({ role: "button", id: expect.any(String) as unknown });
   await pressNamed("Recently deleted");
 
   const row = page.getByRole("button", { name: title, exact: true });
   await expect.element(row).toBeVisible();
   const bin = read()?.offer;
-  expect(bin).toMatchObject({ layer: "notes-trash", controls: [{ id: expect.any(String), role: "button", label: "Back to notes" }] });
+  expect(bin).toMatchObject({ layer: "notes-trash", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Back to notes" }] });
   expect(JSON.stringify(bin)).not.toMatch(/Private|Recover|Erase|Empty/u);
   const oldBack = bin?.controls[0]?.id ?? "";
   await row.click();
@@ -571,27 +587,18 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   const actions = page.getByRole("menu", { name: "Note actions", exact: true });
   await expect.element(more).toBeVisible();
   const savedMore = offered("More");
-  expect(savedMore).toMatchObject({ role: "button", label: "More", id: expect.any(String) });
+  expect(savedMore).toMatchObject({ role: "button", label: "More", id: expect.any(String) as unknown });
   const trigger = more.element();
   const editor = trigger.closest('[data-alpha-subview="notes-editor"]');
   const bodyField = note.element();
   const saved = world.notes.notes.find((row) => row.title === "Screen draft title");
   const revision = world.notes.revision;
-  await more.click();
-  await expect.element(actions).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(actions).not.toBeInTheDocument();
-  expect(host.alphaThinScreen?.perform(savedMore?.id ?? "")).toBe("refused");
-
-  const freshMore = offered("More");
-  expect(freshMore?.id).toBeDefined();
-  await press(freshMore?.id ?? "");
-  await expect.element(actions).toBeVisible();
-  expect(actions.element().id).toBe(trigger.getAttribute("aria-controls"));
-  const shareNote = page.getByRole("menuitem", { name: "Share note", exact: true });
-  await expect.element(shareNote).toBeVisible();
+  const shareNote = await verifyEditorActionsMenu(trigger, more, actions, savedMore?.id ?? "", async () => {
+    const freshMore = offered("More");
+    expect(freshMore?.id).toBeDefined();
+    await press(freshMore?.id ?? "");
+  });
   await expect.element(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
-  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) });
   const actionsMenu = actions.element();
   const share = page.getByRole("dialog", { name: "Share", exact: true });
   const closeShare = share.getByRole("button", { name: "Close share", exact: true });
@@ -607,8 +614,8 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   const oldShare = share.element();
   await expect.element(share.getByRole("button", { name: "Copy text", exact: true })).toBeVisible();
   expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-share", controls: [
-    { id: expect.any(String), role: "button", label: "Close share" },
-  ] }) });
+    { id: expect.any(String) as unknown, role: "button", label: "Close share" },
+  ] }) as unknown });
   const staleClose = offered("Close share")?.id ?? "";
   expect(staleClose).not.toBe("");
   await closeShare.click();
@@ -621,7 +628,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await expect.element(share).not.toBeInTheDocument();
   await expect.element(actions).toBeVisible();
   expect(actions.element()).toBe(actionsMenu);
-  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) });
+  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) as unknown });
   expect([world.settings.shared, world.settings.copied, world.notes.saved]).toEqual([[], [], []]);
   await userEvent.keyboard("{Escape}");
   await expect.element(actions).not.toBeInTheDocument();
@@ -634,7 +641,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   const savedRow = page.getByRole("button", { name: "Open Screen draft title", exact: true });
   await expect.element(done).toBeEnabled();
   const earlierDone = offered("Done");
-  expect(earlierDone).toMatchObject({ id: expect.any(String), role: "button", consequence: "destructive" });
+  expect(earlierDone).toMatchObject({ id: expect.any(String) as unknown, role: "button", consequence: "destructive" });
   await done.click();
   await expect.element(savedRow).toBeVisible();
   await savedRow.click();
@@ -673,9 +680,9 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(offered()).toMatchObject({
     layer: "notes-checklist-draft",
     controls: [
-      { id: expect.any(String), role: "button", label: "More" },
-      { id: expect.any(String), role: "button", label: "Done", consequence: "destructive" },
-      { id: expect.any(String), role: "field", label: "New item" },
+      { id: expect.any(String) as unknown, role: "button", label: "More" },
+      { id: expect.any(String) as unknown, role: "button", label: "Done", consequence: "destructive" },
+      { id: expect.any(String) as unknown, role: "field", label: "New item" },
     ],
   });
   const stale = handle();
@@ -709,17 +716,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   expect(more.element()).toBe(trigger);
   expect(host.alphaThinScreen?.perform(earlierItem)).toBe("refused");
   const earlierMenu = moreHandle();
-  await more.click();
-  await expect.element(actions).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(actions).not.toBeInTheDocument();
-  expect(host.alphaThinScreen?.perform(earlierMenu)).toBe("refused");
-  await pressNamed("More");
-  await expect.element(actions).toBeVisible();
-  expect(actions.element().id).toBe(trigger.getAttribute("aria-controls"));
-  const shareNote = page.getByRole("menuitem", { name: "Share note", exact: true });
-  await expect.element(shareNote).toBeVisible();
-  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) });
+  const shareNote = await verifyEditorActionsMenu(trigger, more, actions, earlierMenu, () => pressNamed("More"));
   const originalMenu = actions.element();
   await shareNote.click();
   await expect.element(page.getByRole("button", { name: "Close share", exact: true })).toBeVisible();

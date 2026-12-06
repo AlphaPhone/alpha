@@ -878,6 +878,69 @@ function overviewSearchBindings(source: SearchDraft, current: (searching: boolea
   };
 }
 
+function RemindersSearchView({ standalone, searchMatches, listNames, nowMs, canCompleteItem, onToggleComplete, onEdit }: {
+  readonly standalone: boolean;
+  readonly searchMatches: ReadonlyArray<ReminderItemRecord>;
+  readonly listNames: ReadonlyMap<string, string>;
+  readonly nowMs: number;
+  readonly canCompleteItem: (item: ReminderItemRecord) => boolean;
+  readonly onToggleComplete: (id: string) => void;
+  readonly onEdit: (item: ReminderItemRecord) => void;
+}) {
+  return (
+    <div data-reminders-search-results="" data-screen-withheld={standalone ? "" : undefined} className="contents">
+      {searchMatches.length > 0 ? (
+        <ReminderItemsCard
+          heading={`${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`}
+          items={searchMatches}
+          listNames={listNames}
+          showListBadge
+          nowMs={nowMs}
+          canCompleteItem={canCompleteItem}
+          onToggleComplete={onToggleComplete}
+          onEdit={onEdit}
+        />
+      ) : (
+        <EmptyState icon={<Search aria-hidden />} title="No matches" />
+      )}
+    </div>
+  );
+}
+
+function buildRemindersListEditorReturn({
+  runtime, state, store, storeView, standalone, open, ordinaryList, listLayer, marker, editing,
+}: {
+  readonly runtime: Shown<Resident | RemindersMachines>["runtime"];
+  readonly state: RemindersState;
+  readonly store: ReturnType<typeof useRemindersShelves>["store"];
+  readonly storeView: ReturnType<typeof useRemindersShelves>["storeView"];
+  readonly standalone: boolean;
+  readonly open: boolean;
+  readonly ordinaryList: boolean;
+  readonly listLayer: "reminders-items" | "reminders-lists";
+  readonly marker: string;
+  readonly editing: ReminderListRecord | null;
+}): ListEditorReturn | undefined {
+  if (!standalone || !open || !ordinaryList) return undefined;
+  return {
+    layer: listLayer,
+    marker,
+    current: () => {
+      const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
+      return live.front && !live.searchOpen && live.selectedId === 0 && live.sync.ticket === state.sync.ticket
+        && live.sync.status === state.sync.status && listMark(live) === marker && store.snapshot() === storeView;
+    },
+    ...(state.sync.status === "Loaded" && state.write.outcome !== "Sent" && state.undo.holding !== "Held"
+      ? { save: (name: string, color: ReminderListColor, icon: ReminderListIcon, current: () => Promise<boolean>) =>
+        runtime.runPromise(saveReviewedReminderList(editing, name, color, icon, async () => {
+          if (!await current()) return false;
+          const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
+          return live.owner === state.owner && live.front && !live.searchOpen && live.selectedId === 0 && listMark(live) === marker;
+        })) }
+      : {}),
+  };
+}
+
 /** Main Reminders screen: Smart Lists overview, Custom Lists, live search, quick add, sort/filter, and the editor page in their place while it is open. */
 export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines>) {
   const { state, can, send } = useTimed(runtime, useRemindersMachine);
@@ -936,24 +999,9 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const ordinaryList = state.front && !state.searchOpen && !searching && !searchingShown && deletingList === null && !confirmClear;
   const marker = listMark(state);
   const readiness = ordinaryList && !listDialog.open ? marker : undefined;
-  const listBeingEdited = listDialog.editing;
-  const listEditorReturn: ListEditorReturn | undefined = standalone && listDialog.open && ordinaryList ? {
-    layer: listLayer,
-    marker,
-    current: () => {
-      const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
-      return live.front && !live.searchOpen && live.selectedId === 0 && live.sync.ticket === state.sync.ticket
-        && live.sync.status === state.sync.status && listMark(live) === marker && store.snapshot() === storeView;
-    },
-    ...(state.sync.status === "Loaded" && state.write.outcome !== "Sent" && state.undo.holding !== "Held"
-      ? { save: (name: string, color: ReminderListColor, icon: ReminderListIcon, current: () => Promise<boolean>) =>
-        runtime.runPromise(saveReviewedReminderList(listBeingEdited, name, color, icon, async () => {
-          if (!await current()) return false;
-          const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
-          return live.owner === state.owner && live.front && !live.searchOpen && live.selectedId === 0 && listMark(live) === marker;
-        })) }
-      : {}),
-  } : undefined;
+  const listEditorReturn = buildRemindersListEditorReturn({
+    runtime, state, store, storeView, standalone, open: listDialog.open, ordinaryList, listLayer, marker, editing: listDialog.editing,
+  });
   const searchScoped = standalone && !drilledIn && state.front && state.sync.status === "Loaded" && state.selectedId === 0
     && !listDialog.open && deletingList === null && !confirmClear;
   const thinSearch = searchScoped && shownSearch === searchDraft && searching === state.searchOpen
@@ -1099,22 +1147,8 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           ) : null}
 
           {searchingShown ? (
-            <div data-reminders-search-results="" data-screen-withheld={standalone ? "" : undefined} className="contents">
-              {searchMatches.length > 0 ? (
-                <ReminderItemsCard
-                  heading={`${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`}
-                  items={searchMatches}
-                  listNames={listNames}
-                  showListBadge
-                  nowMs={nowMs}
-                  canCompleteItem={canCompleteItem}
-                  onToggleComplete={handleToggleComplete}
-                  onEdit={openEditEditor}
-                />
-              ) : (
-                <EmptyState icon={<Search aria-hidden />} title="No matches" />
-              )}
-            </div>
+            <RemindersSearchView standalone={standalone} searchMatches={searchMatches} listNames={listNames} nowMs={nowMs}
+              canCompleteItem={canCompleteItem} onToggleComplete={handleToggleComplete} onEdit={openEditEditor} />
           ) : activeView.tag === "Overview" ? (
             <RemindersOverview
               counts={counts}

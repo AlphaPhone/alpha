@@ -1,6 +1,6 @@
 // spec/app/clock/world.md, "Story: Track times around the world"
 import { Button, Card, EmptyState, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, SearchField, Sheet, SheetContent, cn } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, Ellipsis, Globe, Moon, Plus, Sun, Trash2 } from "lucide-react";
 import { type RefObject, use, useDeferredValue, useMemo, useRef, useState } from "react";
 import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
@@ -71,11 +71,11 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
   const readings = useMemo(() => readingsIn(new Set(WORLD_CITIES.map((entry) => entry.timeZone)), minuteNow, hour24, hostZone, hostRef), [minuteNow, hour24, hostZone, hostRef]);
   const close = { type: "closeSheet" } as const;
   const thinClose = standalone && query === asked && view.state?.tab === "World" && view.state.sheet.tag === "AddCity" && view.can(close);
-  let guardedClose: ((current: ClockView) => boolean) | undefined;
+  const guardedCloseRef = useRef<((current: ClockView) => boolean) | undefined>(undefined);
   const closePicker = () => {
-    const current = guardedClose;
-    guardedClose = undefined;
-    if (view.can(close)) void runtime.runPromiseExit(ClockViewMachine.use((machine) => machine.send(close, current)));
+    const current = guardedCloseRef.current;
+    guardedCloseRef.current = undefined;
+    if (view.can(close)) void runtime.runPromiseExit(Effect.flatMap(ClockViewMachine, (machine) => machine.send(close, current)));
   };
   const addCity = (cityId: number) => {
     const add = { type: "addCity", cityId } as const;
@@ -91,16 +91,16 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
       const pane = returnWorld.current;
       const tabs = pane?.closest("[data-alpha-thin-layer='clock-world']");
       if (!sheet || !search || !pane || !tabs) return undefined;
-      const read = () => runtime.runSync(ClockViewMachine.use((machine) => machine.get()));
+      const read = () => runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
       const orderedCities = () => {
-        const current = runtime.runSync(WorldMachine.use((machine) => machine.get())).cities;
+        const current = runtime.runSync(Effect.flatMap(WorldMachine, (machine) => machine.get())).cities;
         return current.length === cities.length && current.every((id, index) => id === cities[index]);
       };
       const source = (current: ClockView) => current.tab === "World" && current.sheet.tag === "AddCity"
         && sheetRef.current === sheet && sheet.contains(button) && searchRef.current === search && search.value === visit.query
         && returnWorld.current === pane && tabs.contains(pane) && orderedCities();
       if (!source(read())) return undefined;
-      guardedClose = source;
+      guardedCloseRef.current = source;
       return (anchor) => {
         const current = read();
         return anchor === tabs && returnWorld.current === pane && tabs.contains(pane) && pane.getClientRects().length > 0

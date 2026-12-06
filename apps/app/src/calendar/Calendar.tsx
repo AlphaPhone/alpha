@@ -447,6 +447,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const invites = useMemo(() => visible.filter((row) => row.answer === "AnswerAwaited" && row.end > dayStart(today)), [visible, today]);
   const openedReminder = reminders.find((row) => row.id === s?.reminder);
   const dayReminders = reminders.filter((row) => onDay(row, anchor)).length;
+  const retryGuardRef = useRef<((latest: View.Calendar) => boolean) | undefined>(undefined);
   if (!s) return <section aria-label="Calendar" aria-busy className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
     <CalendarHeader title="" className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null} />
   </section>;
@@ -470,11 +471,10 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const returnDay = drawnCalendar(s);
   const refresh = { type: "refresh" } as const;
   const retryVisit = thinDays && !largeAgenda && s.phone.status === "Failed" ? phoneDayReadVisit(s) : undefined;
-  let retryGuard: ((latest: View.Calendar) => boolean) | undefined;
   const retryDay = () => {
-    const current = retryGuard;
-    retryGuard = undefined;
-    void runtime.runPromiseExit(CalendarMachine.use((machine) => machine.send(refresh, current)));
+    const current = retryGuardRef.current;
+    retryGuardRef.current = undefined;
+    void runtime.runPromiseExit(Effect.flatMap(CalendarMachine, (machine) => machine.send(refresh, current)));
   };
   const bindRetryDay: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || retryVisit === undefined) return undefined;
@@ -485,13 +485,13 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
       if (!root || !notice || !timeline) return undefined;
       const current = (latest: View.Calendar) => phoneDayReadVisit(latest) === retryVisit && root.contains(button)
         && timeline.getAttribute("data-alpha-calendar-phone-read") === retryVisit;
-      const read = () => runtime.runSync(CalendarMachine.use((machine) => machine.get()));
+      const read = () => runtime.runSync(Effect.flatMap(CalendarMachine, (machine) => machine.get()));
       const before = read();
       if (!current(before) || !View.canRefresh(before)) return undefined;
       const asked = View.refresh(before).state;
       const expected = phoneDayReadVisit(View.phoneAnswered(asked, asked.phone.ticket, true, 0, false));
       if (expected === undefined) return undefined;
-      retryGuard = current;
+      retryGuardRef.current = current;
       return (arrived) => arrived === root && !notice.isConnected
         && root.querySelector("[data-alpha-calendar-phone-read]") === timeline
         && timeline.getAttribute("data-alpha-calendar-phone-read") === expected && phoneDayReadVisit(read()) === expected;
@@ -1488,6 +1488,81 @@ function FormTimingCard({
   );
 }
 
+function buildCalendarLocalChoice({
+  runtime, choice, fields, e, viewState, destination, phoneDraft, plain, phoneAvailable, extrasEdit, withExtras,
+}: {
+  readonly runtime: CalendarProps["runtime"];
+  readonly choice: DraftChoiceTarget;
+  readonly fields: Fields;
+  readonly e: Editor.Editor;
+  readonly viewState: View.Calendar | undefined;
+  readonly destination: NonNullable<Fields["calendar"]>;
+  readonly phoneDraft: string | undefined;
+  readonly plain: Editor.Event;
+  readonly phoneAvailable: (current: View.Calendar) => boolean;
+  readonly extrasEdit: (next: Fields) => Editor.Event;
+  readonly withExtras: (next: Fields, fallback?: Editor.Event, current?: (state: Editor.Editor) => boolean) => void;
+}): LocalDraftChoice {
+  const { field } = choice;
+  const choosePhone = field === "calendar";
+  const { alert: _alert, ...withoutAlert } = fields;
+  const next: Fields = choosePhone ? { ...fields, calendar: "Phone" }
+    : choice.minutes === undefined ? withoutAlert : { ...fields, calendar: destination, alert: choice.minutes };
+  const sourceAlert = alerts.find(({ minutes }) => minutes === fields.alert)?.label;
+  const eligible = choosePhone
+    ? destination === "Agent" && viewState?.connected && !e.extras && fields.alert === undefined
+    : fields.calendar === "Phone" && e.kept && e.extras === (fields.alert !== undefined)
+      && fields.alert !== choice.minutes && sourceAlert !== undefined;
+  const ready = eligible ? phoneDraft : undefined;
+  const edit = extrasEdit(next);
+  let guard: ((current: Editor.Editor) => boolean) | undefined;
+  return {
+    select: () => {
+      const current = guard;
+      guard = undefined;
+      withExtras(next, plain, current);
+    },
+    ref: ready === undefined ? undefined : (button) => {
+      if (button === null) return undefined;
+      return thinScreenDestination(button, () => {
+        const form = button.closest(`[data-alpha-thin-layer='${newEventLayer}']`);
+        const group = button.closest(choosePhone ? "[data-calendar-destinations]" : "[role='group'][aria-label='Alert']");
+        const active = group?.querySelector("button[aria-pressed='true']");
+        const shownSource = choosePhone ? active?.getAttribute("data-calendar-destination") === "Agent" : active?.textContent === sourceAlert;
+        if (!form || !group || !shownSource) return undefined;
+        const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
+        const readCalendar = () => runtime.runSync(Effect.flatMap(CalendarMachine, (machine) => machine.get()));
+        const readDraft = () => runtime.runSync(kept(e.day, e.owner));
+        const before = readEditor();
+        const stored = readDraft();
+        const phone = readCalendar().phone.ticket;
+        const available = () => {
+          const latest = readCalendar();
+          return latest.phone.ticket === phone && phoneAvailable(latest) && (!choosePhone || latest.connected);
+        };
+        const retained = (draft: Fields) => {
+          const { [field]: _changed, ...rest } = draft;
+          return JSON.stringify(rest);
+        };
+        const current = (latest: Editor.Editor) => editorReady(latest) === ready && latest.day === e.day
+          && latest.extras === e.extras && !latest.unreadable && latest.banner === "NoBanner" && form.contains(button) && available();
+        if (form.getAttribute("data-alpha-thin-ready") !== ready || button.getAttribute("aria-pressed") !== "false"
+          || !current(before) || !Editor.enabled(before, edit) || stored[field] !== fields[field]) return undefined;
+        const projected = Editor.step(before, edit).state;
+        const expected = editorReady(projected);
+        guard = current;
+        return (anchor) => {
+          const after = readEditor();
+          const saved = readDraft();
+          return anchor === form && form.contains(button) && button.getAttribute("aria-pressed") === "true"
+            && form.getAttribute("data-alpha-thin-ready") === expected && editorReady(after) === expected
+            && after.kept && after.extras === projected.extras && available() && saved[field] === next[field] && retained(saved) === retained(stored);
+        };
+      }, ready);
+    },
+  };
+}
+
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Hand Android Calendar what Alpha cannot write"; spec/app/calendar/editor.md, "Story: Never create an event twice"; spec/app/calendar/writing.md, "A missing or repeated wall time is refused, and nothing is saved"; spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
 function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { day: number; today: number; connected: boolean; viewOwner: number }) {
   const editor = useEditor(runtime);
@@ -1620,66 +1695,9 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const phoneDraft = thinNew && thinDraft && peopleScope !== undefined && view.state !== undefined && phoneAvailable(view.state)
     && !otherAccount && !e.unreadable && e.banner === "NoBanner" && people.length === 0 && fields.video !== true
     && e.repeats === ((fields.repeat ?? "NoRepeat") !== "NoRepeat") ? peopleScope.ready : undefined;
-  const localChoice = (choice: DraftChoiceTarget): LocalDraftChoice => {
-    const { field } = choice;
-    const choosePhone = field === "calendar";
-    const { alert: _alert, ...withoutAlert } = fields;
-    const next: Fields = choosePhone ? { ...fields, calendar: "Phone" }
-      : choice.minutes === undefined ? withoutAlert : { ...fields, calendar: destination, alert: choice.minutes };
-    const sourceAlert = alerts.find(({ minutes }) => minutes === fields.alert)?.label;
-    const eligible = choosePhone
-      ? destination === "Agent" && view.state?.connected && !e.extras && fields.alert === undefined
-      : fields.calendar === "Phone" && e.kept && e.extras === (fields.alert !== undefined)
-        && fields.alert !== choice.minutes && sourceAlert !== undefined;
-    const ready = eligible ? phoneDraft : undefined;
-    const edit = extrasEdit(next);
-    let guard: ((current: Editor.Editor) => boolean) | undefined;
-    return {
-      select: () => {
-        const current = guard;
-        guard = undefined;
-        withExtras(next, plain, current);
-      },
-      ref: ready === undefined ? undefined : (button) => {
-        if (button === null) return undefined;
-        return thinScreenDestination(button, () => {
-          const form = button.closest(`[data-alpha-thin-layer='${newEventLayer}']`);
-          const group = button.closest(choosePhone ? "[data-calendar-destinations]" : "[role='group'][aria-label='Alert']");
-          const active = group?.querySelector("button[aria-pressed='true']");
-          const shownSource = choosePhone ? active?.getAttribute("data-calendar-destination") === "Agent" : active?.textContent === sourceAlert;
-          if (!form || !group || !shownSource) return undefined;
-          const readEditor = () => runtime.runSync(EditorMachine.use((machine) => machine.get()));
-          const readCalendar = () => runtime.runSync(CalendarMachine.use((machine) => machine.get()));
-          const readDraft = () => runtime.runSync(kept(e.day, e.owner));
-          const before = readEditor();
-          const stored = readDraft();
-          const phone = readCalendar().phone.ticket;
-          const available = () => {
-            const latest = readCalendar();
-            return latest.phone.ticket === phone && phoneAvailable(latest) && (!choosePhone || latest.connected);
-          };
-          const retained = (draft: Fields) => {
-            const { [field]: _changed, ...rest } = draft;
-            return JSON.stringify(rest);
-          };
-          const current = (latest: Editor.Editor) => editorReady(latest) === ready && latest.day === e.day
-            && latest.extras === e.extras && !latest.unreadable && latest.banner === "NoBanner" && form.contains(button) && available();
-          if (form.getAttribute("data-alpha-thin-ready") !== ready || button.getAttribute("aria-pressed") !== "false"
-            || !current(before) || !Editor.enabled(before, edit) || stored[field] !== fields[field]) return undefined;
-          const projected = Editor.step(before, edit).state;
-          const expected = editorReady(projected);
-          guard = current;
-          return (anchor) => {
-            const after = readEditor();
-            const saved = readDraft();
-            return anchor === form && form.contains(button) && button.getAttribute("aria-pressed") === "true"
-              && form.getAttribute("data-alpha-thin-ready") === expected && editorReady(after) === expected
-              && after.kept && after.extras === projected.extras && available() && saved[field] === next[field] && retained(saved) === retained(stored);
-          };
-        }, ready);
-      },
-    };
-  };
+  const localChoice = (choice: DraftChoiceTarget) => buildCalendarLocalChoice({
+    runtime, choice, fields, e, viewState: view.state, destination, phoneDraft, plain, phoneAvailable, extrasEdit, withExtras,
+  });
   const toggleAllDayEvent: Editor.Event = editor.can({ type: "setAllDay", allDay: !fields.allDay }) ? { type: "setAllDay", allDay: !fields.allDay } : plain;
   const onAgent = destination === "Agent";
   // spec/app/calendar/writing.md, "The form offers with the agent's calendar only what it holds, and keeps the calendar chosen": v119 45f6bed30 prototype/template.html:1423-1497 drew Video link, Repeat and Alert on this phone's calendar; its live adapter left them off the agent's (prototype/agent-calendar-adapter.ts:312, :328).
@@ -1702,16 +1720,10 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     saveButtonRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     void runtime.runPromise(saveCalendarReminder());
   };
-  const reloadFromStore = () => {
-    setWallError("");
-    setFields(runtime.runSync(kept(day, e.owner)));
-  };
+  const reloadFromStore = () => { setWallError(""); setFields(runtime.runSync(kept(day, e.owner))); };
   const handleTakeSaved = () => {
     const saved = editingRow ? rowFields(editingRow) : fields;
-    setWallError("");
-    setPicking(undefined);
-    setFields(saved);
-    void runtime.runPromise(takeSaved(saved));
+    setWallError(""); setPicking(undefined); setFields(saved); void runtime.runPromise(takeSaved(saved));
   };
   const toggleAllDay = (allDay: boolean) => {
     setWallError("");
@@ -1725,43 +1737,23 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
       backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : view.state?.overlay === "Search" ? "calendar-search" : "calendar-day"}
       backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew && thinDraft}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>
-      {noAccess ? (
-        <CalendarNotice tone="caution" className="mx-6" actions={<CalendarNoticeAction aria-label="Open Calendar settings" onClick={() => void view.send({ type: "openSettings" })}><Settings aria-hidden />Settings</CalendarNoticeAction>}>
-          No access
-        </CalendarNotice>
-      ) : null}
-      {fields.noteOrigin !== undefined && e.extras && !reminder && (
-        <CalendarNotice>Saved without note link</CalendarNotice>
-      )}
-      {reminder && e.form === "EditReminder" ? (
-        <ReminderReview open={reviewingReschedule} title="Reschedule?" action="Reschedule"
-          onApprove={() => void runtime.runPromise(confirmCalendarReschedule())} onCancel={() => void editor.send({ type: "callOff" })}
-          returnFocus={() => saveButtonRef.current} />
-      ) : null}
-      {e.form === "EditEvent" && e.repeats ? (
-        <div role="group" aria-label="Save changes to" className="mx-6 my-1 flex flex-wrap items-center gap-2">
-          <span className="text-meta text-muted-foreground">Save changes to</span>
-          {scopes.map(({ scope, label }) => {
-            const allowed = managedScopeAllowed(editingRow?.managed ?? false, scopeWriting[scope])
-              && !(editingRow?.source === "Phone" && scope === "ThisAndFollowing");
-            return (
-              <CalendarChip key={scope} label={label} chosen={e.scope === scope}
-                disabled={!allowed || (!editor.can({ type: "chooseScope", scope }) && e.scope !== scope)}
-                className={e.scope === scope ? undefined : "bg-secondary"}
-                onClick={allowed ? () => void editor.send({ type: "chooseScope", scope }) : undefined} />
-            );
-          })}
-        </div>
-      ) : null}
+      {noAccess ? <CalendarNotice tone="caution" className="mx-6" actions={<CalendarNoticeAction aria-label="Open Calendar settings" onClick={() => void view.send({ type: "openSettings" })}><Settings aria-hidden />Settings</CalendarNoticeAction>}>No access</CalendarNotice> : null}
+      {fields.noteOrigin !== undefined && e.extras && !reminder && <CalendarNotice>Saved without note link</CalendarNotice>}
+      {reminder && e.form === "EditReminder" ? <ReminderReview open={reviewingReschedule} title="Reschedule?" action="Reschedule"
+        onApprove={() => void runtime.runPromise(confirmCalendarReschedule())} onCancel={() => void editor.send({ type: "callOff" })}
+        returnFocus={() => saveButtonRef.current} /> : null}
+      {e.form === "EditEvent" && e.repeats ? <div role="group" aria-label="Save changes to" className="mx-6 my-1 flex flex-wrap items-center gap-2">
+        <span className="text-meta text-muted-foreground">Save changes to</span>
+        {scopes.map(({ scope, label }) => {
+          const allowed = managedScopeAllowed(editingRow?.managed ?? false, scopeWriting[scope]) && !(editingRow?.source === "Phone" && scope === "ThisAndFollowing");
+          return <CalendarChip key={scope} label={label} chosen={e.scope === scope} disabled={!allowed || (!editor.can({ type: "chooseScope", scope }) && e.scope !== scope)} className={e.scope === scope ? undefined : "bg-secondary"} onClick={allowed ? () => void editor.send({ type: "chooseScope", scope }) : undefined} />;
+        })}
+      </div> : null}
       <p role="status" aria-label="Calendar form draft status" className="mx-6 my-1 text-meta text-muted-foreground empty:my-0">{off_}</p>
-      {discard ? (
-        <>
-          <CalendarHeaderAction className="mx-4 my-1 size-11 text-muted-foreground" aria-label="Discard calendar draft"
-            onClick={() => void editor.send({ type: "askDiscard" })}><Trash2 aria-hidden /></CalendarHeaderAction>
-          <ConfirmDialog screen="asks" open={e.confirming === "ConfirmDiscard"} title="Discard calendar draft?" confirmLabel="Discard" destructive
-            onConfirm={() => void editor.send({ type: "discard" })} onCancel={() => void editor.send({ type: "callOff" })} />
-        </>
-      ) : null}
+      {discard ? <>
+        <CalendarHeaderAction className="mx-4 my-1 size-11 text-muted-foreground" aria-label="Discard calendar draft" onClick={() => void editor.send({ type: "askDiscard" })}><Trash2 aria-hidden /></CalendarHeaderAction>
+        <ConfirmDialog screen="asks" open={e.confirming === "ConfirmDiscard"} title="Discard calendar draft?" confirmLabel="Discard" destructive onConfirm={() => void editor.send({ type: "discard" })} onCancel={() => void editor.send({ type: "callOff" })} />
+      </> : null}
       <FormBanners e={e} editor={editor} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} wallError={wallError} reminder={reminder} />
       <CalendarFormTitle value={fields.title} data-alpha-thin-control={thinDraft ? "" : undefined} disabled={!editor.can({ type: "editTitle", blank: false })}
         onChange={(input) => change({ ...fields, title: input.target.value }, { type: "editTitle", blank: input.target.value.trim() === "" })} />
