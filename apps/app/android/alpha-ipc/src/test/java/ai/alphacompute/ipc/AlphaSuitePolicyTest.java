@@ -312,8 +312,14 @@ public final class AlphaSuitePolicyTest {
         var offer = ThinNotesObservation.offer(telegram, wire);
         assertNotNull(offer);
         assertEquals(List.of("Search Telegram", "Clear search", "All", "Unread"), offer.controls().stream().map(ThinNotesObservation.Control::label).toList());
-        assertTrue(ThinNotesObservation.readsTelegramListSearch(telegram, offer.layer(), "field", "Search Telegram"));
-        assertTrue(ThinNotesObservation.readsTelegramListSearch(telegram, offer.layer(), "button", "Clear search"));
+        assertTrue(ThinNotesObservation.readsTelegramList(telegram, offer.layer(), "field", "Search Telegram"));
+        assertTrue(ThinNotesObservation.readsTelegramList(telegram, offer.layer(), "button", "Clear search"));
+        String paged = wire.replace("Clear search", "Load more");
+        assertNotNull(ThinNotesObservation.offer(telegram, paged));
+        assertTrue(ThinNotesObservation.readsTelegramList(telegram, offer.layer(), "button", "Load more"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, paged));
+        assertNull(ThinNotesObservation.offer(telegram, paged.replace("telegram-chat-filters", "telegram-chat")));
+        assertNull(ThinNotesObservation.offer(telegram, paged.replace("\"role\":\"button\"", "\"role\":\"field\"")));
         assertFalse(ThinNotesObservation.acceptsInput(telegram, offer.layer(), "field", "Search Telegram", "first\nsecond"));
         assertNull(ThinNotesObservation.offer(wrongCarrier, wire));
         assertNull(ThinNotesObservation.offer(telegram, wire.replace("telegram-chat-filters", "telegram-chat-search")));

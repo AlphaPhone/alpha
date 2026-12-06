@@ -4804,6 +4804,9 @@ describe("Browser hit-test", () => {
     const clearedList = Promise.withResolvers<void>();
     const listSearches: string[] = [];
     const clearFilters: string[] = [];
+    const pages: Array<readonly [string, string]> = [];
+    const heldListPage = Promise.withResolvers<void>();
+    let holdListPage = false;
     const contactLookups: string[] = [];
     const profileRequests: string[] = [];
     const heldProfileRead = Promise.withResolvers<void>();
@@ -4814,6 +4817,13 @@ describe("Browser hit-test", () => {
       const url = new URL(request.url);
       const query = url.searchParams.get("query") ?? "";
       if (url.pathname === "/api/telegram/account/resolve") contactLookups.push(url.searchParams.get("name") ?? "");
+      if (url.pathname === "/api/telegram/account/chats") {
+        const cursor = url.searchParams.get("cursor");
+        if (cursor) {
+          pages.push([url.searchParams.get("filter") ?? "all", cursor]);
+          if (holdListPage) await heldListPage.promise;
+        }
+      }
       if (url.pathname === "/api/telegram/account/profile" && url.searchParams.get("chat") === chat) {
         profileRequests.push(chat);
         if (holdProfile) {
@@ -4965,8 +4975,49 @@ describe("Browser hit-test", () => {
     await actThin("Unread");
     await expect.element(unread).toHaveAttribute("aria-selected", "true");
     await expect.element(contact).not.toBeInTheDocument();
+    tg.chatsPageSize = 1;
     await actThin("All");
     await expect.element(contact).toBeVisible();
+    await expect.element(otherChat).not.toBeInTheDocument();
+    const loadMoreChats = page.getByRole("button", { name: "Load more", exact: true });
+    await expect.element(loadMoreChats).toBeEnabled();
+    const oldAccountPage = thinOffer()?.controls.find(({ label }) => label === "Load more")?.id ?? "";
+    expect(oldAccountPage).not.toBe("");
+    await switchTelegramAccount(701071);
+    expect(thinBridge()?.perform(oldAccountPage)).toBe("refused");
+    await switchTelegramAccount(701067);
+    await expect.element(loadMoreChats).toBeEnabled();
+    const oldFilterPage = thinOffer()?.controls.find(({ label }) => label === "Load more")?.id ?? "";
+    expect(oldFilterPage).not.toBe("");
+    await unread.click();
+    await expect.element(contact).not.toBeInTheDocument();
+    await mainTab.click();
+    await expect.element(loadMoreChats).toBeEnabled();
+    expect(thinBridge()?.perform(oldFilterPage)).toBe("refused");
+    const firstEntry = contact.element();
+    const pageList = firstEntry.closest("ul[data-alpha-telegram-list-read]");
+    const currentPage = thinOffer();
+    const pageId = currentPage?.controls.find(({ label }) => label === "Load more")?.id ?? "";
+    expect(pageId).not.toBe("");
+    expect(JSON.stringify(currentPage)).not.toMatch(/Fixture confidential|701067|701073|user:82|channel:92|"cursor"/u);
+    try {
+      holdListPage = true;
+      expect(thinBridge()?.perform(pageId)).toBe("pending");
+      await expect.poll(() => pages).toEqual([["all", "1"]]);
+      expect(thinBridge()?.status(pageId)).toBe("pending");
+      await expect.element(otherChat).not.toBeInTheDocument();
+      heldListPage.resolve();
+      await expect.poll(() => thinBridge()?.status(pageId), { timeout: 4_000 }).toBe("applied");
+      await expect.element(otherChat).toBeVisible();
+      await expect.element(loadMoreChats).not.toBeInTheDocument();
+      expect(contact.element()).toBe(firstEntry);
+      expect(otherChat.element().closest("ul[data-alpha-telegram-list-read]")).toBe(pageList);
+      expect([pages, tg.read, tg.sent]).toEqual([[["all", "1"]], [], []]);
+    } finally {
+      holdListPage = false;
+      heldListPage.resolve();
+      delete tg.chatsPageSize;
+    }
     await contact.click();
     const telegramField = page.getByRole("textbox", { name: "Message", exact: true });
     await expect.element(telegramField).toBeVisible();

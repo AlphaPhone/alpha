@@ -100,6 +100,12 @@ field and accepted chat-list read in that same account and filter. Clearing
 restores the unfiltered result for that filter and retires older matches.
 The screen offer carries no account, query or results.
 
+On a settled standalone chat list with a next page, Ask Alpha can press
+Load more in the current account and filter. The existing page read consumes
+that cursor once. Telegram confirms the press only when that read adds an
+actual displayed chat and preserves the preceding rows in order. Account,
+filter and cursor identities and the chat rows stay with the owner.
+
 In a settled authenticated chat in standalone Telegram, Ask Alpha can
 open Chat options, press Search in chat, fill that field, press Clear chat
 search, or press Close chat search. The query uses the open chat's existing

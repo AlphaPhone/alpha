@@ -394,6 +394,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Clear search" },
       },
       {
+        text: "Press Load more", view: "telegram", layer: "telegram-chat-filters",
+        controls: [{ role: "field", label: "Search Telegram" }, { role: "button", label: "Load more" }, { role: "tab", label: "Unread" }],
+        operation: { type: "screen_press", label: "Load more" },
+      },
+      {
         text: "Press New chat", view: "telegram", layer: "telegram-chat-filters",
         controls: [{ role: "button", label: "New chat" }, { role: "field", label: "Search Telegram" }],
         operation: { type: "screen_press", label: "New chat" },

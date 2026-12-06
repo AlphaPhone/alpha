@@ -73,7 +73,7 @@ import {
 } from "./Stage2Sheets.tsx";
 import {
   TelegramDesk,
-  type TelegramListSearchRead,
+  type TelegramListRead,
   type TelegramMedia,
   type TelegramMediaEntry,
   type TelegramPhotos,
@@ -559,7 +559,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
   const readTicket = state.list.status === "Loaded" ? String(state.list.ticket) : undefined;
   const offersSearch = searchScope !== undefined && readTicket !== undefined && query.trim() === state.selected.query;
   const typeQuery = (next: string) => setDraftQuery((draft) => ({ query: next, revision: draft.revision + 1 }));
-  let clearRead: TelegramListSearchRead | undefined;
+  let clearRead: TelegramListRead | undefined;
   const changeSearch = (next: string, read = clearRead) => {
     clearRead = undefined;
     typeQuery(next);
@@ -581,7 +581,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
     };
     if (!current() || panel.getAttribute("data-alpha-draft-revision") !== searchRevision) return undefined;
     let ticket: number | undefined;
-    const read: TelegramListSearchRead = { current, started: (issued) => { ticket = issued; } };
+    const read: TelegramListRead = { current, started: (issued) => { ticket = issued; } };
     const confirmed = () => {
       const latest = desk.shown.get();
       const active = latest.list.state;
@@ -607,6 +607,56 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
       clearRead = pending.read;
       return (shown) => shown === pending.panel && !button.isConnected && pending.confirmed();
     }, JSON.stringify([searchScope, searchRevision]), "read");
+  };
+  const loadMore = { type: "loadMore" } as const;
+  const canLoadMore = desk.listCan(loadMore);
+  const offersLoadMore = canLoadMore && searchScope !== undefined && readTicket !== undefined
+    && query === "" && !searching && state.cursor !== "" && chats.length > 0;
+  let pageRead: TelegramListRead | undefined;
+  const loadNextPage = () => {
+    const read = pageRead;
+    pageRead = undefined;
+    run(runtime, (d) => d.list(loadMore, read));
+  };
+  const bindLoadMore = (button: HTMLButtonElement | null) => {
+    if (!button || !offersLoadMore) return undefined;
+    return thinScreenDestination(button, () => {
+      const panel = button.closest("[data-alpha-telegram-list]");
+      const list = panel?.querySelector("ul[data-alpha-telegram-list-read]");
+      if (!panel || !list || list.getAttribute("data-alpha-telegram-list-read") !== readTicket) return undefined;
+      const original = Array.from(list.children);
+      const ids = chats.map(({ chat }) => chat);
+      const existing = new Set(ids);
+      const sameList = (latest: TelegramShown) => JSON.stringify(telegramListIdentity(latest)) === searchScope
+        && latest.conversation.state.chat === "" && latest.proposal === undefined && panel.isConnected && panel.contains(list)
+        && panel.ownerDocument.visibilityState === "visible" && panel.closest("[hidden],[inert],[aria-hidden='true']") === null
+        && latest.list.state.selected.query === "";
+      const current = () => {
+        const latest = desk.shown.get();
+        const active = latest.list.state;
+        return sameList(latest) && active.list.status === "Loaded" && active.list.ticket === state.list.ticket
+          && active.cursor === state.cursor && panel.contains(button) && panel.getAttribute("data-alpha-draft-revision") === searchRevision
+          && latest.list.chats.length === ids.length && ids.every((id, index) => latest.list.chats[index]?.chat === id)
+          && list.children.length === original.length && original.every((row, index) => list.children[index] === row);
+      };
+      if (ids.length !== original.length || !current() || !desk.listCan(loadMore)) return undefined;
+      let ticket: number | undefined;
+      pageRead = { current, started: (issued) => { ticket = issued; } };
+      return (drawn) => {
+        const latest = desk.shown.get();
+        const active = latest.list.state;
+        const rows = latest.list.chats;
+        const appended = rows.slice(ids.length).some(({ chat }, index) => {
+          const row = list.children.item(ids.length + index);
+          return !existing.has(chat) && row !== null && (row.checkVisibility?.() ?? row.getClientRects().length > 0);
+        });
+        return drawn === panel && ticket !== undefined && sameList(latest) && active.list.status === "Loaded" && active.list.ticket === ticket
+          && active.pages === state.pages + 1 && active.cursor !== state.cursor
+          && panel.getAttribute("data-alpha-draft-revision") === searchVisit(ticket, queryRevision)
+          && list.getAttribute("data-alpha-telegram-list-read") === String(ticket) && rows.length > ids.length && list.children.length === rows.length
+          && ids.every((id, index) => rows[index]?.chat === id) && original.every((row, index) => list.children[index] === row) && appended;
+      };
+    }, JSON.stringify([searchScope, searchRevision, state.cursor]), "read");
   };
   const name = newChat?.name ?? "";
   const openNewChat = () => setNewChat({ listOwner, name: "", revision: 0 });
@@ -765,9 +815,10 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut, thinList }: {
           })}
         </ul>
       ) : null}
-      {desk.listCan({ type: "loadMore" }) ? (
+      {canLoadMore ? (
         <div className="flex justify-center pt-1">
-          <Button variant="secondary" onClick={() => run(runtime, (d) => d.list({ type: "loadMore" }))}>Load more</Button>
+          <Button variant="secondary" onClick={loadNextPage} ref={offersLoadMore ? bindLoadMore : undefined}
+            data-alpha-thin-control={offersLoadMore ? "telegram-chat-filters" : undefined}>Load more</Button>
         </div>
       ) : null}
       <Sheet open={newChat !== undefined} onOpenChange={(open) => { if (open) openNewChat(); else setNewChat(undefined); }}>
