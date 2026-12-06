@@ -387,15 +387,15 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
-    public void evictLocalMemoryAndUiHiddenTrimRecordEvictionReasonOnEightGbDevice() {
+    public void evictLocalMemoryReportsNoResidentModelAndOnlyMemoryPressureTrimsIt() {
         AlphaLocalModelManager manager = AlphaLocalModelManager.shared(app);
-        assertTrue(AlphaAgentService.evictLocalMemory(app, "avf_terminal_launch"));
+        assertFalse(AlphaAgentService.evictLocalMemory(app, "avf_terminal_launch"));
         assertEquals("avf_terminal_launch", manager.lastEvictionReason());
         assertTrue(manager.lastEvictionAtMs() > 0L);
 
-        ServiceController<AlphaAgentService> controller = Robolectric.buildService(AlphaAgentService.class).create();
-        controller.get().onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
-        assertEquals("trim_ui_hidden_constrained_ram", manager.lastEvictionReason());
-        controller.destroy();
+        app.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        assertEquals("avf_terminal_launch", manager.lastEvictionReason());
+        app.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND);
+        assertEquals("trim_background", manager.lastEvictionReason());
     }
 }

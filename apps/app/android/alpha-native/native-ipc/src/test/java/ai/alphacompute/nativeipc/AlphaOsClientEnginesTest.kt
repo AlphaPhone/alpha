@@ -441,7 +441,7 @@ class AlphaOsClientEnginesTest {
             assertEquals(listOf("evict_local_llm", "start_terminal"), order)
             assertTrue(client.state.value.avfTerminal.lastEvictedBeforeLaunch)
             assertEquals(
-                "Released local Gemma weights and launched Linux Terminal",
+                "Released local model weights and launched Linux Terminal",
                 client.state.value.avfTerminal.lastLaunchMessage,
             )
         } finally {
@@ -464,7 +464,7 @@ class AlphaOsClientEnginesTest {
             assertEquals(listOf("start_terminal"), order)
             assertFalse(unboundClient.state.value.avfTerminal.lastEvictedBeforeLaunch)
             assertEquals(
-                "Launched Linux Terminal (could not confirm local Gemma eviction)",
+                "Launched Linux Terminal (could not confirm local model eviction)",
                 unboundClient.state.value.avfTerminal.lastLaunchMessage,
             )
         } finally {
@@ -490,7 +490,7 @@ class AlphaOsClientEnginesTest {
             assertEquals(listOf("evict_failed", "start_terminal"), order)
             assertFalse(failedEvictClient.state.value.avfTerminal.lastEvictedBeforeLaunch)
             assertEquals(
-                "Launched Linux Terminal (could not confirm local Gemma eviction)",
+                "Launched Linux Terminal (could not confirm local model eviction)",
                 failedEvictClient.state.value.avfTerminal.lastLaunchMessage,
             )
         } finally {

@@ -3,6 +3,7 @@ package ai.alphacompute.localllm;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -158,7 +159,10 @@ public final class AlphaLocalLlmTest {
             },
             transport
         );
-        manager.setMemoryReleaseHook(() -> releaseCalled.set(true));
+        manager.setMemoryReleaseHook(() -> {
+            releaseCalled.set(true);
+            return true;
+        });
 
         AlphaLocalLlmCatalog.ModelEntry entry = AlphaLocalLlmCatalog.defaultChatModel();
         try {
@@ -1010,11 +1014,12 @@ public final class AlphaLocalLlmTest {
         }
     }
 
-    @Test public void trimMemoryEnforcesEightGigabyteUiHiddenAndWorkloadEvictionGuard() throws Exception {
+    @Test public void trimMemoryEvictsOnlyUnderPressureAndWorkloadEvictionReportsResidency() throws Exception {
         Path tempDir = Files.createTempDirectory("alpha-local-llm-ram-guard-");
         java.util.concurrent.atomic.AtomicLong totalRam = new java.util.concurrent.atomic.AtomicLong(8_192L);
-        java.util.concurrent.atomic.AtomicLong availRam = new java.util.concurrent.atomic.AtomicLong(2_414L);
-        AtomicBoolean lowMem = new AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicLong availRam = new java.util.concurrent.atomic.AtomicLong(1_024L);
+        AtomicBoolean lowMem = new AtomicBoolean(true);
+        AtomicBoolean resident = new AtomicBoolean(true);
         AtomicInteger releases = new AtomicInteger(0);
 
         AlphaLocalModelManager manager = new AlphaLocalModelManager(
@@ -1028,37 +1033,34 @@ public final class AlphaLocalLlmTest {
             },
             (url, resumeFrom) -> { throw new IOException("No network in RAM guard test"); }
         );
-        manager.setMemoryReleaseHook(releases::incrementAndGet);
+        manager.setMemoryReleaseHook(() -> {
+            releases.incrementAndGet();
+            return resident.getAndSet(false);
+        });
 
-        assertTrue(manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
-        assertEquals(1, releases.get());
-        assertEquals("trim_ui_hidden_constrained_ram", manager.lastEvictionReason());
+        assertFalse(manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
+        assertFalse(manager.onTrimMemory(5));
+        assertEquals(0, releases.get());
+        assertNull(manager.lastEvictionReason());
+
+        assertTrue(manager.onTrimMemory(10));
+        assertEquals("trim_running_low", manager.lastEvictionReason());
+        assertTrue(manager.onTrimMemory(15));
+        assertEquals("trim_running_critical", manager.lastEvictionReason());
+        assertTrue(manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND));
+        assertEquals("trim_background", manager.lastEvictionReason());
+        assertEquals(3, releases.get());
         assertTrue(manager.lastEvictionAtMs() > 0L);
 
-        totalRam.set(12_288L);
-        availRam.set(6_144L);
-        assertFalse(manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
-        assertEquals(1, releases.get());
-
-        availRam.set(2_000L);
-        assertTrue(manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
-        assertEquals(2, releases.get());
-        assertEquals("trim_ui_hidden_low_headroom", manager.lastEvictionReason());
-
-        availRam.set(5_000L);
-        assertFalse(manager.onTrimMemory(5));
-        assertEquals(2, releases.get());
-
-        lowMem.set(true);
-        assertTrue(manager.onTrimMemory(5));
-        assertEquals(3, releases.get());
-        assertEquals("trim_running_moderate_low_ram", manager.lastEvictionReason());
-
-        lowMem.set(false);
+        resident.set(true);
         assertTrue(manager.evictForWorkload("avf_terminal_launch"));
-        assertEquals(4, releases.get());
+        assertFalse(manager.evictForWorkload("avf_terminal_launch"));
+        assertEquals(5, releases.get());
         assertEquals("avf_terminal_launch", manager.lastEvictionReason());
 
+        totalRam.set(12_288L);
+        availRam.set(5_000L);
+        lowMem.set(false);
         JSONObject status = manager.statusJson(true, "/tmp/local-llm.sock");
         assertEquals(12_288L, status.getLong("deviceRamMb"));
         assertEquals(5_000L, status.getLong("availableRamMb"));

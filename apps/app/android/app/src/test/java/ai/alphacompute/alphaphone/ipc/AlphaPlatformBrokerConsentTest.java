@@ -1,16 +1,19 @@
 // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"; spec/agent/index.md, "The agent changes the owner's mail and calendar through Google only where the launch consents, and the pack's host file consents to neither"
 package ai.alphacompute.alphaphone.ipc;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaLocalAgentRunner;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
+import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -69,5 +72,11 @@ public final class AlphaPlatformBrokerConsentTest {
         assertFalse(AlphaAgentBrokerService.isLocalLlmEvictAllowed(policy, "ai.alphacompute.notes"));
         assertFalse(AlphaAgentBrokerService.isLocalLlmEvictAllowed(policy, "com.evil.app"));
         assertFalse(AlphaAgentBrokerService.isLocalLlmEvictAllowed(policy, null));
+
+        for (String method : new String[] {"avfStatus", "launchLinuxTerminal"}) {
+            JSONObject refused = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaLocalLlm", method, "{}"));
+            assertFalse(refused.getBoolean("ok"));
+            assertEquals("UNSUPPORTED_METHOD", refused.getString("error"));
+        }
     }
 }
