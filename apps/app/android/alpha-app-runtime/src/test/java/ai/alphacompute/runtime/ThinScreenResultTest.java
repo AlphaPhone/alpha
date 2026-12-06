@@ -4,6 +4,7 @@ package ai.alphacompute.runtime;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
+import ai.alphacompute.ipc.ThinNotesObservation;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -61,6 +62,33 @@ public final class ThinScreenResultTest {
         assertEquals(List.of("uncertain"), unresponsive.replies);
     }
 
+    @Test public void readsDelayedPlaybackOnceAfterFocusWithoutReplayingThePress() {
+        long focusWait = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS - 200;
+        long playbackDeadline = focusWait + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS;
+        var playback = new WebViewBoundary();
+        playback.now = focusWait;
+        playback.start(playbackDeadline);
+        playback.respond(0, "\"pending\"");
+        while (playback.now < ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS + 1_000) {
+            playback.nextPoll();
+            playback.respond(playback.calls.size() - 1, "\"pending\"");
+        }
+        assertEquals(List.of(), playback.replies);
+        playback.nextPoll();
+        playback.respond(playback.calls.size() - 1, "\"applied\"");
+        assertEquals(List.of("applied"), playback.replies);
+        assertEquals(1, playback.scripts().stream().filter(DISPATCH::equals).count());
+        assertNull(playback.scheduled);
+
+        var expired = new WebViewBoundary();
+        expired.now = focusWait;
+        expired.start(playbackDeadline);
+        while (expired.scheduled != null) expired.nextPoll();
+        assertEquals(playbackDeadline, expired.now);
+        assertEquals(List.of("uncertain"), expired.replies);
+        assertEquals(1, expired.scripts().stream().filter(DISPATCH::equals).count());
+    }
+
     private static final class WebViewBoundary {
         private record Evaluation(String javascript, Consumer<String> callback) {}
 
@@ -72,13 +100,17 @@ public final class ThinScreenResultTest {
         private Runnable scheduled;
 
         void start() {
+            start(DEADLINE);
+        }
+
+        void start(long expiry) {
             var clock = new ThinScreenResult.Schedule(() -> now, (task, at) -> {
                 scheduled = task;
                 when = at;
             }, task -> {
                 if (scheduled == task) scheduled = null;
             });
-            ThinScreenResult.waitFor(DISPATCH, STATUS, DEADLINE, clock, () -> current,
+            ThinScreenResult.waitFor(DISPATCH, STATUS, expiry, clock, () -> current,
                 (javascript, callback) -> calls.add(new Evaluation(javascript, callback)), replies::add);
         }
 

@@ -325,6 +325,11 @@ on the current loaded video edit. The press is confirmed only when the
 same player and trim show the requested playback state. Previewing leaves
 the draft and the saved video unchanged.
 
+On Android, starting playback first waits for the Photos window to regain
+focus. Once focused, the original start or preview has up to ten seconds
+to confirm the same player has started and its control has changed. The
+phone reads back that one press without dispatching it again.
+
 ```quint
 pure def canPlay(s: Viewer, by: Actor): bool =
   by == Owner and shown(s) and s.kind == Clip and not(s.playing) and s.position < upTo(s)

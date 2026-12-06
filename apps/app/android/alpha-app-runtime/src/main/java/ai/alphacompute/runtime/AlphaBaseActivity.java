@@ -58,7 +58,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private static final String TAG = "AlphaThinApp";
     private static final String BACK_EVENT = "window.dispatchEvent(new Event('alpha-back'))";
     private static final long SCREEN_READBACK_DURATION_MS = 1_200;
-    private static final long SCREEN_FOCUSED_READBACK_DURATION_MS = 4_000;
+    private static final long SCREEN_FOCUSED_READBACK_DURATION_MS = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS;
     private static final long SCREEN_READBACK_INTERVAL_MS = 40;
 
     private final Map<String, IAlphaActionCallback> pendingActions = new ConcurrentHashMap<>();
@@ -306,9 +306,15 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         long expires = SystemClock.uptimeMillis() + (longerReadback ? SCREEN_FOCUSED_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS);
         if (needsFocus) {
             long request = thinScreenRequest;
+            boolean startsMedia = ThinNotesObservation.startsMediaPlayback(offered.profile(), offered.offer().layer(),
+                target.role(), target.label());
             whenScreenFocused(offered, signal, expires, () -> {
-                if (request != thinScreenRequest) complete.accept(screenResult("refused"));
-                else checkThinScreenResult(offered, dispatch, readback, expires, signal, true, complete);
+                if (request != thinScreenRequest) {
+                    complete.accept(screenResult("refused"));
+                    return;
+                }
+                long readbackExpires = startsMedia ? SystemClock.uptimeMillis() + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS : expires;
+                checkThinScreenResult(offered, dispatch, readback, readbackExpires, signal, true, complete);
             }, complete);
         } else {
             checkThinScreenResult(offered, dispatch, readback, expires, signal, false, complete);

@@ -32,6 +32,8 @@ public final class ThinNotesObservation {
     public static final String STATUS = "status";
     public static final int MAX_OFFER_BYTES = 8_192;
     public static final long ACTION_TURN_LIMIT_MS = 180_000L;
+    public static final long FOCUSED_ACTION_LIMIT_MS = 4_000L;
+    public static final long MEDIA_START_READBACK_LIMIT_MS = 10_000L;
     public static final String VIEW = "notes";
     public static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
@@ -88,6 +90,12 @@ public final class ThinNotesObservation {
             case "Preview trim", "Pause preview" -> "photos-clip-editor";
             default -> null;
         };
+    }
+
+    public static boolean startsMediaPlayback(Profile profile, String layer, String role, String label) {
+        return profile != null && "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "button".equals(role) && ("Play video".equals(label) || "Preview trim".equals(label))
+            && playbackLayer(label).equals(layer);
     }
 
     private static boolean photosAlbumNameLayer(String layer) {

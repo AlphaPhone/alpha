@@ -41,6 +41,8 @@ import org.json.JSONObject;
 final class AlphaNativeScreen {
     private static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final long CALL_TIMEOUT_MS = 5_000;
+    private static final long MEDIA_START_CALL_TIMEOUT_MS = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS
+        + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS + 2_000;
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
     private static final int MAX_FIELD_LENGTH = 4_000;
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
@@ -493,7 +495,7 @@ final class AlphaNativeScreen {
         }
         Bundle arguments = new Bundle();
         arguments.putString(ThinNotesObservation.PREPARE, action.reviewId());
-        dispatch(action.action(), arguments, result -> {
+        dispatch(action.action(), arguments, CALL_TIMEOUT_MS, result -> {
             restoreFocus.run();
             try {
                 ReviewPreview preview = hasLease(leaseId) && lease == offered ? ReviewPreview.parse(result) : null;
@@ -523,7 +525,7 @@ final class AlphaNativeScreen {
         }
         Bundle arguments = new Bundle();
         arguments.putString(ThinNotesObservation.COMMIT, nonce);
-        dispatch(pending.action(), arguments, result -> {
+        dispatch(pending.action(), arguments, CALL_TIMEOUT_MS, result -> {
             restoreFocus.run();
             completeAction(result, reply, unconfirmed);
         }, () -> {
@@ -578,7 +580,9 @@ final class AlphaNativeScreen {
             reply.accept(false);
             return;
         }
-        dispatch(action.action(), action.arguments(operation.value(), needsReview), result -> {
+        long timeout = ThinNotesObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
+            ? MEDIA_START_CALL_TIMEOUT_MS : CALL_TIMEOUT_MS;
+        dispatch(action.action(), action.arguments(operation.value(), needsReview), timeout, result -> {
             restoreFocus.run();
             completeAction(result, reply, unconfirmed);
         }, () -> {
@@ -600,7 +604,7 @@ final class AlphaNativeScreen {
         else unconfirmed.run();
     }
 
-    private void dispatch(DirectAction action, Bundle arguments, Consumer<Bundle> reply, Runnable unconfirmed) {
+    private void dispatch(DirectAction action, Bundle arguments, long timeoutMs, Consumer<Bundle> reply, Runnable unconfirmed) {
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
             cancelAction = null;
@@ -608,7 +612,7 @@ final class AlphaNativeScreen {
             unconfirmed.run();
         };
         cancelAction = timeout;
-        handler.postDelayed(timeout, CALL_TIMEOUT_MS);
+        handler.postDelayed(timeout, timeoutMs);
         try {
             session.performDirectAction(action, arguments, signal, context.getMainExecutor(), result -> {
                 if (cancelAction != timeout) return;

@@ -222,6 +222,21 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, offer.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
     }
 
+    @Test public void grantsTheLongerReadbackOnlyToSignedPlaybackStarts() {
+        var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        assertTrue(ThinNotesObservation.startsMediaPlayback(photos, "photos-clip-viewer", "button", "Play video"));
+        assertTrue(ThinNotesObservation.startsMediaPlayback(photos, "photos-clip-editor", "button", "Preview trim"));
+        assertFalse(ThinNotesObservation.startsMediaPlayback(photos, "photos-clip-viewer", "button", "Pause video"));
+        assertFalse(ThinNotesObservation.startsMediaPlayback(photos, "photos-clip-editor", "button", "Pause preview"));
+        assertFalse(ThinNotesObservation.startsMediaPlayback(photos, "photos-clip-editor", "button", "Play video"));
+        assertFalse(ThinNotesObservation.startsMediaPlayback(photos, "photos-clip-viewer", "field", "Play video"));
+        assertFalse(ThinNotesObservation.startsMediaPlayback(wrongCarrier, "photos-clip-viewer", "button", "Play video"));
+        assertFalse(ThinNotesObservation.startsMediaPlayback(files, "photos-clip-viewer", "button", "Play video"));
+    }
+
     @Test public void requiresTheSignedClipViewerForOriginalPlaybackControls() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
