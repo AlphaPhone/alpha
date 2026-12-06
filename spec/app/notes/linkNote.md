@@ -196,6 +196,9 @@ In Notes, Ask Alpha can press More or Back to notes from the
 current owner-opened link note when no question or removal is active.
 More opens the note's actions menu, whose description is only Note actions.
 The offer excludes the note's title, source, and menu choices.
+When the owner opens Remove web source?, Ask Alpha can see the fixed
+warning and press Cancel. It confirms the same link note is still open
+with its source kept. The source and Remove choice stay private.
 
 ### Back closes the question first, then the dialog; leaving Notes closes both and keeps a removal on its way
 

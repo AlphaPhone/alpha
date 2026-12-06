@@ -5,8 +5,9 @@ import { dockClearance } from "../../lib/styles.ts";
 
 export type NoteViewBackProps = {
   backButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
-    readonly "data-alpha-thin-control": string;
+    readonly "data-alpha-thin-control"?: string;
     readonly "data-screen-press-receipt"?: string;
+    readonly "data-screen-withheld"?: string;
   };
 };
 

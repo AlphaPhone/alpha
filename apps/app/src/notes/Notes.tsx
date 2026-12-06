@@ -59,6 +59,7 @@ const renameFolderLayer = "notes-folder-rename";
 const emptySelectionLayer = "notes-selection-empty";
 const editorActionsLayer = "notes-editor-actions";
 const detailActionsLayer = "notes-detail-actions";
+const linkRemoveReviewLayer = "notes-link-remove-review";
 const checklistDraftLayer = "notes-checklist-draft";
 const shareLayer = "notes-share";
 const voicePlaybackLayer = "notes-voice-playback";
@@ -834,10 +835,41 @@ function LinkedNote(props: NoteDetailProps) {
   const visitEvent = { type: "visit", mark: liveMark } as const;
   const backEvent = { type: "back" } as const;
   const close = link.can(backEvent, "Owner") ? () => link.send(backEvent, From.owner).then(Exit.isSuccess) : undefined;
+  const readLink = () => runtime.runSync(LinkMachine.use((current) => current.get()));
   const thin = close && state.owner > 0 && note !== undefined && state.revision === collection.version
     && !state.changed && !state.review.showing && state.removal.outcome !== "Sent"
-    ? noteDetailScreen({ props, layer: "notes-linked-note", state, close, read: () => runtime.runSync(LinkMachine.use((current) => current.get())) })
+    ? noteDetailScreen({ props, layer: "notes-linked-note", state, close, read: readLink })
     : undefined;
+  const offersCancel = props.captureNotesReturn !== undefined && close !== undefined && state.owner > 0 && note !== undefined
+    && state.revision === collection.version && !state.changed && state.review.showing && state.review.revision === state.review.shown
+    && state.removal.outcome !== "Sent" && state.link.mark === liveMark;
+  const captureCancel = (button: HTMLButtonElement) => {
+    const heldCollection = () => runtime.runSync(NoteContent).snapshot().collection === collection;
+    const warning = button.closest("[data-alpha-link-remove-warning]");
+    const pane = warning?.closest(`[data-alpha-thin-layer="${linkRemoveReviewLayer}"]`);
+    const before = readLink();
+    if (!offersCancel || !warning || !pane || before !== state || !heldCollection()) return undefined;
+    return (anchor: Element) => {
+      const after = readLink();
+      return anchor === pane && pane.isConnected && !warning.isConnected && after.showing && !after.review.showing && !after.changed
+        && after.owner === before.owner && after.note === before.note && after.revision === before.revision && after.link === before.link
+        && after.removal === before.removal && heldCollection();
+    };
+  };
+  const bindCancel = (button: HTMLButtonElement | null) => {
+    if (!button || !offersCancel) return;
+    return thinScreenDestination(button, () => captureCancel(button), state);
+  };
+  const cancelRemoval = (button: HTMLButtonElement) => {
+    const returned = captureCancel(button);
+    if (!close) return;
+    reportScreenPress(button, close().then((accepted) => accepted ? () => {
+      const root = seeScreen(button.ownerDocument)?.root;
+      const selector = '[data-alpha-thin-layer="notes-linked-note"]';
+      const pane = root?.matches(selector) ? root : root?.querySelector(selector);
+      return pane != null && pane.getClientRects().length > 0 && returned?.(pane) === true;
+    } : false));
+  };
   const askRemove = { type: "askRemove" } as const;
   const confirmRemove = { type: "confirmRemove" } as const;
   const discardEvent: Trash.Event = { type: "discard", id: state.note, revision: state.revision, recording: 0, asked: 1, now: untimed, storage: true };
@@ -850,16 +882,21 @@ function LinkedNote(props: NoteDetailProps) {
     title={note === undefined ? "Link note" : titleOf(note)}
     domain={typeof data?.domain === "string" ? data.domain : URL.parse(page)?.hostname ?? ""}
     clips={clips}
-    {...thin?.frame}
+    withholdSource={state.review.showing}
+    backButtonProps={state.review.showing ? { "data-screen-withheld": "" } : thin?.frame.backButtonProps}
+    data-alpha-thin-layer={offersCancel ? linkRemoveReviewLayer : thin?.frame["data-alpha-thin-layer"]}
+    data-alpha-thin-describe={offersCancel ? "" : undefined}
     onBack={thin?.onBack ?? close}
     onVisit={page !== "" && link.can(visitEvent, "Owner") ? () => void link.send(visitEvent, From.owner) : undefined}
     menu={(canAskRemove || canDelete || organised.pin !== undefined) && <Menu>
       <MenuTrigger ref={thin?.bindMore} aria-label="More" data-alpha-thin-control={thin ? detailActionsLayer : undefined}
         data-screen-press-receipt={thin ? "" : undefined}
+        data-screen-withheld={state.review.showing ? "" : undefined}
         onPointerDown={(event) => { if (event.button === 0 && !event.ctrlKey) thin?.pressMore(event.currentTarget); }}
         className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
       <MenuContent aria-label={noteActionsTitle} aria-labelledby={undefined} sideOffset={4} alignOffset={2} className={noteMenuPanel}
-        data-alpha-thin-layer={thin ? detailActionsLayer : undefined} data-alpha-thin-describe={thin ? "" : undefined}>
+        data-alpha-thin-layer={thin ? detailActionsLayer : undefined} data-alpha-thin-describe={thin ? "" : undefined}
+        data-screen-withheld={state.review.showing ? "" : undefined}>
         {organised.pin && <MenuItem className={noteMenuItem} data-screen-withheld={thin ? "" : undefined} onSelect={organised.pin}><Pin /> {organised.pinned ? "Unpin" : "Pin"}</MenuItem>}
         {organised.pin && (canAskRemove || canDelete) && <div role="separator" className="my-1 border-t border-border" />}
         {canAskRemove && <MenuItem className={noteMenuItem} data-screen-withheld={thin ? "" : undefined}
@@ -872,10 +909,12 @@ function LinkedNote(props: NoteDetailProps) {
       {state.changed && <Alert variant="warn" className="mt-4">Note changed</Alert>}
       {state.removal.outcome === "Refused" && <Alert variant="warn" className="mt-4">Couldn't remove source</Alert>}
       {state.removal.outcome === "Unknown" && <Alert variant="warn" className="mt-4">Removal unconfirmed</Alert>}
-      {state.review.showing && <Alert variant="warn" className="mt-4">Remove web source?
+      {state.review.showing && <Alert variant="warn" className="mt-4" data-alpha-link-remove-warning=""><h2>Remove web source?</h2>
         <div className="mt-2 flex gap-2">
-          {close && <Button variant="secondary" onClick={close}>Cancel</Button>}
-          {link.can(confirmRemove, "Owner") && <Button variant="destructive" onClick={() => void link.send(confirmRemove, From.owner)}>Remove</Button>}
+          {close && <Button variant="secondary" ref={offersCancel ? bindCancel : undefined}
+            data-alpha-thin-control={offersCancel ? "notes-linked-note" : undefined} data-screen-press-receipt={offersCancel ? "" : undefined}
+            data-screen-observe-only={offersCancel ? undefined : ""} onClick={(event) => cancelRemoval(event.currentTarget)}>Cancel</Button>}
+          {link.can(confirmRemove, "Owner") && <Button variant="destructive" data-screen-withheld="" onClick={() => void link.send(confirmRemove, From.owner)}>Remove</Button>}
         </div>
       </Alert>}
     </>}

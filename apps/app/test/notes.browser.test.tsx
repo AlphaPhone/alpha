@@ -323,7 +323,7 @@ it('Launcher Notes details (spec/app/notes/linkNote.md, "Story: Leave a link not
   await page.getByRole("button", { name: "Notes", exact: true }).click();
   await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const reply = async (label?: "More" | "Back to notes", id?: string, scope = ask) => {
+  const reply = async (label?: "More" | "Back to notes" | "Cancel", id?: string, scope = ask) => {
     const open = scope.getByRole("button", { name: "Open conversation", exact: true });
     if (open.query() !== null) await open.click();
     await scope.getByRole("textbox", { name: "Message Alpha" }).fill(label === undefined ? "What is on this screen?" : `Press ${label}`);
@@ -351,6 +351,7 @@ it('Launcher Notes details (spec/app/notes/linkNote.md, "Story: Leave a link not
     const pane = page.getByRole("region", { name: title, exact: true });
     const more = pane.getByRole("button", { name: "More", exact: true });
     await expect.element(more).toBeEnabled();
+    const originalPane = pane.element();
     const trigger = more.element();
     await reply("More", `open-${kind}-actions`);
     const menu = page.getByRole("dialog", { name: "Note actions", exact: true });
@@ -360,8 +361,21 @@ it('Launcher Notes details (spec/app/notes/linkNote.md, "Story: Leave a link not
     await reply(undefined, undefined, menu.getByRole("region", { name: "Ask Alpha", exact: true }));
     expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", layer: "Note actions", controls: [] } });
     expect(menu.element()).toBe(shown);
-    await userEvent.keyboard("{Escape}");
-    if (menu.query() !== null) await userEvent.keyboard("{Escape}");
+    if (kind === "link") {
+      await menu.getByRole("menuitem", { name: "Remove source", exact: true }).click();
+      const warning = pane.getByRole("alert").filter({ has: page.getByRole("button", { name: "Cancel", exact: true }) });
+      await expect.element(warning).toBeVisible();
+      await reply();
+      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", controls: [{ role: "button", label: "Cancel" }],
+        text: expect.stringContaining("Remove web source?") } });
+      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toContain(title);
+      await reply("Cancel", "cancel-launcher-link-source");
+      await expect.element(warning).not.toBeInTheDocument();
+      expect(pane.element()).toBe(originalPane);
+    } else {
+      await userEvent.keyboard("{Escape}");
+      if (menu.query() !== null) await userEvent.keyboard("{Escape}");
+    }
     await expect.element(menu).not.toBeInTheDocument();
     await reply("Back to notes", `return-from-${kind}-detail`);
     await expect.element(pane).not.toBeInTheDocument();
@@ -844,9 +858,20 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   const remove = linkDetail.getByRole("button", { name: "Remove", exact: true });
   await expect.element(remove).toBeVisible();
   expect(host.alphaThinScreen?.perform(beforeReview)).toBe("refused");
-  expect(read()?.offer).toBeUndefined();
+  const review = read()?.offer;
+  expect(review).toMatchObject({ layer: "notes-link-remove-review", controls: [{ id: expect.any(String), role: "button", label: "Cancel" }] });
+  expect(JSON.stringify(review)).not.toContain(linkTitle);
+  const staleCancel = review?.controls[0]?.id ?? "";
+  const originalPane = linkDetail.element();
   await linkDetail.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect.element(remove).not.toBeInTheDocument();
+  await linkDetail.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Remove source", exact: true }).click();
+  await expect.element(remove).toBeVisible();
+  expect(host.alphaThinScreen?.perform(staleCancel)).toBe("refused");
+  await pressNamed("Cancel");
+  await expect.element(remove).not.toBeInTheDocument();
+  expect(linkDetail.element()).toBe(originalPane);
   await pressNamed("Back to notes");
   await expect.element(linkDetail).not.toBeInTheDocument();
   expect(link.element()).toBe(linkRow);

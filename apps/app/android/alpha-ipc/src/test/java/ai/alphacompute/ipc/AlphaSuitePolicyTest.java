@@ -2658,6 +2658,23 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    @Test public void admitsOnlyCancelForSignedLinkedSourceReview() {
+        var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
+        String review = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-link-remove-review","revision":9,
+             "controls":[{"role":"button","label":"Cancel","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5"}]}
+            """;
+        var offer = ThinNotesObservation.offer(notes, review);
+        assertNotNull(offer);
+        assertEquals("Remove web source?", offer.publicTitle());
+        assertEquals(List.of("Cancel"), offer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, review));
+        assertNull(ThinNotesObservation.offer(notes, review.replace("Cancel", "Remove")));
+        assertNull(ThinNotesObservation.offer(notes, review.replace("Cancel", "Back to notes")));
+        assertNull(ThinNotesObservation.offer(notes, review.replace("\"button\"", "\"field\"")));
+    }
+
     @Test public void admitsBackRetryAndCancelWithFixedTitlesForPreviousNotesAndTrash() {
         var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
