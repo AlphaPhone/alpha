@@ -515,6 +515,12 @@ attachments** in the same conversation. The same SMS composer still held
 the unsent synthetic draft after closing the sheet. SMS read, SMS send
 and Contacts accesses were denied throughout.
 
+With signed native Phone and Core from `a1735f723e`, Ask Alpha described
+the open **Contact details** sheet without sharing the contact's name or
+number. In the same conversation, **Press Close contact details** returned
+**Done.** Android showed the same Contacts search and matching synthetic
+row after the sheet closed. Contacts and call permissions were denied.
+
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an
 explicit offer and a handler that checks the current view. Google Play also
