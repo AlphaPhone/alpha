@@ -249,6 +249,7 @@ public final class ThinNotesObservation {
             boolean inboxList = "inbox-list".equals(layer);
             boolean inboxMessage = "inbox-message".equals(layer);
             boolean inboxSearch = "inbox-search".equals(layer);
+            boolean inboxAttachment = "inbox-attachment".equals(layer);
             boolean messages = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean messagesList = "messages-list".equals(layer);
             if (messagesList && (!messages || controls.length() > 3)) return null;
@@ -316,7 +317,7 @@ public final class ThinNotesObservation {
             if ((photoName || photoRenameTools) && (!photos || controls.length() > 2)) return null;
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
             if (inboxList && !inbox) return null;
-            if (inboxMessage && (!inbox || controls.length() != 1)) return null;
+            if ((inboxMessage || inboxAttachment) && (!inbox || controls.length() != 1)) return null;
             if (inboxSearch && (!inbox || controls.length() != 2)) return null;
             if (slackSections && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() > 5)) return null;
             if (slackThread && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
@@ -387,6 +388,7 @@ public final class ThinNotesObservation {
                 case "photos-clip-editor" -> photos ? "Edit video" : null;
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
                 case "inbox-message" -> "Message details";
+                case "inbox-attachment" -> "Attachment";
                 case "inbox-search" -> "Search mail";
                 case "messages-list" -> "Messages";
                 case "messages-search" -> "Search conversations";
@@ -509,6 +511,7 @@ public final class ThinNotesObservation {
                     || ((photosApp || photoClip) && clipControlLayer != null
                         && (!photos || !clipControlLayer.equals(layer) || id == null || !"button".equals(role)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
+                    || (inboxAttachment && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close".equals(label)))
                     || (inboxSearch && (id == null || !("button".equals(role) && "Back to inbox".equals(label)
                         || "field".equals(role) && "Search mail".equals(label))))
                     || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)

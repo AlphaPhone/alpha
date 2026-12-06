@@ -331,11 +331,18 @@ function ordinaryMessage({ link, attachment }: MessageView): boolean {
   return link === 0 && attachment === 0;
 }
 
+function openedAttachment(state: MessageView): boolean {
+  return state.body.status === "Loaded" && !state.fromPhone && !state.images && state.link === 0 && state.unsupported === 0
+    && state.attachment > 0 && state.handling === "Opening" && state.file.outcome === "Confirmed" && state.keep.outcome === "Planned";
+}
+
 /** The message open: its body, links and attachments each reviewed before use, its marks, Archive and Trash, Retry and Ask Alpha. */
 function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
   runtime: Runtime; list: Mailbox; onRefresh: (() => void) | undefined; onBegin: (beginning: Beginning) => (() => void) | undefined; thinList?: InboxListVisit;
 }) {
   const { state, can, send } = useMessage(runtime);
+  const standalone = use(StandaloneView) === "Inbox";
+  const readerRef = useRef<HTMLDivElement>(null);
   const marking = useMarks(runtime);
   const changes = useTimed(runtime, useChanges);
   const remote = useRemote(runtime);
@@ -410,13 +417,14 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
     return can(event) ? () => void send(event) : undefined;
   };
   const file = files.at(state.attachment - 1);
+  const previews = runtime.runSync(AttachmentPreviews);
   const outcome = state.file.outcome;
   const outcomeOf = (attempt: typeof state.file) => attempt.outcome === "Planned" ? undefined
     : attempt.outcome === "Recorded" || attempt.outcome === "Sent" ? "working" : attempt.outcome === "Confirmed" ? "done"
       : attempt.outcome === "Refused" ? (attempt.id === state.cancelled ? "cancelled" : "refused") : "unknown";
   const saveReviewed = { type: "saveReviewed", access } as const;
   const attachment = file && state.handling === "Opening" && outcome === "Confirmed"
-    ? runtime.runSync(AttachmentPreviews).read(state.file.id)
+    ? previews.read(state.file.id)
     : undefined;
   const turn = (page: number) => {
     const event = { type: "pdfPage", access, page } as const;
@@ -429,6 +437,48 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
       : pdf.drawing.status === "Loaded" && attachment.page === pdf.page ? { kind: "rendered", url: attachment.url }
         : { kind: "failed", onRetry: turn(pdf.page) },
     onPrevious: turn(pdf.page - 1), onNext: turn(pdf.page + 1),
+  };
+  const closeAttachment = { type: "closeAttachment" } as const;
+  const attachmentVisit = thinList !== undefined && loaded && !searchOpen(list) && openedAttachment(state)
+    && changes.state?.review.showing === false && file !== undefined && preview !== undefined
+    && (preview.kind !== "pdf" || preview.drawing.kind === "rendered") && can(closeAttachment)
+    ? JSON.stringify([thinList.visit, messageVisitOf(state, card), state.attachment, file.partId, state.file.id, state.keep.id, pdf.drawing.ticket])
+    : undefined;
+  let closeGuard: ((current: MessageView) => boolean) | undefined;
+  const dismissAttachment = () => {
+    const guard = closeGuard;
+    closeGuard = undefined;
+    if (guard !== undefined) void runtime.runPromiseExit(Effect.flatMap(Shown, (machine) => machine.send(closeAttachment, guard)));
+    else if (can(closeAttachment)) void send(closeAttachment);
+  };
+  const bindAttachmentClose = (button: HTMLButtonElement | null) => {
+    if (!button || !thinList || attachmentVisit === undefined) return undefined;
+    return thinScreenDestination(button, () => {
+      const reader = readerRef.current;
+      const sheet = button.closest("[data-alpha-thin-layer='inbox-attachment'][data-state='open']");
+      if (!reader?.isConnected || !sheet?.querySelector("[aria-label='Attachment contents']")) return undefined;
+      const mailbox = runtime.runSync(List);
+      const owner = mail.generation(), generation = mail.generation(state.account);
+      const message = messageVisitOf(state, card);
+      const sameMessage = (current: MessageView) => {
+        const selected = Effect.runSync(mailbox.get());
+        const held = mail.body(current.body.ticket);
+        return mail.ownerConfirmed() && mail.generation() === owner && mail.generation(current.account) === generation
+          && held !== undefined && held === read && messageVisitOf(current, mail.card(current.message) ?? held.message) === message
+          && !searchOpen(selected) && listVisitOf(selected, owner, generation) === thinList.visit;
+      };
+      const current = (next: MessageView) => sameMessage(next) && openedAttachment(next) && next.attachment === state.attachment
+        && next.file.id === state.file.id && next.keep.id === state.keep.id && next.pdf.drawing.ticket === pdf.drawing.ticket
+        && next.pdf.drawing.status === pdf.drawing.status && previews.read(next.file.id) === attachment;
+      const readMessage = () => runtime.runSync(Effect.flatMap(Shown, (machine) => machine.get()));
+      if (!current(readMessage())) return undefined;
+      closeGuard = current;
+      return (shown) => {
+        const after = readMessage();
+        return shown === reader && readerRef.current === reader && !sheet.isConnected
+          && ordinaryMessage(after) && sameMessage(after) && previews.read(state.file.id) === undefined;
+      };
+    }, attachmentVisit);
   };
   const contents = loaded ? prepareMessage(read) : undefined;
   const link = state.link > 0 ? contents?.links.at(state.link - 1) : undefined;
@@ -457,6 +507,7 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
   return (
     <>
       <InboxMessageScreen
+        readerRef={readerRef}
         thinBack={visit === undefined ? undefined : bindBack}
         subject={card?.subject || "(no subject)"}
         sender={senderName(card?.from ?? "")}
@@ -520,7 +571,9 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
         onConfirm={can({ type: "confirmAttachment", access }) ? () => void send({ type: "confirmAttachment", access }) : undefined}
         onSave={file && destination !== "unavailable" && canSaveAttachment(file) && can(saveReviewed) ? () => void send(saveReviewed) : undefined}
         saveOutcome={state.handling === "Opening" ? outcomeOf(state.keep) : undefined}
-        onClose={() => { if (can({ type: "closeAttachment" })) void send({ type: "closeAttachment" }); }}
+        screenPrivate={standalone}
+        thinClose={attachmentVisit === undefined ? undefined : bindAttachmentClose}
+        onClose={dismissAttachment}
       />
     </>
   );

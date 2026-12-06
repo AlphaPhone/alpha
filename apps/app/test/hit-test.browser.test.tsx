@@ -1475,6 +1475,11 @@ describe("Browser hit-test", () => {
     const fixture = world.inbox.mail.find(({ card }) => card.id === "g1");
     if (fixture === undefined) throw new Error("Missing Inbox message fixture");
     fixture.card = { ...fixture.card, isUnread: false, labels: fixture.card.labels.filter((label) => label !== "UNREAD") };
+    const privateFile = "Private reviewed Inbox attachment.txt";
+    const privateContents = "Fixture private content from the reviewed Inbox attachment";
+    const attachmentBytes = new TextEncoder().encode(privateContents);
+    fixture.files = [...(fixture.files ?? []), { partId: "2", name: privateFile, mimeType: "text/plain", size: attachmentBytes.length, supported: true }];
+    fixture.attachmentData = { ...fixture.attachmentData, "2": attachmentBytes };
     const { cloud } = services(world);
     let offlineAccounts: Promise<void> | undefined;
     const mount = () => openOver(fakeWorld(world, { cloud: async (request) => {
@@ -1569,6 +1574,40 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(beforeReview)).toBe("refused");
     expect(thinOffer()).toBeUndefined();
     await review.getByRole("button", { name: "Cancel", exact: true }).click();
+    const retainedMessage = revisedMessage.element();
+    const openTextFile = page.getByRole("button", { name: /^Open Private reviewed Inbox attachment\.txt/u });
+    await openTextFile.click();
+    await review.getByRole("button", { name: "Open", exact: true }).click();
+    const preview = page.getByRole("dialog", { name: privateFile, exact: true });
+    await expect.element(preview.getByText(privateContents, { exact: true })).toBeVisible();
+    const closeFile = preview.getByRole("button", { name: "Close", exact: true });
+    await expect.element(closeFile).toBeEnabled();
+    const attachmentOffer = thinOffer();
+    expect(attachmentOffer).toMatchObject({ layer: "inbox-attachment", controls: [
+      { role: "button", label: "Close", id: expect.any(String) },
+    ] });
+    const attachmentScreen = seeScreen(document);
+    expect([attachmentScreen?.layer, attachmentScreen?.controls.map(({ control }) => control.label)]).toEqual(["Attachment", ["Close"]]);
+    expect([JSON.stringify(attachmentOffer), attachmentScreen?.text].join(" ")).not.toMatch(/Private reviewed Inbox|Fixture private content|SHA-256|Save as|Save/u);
+    const olderAttachment = attachmentOffer?.controls[0]?.id ?? "";
+    await closeFile.click();
+    await expect.element(preview).not.toBeInTheDocument();
+    await expect.element(openTextFile).toBeEnabled();
+    await openTextFile.click();
+    await expect.element(review).toBeVisible();
+    expect(thinBridge()?.perform(olderAttachment)).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await review.getByRole("button", { name: "Open", exact: true }).click();
+    await expect.element(preview.getByText(privateContents, { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(olderAttachment)).toBe("refused");
+    const beforeAttachmentClose = [[...world.inbox.bodyReads], [...world.inbox.attachmentReads], world.inbox.savedAttachments.size, [...world.inbox.changes]];
+    await actThin("Close");
+    await expect.element(preview).not.toBeInTheDocument();
+    await expect.element(openTextFile).toBeEnabled();
+    expect(revisedMessage.element()).toBe(retainedMessage);
+    expect([world.inbox.bodyReads, world.inbox.attachmentReads, world.inbox.savedAttachments.size, world.inbox.changes]).toEqual(beforeAttachmentClose);
+    expect(world.inbox.attachmentReads).toEqual(["g1/2", "g1/2"]);
+    expect(world.inbox.savedAttachments.size).toBe(0);
     await actThin("Back to the list");
     await expect.element(revised).toHaveFocus();
     expect(list.element()).toBe(retained);
@@ -1602,7 +1641,7 @@ describe("Browser hit-test", () => {
     await actThin("Back to the list");
     await expect.element(revised).toBeVisible();
     expect(thinOffer()).toEqual(messageList);
-    expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], []]);
+    expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], ["g1/2", "g1/2"]]);
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/trash.md, "Story: See what is in the Trash"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"

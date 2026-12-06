@@ -146,6 +146,7 @@
     {"id":"inbox.search","area":"inbox","kind":"field","what":"Search the inbox","cases":["screen.press-inbox-search","screen.fill-inbox-search"],"journeys":["inbox.test.tsx"]},
     {"id":"inbox.offline","area":"inbox","kind":"state","what":"Offline: see my last list and read saved messages","cases":[],"journeys":["inbox.test.tsx"]},
     {"id":"inbox.standalone-message-back","area":"inbox","kind":"button","what":"Return from the current message or saved offline copy to the same Inbox list","cases":[],"journeys":["hit-test.browser.test.tsx"]},
+    {"id":"inbox.standalone-attachment-close","area":"inbox","kind":"button","what":"Close the already opened attachment and return to the same Inbox message","cases":[],"journeys":["hit-test.browser.test.tsx","local-llm.eliza.test.tsx"]},
     {"id":"inbox.save-attachment","area":"inbox","kind":"crud-create","resource":"file","what":"Save an attachment to Files","cases":[],"journeys":["inbox-attachment-save.test.tsx"]},
     {"id":"inbox.help","area":"inbox","kind":"help","what":"Explain connecting Gmail and other accounts, and whether Alpha reads email","cases":["help.connect-gmail","help.other-email","help.can-you-read-email","help.archive-email","help.restore-archived-email","help.save-attachment"],"journeys":[]},
     {"id":"calendar.open","area":"calendar","kind":"open","what":"Open Calendar","cases":["calendar.open","screen.open-calendar"],"journeys":["calendar.test.tsx"]},
