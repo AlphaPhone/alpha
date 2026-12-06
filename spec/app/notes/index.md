@@ -465,6 +465,8 @@ labels. The owner still decides whether to save a rename or delete a folder.
 An update to the rows of the same Notes list keeps its observed Notes options
 button usable. Leaving the list, changing the filtered folder or changing
 the owner or folder shelf retires the offer.
+When a read removes New folder from the open menu, its next appearance
+requires a fresh observation before Ask Alpha can press it.
 
 ### A change makes sense only for the notes and folders as they are, and names the revision it builds on
 

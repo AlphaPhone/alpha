@@ -57,9 +57,43 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   const menuOpened = host.alphaThinScreen?.perform(currentOptions);
   await expect.poll(() => menuOpened === "pending" ? host.alphaThinScreen?.status(currentOptions) : menuOpened).toBe("applied");
   await expect.element(folder).toBeVisible();
-  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-options", controls: [
+  const openMenu = read();
+  expect(openMenu).toEqual({ offer: expect.objectContaining({ layer: "notes-options", controls: [
     { id: expect.any(String), role: "button", label: "New folder" },
   ] }) });
+  const earlierFolder = openMenu?.offer?.controls[0]?.id ?? "";
+  const folderBeforeRead = folder.element();
+  const menu = folderBeforeRead.closest('[role="menu"]');
+  expect(menu).not.toBeNull();
+  const shelf = trigger.closest('[data-alpha-subview="notes-list"]');
+  const shelfRevision = shelf?.getAttribute("data-alpha-thin-ready");
+  const newNoteInShelf = () => shelf?.querySelector('[data-alpha-thin-control="notes-editor"]');
+  const noteBeforeRead = newNoteInShelf();
+  expect(noteBeforeRead).toBeInstanceOf(HTMLElement);
+
+  const finishRead = Promise.withResolvers<void>();
+  world.notes.stateGate = finishRead.promise;
+  try {
+    await later(alpha, 31_000);
+    await expect.element(folder).not.toBeInTheDocument();
+    expect(folderBeforeRead.isConnected).toBe(false);
+    expect(menu?.isConnected).toBe(true);
+    expect(newNoteInShelf()).toBeNull();
+  } finally {
+    delete world.notes.stateGate;
+    finishRead.resolve();
+  }
+  await expect.element(folder).toBeVisible();
+  expect(trigger.isConnected).toBe(true);
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(trigger.closest('[data-alpha-subview="notes-list"]')).toBe(shelf);
+  expect(shelf?.getAttribute("data-alpha-thin-ready")).toBe(shelfRevision);
+  expect(newNoteInShelf()).toBeInstanceOf(HTMLElement);
+  expect(newNoteInShelf()).not.toBe(noteBeforeRead);
+  expect(folder.element().closest('[role="menu"]')).toBe(menu);
+  expect(folder.element()).not.toBe(folderBeforeRead);
+  expect(host.alphaThinScreen?.perform(earlierFolder)).toBe("refused");
+
   await pressNamed("New folder");
   const field = page.getByRole("textbox", { name: "Folder name", exact: true });
   await expect.element(field).toBeVisible();
