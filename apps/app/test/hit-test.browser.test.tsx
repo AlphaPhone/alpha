@@ -856,6 +856,96 @@ describe("Browser hit-test", () => {
     expect({ created: world.workflows.created, changes: world.workflows.changes, run: world.workflows.run }).toEqual({ created: [], changes: [], run: false });
   }, 30_000);
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Edits and cancels a new schedule in standalone digests (spec/app/digests/schedules.md, "Story: Keep my digest schedules")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, now: Date.UTC(2026, 0, 5, 12) };
+    const revision = "d".repeat(64);
+    const sourceLabel = "Private source calendar";
+    world.workflows.hosted = { entries: [], reads: 0, acknowledgements: [], loops: [], sources: [{
+      id: "phone-day", revision, kind: "calendar", label: sourceLabel, revoked: false,
+      observedAt: new Date(world.now - 3_600_000).toISOString(), expiresAt: new Date(world.now + 86_400_000).toISOString(),
+      live: { provider: "native", ownerId: "owner-1", agentId: "agent-1", installationId: "install-1", enrollmentId: "enrol-1", sourceId: "phone-day", revision },
+    }] };
+    const { agent } = services(world);
+    const requests: Array<{ path: string; method: string }> = [];
+    let releaseSources = () => {};
+    const sources = new Promise<void>((resolve) => { releaseSources = resolve; });
+    await openOver(fakeWorld(world, { agent: async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path.startsWith("/api/workflow/hosted/")) requests.push({ path, method: request.method });
+      if (path === "/api/workflow/hosted/sources") await sources;
+      const response = await agent(request);
+      if (path !== "/api/workflow/status") return response;
+      const status: unknown = await response.clone().json();
+      return status !== null && typeof status === "object"
+        ? Response.json({ ...status, hostedNativeSourceProtocol: 1, hostedNativeEveningProtocol: 1 }) : response;
+    } }), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
+
+    await actThin("Add to Workflows");
+    const digest = page.getByRole("button", { name: "Scheduled digest", exact: true });
+    await expect.element(digest).toBeEnabled();
+    const openDigest = thinOffer()?.controls.find(({ label }) => label === "Scheduled digest")?.id ?? "";
+    expect(openDigest).not.toBe("");
+    expect(thinBridge()?.perform(openDigest)).toBe("pending");
+    try {
+      await expect.poll(() => requests.some(({ path }) => path === "/api/workflow/hosted/sources")).toBe(true);
+      expect(thinBridge()?.status(openDigest)).toBe("pending");
+    } finally {
+      releaseSources();
+    }
+    await expect.poll(() => thinBridge()?.status(openDigest)).toBe("applied");
+    await expect.element(page.getByRole("heading", { name: "Scheduled digests", exact: true })).toBeVisible();
+    const enteredRequests = [...requests];
+    const schedule = page.getByRole("button", { name: "Schedule digest", exact: true });
+    await expect.element(schedule).toBeEnabled();
+    schedule.element().scrollIntoView({ block: "center" });
+    await actThin("Schedule digest");
+
+    const morning = page.getByRole("button", { name: "Morning", exact: true });
+    const evening = page.getByRole("button", { name: "Evening", exact: true });
+    const time = page.getByLabelText("Time", { exact: true });
+    await expect.element(morning).toHaveAttribute("aria-pressed", "true");
+    await expect.element(evening).toBeEnabled();
+    const staleTime = thinOffer()?.controls.find(({ label }) => label === "Time")?.id ?? "";
+    expect(staleTime).not.toBe("");
+    await evening.click();
+    await expect.element(evening).toHaveAttribute("aria-pressed", "true");
+    expect(thinBridge()?.perform(staleTime, "10:20")).toBe("refused");
+    await actThin("Morning");
+    await expect.element(morning).toHaveAttribute("aria-pressed", "true");
+    await actThin("Evening");
+    await expect.element(evening).toHaveAttribute("aria-pressed", "true");
+    await actThin("Time", "21:15");
+    await expect.element(time).toHaveValue("21:15");
+    expect(JSON.stringify(thinBridge()?.read())).not.toContain(sourceLabel);
+    expect(JSON.stringify(thinBridge()?.read())).not.toContain("21:15");
+    expect(thinOffer()?.controls.some(({ label }) => /^(?:Review|Schedule digest|Run missed digest)$/u.test(label))).toBe(false);
+
+    const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+    cancel.element().scrollIntoView({ block: "center" });
+    await actThin("Cancel");
+    await expect.element(time).not.toBeInTheDocument();
+    await expect.element(schedule).toBeEnabled();
+    await schedule.click();
+    await expect.element(morning).toHaveAttribute("aria-pressed", "true");
+    await expect.element(time).not.toHaveValue("21:15");
+    const previousVisit = thinOffer()?.controls.find(({ label }) => label === "Time")?.id ?? "";
+    expect(previousVisit).not.toBe("");
+    await cancel.click();
+    await schedule.click();
+    await expect.element(time).toBeEnabled();
+    expect(thinBridge()?.perform(previousVisit, "09:20")).toBe("refused");
+    await cancel.click();
+    await expect.element(time).not.toBeInTheDocument();
+    expect(requests).toEqual(enteredRequests);
+    await actThin("Back");
+    await expect.element(page.getByRole("heading", { name: "Add to Workflows", exact: true })).toBeVisible();
+    await expect.element(digest).toBeEnabled();
+    expect(world.workflows.hosted.loops).toEqual([]);
+    expect(requests.every(({ method }) => method === "GET")).toBe(true);
+  }, 30_000);
+
   // spec/app/inbox/index.md, "Story: See my mail"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"; spec/app/shell/index.md, "Back closes one layer: Ask Alpha by a step, then the app on top"
   it(`Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/sheet.md, "Story: See a workflow's history")`, async () => {
     await page.viewport(390, 844);

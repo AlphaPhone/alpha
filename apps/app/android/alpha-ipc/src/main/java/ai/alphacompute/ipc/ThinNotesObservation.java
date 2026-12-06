@@ -155,6 +155,8 @@ public final class ThinNotesObservation {
             boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
+            boolean digestList = "workflows-digests".equals(layer);
+            boolean digestDraft = "workflows-digest-draft".equals(layer);
             if (fileFilter && !files) return null;
             if (fileTrash && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
@@ -178,7 +180,9 @@ public final class ThinNotesObservation {
             if (contactsTitle != null && (!"contacts".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
-            if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !directions && !runHistory && !runDetails && !appPermissions) return null;
+            if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
+            if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !directions && !runHistory && !runDetails
+                && !digestList && !digestDraft && !appPermissions) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
                 case "photos-video-info" -> "Video info";
@@ -214,6 +218,8 @@ public final class ThinNotesObservation {
                 case "slack-thread" -> "Thread";
                 case "workflows-run-history" -> "Run history";
                 case "workflows-run-details" -> "Run details";
+                case "workflows-digests" -> "Scheduled digests";
+                case "workflows-digest-draft" -> "Schedule digest";
                 case "settings-display" -> "Display";
                 default -> settingsTitle == null ? mediaInfoTitle : settingsTitle;
             };
@@ -269,6 +275,10 @@ public final class ThinNotesObservation {
                     || (settingsTitle != null && (id == null || !"button".equals(role)
                         || !(settingsBack.equals(label) || label.equals(settingsForward))))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
+                    || (digestList && (id == null || !("button".equals(role) && ("Back".equals(label) || "Schedule digest".equals(label)))))
+                    || (digestDraft && (id == null || !("field".equals(role) && "Time".equals(label)
+                        || "button".equals(role) && "Cancel".equals(label)
+                        || "toggle".equals(role) && ("Morning".equals(label) || "Evening".equals(label)))))
                     || ((notesEditor(profile, layer) || composerBack != null) && requiredReview == null && !chatBack)
                     || !mapsControl(profile, layer, role, label)
                     || (consequence != null && !CONSEQUENCES.contains(consequence))

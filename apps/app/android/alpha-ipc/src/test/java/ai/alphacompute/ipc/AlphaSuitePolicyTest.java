@@ -580,6 +580,41 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, details.replace("\"view\":\"workflows\"", "\"view\":\"photos\"")));
     }
 
+    @Test public void admitsOnlyTheWorkflowsDigestTitlesAndDraftControls() {
+        var workflows = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
+        String panel = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-digests","revision":8,
+             "controls":[{"role":"button","label":"Back","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Schedule digest","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var list = ThinNotesObservation.offer(workflows, panel);
+        assertNotNull(list);
+        assertEquals("Scheduled digests", list.publicTitle());
+        assertEquals(2, list.controls().size());
+        assertNull(ThinNotesObservation.offer(workflows, panel.replace("Schedule digest", "Run missed digest")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, panel));
+
+        String draft = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-digest-draft","revision":9,
+             "controls":[{"role":"toggle","label":"Evening","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"field","label":"Time","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+                         {"role":"button","label":"Cancel","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
+            """;
+        var editor = ThinNotesObservation.offer(workflows, draft);
+        assertNotNull(editor);
+        assertEquals("Schedule digest", editor.publicTitle());
+        assertEquals(List.of("Evening", "Time", "Cancel"), editor.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("Cancel", "Review")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("Time", "Private calendar")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("\"field\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, draft));
+        var scrolled = ThinNotesObservation.offer(workflows, draft.replaceAll("(?s)\\[.*]", "[]"));
+        assertNotNull(scrolled);
+        assertEquals("Schedule digest", scrolled.publicTitle());
+        assertTrue(scrolled.controls().isEmpty());
+    }
+
     @Test public void admitsOnlyThePackagedSettingsPageTitleAndBack() {
         var policy = AlphaSuitePolicy.defaults();
         var settings = new ThinNotesObservation.Profile(policy.ruleForView("Settings"), ThinNotesObservation.APP_ACTION);
