@@ -239,6 +239,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
     const exactScreenRequests = [
       {
+        text: "Press Map credits", view: "maps", layer: "maps-browse",
+        controls: [{ role: "button", label: "Map credits" }],
+        operation: { type: "screen_press", label: "Map credits" },
+      },
+      {
+        text: "Press Map credits", view: "maps", layer: "maps-credits",
+        controls: [{ role: "button", label: "Map credits" }],
+        operation: { type: "screen_press", label: "Map credits" },
+      },
+      {
         text: "Press Retry map", view: "maps", layer: "maps-browse",
         controls: [{ role: "button", label: "Search" }, { role: "button", label: "Retry map" }],
         operation: { type: "screen_press", label: "Retry map" },
@@ -903,6 +913,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Thread is open in Slack. I can see Back to channel." },
         { view: "slack", layer: "slack-thread", title: "Fixture private channel", button: "Back to channel",
           reply: "In Slack, I can see Back to channel." },
+        { view: "maps", layer: "maps-credits", title: "Map credits", button: "Map credits",
+          reply: "Map credits is open in Maps. I can see Map credits." },
+        { view: "maps", layer: "maps-credits", title: "Private provider information", button: "Map credits",
+          reply: "In Maps, I can see Map credits." },
         { view: "maps", layer: "maps-search", title: "Map search", button: "Clear search",
           reply: "Map search is open in Maps. I can see Clear search." },
         { view: "maps", layer: "maps-search", title: "Private map query", button: "Clear search",

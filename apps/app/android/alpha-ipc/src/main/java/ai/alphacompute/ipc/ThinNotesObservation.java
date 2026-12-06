@@ -272,6 +272,7 @@ public final class ThinNotesObservation {
             boolean slackSections = "slack-sections".equals(layer);
             boolean slackThread = "slack-thread".equals(layer);
             boolean mapsSearch = "maps-search".equals(layer);
+            boolean mapsCredits = "maps-credits".equals(layer);
             boolean directions = "maps-directions".equals(layer);
             String composerBack = switch (layer) {
                 case "telegram-composer" -> "Back to chats";
@@ -307,6 +308,7 @@ public final class ThinNotesObservation {
             if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (mapsSearch && (!maps(profile) || controls.length() > 3)) return null;
+            if (mapsCredits && (!maps(profile) || controls.length() != 1)) return null;
             if (remindersOverview && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (voicemailPlayback && (!phoneVoicemailPlayback(profile, layer) || controls.length() != 1)) return null;
             if (photoAlbum && (!photos || controls.length() > 2)) return null;
@@ -374,6 +376,7 @@ public final class ThinNotesObservation {
                 case "clock-add-city" -> "Add city";
                 case "phone-voicemail-playback" -> "Voicemail playback";
                 case "maps-search" -> "Map search";
+                case "maps-credits" -> "Map credits";
                 case "maps-place" -> "Place details";
                 case "maps-place-name" -> "Rename place";
                 case "maps-directions" -> "Directions";
@@ -496,6 +499,8 @@ public final class ThinNotesObservation {
                     || (files && ("Refresh".equals(label) || "Retry".equals(label))
                         && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
+                        || !"button".equals(role) || id == null || disabled || consequence != null))
+                    || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsCredits)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (files && "Select".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
@@ -643,7 +648,8 @@ public final class ThinNotesObservation {
     private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
             case "maps-browse" -> maps(profile) && "button".equals(role)
-                && ("Search".equals(label) || "Retry map".equals(label));
+                && ("Search".equals(label) || "Retry map".equals(label) || "Map credits".equals(label));
+            case "maps-credits" -> maps(profile) && "button".equals(role) && "Map credits".equals(label);
             case "maps-search" -> maps(profile) && (("field".equals(role) && "Search Maps".equals(label))
                 || ("button".equals(role) && ("Back".equals(label) || "Clear search".equals(label))));
             case "maps-place" -> maps(profile) && "button".equals(role)

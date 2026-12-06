@@ -2,7 +2,7 @@
 import { Alert, cn, dockClearance, focusRing, glideBack, holdGlide, Input, type MapCamera, MapsChip, MapsPillButton, MapsPlaceRow, MapsRoundButton, MapsSearchBar, MapsSheet, MapsStatusCard, type MapStyle, MapView, type MapViewProps, Spinner, Toast, ToastRegion, useGlide } from "@repo/ui";
 import { Effect } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
-import { type CSSProperties, type PointerEvent, type ReactNode, use, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type PointerEvent, type ReactNode, use, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { openAccount } from "../account/profile.vibe";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { Time } from "../runtime/index.vibe";
@@ -341,6 +341,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const seen = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const [field, setField] = useState<Field>({ text: "", query: "" });
   const [recentered, setRecentered] = useState(0);
+  const creditsPanel = useId();
   const { launcher, visible } = useCanvas(alpha.runtime, canvasOf, shallow).state;
   const { state, can, send } = screen;
   const setTyped = (text: string) => setField({ text, query: state?.query ?? "" });
@@ -409,7 +410,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it": Recenter stays whenever Maps is neither guiding nor showing directions, as on v119 (prototype/maps-adapter.ts:455, `showSearch` in ui/maps/maps-screen.ts), and does nothing while Maps is locating or Android's prompt is open
   const locate = () => myLocation?.();
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
-  const thinRetry = standalone && retryMap && !googleMapMissing && !info.infoOpen && ordinaryMapRetry(state);
+  const thinRetry = standalone && retryMap && !googleMapMissing && !info.infoOpen && ordinaryBrowse(state);
   const thinClear = standalone && typed !== "" && !info.infoOpen && ordinarySearch(state)
     ? { layer: "maps-search" as const, ref: (button: HTMLButtonElement | null) => bindClearSearch(button, runtime, state, typed) } : undefined;
   const placeReturnLayer = disclosing || info.infoOpen || holding(state.link) || state.waitingProvider
@@ -451,6 +452,9 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   ].filter(Boolean);
   const compactSignInCard = signedOut && !disclosing && said.length === 1 && statusActions.length === 1;
   const infoShown = !badgeOnly(state.link) && coverage?.available === true;
+  const thinCredits = standalone && infoShown && ordinaryBrowse(state) && info.drawn
+    && info.plane === state.link.plane && state.link.surface === "Drawn";
+  const creditsLayer = thinCredits && info.infoOpen ? "maps-credits" : undefined;
   const clockNow = runtime.runSync(Effect.flatMap(Time, (t) => t.latest()));
   return (
     <section aria-label="Maps" data-alpha-thin-layer={directionsOnScreen ? "maps-directions" : !disclosing ? now === "Browse" ? "maps-browse" : now === "Search" ? "maps-search" : undefined : undefined}
@@ -563,11 +567,16 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
               </span>
             )}
           {infoShown && (credits.can({ type: "openInfo" }) || info.infoOpen) && (
-            <div className="pointer-events-auto relative -order-1 shrink-0">
+            <div data-alpha-thin-layer={creditsLayer} data-alpha-thin-describe={creditsLayer === undefined ? undefined : ""}
+              className="pointer-events-auto relative -order-1 shrink-0">
               <MapsRoundButton tone="float" size="md" aria-label="Map credits" aria-expanded={info.infoOpen}
+                aria-controls={info.infoOpen ? creditsPanel : undefined}
+                data-alpha-thin-control={thinCredits ? info.infoOpen ? "maps-browse" : "maps-credits" : undefined}
+                ref={thinCredits ? (button) => bindMapCredits(button, runtime, state, info.infoOpen) : undefined}
                 onClick={() => void credits.send({ type: info.infoOpen ? "closeInfo" : "openInfo" })}><Info className="size-5" /></MapsRoundButton>
               {info.infoOpen && (
-                <div role="dialog" aria-label="Map credits" className="absolute bottom-[calc(100%+10px)] left-0 z-dialog grid max-h-60 w-[min(300px,calc(100vw-32px))] gap-2.5 overflow-y-auto rounded-xl bg-background px-4 py-3.5 text-sm leading-snug wrap-anywhere text-foreground shadow-float ring-1 ring-border dark:shadow-float-dark">
+                <div id={creditsPanel} role="dialog" aria-label="Map credits" data-screen-withheld={creditsLayer === undefined ? undefined : ""}
+                  className="absolute bottom-[calc(100%+10px)] left-0 z-dialog grid max-h-60 w-[min(300px,calc(100vw-32px))] gap-2.5 overflow-y-auto rounded-xl bg-background px-4 py-3.5 text-sm leading-snug wrap-anywhere text-foreground shadow-float ring-1 ring-border dark:shadow-float-dark">
                   <p className="flex items-center gap-2"><Lock aria-hidden className="size-4 shrink-0" />Routes share selected points</p>
                   <p>{`${coverage.disclosure.recipients.map((r) => `${r.name} (${r.operator})`).join(", ")} receive searches and route points through Alpha Cloud, which keeps only the kind of each request and its result.`}</p>
                   {info.copyrightShown && <p className="text-xs text-muted-foreground">{info.copyright}</p>}
@@ -602,11 +611,11 @@ function ordinarySearch(state: State): boolean {
   return ordinaryMaps(state) && canSearch(state, "", 0);
 }
 
-function ordinaryMapRetry(state: State): boolean {
+function ordinaryBrowse(state: State): boolean {
   return ordinaryMaps(state) && mode(state) === "Browse" && state.link.coverage.status !== "Loading";
 }
 
-const mapRetryVisit = ({ link }: State) => JSON.stringify([link.account, link.basemap, link.coverage.ticket, link.coverage.status, link.plane]);
+const mapSurfaceVisit = ({ link }: State) => JSON.stringify([link.account, link.basemap, link.coverage.ticket, link.coverage.status, link.plane]);
 
 function readMapScreen(runtime: MapsRuntime) {
   return runtime.runSync(Effect.all([
@@ -617,20 +626,20 @@ function readMapScreen(runtime: MapsRuntime) {
 // spec/app/maps/connection.md, "Retry draws a broken map again on a new surface"
 function bindMapRetry(button: HTMLButtonElement | null, runtime: MapsRuntime, state: State) {
   if (button === null) return undefined;
-  const visit = mapRetryVisit(state);
+  const visit = mapSurfaceVisit(state);
   return thinScreenDestination(button, () => {
     const root = button.closest("[data-alpha-thin-layer='maps-browse']");
     const map = root?.querySelector('[role="application"][aria-label="Map"]');
     const [before, info] = readMapScreen(runtime);
-    if (!root || !map || info.infoOpen || !ordinaryMapRetry(before) || before.link.surface !== "Broken"
-      || mapRetryVisit(before) !== visit) return undefined;
-    const expected = mapRetryVisit(retryMapState(before).state);
+    if (!root || !map || info.infoOpen || !ordinaryBrowse(before) || before.link.surface !== "Broken"
+      || mapSurfaceVisit(before) !== visit) return undefined;
+    const expected = mapSurfaceVisit(retryMapState(before).state);
     const oldCanvas = map.querySelector("canvas.maplibregl-canvas");
     return (anchor) => {
       const [after, credits] = readMapScreen(runtime);
       const canvas = map.querySelector<HTMLCanvasElement>("canvas.maplibregl-canvas");
       return anchor === root && root.contains(map) && !button.isConnected && !credits.infoOpen
-        && ordinaryMapRetry(after) && mapRetryVisit(after) === expected && after.link.surface === "Drawn"
+        && ordinaryBrowse(after) && mapSurfaceVisit(after) === expected && after.link.surface === "Drawn"
         && !oldCanvas?.isConnected && canvas !== null && canvas !== oldCanvas
         && canvas.width > 0 && canvas.height > 0 && canvas.getClientRects().length > 0;
     };
@@ -638,6 +647,32 @@ function bindMapRetry(button: HTMLButtonElement | null, runtime: MapsRuntime, st
 }
 
 const searchVisit = (state: State) => JSON.stringify([state.link.account, state.search.ticket, state.search.status, state.types, state.sheet]);
+
+// spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
+function bindMapCredits(button: HTMLButtonElement | null, runtime: MapsRuntime, state: State, open: boolean) {
+  if (button === null) return undefined;
+  const visit = mapSurfaceVisit(state);
+  return thinScreenDestination(button, () => {
+    const root = button.closest("[data-alpha-thin-layer='maps-browse']");
+    const holder = button.parentElement;
+    const canvas = root?.querySelector("canvas.maplibregl-canvas");
+    if (!root || !holder || !canvas) return undefined;
+    const panel = () => holder.querySelector("[role='dialog'][aria-label='Map credits']");
+    const before = panel();
+    const current = (shown: boolean) => {
+      const [map, credits] = readMapScreen(runtime);
+      const body = panel();
+      return ordinaryBrowse(map) && mapSurfaceVisit(map) === visit && map.link.surface === "Drawn"
+        && credits.drawn && credits.plane === map.link.plane && credits.infoOpen === shown
+        && button.getAttribute("aria-expanded") === String(shown) && (shown
+          ? body !== null && button.getAttribute("aria-controls") === body.id
+          : body === null && !button.hasAttribute("aria-controls"));
+    };
+    if (!current(open)) return undefined;
+    return (anchor) => root.contains(canvas) && holder.contains(button) && current(!open)
+      && (open ? anchor === root && !before?.isConnected : anchor === holder && (panel()?.getClientRects().length ?? 0) > 0);
+  }, `${visit}/${open}`);
+}
 
 function bindClearSearch(button: HTMLButtonElement | null, runtime: Shown<ScreenMachine | CreditsMachine | Atlas | Resident>["runtime"], state: State, typed: string) {
   if (button === null) return undefined;

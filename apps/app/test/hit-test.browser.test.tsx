@@ -4180,7 +4180,8 @@ describe("Browser hit-test", () => {
     expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
   }, 30_000);
 
-  it('Confirm Retry map after the replacement draws (spec/app/maps/connection.md, "Story: See the map")', async () => {
+  it('Maps credits (spec/app/maps/credits.md, "Story: See the map for what I am looking at")', async () => {
+    // spec/app/maps/connection.md, "Story: See the map"
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     const unavailable = () => new Response(null, { status: 503 });
@@ -4257,6 +4258,30 @@ describe("Browser hit-test", () => {
       const replacement = mounted.querySelector<HTMLCanvasElement>("canvas.maplibregl-canvas");
       expect(replacement?.width).toBeGreaterThan(0);
       expect(replacement?.height).toBeGreaterThan(0);
+      // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
+      const credits = page.getByRole("button", { name: "Map credits", exact: true });
+      const panel = page.getByRole("dialog", { name: "Map credits", exact: true });
+      await expect.element(credits).toBeEnabled();
+      const toggle = credits.element();
+      await actThin("Map credits");
+      await expect.element(panel).toBeVisible();
+      await expect.element(credits).toHaveAttribute("aria-expanded", "true");
+      expect(thinOffer()).toMatchObject({ view: "maps", layer: "maps-credits", controls: [{ role: "button", label: "Map credits" }] });
+      expect(seeScreen(document)?.text).not.toContain("receive searches and route points");
+      const oldClose = thinOffer()?.controls.find(({ label }) => label === "Map credits")?.id ?? "";
+      expect(oldClose).not.toBe("");
+      await credits.click();
+      await expect.element(panel).not.toBeInTheDocument();
+      await credits.click();
+      await expect.element(panel).toBeVisible();
+      expect(thinBridge()?.perform(oldClose)).toBe("refused");
+      await actThin("Map credits");
+      await expect.element(panel).not.toBeInTheDocument();
+      await expect.element(credits).toHaveAttribute("aria-expanded", "false");
+      expect(thinOffer()?.layer).toBe("maps-browse");
+      expect(credits.element()).toBe(toggle);
+      expect(map.element()).toBe(mounted);
+      expect(mounted.querySelector("canvas.maplibregl-canvas")).toBe(replacement);
       expect(before()).toEqual(activity);
     } finally {
       ownerRetry.resolve(unavailable());

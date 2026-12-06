@@ -1596,6 +1596,21 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(maps, retry.replace("\"label\":\"Retry map\"", "\"label\":\"Retry map\",\"disabled\":true")));
     }
 
+    @Test public void admitsOnlyTheSignedMapCreditsToggle() {
+        var maps = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Maps"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(maps.app(), ThinNotesObservation.ACTION);
+        String open = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-browse","revision":2,
+             "controls":[{"role":"button","label":"Map credits","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
+            """;
+        String close = open.replace("maps-browse", "maps-credits");
+        assertNotNull(ThinNotesObservation.offer(maps, open));
+        assertEquals("Map credits", ThinNotesObservation.offer(maps, close).publicTitle());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, close));
+        assertNull(ThinNotesObservation.offer(maps, close.replace("Map credits", "Provider attribution")));
+        assertNull(ThinNotesObservation.offer(maps, close.replace("maps-credits", "maps-place")));
+    }
+
     @Test public void admitsOnlyTheExactSignedVoicemailPlaybackButton() {
         var policy = AlphaSuitePolicy.defaults();
         var phone = new ThinNotesObservation.Profile(policy.ruleForView("Phone"), ThinNotesObservation.APP_ACTION);
