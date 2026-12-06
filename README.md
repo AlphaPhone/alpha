@@ -160,7 +160,8 @@ signatures and checksums were verified from those artifacts. All 18
 installed lab-signed copies reached their own foreground activity on Android 35.
 At `9e947e7873`, Core, Launcher and all 18 companion debug APKs built again.
 Each downloaded package name, debug signing certificate and checksum matched
-its build manifest.
+its build manifest. All 18 lab-signed companion copies reached their own
+foreground activity on Android 35, with each installed checksum verified.
 
 Installed journeys exercised the launcher timer draft and Core's named
 controls in standalone apps. Ask Alpha filled Minutes and Timer label and
