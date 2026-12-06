@@ -269,6 +269,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Cancel" },
       },
       {
+        text: "Press Refresh list", view: "workflows", layer: "workflows-filters",
+        controls: [{ role: "button", label: "Refresh list" }],
+        operation: { type: "screen_press", label: "Refresh list" },
+      },
+      {
+        text: "Press Retry workflows", view: "workflows", layer: "workflows-list",
+        controls: [{ role: "button", label: "Retry workflows" }],
+        operation: { type: "screen_press", label: "Retry workflows" },
+      },
+      {
         text: "Press Alternative 1", view: "maps", layer: "maps-directions",
         controls: [{ role: "toggle", label: "Alternative 1" }, { role: "toggle", label: "Alternative 2" }],
         operation: { type: "screen_press", label: "Alternative 1" },
@@ -1088,6 +1098,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Step is open in Workflows. I can see Check for text and Compose text." },
         { view: "workflows", layer: "workflows-save-review", title: "Review workflow", button: "Cancel",
           reply: "Review workflow is open in Workflows. I can see Cancel." },
+        { view: "workflows", layer: "workflows-filters", title: "Filter workflows", button: "Refresh list",
+          reply: "Filter workflows is open in Workflows. I can see Refresh list." },
         { view: "workflows", layer: "workflows-save-review", title: "Save Private workflow?", button: "Cancel",
           reply: "In Workflows, I can see Cancel." },
         { view: "workflows", layer: "workflows-clock-alarms", title: "Private Clock label", button: "Close Clock",

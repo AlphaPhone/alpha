@@ -1,11 +1,11 @@
 // spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/index.md, "Story: Open a workflow"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
 import { Button, EmptyState, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Phone, Plus, Repeat, Sparkles, Sun, Workflow } from "lucide-react";
 import { type MouseEvent, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
-import { type Event, badge, passes } from "../../gen/app__workflows__list.ts";
+import { type Event, badge, canReadList, passes } from "../../gen/app__workflows__list.ts";
 import { canFile } from "../../gen/app__workflows__request.ts";
 import type { Workflows as WorkflowState } from "../../gen/app__workflows.ts";
 import type { Automations } from "../../gen/app__workflows__automations.ts";
@@ -47,7 +47,7 @@ import { Filters, kinds, statuses } from "./Filters.tsx";
 import { History, WorkflowPower } from "./History.tsx";
 import type { HistoryWordsPort } from "./history.vibe";
 import { DefinitionWords, toggleListRow } from "./lifecycle.vibe";
-import { Rows, type WorkflowRow, refresh, shownUnder } from "./list.vibe";
+import { Rows, type RefreshSource, type WorkflowRow, listReadVisit, refresh, shownUnder } from "./list.vibe";
 
 const remoteConnection = "Agent disconnected";
 const signedOutChoices = [
@@ -103,6 +103,11 @@ function detailWhen(row: WorkflowRow): string {
 }
 
 type WorkflowsProps = Shown<Resident | Rows | Machine | RunSheet | HistoryWordsPort | WorkflowMachine | DefinitionWords | RunsMachine | ApprovalsMachine | ApprovalWords | BuilderMachine | GenerateMachine | DraftWords | AutomationsMachine | AutomationWords | RecapMachine | ClockMachine | AlarmLabel | DigestMachine | DigestWords>;
+
+interface PendingListRead {
+  readonly source: RefreshSource;
+  ticket?: number;
+}
 
 /** What the list reads of the automations: whether one is being edited, and whether a prompt's switch may file a change. */
 const selectAutomations = (a: Automations | undefined) => (a === undefined ? undefined : { editing: a.editing, files: canFile(a.change) });
@@ -176,7 +181,6 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     void clock.send(openClock);
   };
   const [more, setMore] = useState(false);
-  const read = () => void runtime.runPromiseExit(refresh());
   const owner = state?.owner;
   const kind = state?.kind;
   const status = state?.status;
@@ -221,6 +225,39 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const digestLayer = digestReady ? digest.editing ? digestDraftLayer : digestListLayer : undefined;
   const mayOpenDigest = place?.tag === "ListingAdd" && owner !== undefined && owner > 0 && digest?.owner === owner && !digest.open;
   const readListing = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const readVisit = standalone && state && listing && canReadList(state) ? listReadVisit(state) : undefined;
+  const listPainted = standalone && state && listing && !state.sheet && state.list.status === "Loaded"
+    && snapshot?.rows.length === state.count ? listReadVisit(state) : undefined;
+  let proposedRead: PendingListRead | undefined;
+  const read = (source: RefreshSource) => {
+    const proposed = proposedRead?.source === source ? proposedRead : undefined;
+    proposedRead = undefined;
+    void runtime.runPromiseExit(refresh({ source, visit: proposed ? readVisit : undefined })).then((result) => {
+      if (proposed && Exit.isSuccess(result)) proposed.ticket = result.value;
+    });
+  };
+  const bindListRead = (button: HTMLButtonElement | null, source: RefreshSource) => {
+    if (!button || readVisit === undefined) return;
+    return thinScreenDestination(button, () => {
+      const before = readListing();
+      const frame = screenRef.current;
+      const origin = source === "Filters"
+        ? button.closest("[role='dialog'][data-alpha-thin-layer='workflows-filters'][data-state='open']")
+        : button.closest("[data-alpha-workflows-read-failed]");
+      if (!frame || !origin || before.place.tag !== "ListingRows" || listReadVisit(before) !== readVisit
+        || (source === "Filters" ? !before.sheet : before.sheet || before.list.status !== "Failed" || !frame.contains(origin))) return undefined;
+      const proposed: PendingListRead = { source };
+      proposedRead = proposed;
+      return (anchor) => {
+        const after = readListing();
+        return anchor === frame && screenRef.current === frame && !origin.isConnected
+          && proposed.ticket !== undefined && after.list.ticket === proposed.ticket && after.list.status === "Loaded"
+          && after.place.tag === "ListingRows" && !after.sheet && after.owner === before.owner
+          && after.kind === before.kind && after.status === before.status
+          && frame.dataset.alphaWorkflowsRead === listReadVisit(after);
+      };
+    }, readVisit, "read");
+  };
   const readDigest = () => runtime.runSync(Effect.flatMap(DigestMachine, (machine) => machine.get()));
   const clockState = clock.state;
   const mayCloseClock = standalone && place?.tag === "ListingAdd" && !editingAutomation && !editingWorkflow
@@ -294,6 +331,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const backLayer = layer === "workflows-step-draft" || layer === digestListLayer ? addLayer : layer === addLayer ? "workflows-list" : undefined;
   const screen = (
     <Screen ref={screenRef} title={title} detail={!listing} inert={clock.state?.open === true} data-alpha-thin-layer={layer}
+      data-alpha-workflows-read={listPainted}
       data-alpha-thin-ready={digestReady && !digest.editing ? String(digest.schedules.ticket) : undefined}
       data-alpha-thin-describe={digestReady ? "" : undefined}
       leading={<AppBack alpha={alpha} firstPage={listing} thinDestination={backLayer} ref={digestLayer === digestListLayer ? bindDigestBack : undefined} />}
@@ -319,9 +357,10 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
         )}
         {state.owner === 0 && <EmptyState icon={<Workflow />} title={remoteConnection} />}
         {state.list.status === "Failed" && state.owner > 0 && (
-          <div className="mx-2 flex items-center gap-2 px-1 text-sm text-muted-foreground" role="status">
+          <div className="mx-2 flex items-center gap-2 px-1 text-sm text-muted-foreground" role="status" data-alpha-workflows-read-failed="">
             <Info aria-hidden className="size-4" /><span>Couldn’t load</span>
-            <Button variant="ghost" size="icon" aria-label="Retry workflows" onClick={read}><Repeat aria-hidden /></Button>
+            <Button variant="ghost" size="icon" aria-label="Retry workflows" data-alpha-thin-control={readVisit ? "workflows-list" : undefined}
+              ref={readVisit ? (button) => bindListRead(button, "Retry") : undefined} onClick={() => read("Retry")}><Repeat aria-hidden /></Button>
           </div>
         )}
         {snapshot?.problems.map((source) => <p key={source} role="alert" className="mx-2 px-1 text-sm leading-chat">
@@ -344,7 +383,9 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
             dispatch={dispatch}
           />)}
         </ul>}
-        <Filters listing={state} can={can} send={dispatch} refresh={read} restoreFocus={() => filterOpenerRef.current?.focus()} />
+        <Filters listing={state} can={can} send={dispatch} refresh={() => read("Filters")}
+          refreshRef={readVisit && state.sheet ? (button) => bindListRead(button, "Filters") : undefined}
+          restoreFocus={() => filterOpenerRef.current?.focus()} />
       </>}
       {state?.owner === 0 && place?.tag === "ListingAdd" && (
         <div className="mx-2 flex flex-col gap-1.5 pt-1">

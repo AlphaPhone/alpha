@@ -495,6 +495,27 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
     }
 
+    @Test public void admitsOnlyTheSignedWorkflowRefreshAndRetryReads() {
+        var policy = AlphaSuitePolicy.defaults();
+        var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
+        String refresh = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-filters","revision":12,"controls":[
+            {"role":"button","label":"Refresh list","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        var offer = ThinNotesObservation.offer(workflows, refresh);
+        assertNotNull(offer);
+        assertEquals("Filter workflows", offer.publicTitle());
+        String retry = refresh.replace("workflows-filters", "workflows-list").replace("Refresh list", "Retry workflows");
+        assertNotNull(ThinNotesObservation.offer(workflows, retry));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, refresh));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, retry));
+        assertNull(ThinNotesObservation.offer(workflows, refresh.replace("Refresh list", "Retry workflows")));
+        assertNull(ThinNotesObservation.offer(workflows, retry.replace("Retry workflows", "Refresh list")));
+        assertNull(ThinNotesObservation.offer(workflows, retry.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+        assertNull(ThinNotesObservation.offer(workflows, refresh.replace("\"id\"", "\"value\"")));
+    }
+
     @Test public void admitsOnlyTheSignedInboxAttachmentClose() {
         var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
