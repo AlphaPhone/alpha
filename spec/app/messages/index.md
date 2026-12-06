@@ -967,6 +967,12 @@ Tapping a tag selects it, with a control that removes it. Turning to the
 message closes the contacts, and a number typed in To becomes a tag; Send
 waits while To holds typing. Several recipients make one group message.
 
+In a standalone New draft with empty Message and To fields and no recipient
+or picture, Ask Alpha can offer to fill Message with reviewed single-line
+text. The owner reviews the exact text before it is saved. The same New
+draft displays the kept text and stays unaddressed. Its earlier offer
+expires if the owner edits the draft or To, or leaves the visit.
+
 ```quint
 pure def canEditNewDraft(s: Messages, visit: int, revision: int, thread: int): bool =
   holdsNewDraft(s, visit) and revision > s.newDraft.revision and thread >= 0

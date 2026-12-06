@@ -122,6 +122,33 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    @Test public void reviewsOnlyTheUnaddressedSignedNewMessageBody() {
+        var rule = AlphaSuitePolicy.defaults().ruleForView("Messages");
+        var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(rule, ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"messages","layer":"messages-new","revision":8,"controls":[
+              {"role":"button","label":"Back","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+              {"role":"field","label":"To","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+              {"role":"field","label":"Message","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """;
+        var draft = ThinNotesObservation.offer(messages, offered);
+        assertNotNull(draft);
+        assertEquals(List.of("Back", "To", "Message"), draft.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("\"consequence\":\"destructive\",", "")));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("\"label\":\"Message\"", "\"label\":\"Message\",\"value\":\"private draft\"")));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("Back", "Send")));
+        assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(messages, draft.layer(), "field", "Message"));
+        assertNull(ThinNotesObservation.ownerReviewConsequence(messages, draft.layer(), "field", "To"));
+        assertTrue(ThinNotesObservation.savesNewMessageBody(messages, draft.layer(), "field", "Message"));
+        assertFalse(ThinNotesObservation.savesNewMessageBody(wrongCarrier, draft.layer(), "field", "Message"));
+        assertFalse(ThinNotesObservation.needsActionFocus(messages, draft.layer(), "field", "Message"));
+        assertTrue(ThinNotesObservation.acceptsInput(messages, draft.layer(), "field", "Message", "Keep this unsent"));
+        assertFalse(ThinNotesObservation.acceptsInput(messages, draft.layer(), "field", "Message", "  "));
+        assertFalse(ThinNotesObservation.acceptsInput(messages, draft.layer(), "field", "Message", "Do not split\nthis draft"));
+    }
+
     @Test public void admitsOnlyPublicControlsAndTheOlderReadOnTheSignedMessagesList() {
         var rule = AlphaSuitePolicy.defaults().ruleForView("Messages");
         var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);

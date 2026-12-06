@@ -2475,6 +2475,97 @@ describe("Browser hit-test", () => {
     }
   }, 30_000);
 
+  it('Saves a reviewed New message body (spec/app/messages/index.md, "Story: Start a new message")', async () => {
+    const messages = { ...scene(), phone: true, image: true };
+    messages.telephony.sms = "denied";
+    const reads: unknown[] = [];
+    const world = fakeWorld(messages, { nativePlugins: { AlphaLegacyMessagesDraft: () => ({
+      presence: (options: unknown) => { reads.push(options); return Promise.resolve({ status: "absent" }); },
+    }) } });
+    const { close } = await openOver(world, only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    try {
+      const opening = page.getByRole("button", { name: "New message", exact: true });
+      const to = page.getByRole("textbox", { name: "To", exact: true });
+      const body = page.getByRole("textbox", { name: "Message", exact: true });
+      const bodyId = () => thinOffer()?.controls.find(({ role, label }) => role === "field" && label === "Message")?.id ?? "";
+      const leaveDraft = async () => {
+        await actThin("Back");
+        if (document.querySelector("[data-alpha-messages-draft-visit]") !== null) await actThin("Back");
+        await expect.element(to).not.toBeInTheDocument();
+      };
+      await expect.element(opening).toBeEnabled();
+      await actThin("New message");
+      await expect.element(body).toHaveValue("");
+      await expect.element(to).toHaveValue("");
+      expect(reads).toEqual([{ threadId: null }]);
+      await expect.poll(bodyId).not.toBe("");
+      expect(thinOffer()?.controls.find(({ label }) => label === "Message")).toMatchObject({ role: "field", consequence: "destructive" });
+      const stale = bodyId();
+      const typed = "4155550139";
+      const slot = "sms-draft:v2:new";
+      const before = messages.secrets.get(slot);
+      await to.fill(typed);
+      expect(thinBridge()?.perform(stale, "Unwanted changes", true)).toBe("refused");
+      await expect.element(to).toHaveValue(typed);
+      await expect.element(body).toHaveValue("");
+      expect(messages.secrets.get(slot)).toBe(before);
+      await to.fill("");
+      await expect.poll(bodyId).not.toBe("");
+      const earlierBlank = bodyId();
+      await to.fill(typed);
+      await to.fill("");
+      await expect.element(to).toHaveValue("");
+      expect(thinBridge()?.perform(earlierBlank, "Another unwanted change", true)).toBe("refused");
+      expect(messages.secrets.get(slot)).toBe(before);
+      await leaveDraft();
+      await actThin("New message");
+      await expect.element(to).toHaveValue("");
+      await expect.element(body).toHaveValue("");
+      const field = body.element();
+      const focus = document.activeElement;
+      const saveReady = Promise.withResolvers<void>();
+      const saving = Promise.withResolvers<void>();
+      let writes = 0;
+      messages.platform.secureExchange = (key) => {
+        if (key !== slot) return undefined;
+        writes += 1;
+        saving.resolve();
+        return saveReady.promise;
+      };
+      await expect.poll(bodyId).not.toBe("");
+      const reviewed = bodyId();
+      const written = "This will stay in my unaddressed draft";
+      try {
+        expect(thinBridge()?.perform(reviewed, written)).toBe("refused");
+        expect(thinBridge()?.perform(reviewed, written, true)).toBe("pending");
+        await saving.promise;
+        expect([writes, messages.secrets.get(slot), thinBridge()?.status(reviewed)]).toEqual([1, before, "pending"]);
+        expect(document.activeElement).toBe(focus);
+        await expect.element(to).toHaveValue("");
+      } finally {
+        delete messages.platform.secureExchange;
+        saveReady.resolve();
+      }
+      await expect.poll(() => thinBridge()?.status(reviewed)).toBe("applied");
+      await expect.element(body).toHaveValue(written);
+      expect(body.element()).toBe(field);
+      expect(document.activeElement).toBe(focus);
+      const kept = messages.secrets.get(slot);
+      if (kept === undefined) throw new Error("Expected the encrypted New draft to have a kept revision");
+      expect(JSON.parse(JSON.parse(kept))).toMatchObject({ source: { kind: "new" }, revision: 1, recipients: "", body: written, pictures: [] });
+      expect(thinBridge()?.perform(reviewed, written, true)).toBe("refused");
+      expect(JSON.stringify(thinOffer())).not.toMatch(/unaddressed draft|4155550139|Send/u);
+      expect(bodyId()).toBe("");
+      await leaveDraft();
+      await actThin("New message");
+      await expect.element(body).toHaveValue(written);
+      await expect.element(to).toHaveValue("");
+      expect([messages.secrets.get(slot), messages.telephony.sms, messages.telephony.sent]).toEqual([kept, "denied", []]);
+    } finally {
+      await close();
+    }
+  }, 30_000);
+
   // spec/app/phone/index.md, "Story: Type a number"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"
   // spec/app/messages/composer.md, "Story: Keep my draft"; spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
   it('Drives thin Phone and Messages drafts (spec/app/messages/index.md, "Story: Start a new message")', async () => {

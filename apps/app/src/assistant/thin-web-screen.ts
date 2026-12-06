@@ -153,7 +153,7 @@ function ownerDraftConsequence(view: string, layer: string, { role, label }: Scr
     if (role === "button" && label === "Back to notes") return "destructive";
   }
   if (view === "maps" && layer === "maps-place-name" && role === "field" && label === "Place name") return "destructive";
-  if (view === "messages" && layer === "messages-conversation" && role === "field" && label === "Message") return "destructive";
+  if (view === "messages" && (layer === "messages-conversation" || layer === "messages-new") && role === "field" && label === "Message") return "destructive";
   return undefined;
 }
 

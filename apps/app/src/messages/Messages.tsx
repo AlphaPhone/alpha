@@ -1241,7 +1241,10 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     else search(text, true);
   };
   const thinDraft = standalone && state.front && editable && handoff === undefined && textSave === undefined;
-  const draftWitness = thinDraft ? `${fresh.visit}:${fresh.revision}:${fresh.picking}:${queryRevision}` : undefined;
+  const draftWitnessAt = (revision: number) => `${fresh.visit}:${revision}:${fresh.picking}:${queryRevision}`;
+  const draftWitness = thinDraft ? draftWitnessAt(fresh.revision) : undefined;
+  const isUnaddressedTextDraft = (draft: typeof kept) => draft.recipients === "" && draft.pictures.length === 0;
+  const thinBody = thinDraft && fresh.recipient === 0 && query === "" && kept.revision === fresh.revision && kept.body === "" && isUnaddressedTextDraft(kept);
   const sameDraft = (page: MessagesState) => page.front && page.pane === "New"
     && page.newDraft.visit === fresh.visit && page.newDraft.revision === fresh.revision;
   const bindTo: RefCallback<HTMLInputElement> = (input) => {
@@ -1253,6 +1256,41 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
       confirmed: () => live() && input.value === value,
     });
     return () => { detach(); if (inputRef.current === input) inputRef.current = null; };
+  };
+  const bindBody: RefCallback<HTMLTextAreaElement> = (field) => {
+    messageRef.current = field;
+    if (!field || !thinBody || draftWitness === undefined) return;
+    const detach = bindScreenFill(field, (value) => {
+      const panel = field.closest("[data-alpha-messages-draft-visit]");
+      const to = inputRef.current;
+      const here = () => panel?.contains(field) === true && to !== null && panel.contains(to)
+        && messageRef.current === field && inputRef.current === to && field.isConnected && to.value === "" && saves.snapshot() === undefined;
+      const readDraft = () => runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.newDraft()));
+      const ready = () => {
+        if (!here() || panel?.getAttribute("data-alpha-draft-revision") !== draftWitness || field.readOnly || field.value !== "") return false;
+        const live = currentMessages(runtime);
+        const draft = readDraft();
+        return sameDraft(live) && live.newDraft.recipient === 0 && live.newDraft.picking === fresh.picking
+          && draft.revision === fresh.revision && draft.body === "" && isUnaddressedTextDraft(draft)
+          && runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get())).telecom === "NoCall";
+      };
+      if (value.trim() === "" || value.length > field.maxLength || !ready()) return undefined;
+      let saved = false;
+      return {
+        retainedField: true,
+        apply: () => { void runtime.runPromise(editNewMessage(fresh.visit, { body: value }, { revision: fresh.revision, picking: fresh.picking }, Effect.sync(ready)))
+          .then((result) => { saved = result; }, () => undefined); },
+        confirmed: () => {
+          if (!saved || !here() || field.value !== value || panel?.getAttribute("data-alpha-draft-revision") !== draftWitnessAt(fresh.revision + 1)) return false;
+          const live = currentMessages(runtime);
+          const draft = readDraft();
+          return live.front && live.pane === "New" && live.newDraft.visit === fresh.visit && live.newDraft.picking === fresh.picking
+            && live.newDraft.recipient === 0 && live.newDraft.revision === fresh.revision + 1
+            && draft.revision === live.newDraft.revision && draft.body === value && isUnaddressedTextDraft(draft);
+        },
+      };
+    });
+    return () => { detach(); if (messageRef.current === field) messageRef.current = null; };
   };
   const bindBack: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || draftWitness === undefined) return;
@@ -1287,10 +1325,9 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const allow = { type: "allow", need: "ContactsAccess" } as const;
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
   return (
-    <>
-      <header data-alpha-navigation-header className={cn(header, "items-start pr-3 pb-2", messagesTop)}
-        data-alpha-thin-layer={thinDraft ? messagesDraftLayer : undefined} data-alpha-draft-revision={draftWitness}
-        data-alpha-messages-draft-visit={thinDraft ? fresh.visit : undefined}>
+    <div className="flex min-h-0 flex-1 flex-col" data-alpha-thin-layer={thinDraft ? messagesDraftLayer : undefined}
+      data-alpha-draft-revision={draftWitness} data-alpha-messages-draft-visit={thinDraft ? fresh.visit : undefined}>
+      <header data-alpha-navigation-header className={cn(header, "items-start pr-3 pb-2", messagesTop)}>
         {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"}
           ref={thinDraft ? bindBack : undefined} data-alpha-thin-control={thinDraft ? fresh.picking ? messagesDraftLayer : messagesListLayer : undefined}
           onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
@@ -1331,7 +1368,8 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
           {can({ type: "loadMoreChoices" }) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send({ type: "loadMoreChoices" })}>More contacts</button>}
         </>}
       </div>
-      <NewMessageDock runtime={runtime} scope={fresh} contactsAllowed={contactsAllowed} draft={kept} textarea={messageRef} labels={tags.map((tag) => tag.label)}
+      <NewMessageDock runtime={runtime} scope={fresh} contactsAllowed={contactsAllowed} draft={kept} textarea={messageRef}
+        screenBody={thinBody ? bindBody : undefined} labels={tags.map((tag) => tag.label)}
         body={textSave?.edit.body ?? kept.body} saveStatus={textSave?.status ?? (prefill?.phase === "Saving" ? "Saving" : prefill?.phase === "SaveFailed" ? "Failed" : undefined)} textIsSaved={textIsSaved}
         onFocus={() => {
           if (typedNumber !== undefined) add(typedNumber);
@@ -1345,6 +1383,6 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
           if (textSave?.status === "Failed") saveText(fresh.visit, {});
           else if (prefill?.phase === "SaveFailed") void runtime.runPromise(retryMessageHandoff(prefill)).catch(() => false);
         }} />
-    </>
+    </div>
   );
 }
