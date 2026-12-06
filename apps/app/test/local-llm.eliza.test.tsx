@@ -727,6 +727,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         conversation: Schema.Struct({ id: Schema.NonEmptyString }),
       }))(panelConversation.body);
       const visibleScreens = [
+        { view: "calendar", layer: "calendar-calendars", title: "Calendars", button: "Close calendars",
+          reply: "Calendars is open in Calendar. I can see Close calendars." },
+        { view: "calendar", layer: "Calendars", title: "Calendars", button: "Close calendars",
+          reply: "Calendars is open in Calendar. I can see Close calendars." },
         { view: "wallet", layer: "wallet-add-pass", title: "Add to Passes", button: "Close add pass", field: "Pass title",
           question: screenWithoutArticle,
           reply: "Add to Passes is open in Wallet. I can see Close add pass and Pass title." },

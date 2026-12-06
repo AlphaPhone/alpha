@@ -1859,6 +1859,24 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
     }
 
+    @Test public void describesOnlyTheDismissalOfTheSignedCalendarsSheet() {
+        var policy = AlphaSuitePolicy.defaults();
+        var calendar = new ThinNotesObservation.Profile(policy.ruleForView("Calendar"), ThinNotesObservation.APP_ACTION);
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var id = "a09ee84d-1d23-421e-a2aa-19cdb5970066";
+        var encoded = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-calendars","revision":2,
+             "controls":[{"role":"button","label":"Close calendars","id":"%s"}]}
+            """.formatted(id);
+        var offer = ThinNotesObservation.offer(calendar, encoded);
+        assertNotNull(offer);
+        assertEquals("Calendars", offer.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Close calendars", null, false)), offer.controls());
+        assertNull(ThinNotesObservation.offer(calendar, encoded.replace("Close calendars", "Connect Google Calendar")));
+        assertNull(ThinNotesObservation.offer(calendar, encoded.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(notes, encoded.replace("\"view\":\"calendar\"", "\"view\":\"notes\"")));
+    }
+
     @Test public void describesCalendarRepeatPhoneDestinationAndAlertOnItsSignedNewEventDraft() {
         var policy = AlphaSuitePolicy.defaults();
         var calendar = new ThinNotesObservation.Profile(policy.ruleForView("Calendar"), ThinNotesObservation.APP_ACTION);

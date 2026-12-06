@@ -4,14 +4,14 @@ import {
   type CalendarBlock, Button, CalendarAgendaRow, CalendarAnswer, CalendarAnswers, CalendarChip, CalendarDayChips, CalendarEventAction, CalendarEventBlock, CalendarEventMenu, CalendarEventPage,
   CalendarEventRow, CalendarEventRows, CalendarFieldRow, CalendarFormCard, CalendarFormDate, CalendarFormPage, CalendarFormRow, CalendarFormTitle, CalendarHeader, CalendarSwitch,
   CalendarHeaderAction, CalendarInvite, CalendarJoin, CalendarList, CalendarListHeading, CalendarMonthPanel, CalendarNotice, CalendarNoticeAction, CalendarNotesField,
-  CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, type CalendarTimeRowProps, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetContent, Spinner, StatusDot, Switch,
+  CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, type CalendarTimeRowProps, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetClose, SheetContent, Spinner, StatusDot, Switch,
   calendarHourHeight, cn, dockClearance, focusRing,
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import {
   Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, Layers, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
-import { type ReactNode, type RefCallback, type RefObject, memo, useCallback, useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type MouseEvent as ReactMouseEvent, type ReactNode, type RefCallback, type RefObject, memo, useCallback, useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as View from "../../gen/app__calendar.ts";
 import { useMachine as useView } from "../../gen/app__calendar.react.ts";
 import { type Canvas, daysFor } from "../../gen/app__shell__keyboard.ts";
@@ -39,6 +39,7 @@ import {
 } from "../../gen/app__calendar__writing.ts";
 import { type Deletions, type Reach, rowHidden, shortReview } from "../../gen/app__calendar__deletions.ts";
 import { type RequestStatus, requestStatus } from "../../gen/app__calendar__agent.ts";
+import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { type Request, type RequestFields, type RequestsStore, reviewedTimes } from "./requests.ts";
 import { Machine as CalendarMachine } from "../../gen/app__calendar.effect.vibe";
@@ -383,6 +384,61 @@ function drawnCalendar(state: Pick<View.Calendar, "owner" | "anchor" | "today" |
   return JSON.stringify([drawnDay(state), state.layout]);
 }
 
+const calendarRoot = "[data-alpha-calendar-root]";
+const calendarsLayer = "calendar-calendars";
+
+function calendarsVisit(state: View.Calendar): string | undefined {
+  if (!state.front || !View.uncovered(state) || state.open !== 0 || state.reminder !== 0
+    || (state.owner === 0 && !allows(state.access))) return undefined;
+  return JSON.stringify([drawnCalendar(state), state.wide, state.access, state.connected]);
+}
+
+function sameCalendarsVisit(runtime: CalendarProps["runtime"], root: Element, expected: string, overlay: View.Overlay) {
+  const latest = runtime.runSync(CalendarMachine.use((machine) => machine.get()));
+  return root.isConnected && root.getAttribute("data-alpha-thin-ready") === drawnCalendar(latest)
+    && calendarsVisit(latest) === expected && latest.overlay === overlay;
+}
+
+function reportCalendarPress(button: HTMLButtonElement, moved: Promise<unknown>, arrived: ((anchor: Element) => boolean) | undefined) {
+  if (arrived === undefined) { void moved; return; }
+  reportScreenPress(button, moved.then(() => () => {
+    const seen = seeScreen(button.ownerDocument);
+    if (!seen?.root) return false;
+    const anchor = seen.layer !== undefined || seen.root.matches(calendarRoot) ? seen.root : seen.root.querySelector(calendarRoot);
+    return anchor !== null && arrived(anchor);
+  }));
+}
+
+function calendarsOpener(runtime: CalendarProps["runtime"], state: View.Calendar, dateButton: RefObject<HTMLButtonElement | null>,
+  open: () => Promise<unknown>, month?: string) {
+  const visit = calendarsVisit(state);
+  const available = visit !== undefined && (month === undefined
+    ? View.canOpenCalendars(state) : View.canCloseOverlay(state) && View.canOpenCalendars(View.closeOverlay(state)));
+  const source = available ? JSON.stringify([visit, state.overlay, month]) : undefined;
+  const destination = (button: HTMLButtonElement) => {
+    const root = dateButton.current?.closest(calendarRoot);
+    const origin = month === undefined ? root : button.closest("[data-alpha-calendar-month]");
+    if (visit === undefined || !root || !origin?.contains(button) || !sameCalendarsVisit(runtime, root, visit, state.overlay)
+      || (month !== undefined && origin.getAttribute("data-alpha-thin-ready") !== month)) return undefined;
+    return (anchor: Element) => anchor !== origin && sameCalendarsVisit(runtime, root, visit, "CalendarsSheet")
+      && anchor.matches(`[data-alpha-thin-layer="${calendarsLayer}"][data-state="open"]`);
+  };
+  const bind: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => destination(button), source);
+  };
+  return {
+    key: source,
+    ref: available ? bind : undefined,
+    "data-alpha-thin-control": available ? calendarsLayer : undefined,
+    "data-screen-press-receipt": available ? "" : undefined,
+    onClick: ({ currentTarget }: ReactMouseEvent<HTMLButtonElement>) => {
+      const arrived = available ? destination(currentTarget) : undefined;
+      reportCalendarPress(currentTarget, open(), arrived);
+    },
+  };
+}
+
 function phoneDayReadVisit(state: View.Calendar): string | undefined {
   if (!state.front || state.covered || !View.uncovered(state) || state.open !== 0 || state.reminder !== 0
     || state.overlay !== "NoOverlay" || state.layout !== "Timeline" || state.writing
@@ -468,6 +524,8 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const pageCovered = open !== undefined || openedReminder !== undefined || editor?.shown === true;
   const thinDays = s.front && s.overlay === "NoOverlay" && !pageCovered && s.layout !== "Agenda";
   const returnDay = drawnCalendar(s);
+  const { key: calendarsKey, ...calendarsControl } = calendarsOpener(runtime, s, dateButtonRef, () =>
+    s.overlay === "CalendarsSheet" ? Promise.resolve() : view.send({ type: "openCalendars" }));
   const refresh = { type: "refresh" } as const;
   const retryVisit = thinDays && !largeAgenda && s.phone.status === "Failed" ? phoneDayReadVisit(s) : undefined;
   let retryGuard: ((latest: View.Calendar) => boolean) | undefined;
@@ -513,7 +571,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
             <CalendarHeaderAction aria-label="Search events" data-alpha-thin-control={searching ? undefined : "calendar-search"} onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}><Search aria-hidden /></CalendarHeaderAction>
           ) : null}
           {!month && !s.wide && (s.owner > 0 || allows(s.access)) && (s.overlay === "CalendarsSheet" || view.can({ type: "openCalendars" })) ? (
-            <CalendarHeaderAction aria-label="Calendars" onClick={() => { if (s.overlay !== "CalendarsSheet") void view.send({ type: "openCalendars" }); }}><Layers aria-hidden /></CalendarHeaderAction>
+            <CalendarHeaderAction key={calendarsKey} aria-label="Calendars" {...calendarsControl}><Layers aria-hidden /></CalendarHeaderAction>
           ) : null}
           {!month && editor?.starts ? <CalendarHeaderAction aria-label="New event" data-alpha-thin-control={!searching ? "calendar-new-event" : undefined} onClick={() => void runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor))}><Plus aria-hidden /></CalendarHeaderAction> : null}
         </CalendarHeader>
@@ -545,7 +603,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
           dayReminders={dayReminders} month={month} thinDays={thinDays} />
       </div>
       {month ? <Month runtime={runtime} schedule={schedule} restoreFocus={restoreFocus} dateButton={dateButtonRef} /> : null}
-      <Calendars runtime={runtime} />
+      <Calendars runtime={runtime} dateButton={dateButtonRef} />
       {open === undefined ? null : <EventPage runtime={runtime} row={open} today={s.today} inert={editor?.shown === true} />}
       {openedReminder && alpha ? <ReminderPage alpha={alpha} runtime={runtime} row={openedReminder}
         returnDay={s.front && s.overlay === "NoOverlay" && !s.review && !editor?.shown ? returnDay : undefined} /> : null}
@@ -814,6 +872,7 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
     await view.send({ type: "closeOverlay" });
     await view.send({ type: "openCalendars" });
   };
+  const { key: calendarsKey, ...calendarsControl } = calendarsOpener(runtime, s, dateButton, calendars, fromMonth);
   const selected = s.layout === "Columns" ? "Timeline" : s.layout;
   return (
     <CalendarMonthPanel wide={s.wide} month={firstDate.getMonth()} year={year} closeLayer="calendar-day"
@@ -839,7 +898,7 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
             return <CalendarPill key={layout} pressed={chosen} disabled={!chosen && !enabled} ref={offer ? bind : undefined}
               data-alpha-thin-control={offer ? "calendar-day" : undefined} onClick={chosen ? undefined : () => void choose(layout)()}>{label}</CalendarPill>;
           })}
-          {s.owner > 0 || allows(s.access) ? <CalendarPill disabled={!canClose} onClick={() => void calendars()}>Calendars</CalendarPill> : null}
+          {s.owner > 0 || allows(s.access) ? <CalendarPill key={calendarsKey} disabled={!canClose} {...calendarsControl}>Calendars</CalendarPill> : null}
         </div>
       ) : null}
     </CalendarMonthPanel>
@@ -848,15 +907,51 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
 
 // spec/app/calendar/index.md, "A switch of the Calendars sheet hides or shows one calendar"
 /** The Calendars sheet: each calendar with its switch, and the Google row. */
-function Calendars({ runtime }: CalendarProps) {
+function Calendars({ runtime, dateButton }: CalendarProps & { dateButton: RefObject<HTMLButtonElement | null> }) {
   const view = useView(runtime);
   const s = view.state;
+  const closeButton = useRef<HTMLButtonElement | null>(null);
   if (!s) return null;
+  const visit = s.overlay === "CalendarsSheet" ? calendarsVisit(s) : undefined;
+  const destination = (button: HTMLButtonElement) => {
+    const sheet = button.closest(`[data-alpha-thin-layer="${calendarsLayer}"][data-state="open"]`);
+    const root = dateButton.current?.closest(calendarRoot);
+    if (visit === undefined || sheet === null || !root || !sameCalendarsVisit(runtime, root, visit, "CalendarsSheet")) return undefined;
+    return (anchor: Element) => anchor === root && !sheet.isConnected && sameCalendarsVisit(runtime, root, visit, "NoOverlay");
+  };
+  const bind: RefCallback<HTMLButtonElement> = (button) => {
+    closeButton.current = button;
+    if (!button) return;
+    const release = thinScreenDestination(button, () => destination(button), visit);
+    return () => { release(); if (closeButton.current === button) closeButton.current = null; };
+  };
+  const close = () => {
+    const button = closeButton.current;
+    const arrived = button === null ? undefined : destination(button);
+    const moved = view.send({ type: "closeOverlay" });
+    if (button === null) void moved;
+    else reportCalendarPress(button, moved, arrived);
+  };
   return (
-    <Sheet open={s.overlay === "CalendarsSheet"} onOpenChange={(opened) => (opened ? undefined : void view.send({ type: "closeOverlay" }))}>
-      <SheetContent title="Calendars">
-        <CalendarSwitches runtime={runtime} />
-        <GoogleRow runtime={runtime} />
+    <Sheet open={s.overlay === "CalendarsSheet"} onOpenChange={(opened) => { if (!opened) close(); }}>
+      <SheetContent title="Calendars" withAskAlpha={visit !== undefined} data-alpha-thin-layer={visit === undefined ? undefined : calendarsLayer}
+        data-screen-withheld={visit === undefined ? "" : undefined} onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const dates = dateButton.current;
+          if (dates === null || dates.ownerDocument.activeElement !== dates.ownerDocument.body) return;
+          const trigger = s.wide ? dates : dates.closest(calendarRoot)?.querySelector<HTMLButtonElement>('button[aria-label="Calendars"]') ?? dates;
+          trigger.focus({ preventScroll: true });
+        }} actions={(
+          <SheetClose asChild>
+            <Button key={visit} variant="secondary" ref={visit === undefined ? undefined : bind}
+              data-alpha-thin-control={visit === undefined ? undefined : "calendar-day"}
+              data-screen-press-receipt={visit === undefined ? undefined : ""}>Close calendars</Button>
+          </SheetClose>
+        )}>
+        <div className="contents" data-screen-withheld="">
+          <CalendarSwitches runtime={runtime} />
+          <GoogleRow runtime={runtime} />
+        </div>
       </SheetContent>
     </Sheet>
   );

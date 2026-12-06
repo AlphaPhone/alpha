@@ -227,6 +227,13 @@ public final class ThinNotesObservation {
                 || revision.doubleValue() != revision.longValue()) return null;
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
+            if ("calendar-calendars".equals(layer)) {
+                if (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1) return null;
+                JSONObject close = controls.optJSONObject(0);
+                if (close == null || close.length() != 3 || !"button".equals(close.opt("role")) || !"Close calendars".equals(close.opt("label"))
+                    || !(close.opt(ID) instanceof String id) || !validHandle(id)) return null;
+                return new Offer(revision.longValue(), layer, List.of(new Control(id, "button", "Close calendars", null, false)), "Calendars");
+            }
             if (wallet || WALLET_SECTIONS.equals(layer) || WALLET_ADD_PASS.equals(layer)) {
                 if (!wallet || !APP_ACTION.equals(profile.carrier())) return null;
                 return switch (layer) {

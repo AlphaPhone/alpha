@@ -6664,6 +6664,86 @@ describe("Browser hit-test", () => {
     expect(activity()).toEqual({ ...before, eventReads: [...before.eventReads, "list", "list", "list"] });
   }, 30_000);
 
+  it('Works the thin Calendars sheet (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
+    world.calendar.granted = true;
+    const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
+    const calendarId = "private-calendar-fixture";
+    world.calendar.phoneEvents.push({ id: "sources-event", calendarId, title: "Private Calendar Event", begin, end: begin + 3_600_000, allDay: false, recurring: false });
+    await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
+    const calendars = page.getByRole("button", { name: "Calendars", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Calendars", exact: true });
+    const week = page.getByRole("navigation", { name: "Week", exact: true });
+    await expect.element(calendars).toBeVisible();
+    await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
+    const retainedDay = week.element();
+    const opener = thinOffer()?.controls.find(({ label }) => label === "Calendars");
+    await calendars.click();
+    await expect.element(dialog.getByRole("switch", { name: `Phone calendar ${calendarId}` })).toBeVisible();
+    const observed = thinOffer();
+    expect([opener?.role, typeof opener?.id, observed?.layer, observed?.controls.map(({ label }) => label)])
+      .toEqual(["button", "string", "calendar-calendars", ["Close calendars"]]);
+    const screen = seeScreen(document);
+    expect(JSON.stringify([screen?.text, screen?.controls.map(({ control }) => control)])).not.toContain(calendarId);
+    const close = dialog.getByRole("button", { name: "Close calendars", exact: true });
+    const old = observed?.controls[0]?.id ?? "";
+    await close.click();
+    await actThin("Calendars");
+    expect(thinBridge()?.perform(old)).toBe("refused");
+    await actThin("Close calendars");
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(week.element()).toBe(retainedDay);
+    await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
+    expect(world.calendar.writes).toEqual([]);
+  }, 30_000);
+
+  it('Works Calendars from the Launcher date chooser (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
+    await page.viewport(1280, 900);
+    const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
+    holdHomeRole(world);
+    world.calendar.granted = true;
+    world.ask.metadata = [];
+    const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
+    const calendarId = "private-launcher-calendar-fixture";
+    world.calendar.phoneEvents.push({ id: "launcher-sources-event", calendarId, title: "Private Calendar Event", begin, end: begin + 3_600_000, allDay: false, recurring: false });
+    const review = textReview(world.notes.owner, "calendars-open", { type: "screen_press", label: "Calendars" });
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar"));
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Calendar" })));
+    await expect.element(page.getByRole("button", { name: "Search events", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Choose date: November", exact: true }).click();
+    const chooser = page.getByRole("dialog", { name: "Choose calendar date", exact: true });
+    const sheet = page.getByRole("dialog", { name: "Calendars", exact: true });
+    await expect.element(chooser.getByRole("button", { name: "Calendars", exact: true })).toBeEnabled();
+    await chooser.getByRole("button", { name: "Open conversation", exact: true }).click();
+    const ask = async (id: string, label: string) => {
+      const count = review.receipts.length;
+      world.ask.nextReplyChunks = ["Opening the requested Calendar control."];
+      world.ask.nextActions = () => {
+        alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
+        return [directProposal(id)];
+      };
+      await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(alpha, review).toHaveLength(count + 1);
+      expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
+    };
+    await ask("launcher-calendars-open", "Calendars");
+    await expect.element(chooser).not.toBeInTheDocument();
+    await expect.element(sheet.getByRole("switch", { name: `Phone calendar ${calendarId}` })).toBeVisible();
+    await expect.element(sheet.getByRole("textbox", { name: "Message Alpha", exact: true })).toBeVisible();
+    await ask("launcher-calendars-close", "Close calendars");
+    await expect.element(sheet).not.toBeInTheDocument();
+    await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
+      .toHaveAttribute("aria-current", "date");
+    expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", [{ role: "button", label: "Close calendars" }]);
+    expect(JSON.stringify(world.ask.metadata.at(-1))).not.toContain(calendarId);
+    expect(world.calendar.writes).toEqual([]);
+  }, 30_000);
+
   // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"; "Today comes back to today"; "Opening a reminder shows that reminder by itself until I go back"; "Choosing a layout closes the menu, and the agenda goes back to today"
   it('Chooses a thin Calendar date (spec/app/calendar/index.md, "Story: See my days")', async () => {
     await page.viewport(390, 844);
@@ -6809,10 +6889,19 @@ describe("Browser hit-test", () => {
     await january.click();
     await expect.element(dayChoice).toHaveAttribute("aria-pressed", "true");
     await expect.element(scheduleChoice).toBeEnabled();
+    const nestedSources = thinOffer()?.controls.find(({ label }) => label === "Calendars");
+    expect(nestedSources?.role).toBe("button");
+    await actThin("Calendars");
+    const calendars = page.getByRole("dialog", { name: "Calendars", exact: true });
+    await expect.element(calendars).toBeVisible();
+    await actThin("Close calendars");
+    await expect.element(calendars).not.toBeInTheDocument();
+    await expect.element(week.getByRole("button", { name: "T 7", exact: true })).toHaveAttribute("aria-current", "date");
+    await january.click();
     const scheduleOffer = thinOffer();
     const scheduleControl = scheduleOffer?.controls.find(({ label }) => label === "Schedule");
     expect(scheduleControl).toMatchObject({ role: "toggle", label: "Schedule", id: expect.any(String) });
-    expect(scheduleOffer?.controls.some(({ label }) => label === "Day" || label === "Calendars")).toBe(false);
+    expect(scheduleOffer?.controls.some(({ label }) => label === "Day")).toBe(false);
     await chooser.getByRole("button", { name: "Close month", exact: true }).click();
     await january.click();
     expect(thinBridge()?.perform(scheduleControl?.id ?? "")).toBe("refused");
