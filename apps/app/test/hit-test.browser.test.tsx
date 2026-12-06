@@ -3366,8 +3366,13 @@ describe("Browser hit-test", () => {
     const tg = telegram.telegram;
     tg.status = { ...tg.status, user: tg.me, auth: { ...tg.status.auth, stage: "Authenticated", account: 701067, credentialRev: 701073 } };
     const chat = "user:82", title = "Fixture confidential contact";
-    tg.chats = [{ chat, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0 }];
+    const telegramChannel = "channel:92", channelTitle = "Fixture confidential channel";
+    tg.chats = [
+      { chat, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0 },
+      { chat: telegramChannel, title: channelTitle, kind: "BroadcastChannel", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: false, readInboxMaxId: 0 },
+    ];
     tg.messages.set(chat, [{ id: 1, chat, date: 1_700_000_001, text: "Telegram history stays private", out: false, mentioned: false, reactions: [], fromName: title }]);
+    tg.messages.set(telegramChannel, [{ id: 2, chat: telegramChannel, date: 1_700_000_002, text: "Broadcast history stays private", out: false, mentioned: false, reactions: [], fromName: channelTitle }]);
     const searches: Array<readonly [string, string]> = [];
     const lateSearch = Promise.withResolvers<void>();
     const lateReply = Promise.withResolvers<void>();
@@ -3495,6 +3500,55 @@ describe("Browser hit-test", () => {
     const chats = contact.element().closest("[data-alpha-telegram-list]");
     expect(chats).not.toBeNull();
     expect(Array.from(chats?.attributes ?? [], ({ value }) => value).join(" ")).not.toMatch(/701067|701073/u);
+    const channelRow = page.getByRole("button", { name: new RegExp(channelTitle) });
+    await channelRow.click();
+    await expect.element(page.getByText("Broadcast history stays private", { exact: true })).toBeVisible();
+    await expect.element(telegramField).not.toBeInTheDocument();
+    expect(thinOffer()).toMatchObject({ view: "telegram", layer: "telegram-chat", controls: [
+      { role: "button", label: "Chat options", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Fixture confidential channel|Broadcast history|channel:92|Mute/u);
+    const releasedAccountRead = Promise.withResolvers<void>();
+    const returnedAccountRead = Promise.withResolvers<void>();
+    tg.chatSearch = async (peer, query) => {
+      searches.push([peer, query]);
+      if (query !== "broadcast history") return;
+      await releasedAccountRead.promise;
+      returnedAccountRead.resolve();
+    };
+    try {
+      await actThin("Chat options");
+      await actThin("Search in chat");
+      await actThin("Search in chat", "Broadcast history");
+      await expect.element(searchField).toHaveValue("Broadcast history");
+      await expect.element(page.getByLabelText("Searching messages")).toBeVisible();
+      await later(telegramApp.alpha, 350);
+      await expect.poll(() => searches.at(-1)).toEqual([telegramChannel, "broadcast history"]);
+      const oldAccount = thinOffer();
+      const fieldBeforeAccountChange = oldAccount?.controls.find(({ role }) => role === "field")?.id ?? "";
+      const closeBeforeAccountChange = oldAccount?.controls.find(({ role }) => role === "button")?.id ?? "";
+      tg.status = { ...tg.status, auth: { ...tg.status.auth, account: 701069 } };
+      await telegramApp.alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, (desk) => desk.look()));
+      await expect.element(channelRow).toBeVisible();
+      await expect.element(searchField).not.toBeInTheDocument();
+      await channelRow.click();
+      await expect.element(page.getByText("Broadcast history stays private", { exact: true })).toBeVisible();
+      expect(thinBridge()?.perform(fieldBeforeAccountChange, "Retired query")).toBe("refused");
+      expect(thinBridge()?.perform(closeBeforeAccountChange)).toBe("refused");
+      await actThin("Chat options");
+      await actThin("Search in chat");
+      await expect.element(searchField).toHaveValue("");
+    } finally {
+      releasedAccountRead.resolve();
+    }
+    await returnedAccountRead.promise;
+    await later(telegramApp.alpha, 1);
+    const afterAccountChange = telegramApp.alpha.runtime.runSync(Effect.map(TelegramDesk, (desk) => desk.shown.get()));
+    expect([afterAccountChange.status?.auth.account, afterAccountChange.conversation.state.chat, afterAccountChange.chatFound])
+      .toEqual([701069, telegramChannel, undefined]);
+    await actThin("Close chat search");
+    await expect.element(searchField).not.toBeInTheDocument();
+    await expect.element(page.getByText("Broadcast history stays private", { exact: true })).toBeVisible();
     expect(tg.sent).toEqual([]);
     expect(tg.messages.get(chat)?.map(({ text }) => text)).toEqual(["Telegram history stays private"]);
     await telegramApp.close();
