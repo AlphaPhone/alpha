@@ -19,6 +19,8 @@ export interface SeenScreen {
   readonly partial?: true;
 }
 
+export const walletSectionsLayer = "wallet-sections";
+const walletTabLabels = ["Crypto", "Passes & Cards"] as const;
 const withheldViews: ReadonlySet<string> = new Set(["passwords", "wallet", "approvals"]);
 const withheldView = "[data-screen-withheld-view],[data-alpha-sensitive='true']";
 const withheld = `[data-screen-withheld],${withheldView},[data-alpha-review],[data-alpha-review-send]`;
@@ -370,6 +372,24 @@ function layerName(surface: VisibleSurface): string {
   return cut(stated || Array.from(layer.querySelectorAll("h1,h2,h3,[role='heading']"), (heading) => plain(surface.words(heading))).find(Boolean) || (layer.getAttribute("role") === "menu" ? "Menu" : "Dialog"), labelUnits);
 }
 
+function walletTabs(page: Element, front: Element | undefined): SeenScreen {
+  const withheld = { controls: [], text: "" };
+  if (front !== undefined || page.closest(away) !== null) return withheld;
+  const list = page.querySelector("[data-alpha-wallet-root] [data-alpha-wallet-sections][data-state='open'][role='tablist']");
+  if (list === null || !rendered(list)) return withheld;
+  const elements = [...list.querySelectorAll(":scope > button[role='tab']")];
+  if (elements.length !== walletTabLabels.length) return withheld;
+  const surface = visibleSurface(list);
+  const controls = elements.flatMap((element, index) => {
+    const seen = controlOf(element, surface);
+    return seen?.near && seen.control.role === "tab" && seen.control.label === walletTabLabels[index]
+      && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element) ? [seen] : [];
+  });
+  const [selected, second] = controls.filter(({ control }) => control.value === "selected");
+  if (controls.length !== walletTabLabels.length || selected === undefined || second !== undefined) return withheld;
+  return { root: list, tab: selected.control.label, layer: walletSectionsLayer, controls, text: "Wallet sections" };
+}
+
 /** What the view in front of `doc` draws now, or nothing while no page is mounted or the view is withheld: no control and no text while a withheld layer, such as a review, stands in front or the page lies covered with no layer over it. @throws {never} */
 export function seeScreen(doc: Document): SeenScreen | undefined {
   const page = frontShellPage(doc);
@@ -377,6 +397,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const front = Array.from(doc.querySelectorAll(layers))
     .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-choice-list],:is([data-alpha-menu-dialog],[data-alpha-choice-dialog])[data-state='closed']")
       && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
+  if (page.querySelector("[data-alpha-wallet-root]") !== null) return walletTabs(page, front);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const root = front ?? page;
   const rawControls: SeenControl[] = [];

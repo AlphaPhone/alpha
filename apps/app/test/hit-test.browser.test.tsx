@@ -6317,21 +6317,39 @@ describe("Browser hit-test", () => {
     expect(slack.slack.posted).toEqual([]);
   }, 30_000);
 
-  it('Withholds thin Wallet (spec/app/wallet/transfer.md, "Story: Send")', async () => {
+  it('Works only the public Wallet tabs and withholds a real transfer sheet (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/wallet/transfer.md, "Story: Send")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     world.wallet.custody = "ready";
     await openOver(fakeWorld(world), only("view:Wallet", "notice"), { world, surface: { mode: "app", view: "Wallet" } });
     const passes = page.getByRole("tab", { name: "Passes & Cards", exact: true });
+    const crypto = page.getByRole("tab", { name: "Crypto", exact: true });
     await expect.element(passes).toBeVisible();
-    expect(thinBridge()).toBeUndefined();
+    await expect.poll(() => thinOffer()?.layer).toBe("wallet-sections");
+    expect(thinOffer()?.controls).toEqual([
+      { role: "tab", label: "Crypto", value: "selected" },
+      { role: "tab", label: "Passes & Cards", id: expect.any(String) },
+    ]);
+    const switched = await actThin("Passes & Cards");
+    await expect.element(passes).toHaveAttribute("aria-selected", "true");
+    expect(thinBridge()?.perform(switched)).toBe("refused");
+
+    const stale = thinOffer()?.controls.find(({ label }) => label === "Crypto")?.id;
+    expect(stale).toBeDefined();
+    await crypto.click();
+    await expect.element(crypto).toHaveAttribute("aria-selected", "true");
     await passes.click();
     await expect.element(passes).toHaveAttribute("aria-selected", "true");
-    expect(thinBridge()).toBeUndefined();
-    await page.getByRole("tab", { name: "Crypto", exact: true }).click();
+    expect(thinBridge()?.perform(stale ?? "")).toBe("refused");
+    await actThin("Crypto");
+
+    const beforeSheet = thinOffer()?.controls.find(({ label }) => label === "Passes & Cards")?.id;
+    expect(beforeSheet).toBeDefined();
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect.element(page.getByRole("textbox", { name: "Recipient", exact: true })).toBeVisible();
-    expect(thinBridge()).toBeUndefined();
+    expect(thinOffer()).toBeUndefined();
+    expect(seeScreen(document)?.controls).toEqual([]);
+    expect(thinBridge()?.perform(beforeSheet ?? "")).toBe("refused");
     expect(world.wallet.operations).toEqual([]);
   }, 30_000);
 

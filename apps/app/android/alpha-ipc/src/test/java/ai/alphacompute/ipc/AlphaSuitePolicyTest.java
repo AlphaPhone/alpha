@@ -23,6 +23,29 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.ownerReviewConsequence(null, "settings-os-notifications", "toggle", "Smart bundles"));
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void acceptsOnlyTheTwoPublicWalletTabsAndOneSelection() {
+        var policy = AlphaSuitePolicy.defaults();
+        var wallet = new ThinNotesObservation.Profile(policy.ruleForView("Wallet"), ThinNotesObservation.APP_ACTION);
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var id = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        var encoded = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"wallet","layer":"wallet-sections","revision":3,
+             "controls":[{"role":"tab","label":"Crypto","value":"selected"},
+               {"role":"tab","label":"Passes & Cards","id":"%s"}]}
+            """.formatted(id);
+        var offer = ThinNotesObservation.offer(wallet, encoded);
+        assertNotNull(offer);
+        assertEquals("Wallet sections", offer.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(null, "tab", "Crypto", null, false, "selected"),
+            new ThinNotesObservation.Control(id, "tab", "Passes & Cards", null, false)), offer.controls());
+        assertNull(ThinNotesObservation.offer(wallet, encoded.replace("wallet-sections", "wallet-send")));
+        assertNull(ThinNotesObservation.offer(wallet, encoded.replace("Passes & Cards", "Recipient")));
+        assertNull(ThinNotesObservation.offer(wallet, encoded.replace("selected", "Private balance")));
+        assertNull(ThinNotesObservation.offer(wallet, encoded.replace("\"id\":\"" + id + "\"", "\"value\":\"selected\"")));
+        assertNull(ThinNotesObservation.offer(notes, encoded.replace("\"view\":\"wallet\"", "\"view\":\"notes\"")));
+    }
+
     @Test public void admitsOnlyTheFixedActionsForTheSignedPhotosSelectionAndAlbumChooser() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
