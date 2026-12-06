@@ -51,8 +51,8 @@ internal class VisibleSettingsChoices(val listState: LazyListState) {
     private val placed = mutableMapOf<String, Placed>()
 
     @Composable
-    fun track(itemKey: String, label: String, selected: Boolean, change: Change? = null): Modifier {
-        val row = remember(itemKey, label) { Placed(itemKey, label) }
+    fun track(itemKey: String, label: String, selected: Boolean, change: Change? = null, visit: Long? = null): Modifier {
+        val row = remember(itemKey, label, visit) { Placed(itemKey, label) }
         DisposableEffect(row) {
             placed[label] = row
             onDispose {

@@ -199,7 +199,8 @@ private fun AlphaSettingsNavApp(
             val current = remember(entry, navController) { { navController.presents(entry) } }
             SettingsDetail(
                 SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered,
-                covered = { viewModel.uiState.value.phoneUse.previewingProfile != null }, readChoices = choices::read,
+                covered = { viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null },
+                readChoices = choices::read,
                 readCovered = {
                     previewVisit.frame(viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button)
                 },

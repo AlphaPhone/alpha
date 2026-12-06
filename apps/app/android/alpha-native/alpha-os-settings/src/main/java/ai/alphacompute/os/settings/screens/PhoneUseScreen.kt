@@ -5,6 +5,7 @@ import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeipc.PhoneUseState
 import ai.alphacompute.nativeipc.ReversibleProfileManager
+import ai.alphacompute.nativeipc.ProfilePreviewState
 import ai.alphacompute.os.settings.SettingsProfilePreviewVisit
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
@@ -70,7 +71,7 @@ internal fun PhoneUseScreen(
     onBack: () -> Unit,
     onExecutionModeChange: (PhoneUseExecutionMode) -> Unit,
     onAccessibilityToggle: (Boolean) -> Unit,
-    onPreviewProfile: (String, Boolean) -> Boolean,
+    onPreviewProfile: (String, Boolean) -> ProfilePreviewState?,
     onDismissPreview: (Long) -> Boolean,
     onApplyProfile: (String) -> Unit,
     onSimulateManualEdit: () -> Unit,
@@ -83,10 +84,12 @@ internal fun PhoneUseScreen(
     val currentState by rememberUpdatedState(state)
     val previewAnchor = remember { BringIntoViewRequester() }
     val openPreview: suspend (ProfilePreview) -> Boolean? = { preset ->
-        if (currentState.previewingProfile != null || !onPreviewProfile(preset.id, true)) false else {
+        val expected = onPreviewProfile(preset.id, true)
+        if (expected == null) false else {
             val (heading, opened) = snapshotFlow { previewVisit.heading to currentState.previewingProfile }
-                .first { (heading, opened) -> opened != null && (opened.profileId != preset.id || opened.visit == heading) }
-            true.takeIf { current() && opened != null && opened.profileId == preset.id && opened.visit == heading }
+                .first { (heading, opened) -> (opened?.visit ?: 0L) >= expected.visit &&
+                    (opened?.visit != expected.visit || heading == expected.visit) }
+            true.takeIf { current() && opened?.visit == expected.visit && heading == expected.visit }
         }
     }
     val cancelPreview: suspend (Long) -> Boolean? = { visit ->
@@ -210,8 +213,7 @@ internal fun PhoneUseScreen(
 
                 val preview = state.previewingProfile
                 if (preview != null) {
-                    val itemKey = "profile-preview-${preview.visit}"
-                    item(key = itemKey) {
+                    item {
                         DisposableEffect(preview.visit) {
                             onDispose { if (previewVisit.heading == preview.visit) previewVisit.heading = null }
                         }
@@ -269,8 +271,8 @@ internal fun PhoneUseScreen(
                                 }
                                 OutlinedButton(
                                     onClick = { onDismissPreview(preview.visit) },
-                                    modifier = previewChoices.track(itemKey, NativeSettingsScreen.CANCEL_PREVIEW, false,
-                                        VisibleSettingsChoices.Change.Open { cancelPreview(preview.visit) }),
+                                    modifier = previewChoices.track(PROFILES, NativeSettingsScreen.CANCEL_PREVIEW, false,
+                                        VisibleSettingsChoices.Change.Open { cancelPreview(preview.visit) }, preview.visit),
                                 ) {
                                     Text(NativeSettingsScreen.CANCEL_PREVIEW)
                                 }
