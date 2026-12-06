@@ -184,6 +184,7 @@
         "!**/.DS_Store",
         "spec/**",
         "!spec/**/*.md",
+        "scripts/**",
         "src/**",
         "test/**"
       ],
@@ -650,6 +651,8 @@
       "inputs": [
         "apps/**",
         "packages/**",
+        "scripts/**",
+        "test/**",
         "vibestack/**",
         "!vibestack/examples/**",
         "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static}/**",
