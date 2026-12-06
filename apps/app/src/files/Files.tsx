@@ -425,8 +425,8 @@ export function Files({ runtime, alpha }: FilesProps) {
   const navigationRef: BindLibraryMove | undefined = navigationVisit === undefined ? undefined : (move) => (element) => element === null ? undefined
     : bindLibraryMove({ element, move, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
   const parent = backThroughLibrary(state);
-  const backRef = parent === undefined ? undefined : navigationRef?.(parent);
-  const back = <AppBack alpha={alpha} thinDestination={backRef === undefined ? undefined : "files-library"} ref={backRef} />;
+  const back = <AppBack alpha={alpha} thinDestination={parent !== undefined && navigationVisit !== undefined ? "files-library" : undefined}
+    ref={parent === undefined ? undefined : navigationRef?.(parent)} />;
   const listingVisit = previewing || selecting || filtering || activeNaming !== undefined ? undefined : folderListingVisit(state);
   const displayVisit = looked === "NoFilter" ? listingVisit : undefined;
   const clearFilter = { type: "clearFilter" } as const;
