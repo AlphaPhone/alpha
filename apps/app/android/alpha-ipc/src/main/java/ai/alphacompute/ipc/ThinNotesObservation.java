@@ -301,6 +301,12 @@ public final class ThinNotesObservation {
                 case "files-move-to" -> "Move to";
                 default -> null;
             };
+            String scannerTitle = switch (layer) {
+                case "files-scan-document" -> "Scan document";
+                case "files-scan-text" -> "Scan text";
+                default -> null;
+            };
+            boolean fileSearchableReview = "files-scan-searchable-review".equals(layer);
             boolean browser = "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean browserAddress = "browser-address".equals(layer) || "browser-loaded-address".equals(layer);
             boolean browserSwitcher = "browser-switcher".equals(layer);
@@ -391,6 +397,8 @@ public final class ThinNotesObservation {
                 || controls.length() < 1 || controls.length() > filesControlLimit)) return null;
             if (fileTrashCancel && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (fileDestinationFolderDraft && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 2)) return null;
+            if ((scannerTitle != null || fileSearchableReview) && (!files || !APP_ACTION.equals(profile.carrier())
+                || controls.length() != (fileSearchableReview ? 1 : 0))) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if (browserSwitcher && (!browser || controls.length() > 2)) return null;
             if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
@@ -470,6 +478,8 @@ public final class ThinNotesObservation {
                 case "files-trash-empty-review", "files-trash-delete-review" -> trashReviewTitle;
                 case "files-selection", "files-selection-empty", "files-selection-single" -> "File selection";
                 case "files-copy-to", "files-move-to" -> fileDestinationTitle;
+                case "files-scan-document", "files-scan-text" -> scannerTitle;
+                case "files-scan-searchable-review" -> "Review searchable PDF";
                 case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
@@ -681,6 +691,7 @@ public final class ThinNotesObservation {
                     || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role)
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
+                    || (fileSearchableReview && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel searchable PDF".equals(label)))
                     || (fileDestinationFolderDraft && (id == null || disabled || consequence != null
                         || !(index == 0 && "field".equals(role) && "Name".equals(label) || index == 1 && "button".equals(role) && "Cancel".equals(label))))
                     || (files && ("Cancel selection".equals(label) || "Select all".equals(label)) && !fileSelection)

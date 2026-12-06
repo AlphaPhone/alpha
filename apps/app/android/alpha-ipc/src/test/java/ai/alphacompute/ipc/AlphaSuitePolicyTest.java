@@ -1059,6 +1059,19 @@ public final class AlphaSuitePolicyTest {
             "},{\"role\":\"button\",\"label\":\"Cancel\",\"id\":\"b6f02767-5af6-4c56-8c31-4c483cec5859\"}]")));
         assertNull(ThinNotesObservation.offer(notes, deleteReview.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
 
+        String document = offered.replace("files-preview-options", "files-scan-document");
+        assertEquals("Scan document", ThinNotesObservation.offer(files, document).publicTitle());
+        assertEquals("Scan text", ThinNotesObservation.offer(files, document.replace("files-scan-document", "files-scan-text")).publicTitle());
+        String searchable = details.replace("files-preview-details", "files-scan-searchable-review").replace("Close details", "Cancel searchable PDF");
+        var review = ThinNotesObservation.offer(files, searchable);
+        assertNotNull(review);
+        assertEquals("Review searchable PDF", review.publicTitle());
+        assertEquals(handle, review.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, searchable.replace("Cancel searchable PDF", "Save reviewed searchable PDF")));
+        assertNull(ThinNotesObservation.offer(files, searchable.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(files, searchable.replace("files-scan-searchable-review", "files-scan-document")));
+        assertNull(ThinNotesObservation.offer(notes, searchable.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+
         String nestedDraft = offered.replace("files-preview-options", "files-destination-folder-draft").replace("[]",
             "[{\"role\":\"field\",\"label\":\"Name\",\"id\":\"" + handle + "\"},"
                 + "{\"role\":\"button\",\"label\":\"Cancel\",\"id\":\"b6f02767-5af6-4c56-8c31-4c483cec5859\"}]");

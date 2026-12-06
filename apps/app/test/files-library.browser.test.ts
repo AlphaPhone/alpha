@@ -5,13 +5,15 @@ import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { changeDraft, readDraft, type StoredPage } from "../src/files/scanStore.vibe";
 import { Documents } from "../src/platform/documents.vibe";
 import { Files } from "../src/platform/files.vibe";
 import { browserLibrary } from "../src/platform/library.vibe";
-import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
+import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import { holdHomeRole, scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
@@ -548,6 +550,97 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
     });
   }
 });
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it.each(["Launcher", "standalone Files"] as const)('Cancels a searchable PDF review in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
+  await page.viewport(390, 844);
+  const standalone = surface === "standalone Files";
+  const retained = "Private recognized scan text";
+  const changed = "Private pending scan line";
+  const prior = await Effect.runPromise(readDraft());
+  if (prior === "damaged") throw new Error("The scanner fixture cannot read its initial draft");
+  const saved = await changeDraft(prior?.revision ?? 0, [{ blob: await scannedPage(60), width: 60, height: 50,
+    page: { image: 1, camera: false, text: 1, blank: false, edits: 0, links: 0 },
+    words: { text: retained, links: [], lines: [{ text: retained, x: 0.1, y: 0.1, width: 0.8, height: 0.15 }] },
+  }]);
+  expect(saved.landed).toBe(true);
+  const world = { ...scene(), phone: true, image: true };
+  if (!standalone) holdHomeRole(world);
+  world.files.scanSaves = "confirmed";
+  const review = textReview(world.notes.owner, "cancel-searchable-pdf", { type: "screen_press", label: "Cancel searchable PDF" });
+  world.telephony.textReview = review;
+  const { alpha } = standalone
+    ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
+    : await open(world, only("home", "assistant", "notice", "view:Files"));
+  try {
+    if (!standalone) {
+      await coverLifted(alpha);
+      await setAskFirst(alpha, false);
+      await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
+    }
+    const files = page.getByRole("button", { name: "Files tools", exact: true });
+    await files.click();
+    await page.getByRole("menuitem", { name: "Scan document", exact: true }).click();
+    const scanner = page.getByRole("dialog", { name: "Scan document", exact: true });
+    await expect.element(scanner).toBeVisible();
+    const keptScanner = scanner.element();
+    await scanner.getByRole("button", { name: "Resume draft", exact: true }).click();
+    await expect.element(scanner.getByRole("img", { name: "Document page 1", exact: true })).toBeVisible();
+    const keptPage = scanner.getByRole("img", { name: "Document page 1", exact: true }).element();
+    const storageBefore = [...world.files.stored];
+    const openReview = () => scanner.getByRole("button", { name: "Searchable PDF", exact: true }).click();
+    await openReview();
+    const dialog = page.getByRole("dialog", { name: "Review searchable PDF", exact: true });
+    const text = dialog.getByRole("textbox", { name: "Page 1 line 1", exact: true });
+    await expect.element(text).toHaveValue(retained);
+    await expect.element(dialog.getByRole("button", { name: /reviewed searchable PDF/u })).toBeEnabled();
+    const shown = dialog.element();
+    if (standalone) {
+      const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+      const offer = () => bridge?.read()?.offer;
+      const initial = offer();
+      expect(initial).toMatchObject({ layer: "files-scan-searchable-review", controls: [{ role: "button", label: "Cancel searchable PDF", id: expect.any(String) }] });
+      await text.fill(changed);
+      expect(bridge?.perform(initial?.controls[0]?.id ?? "")).toBe("refused");
+      const live = offer();
+      expect(JSON.stringify(live)).not.toMatch(/Private|Page 1 line 1|Keep reviewed text|Save reviewed/u);
+      const id = live?.controls[0]?.id ?? "";
+      expect(id).not.toBe("");
+      const started = bridge?.perform(id);
+      await expect.poll(() => started === "pending" ? bridge?.status(id) : started).toBe("applied");
+      expect(offer()).toMatchObject({ layer: "files-scan-document", controls: [] });
+    } else {
+      await text.fill(changed);
+      const dock = dialog.getByRole("region", { name: "Ask Alpha", exact: true });
+      await expect.element(dock).toBeVisible();
+      await dock.getByRole("button", { name: "Open conversation" }).click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Cancel searchable PDF");
+      world.ask.metadata = [];
+      world.ask.nextReplyChunks = ["Closing the review."];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "cancel-searchable-pdf" })]);
+      const metadata = world.ask.metadata.at(-1);
+      expect(metadata).toMatchObject({ screen: { view: "files", layer: "Review searchable PDF", controls: [
+        expect.objectContaining({ label: "Cancel searchable PDF", role: "button" }),
+      ] } });
+      expect(JSON.stringify(metadata)).not.toMatch(/Private|Page 1 line 1|Keep reviewed text|Save reviewed|Message Alpha/u);
+    }
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(scanner).toBeVisible();
+    expect([shown.isConnected, scanner.element() === keptScanner,
+      scanner.getByRole("img", { name: "Document page 1", exact: true }).element() === keptPage, world.files.stored])
+      .toEqual([false, true, true, storageBefore]);
+    await openReview();
+    await expect.element(text).toHaveValue(retained);
+    await dialog.getByRole("button", { name: "Cancel searchable PDF", exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(await Effect.runPromise(readDraft())).toMatchObject({ revision: saved.revision, pages: [{ words: { text: retained } }] });
+  } finally {
+    await closeAll();
+    await changeDraft(saved.revision, prior?.pages);
+  }
+}, 75_000);
 
 // spec/app/files/scanDraft.md, "Story: Keep the scan as I work"
 it("deletes scan drafts without conflicting on the next edit and clears damaged drafts", async () => {

@@ -2,7 +2,7 @@
 import { Alert, Button, Input, Dialog, DialogContent, DialogTitle, DialogTrigger, DialogClose, cn, focusRing } from "@repo/ui";
 import { Effect, type Layer } from "effect";
 import { ArrowDown, ArrowUp, Camera, Crop, ImagePlus, Trash2 } from "lucide-react";
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useMachine as useCorrection } from "../../gen/app__files__correction.react.ts";
 import { useMachine } from "../../gen/app__files__scan.react.ts";
 import { pageLimit } from "../../gen/app__files__scanDraft.ts";
@@ -95,6 +95,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
   const correction = useCorrection(runtime);
   const assetsShelf = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.version()));
   useSyncExternalStore(assetsShelf.subscribe, assetsShelf.snapshot, assetsShelf.snapshot);
+  const scanner = useRef<HTMLDivElement>(null);
   if (!state?.open) return null;
   const allowed = (event: Event) => can(event, "Owner");
   const fire = (event: Event) => { if (allowed(event)) void send(event, From.owner); };
@@ -102,6 +103,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
     void runtime.runPromiseExit(addScanImage(image, replacing, camera));
   };
   const selectedImage = state.origin === "SelectedImage";
+  const scannerLayer = selectedImage ? "files-scan-text" : "files-scan-document";
   const review = state.keeping.overwrite.showing;
   const ready = can({ type: "add", frame: state.images + 1, replacing: 0, camera: false }, "Phone");
   const canExport = allowed({ type: "exportPdf" });
@@ -117,9 +119,10 @@ export function Scan({ runtime }: Shown<Runtime>) {
   return (
     <>
     <Dialog open onOpenChange={(open) => { if (!open) fire({ type: "close" }); }}>
-      <DialogContent aria-describedby={undefined} closeLabel={selectedImage ? "Cancel scan" : "Close document"} className={cn(scanPanel, "shrink-0 overflow-hidden bg-background text-foreground")}>
+      <DialogContent ref={scanner} data-alpha-thin-layer={scannerLayer} data-alpha-thin-describe="" aria-describedby={undefined}
+        closeLabel={selectedImage ? "Cancel scan" : "Close document"} className={cn(scanPanel, "shrink-0 overflow-hidden bg-background text-foreground")}>
         <DialogTitle className={cn("shrink-0", scanTitle)}>{selectedImage ? "Scan text" : "Scan document"}</DialogTitle>
-        <div role="region" aria-label="Review details" className="min-h-0 space-y-4 overflow-y-auto overscroll-contain">
+        <div role="region" aria-label="Review details" data-screen-withheld="" className="min-h-0 space-y-4 overflow-y-auto overscroll-contain">
           <p className="text-sm leading-details text-muted-foreground">
             {selectedImage
               ? <span className="rounded-full bg-secondary px-2.5 py-0.5 text-meta font-semibold">On device</span>
@@ -241,7 +244,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
           )}
         </div>
         {(canExport || busy) && (
-          <div className={scanActions}>
+          <div className={scanActions} data-screen-withheld="">
             <Button className={scanPrimary} loading={busy} onClick={() => fire({ type: "exportPdf" })}>{selectedImage ? "Save photo PDF" : "Save PDF"}</Button>
             {searchable && <Button variant="ghost" className={scanQuiet} onClick={() => fire({ type: "startSearch" })}>Searchable PDF</Button>}
           </div>
@@ -249,7 +252,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
       </DialogContent>
     </Dialog>
     <ScanCorrection runtime={runtime} />
-    {state.search.stage !== "SearchClosed" && <ScanSearchable key={state.search.ticket} runtime={runtime} state={state} close={() => fire({ type: "cancelSearch", ticket: state.search.ticket })} />}
+    {state.search.stage !== "SearchClosed" && <ScanSearchable key={state.search.ticket} runtime={runtime} state={state} scanner={scanner} layer={scannerLayer} />}
     <Dialog open={state.text.links.showing} onOpenChange={(open) => { if (!open) fire({ type: "closeLinks" }); }}>
       <DialogContent aria-describedby={undefined} closeLabel="Close links">
         <DialogTitle>Scanned links</DialogTitle>
