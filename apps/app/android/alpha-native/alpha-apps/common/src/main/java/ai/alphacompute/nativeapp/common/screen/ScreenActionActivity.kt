@@ -11,7 +11,10 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
 import java.util.function.Consumer
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
@@ -54,12 +57,19 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         cancellationSignal: CancellationSignal,
         resultListener: Consumer<Bundle>,
     ) {
-        val caller = screenActionCaller(cancellationSignal)
-        val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
-        val input = if (state == null) null else readScreenInput(arguments)
-        val applied = caller != null && state != null && input != null && !cancellationSignal.isCanceled &&
-            screenActions.perform(caller, state, actionId, input)
-        resultListener.accept(Bundle().apply { putString("status", if (applied) "applied" else "refused") })
+        lifecycleScope.launch {
+            val caller = screenActionCaller(cancellationSignal)
+            val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
+            val input = if (state == null) null else readScreenInput(arguments)
+            val applied = if (caller == null || state == null || input == null || cancellationSignal.isCanceled) false
+                else withTimeoutOrNull(3_000) { screenActions.perform(caller, state, actionId, input) }
+            val status = when {
+                applied == false -> "refused"
+                applied == true && screenActionCaller(cancellationSignal) === caller -> "applied"
+                else -> "unconfirmed"
+            }
+            resultListener.accept(Bundle().apply { putString("status", status) })
+        }
     }
 
     private fun screenActionCaller(cancellationSignal: CancellationSignal): VoiceInteractor? {

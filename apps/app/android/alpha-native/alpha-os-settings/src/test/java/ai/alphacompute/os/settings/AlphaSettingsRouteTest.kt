@@ -2,7 +2,11 @@ package ai.alphacompute.os.settings
 
 import ai.alphacompute.ipc.NativeThemeScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -24,7 +28,7 @@ class AlphaSettingsRouteTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun visibleHubRowsOpenOnlyTheirOwnRouteAndOldOffersExpire() {
+    fun visibleHubRowsOpenOnlyTheirOwnRouteAndOldOffersExpire() = runTest {
         var route = AlphaSettingsRoute.HUB
         var themesVisible = false
         val opened = mutableListOf<String>()
@@ -41,7 +45,7 @@ class AlphaSettingsRouteTest {
         val assistant = Any()
         val actions = ScreenActions<Any, SettingsHubFrame>(SettingsHubFrame::describe)
         fun offer() = actions.offer(assistant, visit.frame())
-        fun perform(id: String, input: ScreenInput) = actions.perform(assistant, visit.frame(), id, input)
+        suspend fun perform(id: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, visit.frame(), id, input))
 
         val clipped = requireNotNull(offer())
         assertEquals("settings-os-hub", clipped.layer)
@@ -66,7 +70,7 @@ class AlphaSettingsRouteTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun eachVisibleDetailCanGoBackAndAProfileReviewCannotBeControlled() {
+    fun eachVisibleDetailCanGoBackAndAProfileReviewCannotBeControlled() = runTest {
         for (section in SettingsHubSection.entries) {
             var route = section.route
             var covered = false
@@ -83,9 +87,9 @@ class AlphaSettingsRouteTest {
             covered = true
             assertNull(actions.offer(assistant, visit.frame()))
             covered = false
-            assertFalse(actions.perform(assistant, visit.frame(), open.targets.single().id, ScreenInput.Press))
+            assertEquals(false, actions.perform(assistant, visit.frame(), open.targets.single().id, ScreenInput.Press))
             val reopened = requireNotNull(actions.offer(assistant, visit.frame()))
-            assertTrue(actions.perform(assistant, visit.frame(), reopened.targets.single().id, ScreenInput.Press))
+            assertEquals(true, actions.perform(assistant, visit.frame(), reopened.targets.single().id, ScreenInput.Press))
             assertEquals(AlphaSettingsRoute.HUB, route)
             assertNull(actions.offer(assistant, visit.frame()))
         }
@@ -93,9 +97,17 @@ class AlphaSettingsRouteTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun themesReadsOnlyTheCurrentRenderedChoicesAndKeepsBackAsTheOnlyAction() {
+    fun themesShowsCurrentChoicesAndWaitsForTheSelectedAppearance() = runTest {
         var current = true
-        var choices = listOf(NativeThemeScreen.Choice("Material You", true), NativeThemeScreen.Choice("Ink Dark", false))
+        val selected = CompletableDeferred<Boolean>()
+        val invoked = CompletableDeferred<Unit>()
+        val ink = ScreenControl.Button("Ink Dark") {
+            invoked.complete(Unit)
+            selected.await()
+        }
+        fun choice(label: String, isSelected: Boolean, button: ScreenControl.Button? = null) =
+            DrawnThemeChoice(NativeThemeScreen.Choice(label, isSelected), button)
+        var choices = listOf(choice("Material You", true), choice("Ink Dark", false, ink))
         val visit = SettingsDetailVisit(SettingsHubSection.THEMES, { current }, { choices }) {
             current = false
             true
@@ -107,12 +119,23 @@ class AlphaSettingsRouteTest {
 
         val first = requireNotNull(actions.offer(assistant, visit.frame()))
         assertEquals(listOf("Material You" to true, "Ink Dark" to false), describe())
-        choices = listOf(NativeThemeScreen.Choice("Focused Home & Back", false), NativeThemeScreen.Choice("Stock Android gestures", true))
-        assertFalse(actions.perform(assistant, visit.frame(), first.targets.single().id, ScreenInput.Press))
+        val target = first.targets.single { it.label == "Ink Dark" }
+        val pending = async { actions.perform(assistant, visit.frame(), target.id, ScreenInput.Press) }
+        invoked.await()
+        assertFalse(pending.isCompleted)
+        assertEquals(false, actions.perform(assistant, visit.frame(), target.id, ScreenInput.Press))
+        choices = listOf(choice("Material You", false), choice("Ink Dark", true, ink))
+        selected.complete(true)
+        assertEquals(true, pending.await())
+        assertEquals(listOf("Material You" to false, "Ink Dark" to true), describe())
+
+        val beforeScroll = requireNotNull(actions.offer(assistant, visit.frame()))
+        choices = listOf(choice("Focused Home & Back", false), choice("Stock Android gestures", true))
+        assertEquals(false, actions.perform(assistant, visit.frame(), beforeScroll.targets.single { it.label == "Ink Dark" }.id, ScreenInput.Press))
         assertEquals(listOf("Focused Home & Back" to false, "Stock Android gestures" to true), describe())
         val back = requireNotNull(actions.offer(assistant, visit.frame())).targets.single()
         assertEquals("Back", back.label)
-        assertTrue(actions.perform(assistant, visit.frame(), back.id, ScreenInput.Press))
+        assertEquals(true, actions.perform(assistant, visit.frame(), back.id, ScreenInput.Press))
         assertNull(visit.frame())
         assertNull(NativeThemeScreen.decode(arrayOf("+Material You\nprivate")))
     }

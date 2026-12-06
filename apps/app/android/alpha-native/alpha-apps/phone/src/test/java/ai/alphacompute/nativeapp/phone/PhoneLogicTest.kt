@@ -69,7 +69,7 @@ class PhoneLogicTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun namedSearchTabsAndDraftsFollowTheForegroundWithoutWritingContactsOrDialing() {
+    fun namedSearchTabsAndDraftsFollowTheForegroundWithoutWritingContactsOrDialing() = runTest {
         val existing = ContactEntry(id = "system-fixture", name = "Fixture Contact", phoneNumber = "4155550101")
         val systemContacts = mutableListOf(existing)
         val provider = FakePhoneSystemProvider(
@@ -81,7 +81,7 @@ class PhoneLogicTest {
         val assistant = Any()
         val actions = ScreenActions<Any, PhoneUiState>(store::phoneScreenSurface)
         fun offer() = actions.offer(assistant, store.uiState.value)
-        fun perform(id: String, input: ScreenInput) = actions.perform(assistant, store.uiState.value, id, input)
+        suspend fun perform(id: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, store.uiState.value, id, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
 
         val recents = requireNotNull(offer())
@@ -91,7 +91,7 @@ class PhoneLogicTest {
             setOf(search to "field", "Recents" to "button", "Contacts" to "button", "Keypad" to "button"),
             recents.targets.map { it.label to it.role }.toSet(),
         )
-        assertFalse(actions.perform(Any(), store.uiState.value, recents.id(search), ScreenInput.Fill("Maya")))
+        assertEquals(false, actions.perform(Any(), store.uiState.value, recents.id(search), ScreenInput.Fill("Maya")))
         assertFalse(perform(recents.id(search), ScreenInput.Press))
         assertFalse(perform(recents.id(search), ScreenInput.Fill("Maya\nLin")))
         assertTrue(perform(recents.id(search), ScreenInput.Fill("Maya")))
@@ -291,7 +291,7 @@ class PhoneLogicTest {
         val digit = keypad.targets.single { it.label == "2" }
 
         store.startCall("4155550142")
-        assertFalse(actions.perform(caller, store.uiState.value, digit.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(caller, store.uiState.value, digit.id, ScreenInput.Press))
         assertNull(actions.offer(caller, store.uiState.value))
         assertEquals("", store.uiState.value.dialInput)
         assertNotNull(store.uiState.value.activeCall)

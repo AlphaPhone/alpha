@@ -143,11 +143,16 @@ final class AlphaNativeScreen {
                 revision = version;
                 layer = place;
             }
-            if (choices != null) {
+            if ("settings-os-themes".equals(layer)) {
+                if (choices == null) choices = List.of();
+                Map<Control, OfferedAction> visible = new LinkedHashMap<>();
                 for (NativeThemeScreen.Choice choice : choices) {
-                    byControl.put(new Control("option", choice.label()), new OfferedAction(null, null, null, null, false,
-                        choice.selected() ? "selected" : null));
+                    var button = byControl.remove(new Control("button", choice.label()));
+                    visible.put(new Control("option", choice.label()), new OfferedAction(button == null ? null : button.action(),
+                        null, null, null, false, choice.selected() ? "selected" : null));
                 }
+                if (!byControl.keySet().equals(Set.of(new Control("button", "Back")))) return null;
+                byControl.putAll(visible);
             }
             return new Offer(app.view(), layer, revision, byControl, choices == null ? "" : NativeThemeScreen.TITLE);
         }
@@ -178,6 +183,8 @@ final class AlphaNativeScreen {
 
         private static boolean admitted(App app, String layer, Control control) {
             return control != null && (app.layers().getOrDefault(layer, Set.of()).contains(control)
+                || ("settings-os-themes".equals(layer) && app.layers().containsKey(layer)
+                    && "button".equals(control.role()) && NativeThemeScreen.isLocalTheme(control.label()))
                 || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-editor".equals(layer)
                     && "field".equals(control.role()) && CHECKLIST_FIELD.matcher(control.label()).matches()));
         }

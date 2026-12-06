@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings.screens
 
 import ai.alphacompute.ipc.NativeThemeScreen
+import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeipc.NavPolicyMode
 import ai.alphacompute.nativeipc.ThemesAndNavState
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
@@ -15,6 +16,7 @@ import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.AlphaThemePalette
 import ai.alphacompute.nativeui.theme.AlphaThemeRegistry
 import ai.alphacompute.nativeui.theme.hexColor
+import ai.alphacompute.os.settings.DrawnThemeChoice
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -40,7 +43,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -53,6 +61,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
+
+private const val MATERIAL_ROW = "dynamic_group"
+private const val CURATED_ROWS = "curated_grid"
+private const val NAVIGATION_ROWS = "nav_group"
 
 /**
  * Screen 5: Themes & Navigation - Android Wallpaper & Style inspired selector offering
@@ -65,29 +78,36 @@ import androidx.compose.ui.unit.dp
 internal fun ThemesScreen(
     state: ThemesAndNavState,
     onBack: () -> Unit,
-    onSelectTheme: (AlphaThemeMode) -> Unit,
+    onSelectTheme: (AlphaThemeMode, Boolean) -> Boolean,
     onSelectNavMode: (NavPolicyMode) -> Unit,
     choices: VisibleThemeChoices,
 ) {
     val paletteRows = AlphaThemeRegistry.allCuratedPalettes.chunked(2)
 
+    @Composable
+    fun trackTheme(itemKey: String, mode: AlphaThemeMode): Modifier {
+        val select = { onSelectTheme(mode, true) }
+        return choices.track(itemKey, mode.displayName, state.activeThemeMode == mode, select.takeUnless { state.osOverlaysSupported })
+    }
+
     AndroidSettingsScaffold(
         title = NativeThemeScreen.TITLE,
         onNavigateBack = onBack,
+        listState = choices.listState,
     ) {
         item(key = "dynamic_header") {
             SettingsSectionHeader(title = "System dynamic color")
         }
 
-        item(key = "dynamic_group") {
+        item(key = MATERIAL_ROW) {
             SettingsCardGroup {
                 item {
                     SettingsRadioRow(
                         title = AlphaThemeMode.MaterialYou.displayName,
                         summary = AlphaThemeMode.MaterialYou.description,
                         selected = state.activeThemeMode == AlphaThemeMode.MaterialYou,
-                        onClick = { onSelectTheme(AlphaThemeMode.MaterialYou) },
-                        titleModifier = choices.track(AlphaThemeMode.MaterialYou.displayName, state.activeThemeMode == AlphaThemeMode.MaterialYou),
+                        onClick = { onSelectTheme(AlphaThemeMode.MaterialYou, false) },
+                        titleModifier = trackTheme(MATERIAL_ROW, AlphaThemeMode.MaterialYou),
                         trailingContent = {
                             QuadrantSwatch(
                                 topLeft = MaterialTheme.colorScheme.primary,
@@ -105,7 +125,7 @@ internal fun ThemesScreen(
             SettingsSectionHeader(title = "Curated full-OS OKLCH packs")
         }
 
-        item(key = "curated_grid") {
+        item(key = CURATED_ROWS) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -119,9 +139,9 @@ internal fun ThemesScreen(
                             ThemePackCard(
                                 palette = palette,
                                 selected = state.activeThemeMode == palette.mode,
-                                onClick = { onSelectTheme(palette.mode) },
+                                onClick = { onSelectTheme(palette.mode, false) },
                                 modifier = Modifier.weight(1f),
-                                titleModifier = choices.track(palette.mode.displayName, state.activeThemeMode == palette.mode),
+                                titleModifier = trackTheme(CURATED_ROWS, palette.mode),
                             )
                         }
                         if (rowPalettes.size == 1) {
@@ -194,7 +214,7 @@ internal fun ThemesScreen(
             SettingsSectionHeader(title = "System navigation")
         }
 
-        item(key = "nav_group") {
+        item(key = NAVIGATION_ROWS) {
             SettingsCardGroup {
                 NavPolicyMode.entries.forEach { navMode ->
                     item {
@@ -203,7 +223,7 @@ internal fun ThemesScreen(
                             summary = navMode.summary,
                             selected = state.activeNavMode == navMode,
                             onClick = { onSelectNavMode(navMode) },
-                            titleModifier = choices.track(navMode.title, state.activeNavMode == navMode),
+                            titleModifier = choices.track(NAVIGATION_ROWS, navMode.title, state.activeNavMode == navMode),
                         )
                     }
                 }
@@ -223,10 +243,20 @@ internal fun ThemesScreen(
     }
 }
 
-internal class VisibleThemeChoices {
-    private data class Placed(val label: String, val coordinates: LayoutCoordinates, val selected: () -> Boolean) {
+internal class VisibleThemeChoices(val listState: LazyListState) {
+    private inner class Placed(val itemKey: String, val label: String) {
+        var coordinates by mutableStateOf<LayoutCoordinates?>(null)
+        var selected by mutableStateOf(false)
+        var localSelect: (() -> Boolean)? = null
+
+        val button = ScreenControl.Button(label) {
+            if (bounds() == null || localSelect?.invoke() != true) false
+            else snapshotFlow { selected.takeIf { bounds() != null } }.first { it != false }
+        }
+
         fun bounds(): Rect? {
-            if (!coordinates.isAttached) return null
+            val coordinates = coordinates ?: return null
+            if (!coordinates.isAttached || listState.layoutInfo.visibleItemsInfo.none { it.key == itemKey }) return null
             val bounds = coordinates.boundsInWindow()
             val size = coordinates.size
             return bounds.takeIf { !it.isEmpty && it.width + 1 >= size.width && it.height + 1 >= size.height }
@@ -236,18 +266,26 @@ internal class VisibleThemeChoices {
     private val placed = mutableMapOf<String, Placed>()
 
     @Composable
-    fun track(label: String, selected: Boolean): Modifier {
-        val rendered = rememberUpdatedState(selected)
-        DisposableEffect(label) {
-            onDispose { placed.remove(label) }
+    fun track(itemKey: String, label: String, selected: Boolean, localSelect: (() -> Boolean)? = null): Modifier {
+        val row = remember(itemKey, label) { Placed(itemKey, label) }
+        DisposableEffect(row) {
+            placed[label] = row
+            onDispose {
+                row.coordinates = null
+                placed.remove(label, row)
+            }
         }
-        return Modifier.onGloballyPositioned { coordinates -> placed[label] = Placed(label, coordinates) { rendered.value } }
+        SideEffect {
+            row.selected = selected
+            row.localSelect = localSelect
+        }
+        return Modifier.onGloballyPositioned { row.coordinates = it }
     }
 
-    fun read(): List<NativeThemeScreen.Choice> = placed.values
+    fun read(): List<DrawnThemeChoice> = placed.values
         .mapNotNull { row -> row.bounds()?.let { bounds -> bounds to row } }
         .sortedWith(compareBy({ it.first.top }, { it.first.left }))
-        .map { (_, row) -> NativeThemeScreen.Choice(row.label, row.selected()) }
+        .map { (_, row) -> DrawnThemeChoice(NativeThemeScreen.Choice(row.label, row.selected), row.button.takeIf { row.localSelect != null }) }
 }
 
 @Composable

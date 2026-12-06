@@ -44,7 +44,7 @@ internal fun PhoneStore.phoneScreenSurface(state: PhoneUiState): ScreenSurface? 
             })
         }
         if (state.selectedTab == PhoneTab.CONTACTS) {
-            add(ScreenControl.Button(NEW_CONTACT_LABEL, ::openNewContactDraft))
+            add(ScreenControl.Button(NEW_CONTACT_LABEL) { openNewContactDraft() })
         }
         if (state.selectedTab == PhoneTab.KEYPAD) {
             if (state.dialInput.hasRoomForDialDigit) {

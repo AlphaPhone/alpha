@@ -19,6 +19,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -231,7 +232,8 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.THEMES) { entry ->
-            val choices = remember(entry) { VisibleThemeChoices() }
+            val listState = rememberLazyListState()
+            val choices = remember(entry, listState) { VisibleThemeChoices(listState) }
             SettingsDetail(SettingsHubSection.THEMES, entry, navController, onRouteRendered, readThemeChoices = choices::read) { back ->
                 ThemesScreen(
                     state = state.themes,
@@ -252,7 +254,7 @@ private fun SettingsDetail(
     navController: NavController,
     onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
     covered: Boolean = false,
-    readThemeChoices: () -> List<NativeThemeScreen.Choice> = { emptyList() },
+    readThemeChoices: () -> List<DrawnThemeChoice> = { emptyList() },
     content: @Composable (onBack: () -> Unit) -> Unit,
 ) {
     val isCovered by rememberUpdatedState(covered)

@@ -120,15 +120,15 @@ class NotesLogicTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun namedActionsWorkOnlyOnTheCurrentNotesListAndOnlyOnce() {
+    fun namedActionsWorkOnlyOnTheCurrentNotesListAndOnlyOnce() = runTest {
         val store = createStore()
         val assistant = Any()
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
         val frames = NotesScreenFrames()
         fun frame() = frames.capture(store.uiState.value, emptySet())
         fun offer() = actions.offer(assistant, frame())
-        fun perform(caller: Any, id: String, input: ScreenInput) =
-            actions.perform(caller, frame(), id, input)
+        suspend fun perform(caller: Any, id: String, input: ScreenInput) =
+            requireNotNull(actions.perform(caller, frame(), id, input))
         fun ScreenActions.Offer.target(role: String) = targets.single { it.role == role }
         val list = requireNotNull(offer())
         assertEquals(list, offer())
@@ -172,7 +172,7 @@ class NotesLogicTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun editorControlsKeepTheCurrentVisibleNoteAndUseItsAutosave() {
+    fun editorControlsKeepTheCurrentVisibleNoteAndUseItsAutosave() = runTest {
         val persistence = InMemoryNotesPersistence()
         val store = createStore(persistence)
         val assistant = Any()
@@ -181,7 +181,7 @@ class NotesLogicTest {
         var placed: Set<NotesScreenControl> = setOf(NotesScreenControl.NEW_NOTE)
         fun frame() = frames.capture(store.uiState.value, placed)
         fun offer() = actions.offer(assistant, frame())
-        fun perform(action: String, input: ScreenInput) = actions.perform(assistant, frame(), action, input)
+        suspend fun perform(action: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, frame(), action, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
 
         val list = requireNotNull(offer())
@@ -285,7 +285,7 @@ class NotesLogicTest {
 
         store.appendAnalysisToNote("note-packing")
         assertNull(store.uiState.value.alphaAnalysis)
-        assertFalse(actions.perform(assistant, frame(), beforeAnalysis.targets.single().id, ScreenInput.Press))
+        assertEquals(false, actions.perform(assistant, frame(), beforeAnalysis.targets.single().id, ScreenInput.Press))
         val updated = store.uiState.value.notes.first { it.id == "note-packing" }
         assertTrue(updated.body.contains("3 flight items left"))
     }

@@ -239,6 +239,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
     const exactScreenRequests = [
       {
+        text: "Press Tokyo Night", view: "settings", layer: "settings-os-themes",
+        controls: [{ role: "button", label: "Back" }, { role: "option", label: "Tokyo Night" }],
+        operation: { type: "screen_press", label: "Tokyo Night" },
+      },
+      {
         text: "Press Resize directions sheet", view: "maps", layer: "maps-directions",
         controls: [{ role: "button", label: "Resize directions sheet" }, { role: "button", label: "Back to place" }],
         operation: { type: "screen_press", label: "Resize directions sheet" },
