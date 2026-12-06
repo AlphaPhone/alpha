@@ -205,6 +205,10 @@ function failedFilesHome(state: FilesState): boolean {
   return browse(state) === "AtTop" && state.storage.status === "Failed" && libraryReadAllowed(state);
 }
 
+function failedFolderListing(state: FilesState): boolean {
+  return !state.inCategory && !state.handed && state.trail.length > 1 && browse(state) === "Unreachable" && libraryReadAllowed(state);
+}
+
 function backThroughLibrary(state: FilesState): LibraryMove | undefined {
   const layer = backLayer(state);
   if (layer === "TopLayer") return openTopEvent;
@@ -606,7 +610,8 @@ export function Files({ runtime, alpha }: FilesProps) {
   const filterDestination = (element: HTMLElement | null, target: "form" | "library") => element === null ? undefined
     : bindFilterDestination({ element, libraryRef, filterVisit, target, nextDraft: draft.from + 1 });
   const refresh = owner(refreshEvent);
-  const refreshVisit = refresh && !state.inCategory && navigationVisit !== undefined ? refreshReadVisit(state) : undefined;
+  const refreshVisit = refresh && !state.inCategory && (navigationVisit !== undefined || (unblockedLibrary && failedFolderListing(state)))
+    ? refreshReadVisit(state) : undefined;
   const retryVisit = refresh && unblockedLibrary && failedFilesHome(state) ? refreshReadVisit(state) : undefined;
   const rootFolder = atTop && primary ? { type: "openVolume", target: primary.id } as const : undefined;
   const makeFolder = rootFolder ? owner(rootFolder) : owner({ type: "begin", work: "NewFolder", name: unnamed });
@@ -677,12 +682,15 @@ export function Files({ runtime, alpha }: FilesProps) {
       const before = readFiles();
       if (!source || !library || viewport?.getAttribute("data-alpha-files-refresh-read") !== visit || before.inCategory
         || !enabled(before, refreshEvent, "Owner") || refreshReadVisit(before) !== visit) return undefined;
-      if (kind === "retry" ? !viewport.contains(source) || !failedFilesHome(before) : !settledLibrary(before)) return undefined;
+      const folderFailure = failedFolderListing(before) ? viewport.querySelector("[data-alpha-files-folder-failure]") : null;
+      if (kind === "retry" ? !viewport.contains(source) || !failedFilesHome(before) : !settledLibrary(before) && folderFailure === null) return undefined;
+      if (folderFailure !== null && filesOptionsMenu(element, library, toolsRef.current) !== source) return undefined;
       const next = refreshReadVisit(step(before, refreshEvent, "Owner").state);
       if (next === visit) return undefined;
       return (anchor) => {
         const after = readFiles();
         return anchor === library && libraryRef.current === library && !source.isConnected && library.contains(viewport)
+          && (folderFailure === null || !folderFailure.isConnected)
           && viewport.getAttribute("data-alpha-files-refresh-read") === next && !after.inCategory
           && settledLibrary(after) && refreshReadVisit(after) === next;
       };
@@ -885,7 +893,7 @@ export function Files({ runtime, alpha }: FilesProps) {
           ) : (
             <>
               {shown === "Reading" && (state.items.length === 0 || groupedCategory) && <div className="mx-2 my-2"><Spinner label="Loading" /></div>}
-              {shown === "Unreachable" && <Alert variant="destructive">Couldn't load folder</Alert>}
+              {shown === "Unreachable" && <Alert variant="destructive" data-alpha-files-folder-failure="">Couldn't load folder</Alert>}
               {empty(state) && folderGroups.length === 0 && <EmptyState icon={state.inCategory ? <CategoryIcon className="size-11" /> : <Folder className="size-11" />} title={state.inCategory ? `No ${category?.toLowerCase() ?? "files"}` : "Empty folder"} className={filesEmpty} />}
               {shown === "Showing" && state.partial && <Alert variant="info">Partial listing</Alert>}
               {groupedCategory && folderGroups.length > 0 && (

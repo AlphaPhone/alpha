@@ -1432,6 +1432,7 @@ describe("Browser hit-test", () => {
       library.files.gate = read.promise;
       try {
         const id = thinOffer()?.controls.find((control) => control.label === label)?.id ?? "";
+        expect(id).not.toBe("");
         expect(thinBridge()?.perform(id)).toBe("pending");
         await expect.poll(() => library.files.calls.slice(calls).filter((call) => call === method)).toEqual([method]);
         expect(thinBridge()?.status(id)).toBe("pending");
@@ -1440,6 +1441,22 @@ describe("Browser hit-test", () => {
         return id;
       } finally {
         read.resolve();
+        library.files.gate = ready;
+      }
+    };
+    const failFilesRead = async (method: "storageList" | "storageState", alert: ReturnType<typeof page.getByText>, begin: () => void | Promise<void>) => {
+      const failing = Promise.withResolvers<void>();
+      const ready = library.files.gate;
+      const calls = library.files.calls.length;
+      library.files.gate = failing.promise;
+      try {
+        await begin();
+        await expect.element(alert).not.toBeInTheDocument();
+        await expect.poll(() => library.files.calls.slice(calls)).toEqual([method]);
+        failing.resolve();
+        await expect.element(alert).toBeVisible();
+      } finally {
+        failing.resolve();
         library.files.gate = ready;
       }
     };
@@ -1468,6 +1485,44 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(refreshedFolder)).toBe("refused");
     await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
     expect([browseRows.element() === settledFolder, library.files.calls.slice(readsBeforeRefresh), paths()]).toEqual([true, ["storageList"], original]);
+    const folderRefreshFrame = page.getByRole("region", { name: "Files", exact: true });
+    const retainedFolderFrame = folderRefreshFrame.element();
+    const currentFolderTitle = page.getByRole("heading", { name: "Download", exact: true });
+    const failedFolderAt = library.files.refusing.length;
+    library.files.refusing.push("storageList:Download:lost");
+    await actThin("Files options");
+    await refreshItem.click();
+    const folderReadError = page.getByText("Couldn't load folder", { exact: true });
+    await expect.element(folderReadError).toBeVisible();
+    await expect.element(currentFolderTitle).toBeVisible();
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await expect.element(refreshItem).toBeEnabled();
+    const failedFolderOffer = thinOffer();
+    expect(failedFolderOffer?.controls.find(({ label }) => label === "Refresh")).toEqual({ role: "button", label: "Refresh", id: expect.any(String) });
+    expect(JSON.stringify(failedFolderOffer)).not.toMatch(/Unindexed download|Private download folder|Internal storage/u);
+    await failFilesRead("storageList", folderReadError, () => refreshItem.click());
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await expect.element(refreshItem).toBeEnabled();
+    expect(thinBridge()?.perform(failedFolderOffer?.controls.find(({ label }) => label === "Refresh")?.id ?? "")).toBe("refused");
+    const retryFolderHandle = thinOffer()?.controls.find(({ label }) => label === "Refresh")?.id ?? "";
+    await failFilesRead("storageList", folderReadError, () => {
+      expect(thinBridge()?.perform(retryFolderHandle)).toBe("pending");
+      expect(thinBridge()?.status(retryFolderHandle)).toBe("pending");
+    });
+    await expect.poll(() => thinBridge()?.status(retryFolderHandle), { timeout: 5_500 }).toBe("uncertain");
+    await expect.element(folderReadError).toBeVisible();
+    await expect.element(page.getByText("Folder removed", { exact: true })).not.toBeInTheDocument();
+    await expect.element(currentFolderTitle).toBeVisible();
+    library.files.refusing.splice(failedFolderAt, 1);
+    await actThin("Files options");
+    await expect.element(refreshItem).toBeEnabled();
+    const goodFolderRefresh = library.files.calls.length;
+    await pressBeforeRead("Refresh");
+    await expect.element(folderReadError).not.toBeInTheDocument();
+    await expect.element(currentFolderTitle).toBeVisible();
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeEnabled();
+    expect([folderRefreshFrame.element() === retainedFolderFrame, library.files.calls.slice(goodFolderRefresh), paths(), library.files.trash])
+      .toEqual([true, ["storageList"], original, discarded]);
     const selectDownload = browseRows.getByRole("checkbox", { name: `Select ${unindexedName}`, exact: true });
     const otherRow = browseRows.getByRole("button", { name: "lease.pdf", exact: true });
     const privateFolder = browseRows.getByRole("button", { name: folderName, exact: true });
@@ -1790,30 +1845,15 @@ describe("Browser hit-test", () => {
     const retryOffer = thinOffer();
     expect(retryOffer?.controls.find(({ label }) => label === "Retry")).toEqual({ role: "button", label: "Retry", id: expect.any(String) });
     expect(JSON.stringify(retryOffer)).not.toMatch(/Internal storage|Private download folder|Unindexed download/u);
-    const failedHomeRead = async (begin: () => void | Promise<void>) => {
-      const failing = Promise.withResolvers<void>();
-      const ready = library.files.gate;
-      const calls = library.files.calls.length;
-      library.files.gate = failing.promise;
-      try {
-        await begin();
-        await expect.element(retryStorage).not.toBeInTheDocument();
-        await expect.poll(() => library.files.calls.slice(calls)).toEqual(["storageState"]);
-        failing.resolve();
-        await expect.element(unreadableStorage).toBeVisible();
-        await expect.element(retryStorage).toBeEnabled();
-      } finally {
-        failing.resolve();
-        library.files.gate = ready;
-      }
-    };
-    await failedHomeRead(() => retryStorage.click());
+    await failFilesRead("storageState", unreadableStorage, () => retryStorage.click());
+    await expect.element(retryStorage).toBeEnabled();
     expect(thinBridge()?.perform(retryOffer?.controls.find(({ label }) => label === "Retry")?.id ?? "")).toBe("refused");
     const failingRetry = thinOffer()?.controls.find(({ label }) => label === "Retry")?.id ?? "";
-    await failedHomeRead(() => {
+    await failFilesRead("storageState", unreadableStorage, () => {
       expect(thinBridge()?.perform(failingRetry)).toBe("pending");
       expect(thinBridge()?.status(failingRetry)).toBe("pending");
     });
+    await expect.element(retryStorage).toBeEnabled();
     await expect.poll(() => thinBridge()?.status(failingRetry), { timeout: 5_500 }).toBe("uncertain");
     await expect.element(unreadableStorage).toBeVisible();
     library.files.refusing.splice(lostStorageAt, 1);

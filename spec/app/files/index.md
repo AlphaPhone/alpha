@@ -538,6 +538,11 @@ settled start page or in a normal folder. It confirms the latest requested
 read only when the same mounted page shows the result, without changing
 any files or exposing names from the page.
 
+The same Refresh can retry a failed listing while Files still shows the
+ordinary nested folder with storage access. It confirms only the next
+loaded listing in that same mounted folder. A repeated failure keeps the
+folder's error visible and produces no successful receipt.
+
 When an allowed storage read fails on the standalone Files start page, Ask
 Alpha can press the visible Retry. It confirms only that attempt's loaded
 result on the same mounted page. A second failed read leaves the error on
