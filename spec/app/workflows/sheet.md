@@ -146,6 +146,12 @@ While Alpha is visible, reopening the reading of a running run can show
 its newly pending approval or final output. A failed read can be retried.
 The last output stays visible during a refresh.
 
+In standalone Workflows, Ask Alpha can press Retry in Run details when
+the first output read for a finished routine run failed and no review or
+speech is active. It confirms only when that same pane shows the new
+read or its empty result. Retry reads the existing run and starts no
+execution. Its screen offer carries no run identity or output.
+
 ```quint
 pure def canRefreshRun(s: Sheet): bool =
   s.runId >= 1 and s.output.status != R::Loading

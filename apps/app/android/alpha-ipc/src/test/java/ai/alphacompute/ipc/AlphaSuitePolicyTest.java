@@ -1041,6 +1041,14 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, details.replace(done, "{\"role\":\"button\",\"label\":\"Done\"}")));
         assertNull(ThinNotesObservation.offer(workflows, details.replace("\"revision\":8", "\"revision\":8,\"output\":\"private result\"")));
         assertNull(ThinNotesObservation.offer(photos, details.replace("\"view\":\"workflows\"", "\"view\":\"photos\"")));
+        String retry = details.replace("Done", "Retry");
+        var retriable = ThinNotesObservation.offer(workflows, retry);
+        assertNotNull(retriable);
+        assertEquals("Run details", retriable.publicTitle());
+        assertTrue(ThinNotesObservation.retriesWorkflowRun(workflows, retriable.layer(), "button", retriable.controls().getFirst().label()));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, retry));
+        assertNull(ThinNotesObservation.offer(workflows, retry.replace("workflows-run-details", "workflows-run-history")));
+        assertNull(ThinNotesObservation.offer(workflows, retry.replace("\"button\"", "\"field\"")));
     }
 
     @Test public void admitsOnlyTheWorkflowsDigestTitlesAndDraftControls() {

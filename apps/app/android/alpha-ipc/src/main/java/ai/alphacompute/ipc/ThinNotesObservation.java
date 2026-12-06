@@ -145,6 +145,11 @@ public final class ThinNotesObservation {
             && "contacts-list".equals(layer) && "button".equals(role) && label != null && CONTACTS_LIST_READS.contains(label);
     }
 
+    public static boolean retriesWorkflowRun(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "workflows".equals(profile.app().id())
+            && "workflows-run-details".equals(layer) && "button".equals(role) && "Retry".equals(label);
+    }
+
     public static boolean clearsPhotoFilter(Profile profile, String layer, String role, String label) {
         return profile != null && APP_ACTION.equals(profile.carrier()) && "photos".equals(profile.app().id())
             && ("photos-sections".equals(layer) || "photos-library-grid".equals(layer))
@@ -399,7 +404,8 @@ public final class ThinNotesObservation {
                 if (!voicemailPlayback && "phone".equals(profile.app().id()) && ("Play".equals(label) || "Pause".equals(label))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 if (runHistory && !("button".equals(role) && "More history".equals(label))) return null;
-                if (runDetails && !("button".equals(role) && "Done".equals(label))) return null;
+                if (runDetails && !("button".equals(role) && "Done".equals(label))
+                    && !retriesWorkflowRun(profile, layer, role, label)) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;

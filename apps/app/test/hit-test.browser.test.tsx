@@ -983,7 +983,21 @@ describe("Browser hit-test", () => {
     const workflows = { ...scene(), phone: true };
     workflows.launcher.launcher = false;
     workflows.workflows.run = true;
-    const opened = await openOver(fakeWorld(workflows), only("view:Workflows", "notice"), {
+    const { agent } = services(workflows);
+    const runPath = "/api/workflow/executions/monthly-statement-r1";
+    const runReads: string[] = [];
+    const runWrites: string[] = [];
+    let failedRunRead = true;
+    const opened = await openOver(fakeWorld(workflows, { agent: async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === runPath && request.method === "GET") {
+        runReads.push(path);
+        if (failedRunRead) return new Response(null, { status: 503 });
+      } else if (path.startsWith("/api/workflow/") && request.method !== "GET") {
+        runWrites.push(path);
+      }
+      return agent(request);
+    } }), only("view:Workflows", "notice"), {
       world: workflows, surface: { mode: "app", view: "Workflows" },
     });
     const rows = page.getByRole("list", { name: "Workflows", exact: true });
@@ -1028,6 +1042,40 @@ describe("Browser hit-test", () => {
     await execution.click();
     const runDetails = page.getByRole("region", { name: "Run details", exact: true });
     const done = runDetails.getByRole("button", { name: "Done", exact: true });
+    const retry = runDetails.getByRole("button", { name: "Retry", exact: true });
+    const failed = runDetails.getByRole("status").filter({ hasText: "Couldn’t load run" });
+    await expect.element(failed).toBeVisible();
+    await expect.element(retry).toBeEnabled();
+    const failedOffer = thinOffer();
+    expect(failedOffer).toMatchObject({
+      view: "workflows", layer: "workflows-run-details", controls: [{ role: "button", label: "Retry", id: expect.any(String) }],
+    });
+    expect(JSON.stringify(failedOffer)).not.toMatch(/Monthly statement|monthly-statement-r1|Finished execution/);
+    const staleRetry = failedOffer?.controls[0]?.id ?? "";
+    const beforeRetries = runReads.length;
+    const beforeWrites = [...runWrites];
+    await done.click();
+    await expect.element(execution).toBeVisible();
+    await execution.click();
+    await expect.element(failed).toBeVisible();
+    expect(thinBridge()?.perform(staleRetry)).toBe("refused");
+    expect(runReads).toHaveLength(beforeRetries + 1);
+
+    const retryId = () => thinOffer()?.controls.find(({ label }) => label === "Retry")?.id;
+    await expect.poll(retryId).toBeDefined();
+    const failsAgain = retryId() ?? "";
+    expect(thinBridge()?.perform(failsAgain)).toBe("pending");
+    await expect.poll(() => thinBridge()?.status(failsAgain), { timeout: 6_000 }).toBe("uncertain");
+    await expect.element(failed).toBeVisible();
+    expect(runReads).toHaveLength(beforeRetries + 2);
+
+    const retainedRun = runDetails.element();
+    failedRunRead = false;
+    await actThin("Retry");
+    await expect.element(retry).not.toBeInTheDocument();
+    expect(runDetails.element()).toBe(retainedRun);
+    expect(runReads.slice(beforeRetries)).toEqual([runPath, runPath, runPath]);
+    expect(runWrites).toEqual(beforeWrites);
     const output = "Your statement is ready.";
     const runText = runDetails.getByText(output, { exact: true });
     await expect.element(runText).toBeVisible();
