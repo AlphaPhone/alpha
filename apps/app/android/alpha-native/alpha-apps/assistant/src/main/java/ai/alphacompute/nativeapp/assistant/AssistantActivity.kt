@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.assistant
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
@@ -9,6 +10,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
@@ -44,6 +46,12 @@ class AssistantActivity : ComponentActivity() {
                 val uiState by store.uiState.collectAsState()
                 val connectionState by transport.connectionState.collectAsState()
 
+                LaunchedEffect(connectionState.mode) {
+                    if (connectionState.mode == TransportMode.BINDER_LIVE) {
+                        transport.refreshRuntimeStatus()
+                    }
+                }
+
                 AssistantScreen(
                     uiState = uiState,
                     connectionState = connectionState,
@@ -71,7 +79,6 @@ class AssistantActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         transport.connect()
-        lifecycleScope.launch { transport.refreshRuntimeStatus() }
     }
 
     override fun onStop() {

@@ -196,4 +196,56 @@ class AlphaAgentTransportTest {
         assertEquals("S", computeMonogramInitials("Sam"))
         assertEquals("#", computeMonogramInitials("   "))
     }
+
+    @Test
+    fun refreshRuntimeStatusRunsOnceAsyncBindTransitionsToBinderLive() = runTest {
+        var pendingOnConnected: ((String?) -> Unit)? = null
+        val capturedPaths = mutableListOf<String>()
+        val asyncProbe = object : BinderBrokerProbe {
+            override var isConnected: Boolean = false
+            override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                pendingOnConnected = { statusJson ->
+                    isConnected = true
+                    onConnected(statusJson)
+                }
+                return true
+            }
+            override fun unbind() {
+                isConnected = false
+            }
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
+                capturedPaths += frame.path
+                return when (frame.path) {
+                    AlphaBinderContract.PATH_CONTROL_STATE -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"mode":"TierAccessibility"}""",
+                    )
+                    AlphaBinderContract.PATH_NOTIFICATIONS_STATUS -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"status":"Local privacy filter active"}""",
+                    )
+                    else -> null
+                }
+            }
+        }
+        val transport = ResilientAlphaAgentTransport(asyncProbe)
+        transport.connect()
+        assertEquals(TransportMode.LOCAL_FALLBACK, transport.connectionState.value.mode)
+
+        transport.refreshRuntimeStatus()
+        assertTrue(capturedPaths.isEmpty())
+
+        pendingOnConnected?.invoke("""{"ready":true,"model":"Gemma 4 E2B"}""")
+        assertEquals(TransportMode.BINDER_LIVE, transport.connectionState.value.mode)
+
+        transport.refreshRuntimeStatus()
+        assertEquals(
+            listOf(AlphaBinderContract.PATH_CONTROL_STATE, AlphaBinderContract.PATH_NOTIFICATIONS_STATUS),
+            capturedPaths,
+        )
+        assertEquals("TierAccessibility", transport.connectionState.value.controlBridgeStatus)
+        assertEquals("Local privacy filter active", transport.connectionState.value.notificationsStatus)
+    }
 }

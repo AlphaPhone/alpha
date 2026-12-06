@@ -383,6 +383,31 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    @Test
+    public void floatingOverlayHidesOverNativeAssistantAndPhoneUseHud() {
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse(controller.isSensitiveHidden());
+
+            controller.onForegroundWindowChanged("ai.alphacompute.os.overlay", "AlphaPhoneUseHudActivity", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(controller.isSensitiveHidden());
+
+            controller.onForegroundWindowChanged("ai.alphacompute.native.assistant", "AssistantActivity", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(controller.isSensitiveHidden());
+
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse(controller.isSensitiveHidden());
+        } finally {
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+        }
+    }
+
     private static Set<String> pluginMethodNames(Class<?> pluginClass) {
         Set<String> names = new HashSet<>();
         for (Class<?> cursor = pluginClass; cursor != null && cursor != Object.class; cursor = cursor.getSuperclass()) {
