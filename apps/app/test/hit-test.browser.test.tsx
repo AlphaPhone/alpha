@@ -2427,6 +2427,8 @@ describe("Browser hit-test", () => {
     expect(trashOffer).toMatchObject({ layer: "files-trash", controls: [{ role: "button", label: "Files", id: expect.any(String) }] });
     expect(JSON.stringify(trashOffer)).not.toMatch(/Discarded budget|Old travel plan|Documents|Restore|Empty/u);
     const oldFiles = trashOffer?.controls[0]?.id;
+    const beforeCancel = library.files.calls.length;
+    const keptRow = discardedRow.element();
     await discardedRow.click();
     const trashDetails = page.getByRole("dialog", { name: trashedName, exact: true });
     await expect.element(trashDetails).toBeVisible();
@@ -2434,8 +2436,6 @@ describe("Browser hit-test", () => {
     const trashCard = thinOffer();
     expect(trashCard).toMatchObject({ layer: "files-trash-item", controls: [{ role: "button", label: "Cancel", id: expect.any(String) }] });
     expect(JSON.stringify(trashCard)).not.toMatch(/Discarded budget|Old travel plan|Documents|Restore|Delete now/u);
-    const beforeCancel = library.files.calls.length;
-    const keptRow = discardedRow.element();
     await trashDetails.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect.element(trashDetails).not.toBeInTheDocument();
     await discardedRow.click();
