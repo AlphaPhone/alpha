@@ -4,7 +4,7 @@ import { Effect, Option, type Layer, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, AudioLines, Calendar, Check, ChevronLeft, Copy, Download, Ellipsis, File, FileArchive, FileText, Folder, FolderInput, FolderLock, HardDrive, Image, Info, LayoutGrid, Menu as Rows, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Type, Video, X, type LucideIcon } from "lucide-react";
 import { Fragment, memo, useCallback, useMemo, useRef, useState, type ComponentProps, type Dispatch, type RefCallback, type SetStateAction } from "react";
 import { type Event as FilesEvent, type Files as FilesState, Machine, type Order } from "../../gen/app__files.effect.vibe";
-import { ahead, backLayer, browse, chosen, detailed, grouped, empty, filled } from "../../gen/app__files.ts";
+import { ahead, backLayer, browse, chosen, detailed, enabled, grouped, empty, filled, freeForDirectRead, step } from "../../gen/app__files.ts";
 import { useMachine } from "../../gen/app__files.react.ts";
 import type { Dest, Work } from "../../gen/app__files__change.ts";
 import { finding } from "../../gen/app__files__search.ts";
@@ -159,8 +159,60 @@ function FilterForm({ draft, read, search, close, bindClose }: {
 }
 
 type FilesMachine = ReturnType<typeof useMachine>;
+type LibraryMove = Extract<FilesEvent, { type: "openCategory" | "openVolume" | "openTop" | "openCrumb" }>;
+type BindLibraryMove = (move: LibraryMove) => RefCallback<HTMLButtonElement>;
 type FolderDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
 type Sort = Pick<FolderDisplay, "order" | "reversed">;
+
+function libraryPlaceKey(state: FilesState): string {
+  return state.inCategory ? `cat:${state.category}` : state.trail.join(",");
+}
+
+function libraryVisit(state: FilesState): string {
+  return JSON.stringify([libraryPlaceKey(state), state.listing.ticket]);
+}
+
+function settledLibrary(state: FilesState): boolean {
+  const shown = browse(state);
+  return freeForDirectRead(state) && !state.missing && finding(state.search) === "NoFilter"
+    && (shown === "Showing" || (shown === "AtTop" && state.storage.status === "Loaded"));
+}
+
+function backThroughLibrary(state: FilesState): LibraryMove | undefined {
+  const layer = backLayer(state);
+  if (layer === "TopLayer") return { type: "openTop" };
+  if (layer === "UpLayer") return { type: "openCrumb", depth: state.trail.length - 1 };
+  return undefined;
+}
+
+function takesLibraryMove(state: FilesState, move: LibraryMove): boolean {
+  if (!settledLibrary(state) || !enabled(state, move, "Owner")) return false;
+  if (move.type === "openVolume") return state.volumes[0]?.id === move.target;
+  if (move.type === "openCategory") return true;
+  const back = backThroughLibrary(state);
+  return move.type === "openTop" ? back?.type === "openTop" : back?.type === "openCrumb" && back.depth === move.depth;
+}
+
+function bindLibraryMove({ element, move, runtime, currentLibrary, sourceVisit }: {
+  element: HTMLButtonElement;
+  move: LibraryMove;
+  runtime: FilesProps["runtime"];
+  currentLibrary: () => HTMLDivElement | null;
+  sourceVisit: string;
+}) {
+  return thinScreenDestination(element, () => {
+    const source = currentLibrary();
+    const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
+    if (!source?.contains(element) || source.dataset.alphaFilesNavigation !== sourceVisit
+      || libraryVisit(before) !== sourceVisit || !takesLibraryMove(before, move)) return undefined;
+    const destination = libraryVisit(step(before, move, "Owner").state);
+    return (anchor) => {
+      if (anchor !== currentLibrary() || anchor.getAttribute("data-alpha-files-navigation") !== destination) return false;
+      const after = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
+      return settledLibrary(after) && libraryVisit(after) === destination;
+    };
+  }, JSON.stringify([sourceVisit, move]));
+}
 
 function orderItems(items: readonly Item[], { order, reversed }: Sort): Item[] {
   return items.toSorted((a, b) => (ahead(order, reversed, a, b) ? -1 : ahead(order, reversed, b, a) ? 1 : 0));
@@ -320,7 +372,6 @@ export function Files({ runtime, alpha }: FilesProps) {
   }, [items, order, reversed]);
   const marked = state?.picked;
   const marks = useMemo(() => new Set(marked), [marked]);
-  const back = <AppBack alpha={alpha} />;
   const firstBack = <AppBack alpha={alpha} firstPage />;
   const scanner = <Scan runtime={runtime} alpha={alpha} />;
   const frame = cn("relative flex min-h-0 flex-1 flex-col", launcherTop);
@@ -362,14 +413,20 @@ export function Files({ runtime, alpha }: FilesProps) {
   };
   const { change } = state;
   const ended = change.attempt.outcome;
-  const placeKey = state.inCategory ? `cat:${state.category}` : state.trail.join(",");
+  const currentPlace = libraryPlaceKey(state);
   const activeNaming = naming === undefined ? undefined
     : naming.destinationRead !== undefined ? (state.sheet.open ? naming : undefined)
-    : naming.place === placeKey || (atTop && primary !== undefined && naming.place === String(primary.id)) ? naming
+    : naming.place === currentPlace || (atTop && primary !== undefined && naming.place === String(primary.id)) ? naming
     : undefined;
   const changeLayout = { type: "showAs", layout: grid ? "Rows" : "Grid" } as const;
   const showFilter = owner({ type: "searchFor", wanted: everything });
-  const filterVisit = JSON.stringify([placeKey, state.listing.ticket]);
+  const filterVisit = libraryVisit(state);
+  const navigationVisit = !previewing && !scan.state?.open && !selecting && !filtering && activeNaming === undefined && settledLibrary(state) ? filterVisit : undefined;
+  const navigationRef: BindLibraryMove | undefined = navigationVisit === undefined ? undefined : (move) => (element) => element === null ? undefined
+    : bindLibraryMove({ element, move, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
+  const parent = backThroughLibrary(state);
+  const backRef = parent === undefined ? undefined : navigationRef?.(parent);
+  const back = <AppBack alpha={alpha} thinDestination={backRef === undefined ? undefined : "files-library"} ref={backRef} />;
   const listingVisit = previewing || selecting || filtering || activeNaming !== undefined ? undefined : folderListingVisit(state);
   const displayVisit = looked === "NoFilter" ? listingVisit : undefined;
   const clearFilter = { type: "clearFilter" } as const;
@@ -399,7 +456,7 @@ export function Files({ runtime, alpha }: FilesProps) {
   const makeFolder = rootFolder ? owner(rootFolder) : owner({ type: "begin", work: "NewFolder", name: unnamed });
   const newFolder = () => {
     if (rootFolder) tell(rootFolder);
-    setNaming({ work: "NewFolder", name: "", place: rootFolder ? String(primary.id) : placeKey });
+    setNaming({ work: "NewFolder", name: "", place: rootFolder ? String(primary.id) : currentPlace });
   };
   const pickFile = { type: "openPicker", replacing: 0 } as const;
   const canPick = atTop && recent.can(pickFile, "Owner");
@@ -417,11 +474,12 @@ export function Files({ runtime, alpha }: FilesProps) {
     setChoosingAt(undefined);
     if (marks.size > 0 && owner({ type: "cancelSelection" })) tell({ type: "cancelSelection" });
   };
-  const selectionActions = actionsOf({ owner, tell, chosenCount: marks.size, setDestination, rename: () => setNaming({ work: "Rename", name: firstPicked?.name ?? "", place: placeKey }) });
+  const selectionActions = actionsOf({ owner, tell, chosenCount: marks.size, setDestination, rename: () => setNaming({ work: "Rename", name: firstPicked?.name ?? "", place: currentPlace }) });
   const canDetails = firstPicked !== undefined && picked.length === 1 && owner({ type: "showDetails", target: firstPicked.id });
   return (
     <section aria-label="Files" className={frame}>
       <div key={atTop ? "top" : "folder"} ref={libraryRef} inert={previewing} data-alpha-thin-layer="files-library" data-alpha-thin-ready={filterVisit}
+        data-alpha-files-navigation={navigationVisit}
         className={cn("flex min-h-0 flex-1 flex-col", !atTop && "motion-safe:animate-rise")}>
         <AppHeader title={title} detail={selecting || !atTop} className={cn(selecting || !atTop ? cn("[&>h1]:ms-1.5 in-data-[alpha-title-row]:[&>h1]:ms-0", launcherInnerHeader) : launcherFirstHeader, selecting && "[&>h1]:font-display [&>h1]:text-2xl [&>h1]:font-light")} leading={selecting && (choosing || owner({ type: "cancelSelection" })) ? <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing}><X /></Button> : atTop ? firstBack : back}>
           {selecting && canDetails && <Button variant="ghost" size="icon" aria-label="Details" onClick={() => tell({ type: "showDetails", target: firstPicked.id })}><Info /></Button>}
@@ -506,7 +564,7 @@ export function Files({ runtime, alpha }: FilesProps) {
           )}
           {looked === "NoFilter" && (atTop ? (
             <>
-              <FilesHome state={state} label={label} owner={owner} tell={tell} refresh={refresh} />
+              <FilesHome state={state} label={label} owner={owner} tell={tell} refresh={refresh} navigationRef={navigationRef} />
               <RecentFiles runtime={runtime} />
             </>
           ) : (
@@ -558,19 +616,28 @@ function actionsOf({ owner, tell, chosenCount, setDestination, rename }: {
   ].filter((action) => action.onPress !== undefined || (chosenCount === 0 && action.label !== "Rename"));
 }
 
-function FilesHome({ state, label, owner, tell, refresh }: Pick<FileLayersProps, "state" | "label" | "owner" | "tell"> & { readonly refresh: boolean }) {
+function FilesHome({ state, label, owner, tell, refresh, navigationRef }: Pick<FileLayersProps, "state" | "label" | "owner" | "tell"> & {
+  readonly refresh: boolean;
+  readonly navigationRef?: BindLibraryMove;
+}) {
   const primary = state.volumes[0];
+  const allFiles = primary && { type: "openVolume", target: primary.id } satisfies LibraryMove;
+  const destination = navigationRef === undefined ? undefined : "files-library";
   return <>
     {state.storage.status === "Loading" && <div className="mx-4 my-2"><Spinner label="Loading" /></div>}
     {state.storage.status === "Failed" && <Alert variant="destructive"><span>Storage unreadable</span>{refresh && <Button variant="ghost" size="sm" onClick={() => tell({ type: "refresh" })}>Retry</Button>}</Alert>}
     {(state.storage.status === "Loaded" || state.volumes.length > 0) && (
       <>
         <div role="group" aria-label="Categories">
-          {primary && owner({ type: "openVolume", target: primary.id }) && <FilesRow size="place" aria-label="All files" name="All files" icon={<Folder />} onClick={() => tell({ type: "openVolume", target: primary.id })} />}
+          {allFiles && owner(allFiles) && <FilesRow size="place" aria-label="All files" name="All files" icon={<Folder />}
+            data-alpha-thin-control={destination} ref={navigationRef?.(allFiles)} onClick={() => tell(allFiles)} />}
           {categories.map(([kind, name]) => {
             const counted = state.tally.counts.find((count) => count.kind === kind);
             const Icon = icons[kind];
-            return <FilesRow key={kind} size="place" aria-label={name} aria-description={counted && `${counted.items} · ${sized(counted.bytes)}`} name={name} icon={<Icon />} count={counted === undefined ? undefined : String(counted.items)} disabled={!owner({ type: "openCategory", kind })} onClick={() => tell({ type: "openCategory", kind })} />;
+            const open = { type: "openCategory", kind } satisfies LibraryMove;
+            const canOpen = owner(open);
+            return <FilesRow key={kind} size="place" aria-label={name} aria-description={counted && `${counted.items} · ${sized(counted.bytes)}`} name={name} icon={<Icon />} count={counted === undefined ? undefined : String(counted.items)}
+              data-alpha-thin-control={canOpen ? destination : undefined} ref={canOpen ? navigationRef?.(open) : undefined} disabled={!canOpen} onClick={() => tell(open)} />;
           })}
         </div>
         <h2 className="mx-2 mt-3.5 mb-1 text-caption font-semibold text-muted-foreground">Storage</h2>

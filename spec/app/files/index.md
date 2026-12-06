@@ -362,6 +362,14 @@ change is in the owner's hands; otherwise Files stays as it is and the agent
 is told the place did not open. An opened place is reported after its own
 listing has loaded. The receipt identifies the place only.
 
+In standalone Files, Ask Alpha can press the visible All files button or
+one of the fixed category buttons on the settled start page. It can press
+Back in an ordinary settled category or folder when Back stays inside
+Files. The receipt waits for the expected new place to be mounted and its
+own listing to settle, or for the start page to be mounted again. The
+screen offer includes fixed control names and carries no volume names,
+paths, or listed file and folder names.
+
 ```quint
 pure def canOpenVolume(s: Files, target: int, by: Actor): bool =
   by == Owner and browse(s) == AtTop and s.volumes.some(v => v.id == target)

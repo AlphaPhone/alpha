@@ -1036,8 +1036,8 @@ describe("Browser hit-test", () => {
     expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], []]);
   }, 30_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
-  it('Works thin naming and filter drafts (spec/app/files/index.md, "Story: Change my files"; spec/app/files/index.md, "Story: Arrange and filter what I see"; spec/app/files/preview.md, "Story: Look at a file")', async () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/index.md, "Story: Browse my storage"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
+  it('Works thin Files controls (spec/app/files/index.md, "Story: Change my files"; spec/app/files/index.md, "Story: Arrange and filter what I see"; spec/app/files/preview.md, "Story: Look at a file")', async () => {
     await page.viewport(390, 844);
     const checkDraft = async (heading: string, layer: string, label: string, value: string, choice?: string) => {
       const dialog = page.getByRole("dialog", { name: heading, exact: true });
@@ -1066,6 +1066,55 @@ describe("Browser hit-test", () => {
     const original = paths();
     const filesApp = await openOver(fakeWorld(library), only("view:Files", "notice"), { world: library, surface: { mode: "app", view: "Files" } });
     await expect.element(page.getByRole("button", { name: "Files tools", exact: true })).toBeVisible();
+    const sections = page.getByRole("group", { name: "Categories", exact: true });
+    for (const name of ["All files", "Downloads", "Images", "Videos", "Audio", "Documents"]) {
+      await expect.element(sections.getByRole("button", { name, exact: true })).toBeEnabled();
+      expect(thinOffer()?.controls.find(({ label }) => label === name)).toMatchObject({ role: "button", id: expect.any(String) });
+    }
+    const pressBeforeListing = async (label: string) => {
+      const read = Promise.withResolvers<void>();
+      const ready = library.files.gate;
+      const calls = library.files.calls.length;
+      library.files.gate = read.promise;
+      try {
+        const id = thinOffer()?.controls.find((control) => control.label === label)?.id ?? "";
+        expect(thinBridge()?.perform(id)).toBe("pending");
+        await expect.poll(() => library.files.calls.slice(calls).filter((call) => call === "storageList")).toEqual(["storageList"]);
+        expect(thinBridge()?.status(id)).toBe("pending");
+        read.resolve();
+        await expect.poll(() => thinBridge()?.status(id)).toBe("applied");
+      } finally {
+        read.resolve();
+        library.files.gate = ready;
+      }
+    };
+    await pressBeforeListing("All files");
+    const browseRows = page.getByRole("group", { name: "Listed", exact: true });
+    const downloadFolder = browseRows.getByRole("button", { name: "Download", exact: true });
+    const ownerBack = page.getByRole("button", { name: "Back", exact: true });
+    await expect.element(downloadFolder).toBeVisible();
+    await downloadFolder.click();
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+    const nested = thinOffer();
+    const staleBack = nested?.controls.find(({ label }) => label === "Back")?.id;
+    expect(staleBack).toBeDefined();
+    expect(JSON.stringify(nested)).not.toMatch(/Unindexed download|Private download folder|Internal storage/u);
+    await ownerBack.click();
+    await expect.element(downloadFolder).toBeVisible();
+    expect(thinBridge()?.perform(staleBack ?? "")).toBe("refused");
+    await downloadFolder.click();
+    await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+    await pressBeforeListing("Back");
+    await expect.element(downloadFolder).toBeVisible();
+    await actThin("Back");
+    await expect.element(sections.getByRole("button", { name: "Downloads", exact: true })).toBeVisible();
+    for (const category of ["Downloads", "Images", "Videos", "Audio", "Documents"]) {
+      await actThin(category);
+      await expect.element(page.getByRole("heading", { name: category, exact: true })).toBeVisible();
+      if (category === "Downloads") await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+      await actThin("Back");
+      await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeVisible();
+    }
     const initialCalls = library.files.calls.length;
     const filter = page.getByRole("searchbox", { name: "Filter", exact: true });
     const closeFilter = page.getByRole("button", { name: "Close filter controls", exact: true });
