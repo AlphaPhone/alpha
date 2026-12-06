@@ -503,6 +503,16 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, refresh.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), refresh));
 
+        String retry = refresh.replace("files-options", "files-library").replace("Refresh", "Retry");
+        var failedHome = ThinNotesObservation.offer(files, retry);
+        assertNotNull(failedHome);
+        assertEquals(handle, failedHome.controls().getFirst().id());
+        assertTrue(ThinNotesObservation.refreshesFiles(files, failedHome.layer(), "button", "Retry"));
+        assertNull(ThinNotesObservation.offer(files, retry.replace("files-library", "files-options")));
+        assertNull(ThinNotesObservation.offer(files, retry.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(files, retry.replace(",\"id\":\"" + handle + "\"", "")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), retry));
+
         String browseStorage = refresh.replace("Refresh", "Browse storage");
         var browse = ThinNotesObservation.offer(files, browseStorage);
         assertNotNull(browse);

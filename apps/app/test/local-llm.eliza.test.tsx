@@ -259,6 +259,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Refresh" },
       },
       {
+        text: "Press Retry", view: "files", layer: "files-library",
+        controls: [{ role: "button", label: "Retry" }],
+        operation: { type: "screen_press", label: "Retry" },
+      },
+      {
         text: "Press Browse storage", view: "files", layer: "files-options",
         controls: [{ role: "button", label: "Browse storage" }],
         operation: { type: "screen_press", label: "Browse storage" },

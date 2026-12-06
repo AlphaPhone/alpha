@@ -192,10 +192,17 @@ function refreshReadVisit(state: FilesState): string {
   return JSON.stringify([libraryPlaceKey(state), state.trail.length === 0 ? state.storage.ticket : state.listing.ticket]);
 }
 
+function libraryReadAllowed(state: FilesState): boolean {
+  return freeForDirectRead(state) && !state.missing && finding(state.search) === "NoFilter";
+}
+
 function settledLibrary(state: FilesState): boolean {
   const shown = browse(state);
-  return freeForDirectRead(state) && !state.missing && finding(state.search) === "NoFilter"
-    && (shown === "Showing" || (shown === "AtTop" && state.storage.status === "Loaded"));
+  return libraryReadAllowed(state) && (shown === "Showing" || (shown === "AtTop" && state.storage.status === "Loaded"));
+}
+
+function failedFilesHome(state: FilesState): boolean {
+  return browse(state) === "AtTop" && state.storage.status === "Failed" && libraryReadAllowed(state);
 }
 
 function backThroughLibrary(state: FilesState): LibraryMove | undefined {
@@ -574,7 +581,8 @@ export function Files({ runtime, alpha }: FilesProps) {
   const changeLayout = { type: "showAs", layout: grid ? "Rows" : "Grid" } as const;
   const showFilter = owner({ type: "searchFor", wanted: everything });
   const filterVisit = libraryVisit(state);
-  const navigationVisit = !previewing && !scan.state?.open && !selecting && !filtering && activeNaming === undefined && settledLibrary(state) ? filterVisit : undefined;
+  const unblockedLibrary = !previewing && !scan.state?.open && !selecting && !filtering && activeNaming === undefined;
+  const navigationVisit = unblockedLibrary && settledLibrary(state) ? filterVisit : undefined;
   const navigationRef: BindLibraryMove | undefined = navigationVisit === undefined ? undefined : (move) => (element) => element === null ? undefined
     : bindLibraryMove({ element, move, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
   const parent = backThroughLibrary(state);
@@ -599,6 +607,7 @@ export function Files({ runtime, alpha }: FilesProps) {
     : bindFilterDestination({ element, libraryRef, filterVisit, target, nextDraft: draft.from + 1 });
   const refresh = owner(refreshEvent);
   const refreshVisit = refresh && !state.inCategory && navigationVisit !== undefined ? refreshReadVisit(state) : undefined;
+  const retryVisit = refresh && unblockedLibrary && failedFilesHome(state) ? refreshReadVisit(state) : undefined;
   const rootFolder = atTop && primary ? { type: "openVolume", target: primary.id } as const : undefined;
   const makeFolder = rootFolder ? owner(rootFolder) : owner({ type: "begin", work: "NewFolder", name: unnamed });
   const newFolder = () => {
@@ -659,25 +668,25 @@ export function Files({ runtime, alpha }: FilesProps) {
       };
     }, chooseVisit);
   };
-  const bindRefresh: RefCallback<HTMLDivElement> = (element) => {
-    if (!element || refreshVisit === undefined) return;
+  const bindRefresh = (kind: "menu" | "retry", visit: string): RefCallback<HTMLElement> => (element) => {
+    if (!element) return;
     return thinScreenDestination(element, () => {
-      const menu = element.closest("[role='menu'][data-alpha-thin-layer='files-options']");
+      const source = element.closest(kind === "retry" ? "[data-alpha-files-storage-retry]" : "[role='menu'][data-alpha-thin-layer='files-options']");
       const library = libraryRef.current;
       const viewport = library?.querySelector("[data-alpha-files-refresh-read]");
       const before = readFiles();
-      if (!menu || !library || viewport?.getAttribute("data-alpha-files-refresh-read") !== refreshVisit
-        || before.inCategory || !settledLibrary(before) || !enabled(before, refreshEvent, "Owner")
-        || refreshReadVisit(before) !== refreshVisit) return undefined;
+      if (!source || !library || viewport?.getAttribute("data-alpha-files-refresh-read") !== visit || before.inCategory
+        || !enabled(before, refreshEvent, "Owner") || refreshReadVisit(before) !== visit) return undefined;
+      if (kind === "retry" ? !viewport.contains(source) || !failedFilesHome(before) : !settledLibrary(before)) return undefined;
       const next = refreshReadVisit(step(before, refreshEvent, "Owner").state);
-      if (next === refreshVisit) return undefined;
+      if (next === visit) return undefined;
       return (anchor) => {
         const after = readFiles();
-        return anchor === library && libraryRef.current === library && !menu.isConnected && library.contains(viewport)
+        return anchor === library && libraryRef.current === library && !source.isConnected && library.contains(viewport)
           && viewport.getAttribute("data-alpha-files-refresh-read") === next && !after.inCategory
           && settledLibrary(after) && refreshReadVisit(after) === next;
       };
-    }, refreshVisit, "read");
+    }, visit, "read");
   };
   const bindCancelSelection: RefCallback<HTMLButtonElement> = (element) => {
     if (!element || cancelSelectionVisit === undefined) return;
@@ -816,7 +825,7 @@ export function Files({ runtime, alpha }: FilesProps) {
                 {showFilter && <MenuItem ref={(element) => filterDestination(element, "form")} className={atTop ? topRow : optionRow} data-alpha-thin-control="files-filter"
                   onSelect={() => { setDraft((was) => ({ text: state.search.filter.text, kind: state.search.filter.anyKind ? undefined : state.search.filter.kind, from: was.from + 1, visit: filterVisit })); setFiltering(true); }}>{!atTop && <Search />}Filter files</MenuItem>}
                 {refresh && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => tell(refreshEvent)}
-                  ref={refreshVisit === undefined ? undefined : bindRefresh}
+                  ref={refreshVisit === undefined ? undefined : bindRefresh("menu", refreshVisit)}
                   data-alpha-thin-control={refreshVisit === undefined ? undefined : "files-library"}>{!atTop && <RefreshCw />}Refresh</MenuItem>}
                 {showStorage && <MenuItem className={optionRow} onSelect={() => tell(openTopEvent)}
                   ref={browseStorageVisit === undefined ? undefined : browseStorageRef}
@@ -837,7 +846,7 @@ export function Files({ runtime, alpha }: FilesProps) {
         )}
         {filtering && showFilter && <FilterForm key={draft.from} draft={draft} read={state.search} search={(wanted) => tell({ type: "searchFor", wanted })}
           close={() => setFiltering(false)} bindClose={draft.visit === filterVisit && !selecting ? (element) => filterDestination(element, "library") : undefined} />}
-        <div data-alpha-files-refresh-read={refreshVisit} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
+        <div data-alpha-files-refresh-read={refreshVisit ?? retryVisit} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
           <div className="mb-2 flex flex-col gap-2 empty:hidden">
             {state.missing && <Alert variant="warn">Folder removed</Alert>}
             {(ended === "Refused" || ended === "Unknown") && <Alert variant="warn">{ended === "Unknown" ? `Couldn't confirm ${changeWords[change.work]}` : `Couldn't ${changeWords[change.work]}`}</Alert>}
@@ -869,6 +878,7 @@ export function Files({ runtime, alpha }: FilesProps) {
           {looked === "NoFilter" && (atTop ? (
             <>
               <FilesHome state={state} label={label} owner={owner} tell={tell} refresh={refresh} navigationRef={navigationRef}
+                retryRef={retryVisit === undefined ? undefined : bindRefresh("retry", retryVisit)}
                 openTrashRef={navigationVisit === undefined ? undefined : bindTrash(navigationVisit, { kind: "open" })} />
               <RecentFiles runtime={runtime} />
             </>
@@ -924,17 +934,20 @@ function actionsOf({ owner, tell, chosenCount, setDestination, rename }: {
   ].filter((action) => action.onPress !== undefined || (chosenCount === 0 && action.label !== "Rename"));
 }
 
-function FilesHome({ state, label, owner, tell, refresh, navigationRef, openTrashRef }: Pick<FileLayersProps, "state" | "label" | "owner" | "tell"> & {
+function FilesHome({ state, label, owner, tell, refresh, navigationRef, openTrashRef, retryRef }: Pick<FileLayersProps, "state" | "label" | "owner" | "tell"> & {
   readonly refresh: boolean;
   readonly navigationRef?: BindLibraryMove;
   readonly openTrashRef?: RefCallback<HTMLButtonElement>;
+  readonly retryRef?: RefCallback<HTMLButtonElement>;
 }) {
   const primary = state.volumes[0];
   const allFiles = primary && { type: "openVolume", target: primary.id } satisfies LibraryMove;
   const destination = navigationRef === undefined ? undefined : "files-library";
   return <>
     {state.storage.status === "Loading" && <div className="mx-4 my-2"><Spinner label="Loading" /></div>}
-    {state.storage.status === "Failed" && <Alert variant="destructive"><span>Storage unreadable</span>{refresh && <Button variant="ghost" size="sm" onClick={() => tell({ type: "refresh" })}>Retry</Button>}</Alert>}
+    {state.storage.status === "Failed" && <Alert variant="destructive" data-alpha-files-storage-retry={retryRef === undefined ? undefined : ""}>
+      <span>Storage unreadable</span>{refresh && <Button variant="ghost" size="sm" onClick={() => tell(refreshEvent)} ref={retryRef}
+        data-alpha-thin-control={retryRef === undefined ? undefined : "files-library"}>Retry</Button>}</Alert>}
     {(state.storage.status === "Loaded" || state.volumes.length > 0) && (
       <>
         <div role="group" aria-label="Categories">

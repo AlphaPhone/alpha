@@ -128,8 +128,8 @@ public final class ThinNotesObservation {
     }
 
     public static boolean refreshesFiles(Profile profile, String layer, String role, String label) {
-        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
-            && "files-options".equals(layer) && "button".equals(role) && "Refresh".equals(label);
+        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "button".equals(role)
+            && ("files-options".equals(layer) && "Refresh".equals(label) || "files-library".equals(layer) && "Retry".equals(label));
     }
 
     private static boolean photosAlbumNameLayer(String layer) {
@@ -389,7 +389,8 @@ public final class ThinNotesObservation {
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
                     || (files && ("Cancel selection".equals(label) || "Select all".equals(label)) && !fileSelection)
-                    || (files && "Refresh".equals(label) && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
+                    || (files && ("Refresh".equals(label) || "Retry".equals(label))
+                        && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (files && "Select".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (fileDestinationTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
