@@ -302,6 +302,20 @@ data class ThemesAndNavState(
     val rroTargets: List<RroTargetStatus> = emptyList(),
 )
 
+/** AVF Linux Terminal (`com.android.virtualization.terminal` + `pvmfw`) and 8 GB RAM guard state. */
+data class AvfTerminalState(
+    val availability: String = "unsupported",
+    val statusLabel: String = "Unsupported",
+    val summaryLine: String = "Requires Android Virtualization Framework",
+    val protectedVmSupported: Boolean = false,
+    val nonProtectedVmSupported: Boolean = false,
+    val terminalInstalled: Boolean = false,
+    val terminalEnabled: Boolean = false,
+    val requiresLocalLlmEviction: Boolean = true,
+    val lastEvictedBeforeLaunch: Boolean = false,
+    val lastLaunchMessage: String? = null,
+)
+
 /** Top-level immutable state snapshot exposed by [AlphaOsClient]. */
 data class AlphaOsUiState(
     val agent: AgentRuntimeStatus = AgentRuntimeStatus(),
@@ -309,4 +323,5 @@ data class AlphaOsUiState(
     val notifications: NotificationSummaryState = NotificationSummaryState(),
     val sandboxedPlay: SandboxedPlayState = SandboxedPlayState(),
     val themes: ThemesAndNavState = ThemesAndNavState(),
+    val avfTerminal: AvfTerminalState = AvfTerminalState(),
 )

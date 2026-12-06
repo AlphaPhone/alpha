@@ -1010,6 +1010,67 @@ public final class AlphaLocalLlmTest {
         }
     }
 
+    @Test public void trimMemoryEnforcesEightGigabyteUiHiddenAndWorkloadEvictionGuard() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-local-llm-ram-guard-");
+        java.util.concurrent.atomic.AtomicLong totalRam = new java.util.concurrent.atomic.AtomicLong(8_192L);
+        java.util.concurrent.atomic.AtomicLong availRam = new java.util.concurrent.atomic.AtomicLong(2_414L);
+        AtomicBoolean lowMem = new AtomicBoolean(false);
+        AtomicInteger releases = new AtomicInteger(0);
+
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            tempDir.resolve("models").toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return totalRam.get(); }
+                @Override public long freeDiskMb() { return 50_000L; }
+                @Override public long availableRamMb() { return availRam.get(); }
+                @Override public boolean isLowMemory() { return lowMem.get(); }
+            },
+            (url, resumeFrom) -> { throw new IOException("No network in RAM guard test"); }
+        );
+        manager.setMemoryReleaseHook(releases::incrementAndGet);
+
+        assertTrue(manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
+        assertEquals(1, releases.get());
+        assertEquals("trim_ui_hidden_constrained_ram", manager.lastEvictionReason());
+        assertTrue(manager.lastEvictionAtMs() > 0L);
+
+        totalRam.set(12_288L);
+        availRam.set(6_144L);
+        assertFalse(manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
+        assertEquals(1, releases.get());
+
+        availRam.set(2_000L);
+        assertTrue(manager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
+        assertEquals(2, releases.get());
+        assertEquals("trim_ui_hidden_low_headroom", manager.lastEvictionReason());
+
+        availRam.set(5_000L);
+        assertFalse(manager.onTrimMemory(5));
+        assertEquals(2, releases.get());
+
+        lowMem.set(true);
+        assertTrue(manager.onTrimMemory(5));
+        assertEquals(3, releases.get());
+        assertEquals("trim_running_moderate_low_ram", manager.lastEvictionReason());
+
+        lowMem.set(false);
+        assertTrue(manager.evictForWorkload("avf_terminal_launch"));
+        assertEquals(4, releases.get());
+        assertEquals("avf_terminal_launch", manager.lastEvictionReason());
+
+        JSONObject status = manager.statusJson(true, "/tmp/local-llm.sock");
+        assertEquals(12_288L, status.getLong("deviceRamMb"));
+        assertEquals(5_000L, status.getLong("availableRamMb"));
+        assertFalse(status.getBoolean("lowMemory"));
+        assertFalse(status.getBoolean("constrainedRamDevice"));
+        assertEquals("avf_terminal_launch", status.getString("lastEvictionReason"));
+        assertTrue(status.getLong("lastEvictionAtMs") > 0L);
+
+        totalRam.set(8_192L);
+        assertTrue(manager.statusJson(true, "/tmp/local-llm.sock").getBoolean("constrainedRamDevice"));
+    }
+
     private static void awaitThreadWaiting(AtomicReference<Thread> ref) throws InterruptedException {
         long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadlineNs) {

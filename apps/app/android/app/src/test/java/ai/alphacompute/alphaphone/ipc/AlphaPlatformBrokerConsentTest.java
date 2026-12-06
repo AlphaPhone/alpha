@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaLocalAgentRunner;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -57,5 +58,16 @@ public final class AlphaPlatformBrokerConsentTest {
         assertTrue(prefs.getBoolean("google-gmail-changes", false));
         assertFalse(prefs.getBoolean("google-calendar-edits", true));
         assertTrue("Broker consent update in local mode must keep local runner active", runner.isActive());
+    }
+
+    @Test
+    public void brokerLocalLlmEvictAllowsCoreAndSettingsAndRefusesUnprivilegedApps() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        assertTrue(AlphaAgentBrokerService.isLocalLlmEvictAllowed(policy, AlphaIpcContract.CORE_PACKAGE));
+        assertTrue(AlphaAgentBrokerService.isLocalLlmEvictAllowed(policy, "ai.alphacompute.settings"));
+        assertTrue(AlphaAgentBrokerService.isLocalLlmEvictAllowed(policy, "ai.alphacompute.os.settings"));
+        assertFalse(AlphaAgentBrokerService.isLocalLlmEvictAllowed(policy, "ai.alphacompute.notes"));
+        assertFalse(AlphaAgentBrokerService.isLocalLlmEvictAllowed(policy, "com.evil.app"));
+        assertFalse(AlphaAgentBrokerService.isLocalLlmEvictAllowed(policy, null));
     }
 }
