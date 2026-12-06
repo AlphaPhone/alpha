@@ -4,6 +4,7 @@ import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
 import ai.alphacompute.os.settings.screens.HubScreen
+import ai.alphacompute.os.settings.screens.LinuxTerminalScreen
 import ai.alphacompute.os.settings.screens.NotificationsScreen
 import ai.alphacompute.os.settings.screens.PhoneUseScreen
 import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
@@ -110,6 +111,7 @@ private fun AlphaSettingsNavApp(
 ) {
     val navController = rememberNavController()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val linuxClipboardFeedback by viewModel.linuxClipboardFeedback.collectAsStateWithLifecycle()
 
     LaunchedEffect(requestedRoute, routeRequestNonce) {
         val target = requestedRoute ?: return@LaunchedEffect
@@ -133,7 +135,6 @@ private fun AlphaSettingsNavApp(
                         launchSingleTop = true
                     }
                 },
-                onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
             )
         }
 
@@ -177,6 +178,28 @@ private fun AlphaSettingsNavApp(
                 onBack = { navController.popBackStack() },
                 onSelectTheme = viewModel::selectThemeMode,
                 onSelectNavMode = viewModel::selectNavPolicyMode,
+            )
+        }
+
+        composable(AlphaSettingsRoute.LINUX_TERMINAL) {
+            LaunchedEffect(Unit) {
+                if (state.linuxBridge.brokerConnected) {
+                    viewModel.refreshLinuxBridgeStatus()
+                }
+            }
+            LinuxTerminalScreen(
+                avfState = state.avfTerminal,
+                bridgeState = state.linuxBridge,
+                clipboardFeedback = linuxClipboardFeedback,
+                onBack = { navController.popBackStack() },
+                onRefresh = {
+                    viewModel.refreshAvfTerminal()
+                    viewModel.refreshLinuxBridgeStatus()
+                },
+                onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
+                onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
+                onRotateToken = viewModel::rotateLinuxBridgeToken,
+                onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
             )
         }
     }
