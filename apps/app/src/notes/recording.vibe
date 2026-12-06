@@ -18,6 +18,7 @@ import { ownerAt } from "../platform/index.vibe"
 import { Attempts, type SentBy } from "../runtime/index.vibe"
 import { type Job, answer, following, reacting, run, started, together } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
+import { shelfChanges } from "../runtime/shelf.vibe"
 import { NoteContent, audioIdOf, numberOf } from "./content.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -102,7 +103,26 @@ const display = Layer.effect(RecordingDisplay, effect {
   }
 })
 
+export type RecorderVisit = Pick<Rec.Recorder, "owner" | "take" | "capture">
+type Tells = Extract<Rec.Effect, { readonly tag: "Tells" }>
+type CommandCompletion = { readonly request: Tells; readonly acknowledged: boolean }
+
+service RecordingCommands {
+  readonly completed: Stream.Stream<CommandCompletion | undefined>
+  finish(request: Tells, acknowledged: boolean): void!!
+}
+
+const commands = Layer.effect(RecordingCommands, effect {
+  const shelf = createShelf<CommandCompletion | undefined>(undefined, { reset: () => undefined })
+  try Effect.addFinalizer(() => sync(() => { shelf.reset() }))
+  return { completed: shelfChanges(shelf), finish: (request: Tells, acknowledged: boolean) => sync(() => { shelf.set({ request, acknowledged }) }) }
+})
+
 type Scope = Rec.Machine | Mic.Machine | Notes | Editor | Voice | Link | Trash | Shell | Device | NoteDevice | NoteContent | NoteStore | Agent | TakeRegistry
+
+export function sameTake(state: Rec.Recorder, visit: RecorderVisit): boolean {
+  return state.owner === visit.owner && state.take === visit.take && state.capture === visit.capture
+}
 
 effect function currentTape(expectedOwner?: number): (Tape | undefined)!!(NoteDevice | Agent) {
   const device = try NoteDevice
@@ -195,15 +215,32 @@ effect function samples(tape: Tape, owner?: string): void!!(Rec.Machine | NoteCo
 }
 
 /** Before ending or pausing, sample the tail that Android has heard so even a short note is retained. */
-export effect function control(kind: "pause" | "resume" | "stop", take: number): void!!Scope {
+export effect function control(kind: "pause" | "resume" | "stop", take: number, visit?: RecorderVisit): (boolean | undefined)!!(Scope | RecordingCommands) {
   const recorder = try Rec.Machine
-  if ((try recorder.get()).take !== take) return
-  const tape = try currentTape()
+  const before = try recorder.get()
+  if (before.take !== take || (visit !== undefined && !sameTake(before, visit))) return false
+  const tape = try currentTape(visit?.owner)
   const current = try recorder.get()
-  if (current.take !== take) return
+  if (current.take !== take) return false
+  if (visit !== undefined) {
+    const expected = kind === "pause" ? "recording" : "paused"
+    const phase = kind === "pause" ? "Recording" : "Paused"
+    const id = try (try TakeRegistry).recordingFor(visit.owner, visit.take)
+    if (kind === "stop" || visit.capture <= 0 || !sameTake(current, visit) || current.phase !== phase || current.ask !== "NoAsk"
+      || current.calling || id === undefined || tape?.recordingId !== id || tape.state !== expected) return false
+  }
   if (tape !== undefined) try samples(tape)
-  if (kind === "resume") try ignore(recorder.send({ type: "resume", take, room: try room() }, From.owner))
-  else try ignore(recorder.send({ type: kind, take }, From.owner))
+  const event: Rec.Event = kind === "resume" ? { type: "resume", take, room: try room() } : { type: kind, take }
+  if (visit !== undefined && !sameTake(try recorder.get(), visit)) return false
+  const accepted = recorder.send(event, From.owner) catch () => undefined
+  if (accepted === undefined) return false
+  if (visit === undefined) return undefined
+  const request = accepted.out[0]
+  if (request?.tag !== "Tells" || request.capture !== visit.capture || request.command !== (kind === "pause" ? "Pause" : "Resume")) return undefined
+  const completed = (try RecordingCommands).completed
+  const ended = Stream.runHead(Stream.filter(completed, (result) => result?.request === request))
+  const result = Option.getOrUndefined(Option.flatten(try Effect.timeoutOption(ended, "4 seconds")))
+  return result?.acknowledged === true && sameTake(try recorder.get(), visit) ? true : undefined
 }
 
 effect function capture(fx: Extract<Rec.Effect, { readonly tag: "Captures" }>): void!!Scope {
@@ -226,15 +263,29 @@ effect function capture(fx: Extract<Rec.Effect, { readonly tag: "Captures" }>): 
   if (taken === undefined) try ignore(recorder.send({ type: "broke", capture: fx.capture }, phone))
 }
 
-effect function command(fx: Extract<Rec.Effect, { readonly tag: "Tells" }>): void!!Scope {
-  const tape = try currentTape()
-  if (tape === undefined || tape.recordingId === undefined) return
+effect function command(fx: Tells, visit: RecorderVisit): void!!(Scope | RecordingCommands) {
+  const recorder = try Rec.Machine
+  const motion = fx.command !== "End"
+  const tape = try currentTape(motion ? visit.owner : undefined)
+  const results = try RecordingCommands
+  if (tape === undefined || tape.recordingId === undefined) {
+    if (motion) try results.finish(fx, false)
+    return
+  }
   const id = tape.recordingId
+  if (motion) {
+    const registered = try (try TakeRegistry).recordingFor(visit.owner, visit.take)
+    if (visit.capture !== fx.capture || !sameTake(try recorder.get(), visit) || (registered !== undefined && registered !== id)) {
+      try results.finish(fx, false)
+      return
+    }
+  }
   const state = tape.state
   const device = try NoteDevice
   const moved = fx.command === "Pause" && state === "paused" || fx.command === "Resume" && state === "recording" || fx.command === "End" && state === "stopped"
     ? tape : device.command(id, fx.command) catch () => undefined
-  const recorder = try Rec.Machine
+  if (motion) try results.finish(fx, moved?.recordingId === id && moved.state === (fx.command === "Pause" ? "paused" : "recording")
+    && sameTake(try recorder.get(), visit))
   if (moved === undefined) try ignore(recorder.send({ type: "broke", capture: fx.capture }, phone))
   else {
     try samples(moved)
@@ -345,10 +396,10 @@ effect function eraseRecording(fx: Extract<Rec.Effect, { readonly tag: "Erases" 
   } catch () => ({ ...missing, known: false })
 }
 
-function carry(fx: Rec.Effect): Job<Rec.Event, Scope | KeyValueStore.KeyValueStore, SentBy<Actor>> {
+function carry(fx: Rec.Effect, accepted: Rec.Moved): Job<Rec.Event, Scope | RecordingCommands | KeyValueStore.KeyValueStore, SentBy<Actor>> {
   return match (fx) {
     when { tag: "Captures" }: run("capture", capture(fx), phone);
-    when { tag: "Tells" }: run("command", command(fx), phone);
+    when { tag: "Tells" }: run("command", command(fx, accepted.state), phone);
     when { tag: "Finishes" }: answer(`finish ${fx.ticket}`, commitRecording(fx), { type: "finished", ticket: fx.ticket, ok: false, known: false, note: 0 }, phone);
     when { tag: "Looks" }: answer("lookup", findRecording(fx), { type: "noteFound", ticket: fx.ticket, ok: false, note: 0 }, phone);
     when { tag: "WritesDown" }: answer("write discard", writeDiscard(fx), { type: "writtenDown", ticket: fx.ticket, ok: false }, phone);
@@ -517,4 +568,4 @@ export const recording = Layer.provideMerge(together(
   cleanupKept,
   updates,
   calls,
-), Layer.mergeAll(noteDevice, display, takeRegistry))
+), Layer.mergeAll(noteDevice, display, takeRegistry, commands))

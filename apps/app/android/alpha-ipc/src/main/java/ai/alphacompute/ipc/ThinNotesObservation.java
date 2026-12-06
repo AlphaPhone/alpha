@@ -251,6 +251,7 @@ public final class ThinNotesObservation {
             boolean notesVoicePlayback = "notes-voice-playback".equals(layer);
             boolean notesTranscribing = "notes-voice-transcribing".equals(layer);
             boolean notesPreviousFailed = "notes-previous-failed".equals(layer);
+            boolean notesActiveRecorder = "notes-recording-active".equals(layer);
             boolean notesCancelReview = "notes-voice-transcript-review".equals(layer) || "notes-trash-empty-review".equals(layer)
                 || "notes-link-remove-review".equals(layer);
             boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
@@ -262,7 +263,7 @@ public final class ThinNotesObservation {
                 case "notes-trash", "notes-linked-note", "notes-voice-note" -> "Back to notes";
                 default -> null;
             };
-            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesShare || notesVoicePlayback || notesTranscribing || notesPreviousFailed || notesCancelReview)
+            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesShare || notesVoicePlayback || notesTranscribing || notesPreviousFailed || notesCancelReview || notesActiveRecorder)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
                     || controls.length() > (notesOptions || notesVoice ? 4 : notesFolderRename || notesDetail || notesVoicePlayback || notesPreviousFailed ? 2 : 1))) return null;
             if (notesChecklist && !notesChecklistView(profile, layer)) return null;
@@ -420,7 +421,7 @@ public final class ThinNotesObservation {
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
             if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
-                && !digestList && !digestDraft && !appPermissions && !notesChecklist && !notesFolderRename && !notesActionsMenu && notesBack == null) return null;
+                && !digestList && !digestDraft && !appPermissions && !notesChecklist && !notesFolderRename && !notesActionsMenu && !notesActiveRecorder && notesBack == null) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
                 case "photos-video-info" -> "Video info";
@@ -436,6 +437,7 @@ public final class ThinNotesObservation {
                 case "notes-checklist-draft" -> "Checklist";
                 case "notes-share" -> "Share";
                 case "notes-voice-note", "notes-voice-playback" -> "Voice note";
+                case "notes-recording-active" -> "Voice recording";
                 case "notes-voice-transcribing" -> "Voice transcription";
                 case "notes-voice-transcript-review" -> "Review transcript";
                 case "notes-link-remove-review" -> "Remove web source?";
@@ -630,6 +632,8 @@ public final class ThinNotesObservation {
                     || ((notesTranscribing || VIEW.equals(profile.app().id()) && "Cancel transcription".equals(label))
                         && (!notesTranscribing || id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel transcription".equals(label)))
                     || (notesCancelReview && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
+                    || (notesActiveRecorder && (id == null || disabled || consequence != null || !"button".equals(role)
+                        || !("Pause".equals(label) || "Resume".equals(label))))
                     || (((notesChecklist && !notesMore && !notesDone && !notesAdd && !notesTitle && !notesItemField && !notesItemTick && !checklistBack && !checklistFormat)
                         || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
                         && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))

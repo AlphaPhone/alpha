@@ -2248,6 +2248,25 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    @Test public void admitsOnlyPauseOrResumeForTheSignedActiveNotesRecording() {
+        var notes = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
+        String screen = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-recording-active","revision":10,
+             "controls":[{"role":"button","label":"Pause","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c6"}]}
+            """;
+        for (String label : List.of("Pause", "Resume")) {
+            var offer = ThinNotesObservation.offer(notes, screen.replace("Pause", label));
+            assertNotNull(offer);
+            assertEquals("Voice recording", offer.publicTitle());
+            assertEquals(List.of(label), offer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        }
+        assertNull(ThinNotesObservation.offer(wrongCarrier, screen));
+        assertNull(ThinNotesObservation.offer(notes, screen.replace("Pause", "Stop recording")));
+        assertNull(ThinNotesObservation.offer(notes, screen.replace("Pause", "Discard recording")));
+        assertNull(ThinNotesObservation.offer(notes, screen.replace("\"button\"", "\"field\"")));
+    }
+
     @Test public void admitsExactSignedNotesVoicePlaybackControls() {
         var policy = AlphaSuitePolicy.defaults();
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);

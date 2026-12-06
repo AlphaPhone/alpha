@@ -1,14 +1,18 @@
 // spec/app/notes/recording.md, "Story: Record a voice note"; spec/app/notes/recording.md, "Story: Discard a recording"; spec/app/notes/microphone.md, "The owner's screen reader hears Mic unavailable after asking to record while the browser denies the microphone"
 import { Button, cn } from "@repo/ui";
+import { Effect } from "effect";
 import { Check, Mic, Pause, Square } from "lucide-react";
-import { type ReactNode, type Ref, useCallback, useRef, useSyncExternalStore } from "react";
+import { type MouseEvent, type ReactNode, type Ref, useCallback, useRef, useSyncExternalStore } from "react";
 import { useMachine as useMic } from "../../gen/app__notes__microphone.react.ts";
 import { useMachine } from "../../gen/app__notes__recording.react.ts";
+import { Machine } from "../../gen/app__notes__recording.effect.vibe";
 import type { Event } from "../../gen/app__notes__recording.ts";
 import { useMachine as useVoice } from "../../gen/app__notes__voice.react.ts";
 import { NoteDevice } from "../platform/index.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
-import { RecordingDisplay, control, levelCount } from "./recording.vibe";
+import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { RecordingDisplay, control, levelCount, sameTake, type RecorderVisit } from "./recording.vibe";
 import { From } from "../runtime/index.vibe";
 
 function elapsed(seconds: number): string {
@@ -21,6 +25,8 @@ function elapsed(seconds: number): string {
 }
 
 const actionClass = "h-auto min-h-14 min-w-0 flex-1 whitespace-normal rounded-lg px-4 py-3 text-md in-data-[alpha-title-row]:flex-none";
+const motionLayer = "notes-recording-active";
+type Motion = "pause" | "resume";
 
 const silence: readonly number[] = [];
 
@@ -69,11 +75,13 @@ type RecorderFrameProps = {
   readonly details?: ReactNode;
   readonly review?: ReactNode;
   readonly actions: ReactNode;
+  readonly motionScope?: boolean;
 };
 
-function RecorderFrame({ seconds, levels, status, spoken = status, onDiscard, discardRef, details, review, actions }: RecorderFrameProps) {
+function RecorderFrame({ seconds, levels, status, spoken = status, onDiscard, discardRef, details, review, actions, motionScope }: RecorderFrameProps) {
   return (
-    <section aria-label="Voice recording" className="@container flex min-h-0 flex-1 flex-col px-6" data-alpha-subview="notes-recording">
+    <section aria-label="Voice recording" className="@container flex min-h-0 flex-1 flex-col px-6" data-alpha-subview="notes-recording"
+      data-alpha-thin-layer={motionScope ? motionLayer : undefined} data-alpha-thin-describe={motionScope ? "" : undefined}>
       <header className="flex min-h-14 shrink-0 items-center gap-4">
         <h2 className="flex-1 font-display text-title leading-serif font-light">Voice note</h2>
         <Button ref={discardRef} variant="ghost" className="min-w-0 px-1 font-normal text-muted-foreground" aria-label="Discard recording"
@@ -132,7 +140,6 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   if (state === undefined) return null;
   const send = (event: Event) => void recording.send(event, From.owner);
   const can = (event: Event) => recording.can(event, "Owner");
-  const run = (action: "pause" | "resume" | "stop") => void runtime.runPromise(control(action, state.take));
   const room = {
     allowed: mic.state?.mic.grant === "Granted",
     free: device.available,
@@ -151,9 +158,58 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const confirmDiscard = { type: "confirmDiscard", take: state.take } as const;
   const canCancel = can(cancelDiscard);
   const status = active ? (measuring ? "Recording" : "Starting…") : paused ? "Paused" : turning ? "Saving…" : "";
+  const motionScope = (active || paused) && matchingTake && state.owner > 0 && state.take > 0 && state.capture > 0
+    && !confirming && !state.recovered && !state.calling;
+  const pause = { type: "pause", take: state.take } as const;
+  const offersMotion = motionScope && (active ? can(pause) : can(resume));
+  const visit: RecorderVisit = { owner: state.owner, take: state.take, capture: state.capture };
+  const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const phaseFor = (kind: Motion) => kind === "pause" ? "Paused" : "Recording";
+  const sameVisit = (current: ReturnType<typeof read>) => sameTake(current, visit) && current.ask === "NoAsk" && !current.calling;
+  const captureMotion = (button: HTMLButtonElement, kind: Motion) => {
+    const pane = button.closest(`[data-alpha-thin-layer="${motionLayer}"]`);
+    const current = read();
+    if (!offersMotion || !pane || !sameVisit(current) || current.phase !== (kind === "pause" ? "Recording" : "Paused")) return undefined;
+    const attempt = { applied: false };
+    return { attempt, confirmed: (anchor: Element) => {
+      const after = read();
+      return attempt.applied && anchor === pane && pane.isConnected && sameVisit(after) && after.phase === phaseFor(kind)
+        && pane.querySelector('[role="status"]')?.textContent?.trim() === phaseFor(kind);
+    } };
+  };
+  let proposedMotion: ReturnType<typeof captureMotion>;
+  const motionProps = (kind: Motion) => ({
+    ref: offersMotion ? (button: HTMLButtonElement | null) => {
+      if (!button) return;
+      return thinScreenDestination(button, () => {
+        proposedMotion = captureMotion(button, kind);
+        return proposedMotion?.confirmed;
+      }, `${visit.owner}/${visit.take}/${visit.capture}/${kind}`, "read");
+    } : undefined,
+    "data-alpha-thin-control": offersMotion ? motionLayer : undefined,
+    "data-screen-press-receipt": offersMotion ? "" : undefined,
+    "data-screen-observe-only": offersMotion ? undefined : "",
+    onClick: (event: MouseEvent<HTMLButtonElement>) => {
+      const button = event.currentTarget;
+      const captured = proposedMotion ?? captureMotion(button, kind);
+      proposedMotion = undefined;
+      const moved = runtime.runPromise(control(kind, state.take, motionScope && !event.isTrusted ? visit : undefined));
+      reportScreenPress(button, moved.then((result) => {
+        if (result === false) return false;
+        if (captured) captured.attempt.applied = result === true;
+        return () => {
+          const root = seeScreen(button.ownerDocument)?.root;
+          const selector = `[data-alpha-thin-layer="${motionLayer}"]`;
+          const pane = root?.matches(selector) ? root : root?.querySelector(selector);
+          return pane != null && pane.getClientRects().length > 0 && captured?.confirmed(pane) === true;
+        };
+      }));
+    },
+  });
 
   return <RecorderFrame seconds={seconds} levels={<TakeLevels runtime={runtime} owner={state.owner} take={state.take} measuring={measuring} />} status={status}
     spoken={paused && state.recovered ? "Recovered recording" : status}
+    motionScope={motionScope}
     onDiscard={can(askDiscard) ? () => send(askDiscard) : undefined}
     discardRef={discardRef}
     details={state.phase === "Failed" && <p role="alert" className="sr-only">
@@ -173,13 +229,13 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
     actions={<>
       {(active || paused || turning) && (
         active
-          ? <Button variant="secondary" className={actionClass} disabled={!can({ type: "pause", take: state.take })} onClick={() => run("pause")}><Pause className="size-5" /> Pause</Button>
-          : <Button variant="secondary" className={actionClass} disabled={!can(resume)} onClick={() => run("resume")}><Mic className="size-5" /> Resume</Button>
+          ? <Button variant="secondary" className={actionClass} disabled={!can(pause)} {...motionProps("pause")}><Pause className="size-5" /> Pause</Button>
+          : <Button variant="secondary" className={actionClass} disabled={!can(resume)} {...motionProps("resume")}><Mic className="size-5" /> Resume</Button>
       )}
       {can({ type: "lookUp" }) && <Button variant="secondary" className={actionClass} onClick={() => send({ type: "lookUp" })}>Check again</Button>}
       {canSave
         ? <Button className={actionClass} onClick={() => send({ type: "keepPartial" })}><Check className="size-5" /> Save recording</Button>
-        : <Button className={actionClass} disabled={!canStop} onClick={() => run("stop")}><Square className="size-5" /> {turning ? "Saving…" : "Stop recording"}</Button>}
+        : <Button className={actionClass} disabled={!canStop} onClick={() => void runtime.runPromise(control("stop", state.take))}><Square className="size-5" /> {turning ? "Saving…" : "Stop recording"}</Button>}
     </>}
   />;
 }

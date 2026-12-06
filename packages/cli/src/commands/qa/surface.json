@@ -517,6 +517,7 @@
     {"id":"notes.share","area":"notes","kind":"flow","what":"Share a note","cases":["notes-files.open-note-menu-to-share","notes-files.share-note","help.share-note"],"journeys":["notes.test.tsx"]},
     {"id":"notes.import-export","area":"notes","kind":"flow","what":"Import and export a text file","cases":["notes-files.save-note-as-file","help.save-note-as-file"],"journeys":[]},
     {"id":"notes.link","area":"notes","kind":"open","what":"Open a link note","cases":["help.link-note"],"journeys":[]},
+    {"id":"notes.recorder-motion","area":"notes","kind":"flow","what":"Pause or resume the owner's active recording and confirm the native response","cases":[],"journeys":["notes.browser.test.tsx","notes.test.tsx"]},
     {"id":"notes.folder-create","area":"notes","kind":"crud-create","resource":"notes folder","what":"Create a folder after a review, from Notes or from Home","cases":["notes-files.create-folder","notes-files.create-folder-from-home"],"journeys":["notes.test.tsx"]},
     {"id":"notes.folder-list","area":"notes","kind":"crud-read","resource":"notes folder","what":"Say which folders I have","cases":["notes-files.folder-gone","notes-files.home-folder-gone"],"journeys":["notes.test.tsx"]},
     {"id":"notes.folder-show","area":"notes","kind":"button","what":"Show one folder's notes","cases":["notes-files.show-folder-to-delete","notes-files.show-home-folder"],"journeys":["notes.test.tsx"]},

@@ -391,6 +391,114 @@ it('Launcher Notes details (spec/app/notes/linkNote.md, "Story: Leave a link not
   await close();
 });
 
+it('Launcher recorder commands (spec/app/notes/recording.md, "Story: Record a voice note")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  const review = textReview(world.notes.owner, "pause-launcher-tape", { type: "screen_press", label: "Pause" });
+  world.telephony.textReview = review;
+  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
+  const asking = assistant.runtime(alpha);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  await page.getByRole("button", { name: "Record voice note", exact: true }).click();
+  const recorder = page.getByRole("region", { name: "Voice recording", exact: true });
+  await expect.element(recorder.getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
+  await expect.poll(() => world.notes.tape.state).toBe("recording");
+  world.notes.tape.durationMs = 3_000;
+  world.notes.tapeChanged();
+  await expect.element(recorder.getByText("Recording", { exact: true })).toBeVisible();
+  const retained = recorder.element();
+  const native = world.notes.tape.recordingId;
+  const revision = world.notes.revision;
+  const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  const send = async (label: "Pause" | "Resume", id: string) => {
+    const open = ask.getByRole("button", { name: "Open conversation", exact: true });
+    if (open.query() !== null) await open.click();
+    await ask.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Checking the recorder."];
+    world.ask.nextActions = () => {
+      if (id === review.proposal.id) return bindDirect(world, review);
+      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
+      return [directProposal(id)];
+    };
+    await ask.getByRole("button", { name: "Send", exact: true }).click();
+    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+  };
+  const check = async (label: "Pause" | "Resume", id: string, before: "recording" | "paused", drawn: "Recording" | "Paused", succeeds: boolean) => {
+    const acknowledgement = Promise.withResolvers<void>();
+    void acknowledgement.promise.catch(() => undefined);
+    world.notes.commandGate = acknowledgement.promise;
+    try {
+      await send(label, id);
+      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", controls: expect.arrayContaining([{ role: "button", label }]) } });
+      await expect.element(recorder.getByText(drawn, { exact: true })).toBeVisible();
+      await later(alpha, 350);
+      expect(world.notes.tape.state).toBe(before);
+      expect(review.receipts).not.toContainEqual(expect.objectContaining({ operationId: id, outcome: "applied" }));
+    } finally {
+      delete world.notes.commandGate;
+      if (succeeds) acknowledgement.resolve();
+      else acknowledgement.reject(new Error("The recorder did not acknowledge the command"));
+    }
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: id, outcome: succeeds ? "applied" : "unknown" }));
+    expect(recorder.element()).toBe(retained);
+  };
+  await check("Pause", review.proposal.id, "recording", "Paused", true);
+  expect(world.notes.tape.state).toBe("paused");
+  await check("Resume", "resume-launcher-tape", "paused", "Recording", true);
+  expect(world.notes.tape.state).toBe("recording");
+  await check("Pause", "unacknowledged-launcher-pause", "recording", "Paused", false);
+  // spec/app/notes/recording.md, "A microphone error, or the microphone taken away, stops the recording and keeps every segment already written"
+  await expect.poll(() => world.notes.tape.state).toBe("stopped");
+  expect({ requests: world.notes.told, recording: world.notes.tape.recordingId, revision: world.notes.revision })
+    .toEqual({ requests: ["Start", "Pause", "Resume", "End"], recording: native, revision });
+  await close();
+});
+
+it('Standalone recorder commands (spec/app/notes/recording.md, "Story: Record a voice note")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  const { close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  await page.getByRole("button", { name: "Record voice note", exact: true }).click();
+  const recorder = page.getByRole("region", { name: "Voice recording", exact: true });
+  await expect.element(recorder.getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
+  await expect.poll(() => world.notes.tape.state).toBe("recording");
+  world.notes.tape.durationMs = 3_000;
+  world.notes.tapeChanged();
+  await expect.element(recorder.getByText("Recording", { exact: true })).toBeVisible();
+  const retained = recorder.element();
+  const tape = world.notes.tape.recordingId;
+  const offer = read()?.offer;
+  expect(offer).toMatchObject({ layer: "notes-recording-active", controls: [{ role: "button", label: "Pause", id: expect.any(String) }] });
+  expect(JSON.stringify(offer)).not.toContain(tape);
+  const id = offer?.controls[0]?.id ?? "";
+  const acknowledgement = Promise.withResolvers<void>();
+  world.notes.commandGate = acknowledgement.promise;
+  try {
+    expect(host.alphaThinScreen?.perform(id)).toBe("pending");
+    await expect.element(recorder.getByText("Paused", { exact: true })).toBeVisible();
+    expect(host.alphaThinScreen?.status(id)).toBe("pending");
+    expect(world.notes.tape.state).toBe("recording");
+  } finally {
+    delete world.notes.commandGate;
+    acknowledgement.resolve();
+  }
+  await expect.poll(() => host.alphaThinScreen?.status(id)).toBe("applied");
+  expect(world.notes.tape.state).toBe("paused");
+  expect(host.alphaThinScreen?.perform(id)).toBe("refused");
+  await pressNamed("Resume");
+  expect({ motion: world.notes.tape.state, recording: world.notes.tape.recordingId, requests: world.notes.told })
+    .toEqual({ motion: "recording", recording: tape, requests: ["Start", "Pause", "Resume"] });
+  expect(recorder.element()).toBe(retained);
+  await close();
+});
+
 // spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "The owner narrows the list to a folder, and clears the filter"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Select and delete notes")', async () => {
   onTestFinished(closeAll);
