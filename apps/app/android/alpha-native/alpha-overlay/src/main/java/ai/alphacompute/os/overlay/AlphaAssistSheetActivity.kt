@@ -20,12 +20,15 @@ import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
+import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.theme.AlphaOverlayTheme
 import ai.alphacompute.os.overlay.voice.OverlayVoiceController
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Pure native Android 16 system assistant translucent bottom sheet activity.
@@ -45,6 +48,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private lateinit var voiceController: OverlayVoiceController
     private var connectionObserverJob: Job? = null
     private var activeChatJob: Job? = null
+    private var screenshotDecodeJob: Job? = null
     private var pendingInitialPrompt: String? = null
 
     private val audioPermissionLauncher = registerForActivityResult(
@@ -110,6 +114,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         )
                     },
                     onDismiss = { finish() },
+                    onRemoveScreenshot = { attachmentId ->
+                        sheetState = AssistSheetReducer.removeScreenshot(sheetState, attachmentId)
+                    },
                 )
             }
         }
@@ -157,6 +164,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             }
         }
         activeChatJob = null
+        screenshotDecodeJob?.cancel()
+        screenshotDecodeJob = null
         voiceController.stop()
         agentClient.unbind()
         super.onStop()
@@ -196,19 +205,31 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     private fun submitAndPersist(prompt: String) {
-        val attachments = sheetState.sharedAttachments
+        val images = sheetState.attachedScreenshots.map { it.toWireImage() }
+        val attachments = sheetState.sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val activeContext = sheetState.activeContext
         val started = AssistSheetReducer.beginSubmission(sheetState, prompt) ?: return
         val (pendingState, turnId) = started
+        val resolvedPrompt = pendingState.turns.lastOrNull { it.id == turnId }?.userPrompt ?: prompt.trim()
         sheetState = pendingState
         activeChatJob?.cancel()
         activeChatJob = lifecycleScope.launch {
-            val outcome = agentClient.sendChat(
-                prompt = prompt.trim(),
-                activeContext = activeContext,
-                sharedAttachments = attachments,
-                nextSnapId = sheetState.nextSnapId,
-            )
+            val outcome = if (images.isNotEmpty()) {
+                agentClient.sendChat(
+                    prompt = resolvedPrompt,
+                    activeContext = activeContext,
+                    sharedAttachments = attachments,
+                    images = images,
+                    nextSnapId = sheetState.nextSnapId,
+                )
+            } else {
+                agentClient.sendChat(
+                    prompt = resolvedPrompt,
+                    activeContext = activeContext,
+                    sharedAttachments = attachments,
+                    nextSnapId = sheetState.nextSnapId,
+                )
+            }
             val settled = when (outcome) {
                 is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success ->
                     AssistSheetReducer.completeSubmission(sheetState, turnId, outcome.reply)
@@ -228,12 +249,49 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private fun applyIncomingIntent(intent: Intent?) {
         if (intent == null) return
 
+        val streamUris = extractStreamUris(intent)
+        val sourcePackage = intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
+            ?: intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_LEGACY_SOURCE_PACKAGE)
+            ?: intent.getStringExtra(EXTRA_ASSIST_PACKAGE)
+        val screenshotIntent = ScreenshotAttachmentCodec.parseIncomingIntent(
+            action = intent.action,
+            mimeType = intent.type,
+            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            streamUris = streamUris,
+            sourcePackage = sourcePackage,
+        )
+        if (screenshotIntent != null && (screenshotIntent.isScreenshotAction || screenshotIntent.imageUris.isNotEmpty())) {
+            if (!screenshotIntent.blockedSelfCapture && screenshotIntent.imageUris.isNotEmpty()) {
+                if (screenshotIntent.draftText.isNotEmpty()) {
+                    sheetState = AssistSheetReducer.updateComposer(sheetState, screenshotIntent.draftText)
+                }
+                decodeAndAttachScreenshots(
+                    rawUris = screenshotIntent.imageUris,
+                    suggestedDisplayName = screenshotIntent.suggestedDisplayName,
+                )
+            } else if (screenshotIntent.draftText.isNotEmpty()) {
+                sheetState = AssistSheetReducer.updateComposer(sheetState, screenshotIntent.draftText)
+            }
+            val explicitPkg = intent.getStringExtra(EXTRA_ASSIST_PACKAGE)
+                ?: sourcePackage?.takeIf { !ScreenshotAttachmentCodec.isSelfScreenshotSource(it) }
+            val resolvedLabel = explicitPkg?.let { agentClient.resolveInstalledAppLabel(it) }
+            AlphaOverlayBrokerProtocol.extractAssistContext(
+                webUri = intent.getStringExtra(EXTRA_ASSIST_WEB_URI),
+                packageName = explicitPkg,
+                appLabel = resolvedLabel,
+            )?.let { extracted ->
+                sheetState = AssistSheetReducer.withForegroundContext(sheetState, extracted)
+            }
+            return
+        }
+
         val sharedPayload = AlphaOverlayBrokerProtocol.extractSharedPrompt(
             action = intent.action,
             mimeType = intent.type,
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
             text = intent.getStringExtra(Intent.EXTRA_TEXT),
-            streamUris = extractStreamUris(intent),
+            streamUris = streamUris,
         )
         if (sharedPayload != null) {
             sheetState = AssistSheetReducer.applySharedPayload(sheetState, sharedPayload)
@@ -273,16 +331,44 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
     }
 
+    private fun decodeAndAttachScreenshots(
+        rawUris: List<String>,
+        suggestedDisplayName: String? = null,
+    ) {
+        if (rawUris.isEmpty()) return
+        screenshotDecodeJob?.cancel()
+        val parsedUris = rawUris
+            .take(ScreenshotAttachmentCodec.MAX_ATTACHMENTS)
+            .mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+        if (parsedUris.isEmpty()) return
+        screenshotDecodeJob = lifecycleScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                parsedUris.mapIndexedNotNull { index, uri ->
+                    ScreenshotAttachmentCodec.decodeFromContentUri(
+                        context = applicationContext,
+                        uri = uri,
+                        fallbackIndex = index + 1,
+                        suggestedDisplayName = suggestedDisplayName,
+                    )
+                }
+            }
+            if (decoded.isNotEmpty()) {
+                sheetState = AssistSheetReducer.attachScreenshots(sheetState, decoded)
+            }
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun extractStreamUris(intent: Intent): List<String> {
-        return when (intent.action) {
-            Intent.ACTION_SEND -> {
+        val collected = LinkedHashSet<String>()
+        when (intent.action) {
+            Intent.ACTION_SEND, ScreenshotAttachmentCodec.ACTION_ADD_SCREENSHOT_TO_CHAT -> {
                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
                 }
-                listOfNotNull(uri?.toString())
+                if (uri != null) collected += uri.toString()
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -290,10 +376,20 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 } else {
                     intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
                 }
-                uris?.map { it.toString() }.orEmpty()
+                uris?.forEach { collected += it.toString() }
             }
-            else -> emptyList()
         }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (index in 0 until clip.itemCount) {
+                clip.getItemAt(index)?.uri?.let { collected += it.toString() }
+            }
+        }
+        val dataUri = intent.data
+        if (dataUri != null && "content".equals(dataUri.scheme, ignoreCase = true)) {
+            collected += dataUri.toString()
+        }
+        return collected.toList()
     }
 
     data class AssistLaunchRequest(

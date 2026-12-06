@@ -67,7 +67,7 @@ case "$1" in
       ip=10.209.0.3; flavor=n2-standard-32; ttl=6h
     fi
     gcloud compute instances create "$machine" "${place[@]}" --quiet --machine-type="$flavor" \
-      --image="$name" --image-project="$project" --boot-disk-size=1500GB --boot-disk-type=pd-balanced \
+      --image="$name" --image-project="$project" --boot-disk-size=1500GB --boot-disk-type=pd-ssd \
       --subnet=alpha-pixel-release --private-network-ip="$ip" --no-address --scopes=cloud-platform \
       --service-account="${account}@${project}.iam.gserviceaccount.com" \
       --metadata="$metadata" \

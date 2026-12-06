@@ -72,7 +72,8 @@ object AlphaThemeSync {
     fun notifyThemeChanged(context: Context) {
         runCatching {
             val uri = AlphaThemeContract.ACTIVE_THEME_URI ?: return
-            context.applicationContext.contentResolver.notifyChange(uri, null)
+            val resolver = context.applicationContext?.contentResolver ?: context.contentResolver
+            resolver.notifyChange(uri, null)
         }
     }
 
@@ -112,10 +113,14 @@ fun rememberAlphaThemeMode(
 
     DisposableEffect(context, lifecycleOwner, fallback) {
         val appContext = context.applicationContext ?: context
+        val mainHandler = Handler(Looper.getMainLooper())
+        var disposed = false
         val refresh = {
-            themeMode = AlphaThemeSync.readActiveThemeMode(appContext, fallback)
+            if (!disposed) {
+                themeMode = AlphaThemeSync.readActiveThemeMode(appContext, fallback)
+            }
         }
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        val observer = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
                 refresh()
             }
@@ -141,6 +146,8 @@ fun rememberAlphaThemeMode(
         refresh()
 
         onDispose {
+            disposed = true
+            mainHandler.removeCallbacksAndMessages(null)
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             if (observerRegistered) {
                 runCatching {
