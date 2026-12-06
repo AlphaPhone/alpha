@@ -23,7 +23,7 @@ import type { Alpha } from "../src/runtime/area.tsx";
 import { closeAll, drawn, later, open, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
-import { submitTyped } from "./review-support.tsx";
+import { approveButtons, directProposal, reviewProposal, submitTyped } from "./review-support.tsx";
 
 underAct();
 
@@ -34,7 +34,8 @@ afterEach(async () => {
 
 interface TurnSent {
   readonly observation?: { readonly view: string; readonly sensitive?: boolean };
-  readonly screen?: { readonly controls: ReadonlyArray<{ readonly label: string; readonly disabled?: true }> };
+  readonly screen?: { readonly layer?: string; readonly controls: ReadonlyArray<{ readonly label: string; readonly disabled?: true; readonly consequence?: string; readonly answers?: true }> };
+  readonly pendingReviews?: ReadonlyArray<unknown>;
 }
 
 const askMounts = (view: "Settings" | "Wallet"): Mount[] => [
@@ -220,7 +221,7 @@ describe("screen-dom and screen-control security hardening", () => {
     act(() => { root.unmount(); });
   });
 
-  it('describes a question the owner is asked as the layer in front, its going-ahead buttons consequential and its way out not, while an email\'s subject, body and Send and a review of what the agent may read stay withheld (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', () => {
+  it('describes a question the owner is asked as the layer in front, its going-ahead buttons consequential answers of it and its way out not, while an email\'s subject, body and Send and a review of what the agent may read stay withheld (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', () => {
     mountPage("<main><h1>Inbox</h1></main>");
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -233,29 +234,30 @@ describe("screen-dom and screen-control security hardening", () => {
       return { layer: screen?.layer, controls: screen?.controls.map(({ control }) => control), leaks: withheldWords.test(screen?.text ?? "") };
     };
     const button = (label: string, consequence?: "outward" | "destructive") => ({ role: "button", label, ...(consequence === undefined ? {} : { consequence }) });
+    const answer = (label: string, consequence: "outward" | "destructive") => ({ ...button(label, consequence), answers: true });
     const list: ReminderListRecord = { id: "list-pantry", name: "QA Pantry", color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: 0, updatedAtMs: 0 };
     const draft = { from: "owner@example.com", to: [{ address: "lena@example.com", valid: true }], subject: "Draft subject", text: "Bring limes at 7.", attachments: ["itinerary.pdf"], onCancel: nothing, onConfirm: nothing };
 
     expect(seen(<InboxDiscardDialog open onDiscard={nothing} onKeep={nothing} />)).toEqual({
-      layer: "Discard this draft?", controls: [button("Keep"), button("Discard", "destructive")], leaks: false,
+      layer: "Discard this draft?", controls: [button("Keep"), answer("Discard", "destructive")], leaks: false,
     });
     expect(seen(<InboxDiscardDialog open drafts={[{ id: 1, subject: "Rent for March" }]} onDiscard={nothing} onKeep={nothing} />)).toEqual({
-      layer: "Delete 1 local draft?", controls: [button("Cancel"), button("Delete", "destructive")], leaks: false,
+      layer: "Delete 1 local draft?", controls: [button("Cancel"), answer("Delete", "destructive")], leaks: false,
     });
     expect(seen(<InboxChangeReview open operation="archive" messages={[{ id: "m1", sender: "Lena Ruiz", subject: "Friday tacos" }]} onConfirm={nothing} onCancel={nothing} />)).toEqual({
-      layer: "Archive 1 email?", controls: [button("No"), button("Yes", "outward")], leaks: false,
+      layer: "Archive 1 email?", controls: [button("No"), answer("Yes", "outward")], leaks: false,
     });
     expect(seen(<InboxChangeReview open operation="trash" messages={[{ id: "m1", sender: "Lena Ruiz", subject: "Friday tacos" }, { id: "m2", sender: "Ana Torres", subject: "" }]} onConfirm={nothing} onCancel={nothing} />)).toEqual({
-      layer: "Move to Trash 2 emails?", controls: [button("No"), button("Yes", "destructive")], leaks: false,
+      layer: "Move to Trash 2 emails?", controls: [button("No"), answer("Yes", "destructive")], leaks: false,
     });
     expect(seen(<InboxDraftReview open operation="send" {...draft} />)).toEqual({
       layer: "Send this email?", controls: [button("Cancel")], leaks: false,
     });
     expect(seen(<InboxDraftReview open operation="save" {...draft} />)).toEqual({
-      layer: "Save to Gmail Drafts?", controls: [button("Cancel"), button("Save", "outward")], leaks: false,
+      layer: "Save to Gmail Drafts?", controls: [button("Cancel"), answer("Save", "outward")], leaks: false,
     });
     expect(seen(<DeleteListDialog list={list} itemCount={2} onClose={nothing} onDelete={nothing} />)).toEqual({
-      layer: "Delete “QA Pantry”?", controls: [button("Move reminders to Reminders", "destructive"), button("Delete list and reminders", "destructive"), button("Cancel"), button("Cancel delete list")], leaks: false,
+      layer: "Delete “QA Pantry”?", controls: [answer("Move reminders to Reminders", "destructive"), answer("Delete list and reminders", "destructive"), button("Cancel"), button("Cancel delete list")], leaks: false,
     });
     expect(seen(<ConfirmDialog open title="Open private page?" confirmLabel="Open in browser" onConfirm={nothing} onCancel={nothing} />)).toEqual({
       layer: "Open private page?", controls: [button("Cancel"), button("Open in browser", "outward")], leaks: false,
@@ -277,7 +279,7 @@ describe("screen-dom and screen-control security hardening", () => {
     try {
       const owner = () => Promise.resolve(true);
       const press = { type: "screen_press", label: "Next" } as const;
-      const clock = screenVisit(screenShown("clock", 1, false, true), "Press Next");
+      const clock = screenVisit(screenShown("clock", 1, false, true, false), "Press Next");
       const pressed = await runtime.runPromise(screenAction(press, owner, false, clock));
       expect(pressed).toEqual({ kind: "applied" });
       expect(clicks).toBe(1);
@@ -287,7 +289,7 @@ describe("screen-dom and screen-control security hardening", () => {
       timer.maxLength = 4;
       timer.value = "Tea";
       page.querySelector("main")?.appendChild(timer);
-      const timerVisit = screenVisit(screenShown("clock", 1, false, true), "Fill Timer label");
+      const timerVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
       const timerFill = { type: "screen_fill", label: "Timer label", value: "🚀🚀" } as const;
       expect(await runtime.runPromise(screenAction({ ...timerFill, value: "🚀🚀x" }, owner, false, timerVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
       expect(timer.value).toBe("Tea");
@@ -299,7 +301,7 @@ describe("screen-dom and screen-control security hardening", () => {
       cities.setAttribute("aria-label", "City");
       cities.innerHTML = '<option value="home">Home</option><option value="il">Springfield</option><option value="ma">Springfield</option><optgroup disabled><option value="ny">New York</option><option value="la">Hidden</option></optgroup><option value="la">Los Angeles</option>';
       page.querySelector("main")?.appendChild(cities);
-      const cityVisit = screenVisit(screenShown("clock", 1, false, true), "Fill City");
+      const cityVisit = screenVisit(screenShown("clock", 1, false, true, false), "Fill City");
       const cityFill = { type: "screen_fill", label: "City" } as const;
       for (const value of ["New York", "Springfield", "Los Angeles"]) {
         expect(await runtime.runPromise(screenAction({ ...cityFill, value }, owner, false, cityVisit))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
@@ -342,7 +344,7 @@ describe("screen-dom and screen-control security hardening", () => {
       layer.querySelector("button")?.addEventListener("click", () => { layerClicks += 1; });
       document.body.appendChild(layer);
       try {
-        const original = screenVisit(screenShown("clock", 1, false, true), "Press Next");
+        const original = screenVisit(screenShown("clock", 1, false, true, false), "Press Next");
         const overlap = layer.cloneNode(true);
         document.body.appendChild(overlap);
         expect(screenRunNow(press, false, original)).toBe("ControlNotRun");
@@ -350,7 +352,7 @@ describe("screen-dom and screen-control security hardening", () => {
         layer.setAttribute("data-state", "closed");
         layer.setAttribute("data-state", "open");
         expect(await runtime.runPromise(screenAction(press, owner, false, original))).toEqual({ kind: "refused", code: NOT_DISPATCHED });
-        const reopened = screenVisit(screenShown("clock", 1, false, true), "Press Next");
+        const reopened = screenVisit(screenShown("clock", 1, false, true, false), "Press Next");
         expect(await runtime.runPromise(screenAction(press, owner, false, reopened))).toEqual({ kind: "applied" });
         expect(layerClicks).toBe(1);
       } finally {
@@ -361,7 +363,7 @@ describe("screen-dom and screen-control security hardening", () => {
       field.setAttribute("aria-label", "Search");
       home.appendChild(field);
       const fill = { type: "screen_fill", label: "Search", value: "draft" } as const;
-      const seen = screenShown("home", 2, false, true);
+      const seen = screenShown("home", 2, false, true, false);
       expect(seen?.description.controls.map((control) => control.label)).toEqual(["Next", "Search"]);
       const refusal = { kind: "refused", code: NOT_DISPATCHED };
       const named = screenVisit(seen, "Please tap Next.");
@@ -383,7 +385,7 @@ describe("screen-dom and screen-control security hardening", () => {
       let dialogClicks = 0;
       dialog.querySelector("button")?.addEventListener("click", () => { dialogClicks += 1; });
       document.body.appendChild(dialog);
-      const overlay = screenVisit(screenShown("home", 2, false, true), "Press Next");
+      const overlay = screenVisit(screenShown("home", 2, false, true, false), "Press Next");
       expect(screenRunNow(press, true, overlay)).toBe("ControlNotRun");
       expect(await runtime.runPromise(screenAction(press, owner, true, named))).toEqual(refusal);
       expect(dialogClicks).toBe(0);
@@ -422,6 +424,67 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     }, { timeout: 10_000 });
     await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, "Settings") && s.assistant === "Sheet");
     await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "General");
+  });
+
+  it('Let my agent see the screen in front and work its controls: under "Discard this draft?" the turn describes Discard as its answer, which runs at once as the owner\'s own direct request and never draws a card, and while a card waits for a yes no answer is described (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, image: true };
+    const review = textReview(world.notes.owner, "review-keep", { type: "screen_press", label: "Keep" });
+    world.telephony.textReview = review;
+    const { alpha, runtime } = await askOver(world, "Settings", "Sheet");
+    let discarded = 0;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const question = createRoot(host);
+    act(() => { question.render(<InboxDiscardDialog open onDiscard={() => { discarded += 1; }} onKeep={() => undefined} />); });
+    const sent = (turn: number) => world.ask.metadata?.[turn] as TurnSent | undefined;
+    const discardSent = (turn: number) => sent(turn)?.screen?.controls.find(({ label }) => label === "Discard");
+    const turnDone = async (turn: number) => {
+      await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(turn + 1));
+      await until(alpha, runtime, Conversation.Machine, (s) => s.turn.reply === "Complete");
+      await later(alpha, 300);
+    };
+    world.ask.metadata = [];
+    const propose = (id: string, label: string, direct: boolean) => {
+      Object.assign(review.proposal, { id, state: "pending" });
+      review.proposal.payload.operation = { type: "screen_press", label };
+      world.ask.nextActions = () => {
+        review.proposal.payload.requestMessageId = direct ? `m${world.ask.said.length}u` : undefined;
+        return [direct ? directProposal(id) : reviewProposal(id)];
+      };
+    };
+
+    propose("review-discard", "Discard", false);
+    world.ask.nextReplyChunks = ["Review Discard on your phone."];
+    await submitTyped(alpha, runtime, "Discard it for review");
+    await turnDone(0);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the question's Discard is told as its answer.
+    expect([sent(0)?.screen?.layer, discardSent(0)]).toEqual(["Discard this draft?", { role: "button", label: "Discard", consequence: "destructive", answers: true }]);
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": no card ever stands for an answer.
+    expect([approveButtons(), discarded, review.receipts]).toEqual([[], 0, []]);
+
+    propose("press-discard", "Discard", true);
+    world.ask.nextReplyChunks = ["Discarding the draft."];
+    await submitTyped(alpha, runtime, "Yes, discard it");
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": the answer the owner's words chose runs at once, with no card.
+    await vi.waitFor(async () => {
+      if (review.receipts.length === 0) await later(alpha, 150);
+      expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-discard" })]);
+    }, { timeout: 10_000 });
+    await turnDone(1);
+    expect([discarded, approveButtons()]).toEqual([1, []]);
+
+    propose("review-keep", "Keep", false);
+    world.ask.nextReplyChunks = ["Review Keep on your phone."];
+    await submitTyped(alpha, runtime, "Maybe keep it");
+    await turnDone(2);
+    await vi.waitFor(() => expect(approveButtons()).toHaveLength(1));
+    propose("press-discard-again", "Discard", true);
+    world.ask.nextReplyChunks = ["Discarding the draft."];
+    await submitTyped(alpha, runtime, "Yes");
+    await turnDone(3);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": while the Keep card waits for a yes, Discard is told only as consequential, and a press of it does not run at once.
+    expect([sent(3)?.pendingReviews?.length, discardSent(3), discarded, review.receipts.length]).toEqual([1, { role: "button", label: "Discard", consequence: "destructive" }, 1, 1]);
+    act(() => { question.unmount(); });
   });
 
   it('Wallet is private to the agent: a turn from Wallet states its screen sensitive and carries no description of it (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', async () => {

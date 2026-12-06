@@ -68,7 +68,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     // spec/app/telegram/index.md, "The chats show only while the agent says the account is signed in, and sign-in shows otherwise"
     await fill("Phone number", "+15550101234");
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
-    expect(screenShown("telegram", 1, false, true)).toBeUndefined();
+    expect(screenShown("telegram", 1, false, true, false)).toBeUndefined();
     await press("Send code");
     await vi.waitFor(() => expect(shownText()).toContain("Enter the code"));
     await fill("Code", "12345");

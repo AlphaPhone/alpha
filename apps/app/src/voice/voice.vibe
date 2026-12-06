@@ -144,8 +144,8 @@ export interface VoiceMemory {
   pageReading: PageSpeech | undefined
   fillTarget: { readonly field: Field; readonly filling: number; readonly apply: (words: string) => void!! } | undefined
   spokenNavigation: SpokenNavigation | undefined
-  /** The observation and the open Files document a turn sent now from `shown` takes with it, read as Ask Alpha reads them. */
-  screen: ((shown: Screen) => {
+  /** The observation and the open Files document a turn sent now from `shown` takes with it, read as Ask Alpha reads them, with no answer of the question in front while `reviewWaits`. */
+  screen: ((shown: Screen, reviewWaits: boolean) => {
     readonly metadata: TurnContext | undefined
     readonly captured: CapturedScreen | undefined
     readonly sms: MessageSmsRequest | undefined
@@ -965,12 +965,12 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     && (showingAtSource?.tag === "App" ? showingAtSource.view === sourceView : showingAtSource?.tag === "Home" && sourceView === undefined)
   const mode = screen?.context.sensitive === false ? voiceModeCommand(spoken) : undefined
   if (mode !== undefined) return try spokenCommand(post, mode, sourceRoute)
-  const observed = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context) : undefined
   const pendingBeforeTurn = !told || chat === undefined || screen === undefined || shownChat === undefined
     ? emptyPendingReviews
     : try capturePendingReviews({
       board: chat, conversation: shownChat, conversationId: record.id, revision: screen.context.revision, sensitive: screen.context.sensitive,
     })
+  const observed = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context, pendingBeforeTurn.summaries.length > 0) : undefined
   const existing = chat?.snapshot().media
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": pending spoken SMS reviews stay live during the turn for DECIDE_PENDING_REVIEW and are settled or withdrawn once the reply returns.
   const priorSpokenSms = existing?.filter((card) => card.spokenSms !== undefined && card.decision !== "Deciding") ?? []

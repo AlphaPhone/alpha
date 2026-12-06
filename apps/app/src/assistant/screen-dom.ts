@@ -283,6 +283,7 @@ function controlOf(element: Element, surface: VisibleSurface): SeenControl | und
   if (label === "") return undefined;
   const value = valueOf(element, role, surface);
   const consequence = consequenceOf(element, role, label);
+  const answers = role === "button" && consequence !== undefined && surface.root.matches(layers) && element.closest("[data-screen-asks]") === surface.root;
   return {
     element, near: inViewport(element),
     control: {
@@ -290,6 +291,7 @@ function controlOf(element: Element, surface: VisibleSurface): SeenControl | und
       ...(value === undefined ? {} : { value }),
       ...(disabledOf(element) ? { disabled: true as const } : {}),
       ...(consequence === undefined ? {} : { consequence }),
+      ...(answers ? { answers: true as const } : {}),
     },
   };
 }

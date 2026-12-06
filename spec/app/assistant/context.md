@@ -622,8 +622,23 @@ was, while a chip that removes a picture from a draft stays consequential,
 and a photo's "Remove from
 favorites" only unmarks it, as "Favorite" marks it again.
 
+A consequential button of a question marked `data-screen-asks` that is the
+layer in front is described as an answer of that question (`answers`),
+which no other control is. A turn sent while a review card waits in Ask
+Alpha for the owner's yes, the cards that turn carries for the agent to
+decide, describes no answer: the question's buttons are then described as
+any consequential control is, so a yes decides the card it names and never
+also the question behind it. A control the native Notes list offers is
+never an answer, since that offer carries no consequence.
+
 ```quint
 type ScreenView = OrdinaryView | HomeView | WithheldView
+
+pure def describesAnswer(answersInFront: bool, reviewWaits: bool): bool = answersInFront and not(reviewWaits)
+
+pure def lawNoAnswerIsDescribedWhileAReviewWaits(answersInFront: bool): bool = not(describesAnswer(answersInFront, true))
+
+pure def lawOnlyAButtonOfTheQuestionInFrontAnswers(reviewWaits: bool): bool = not(describesAnswer(false, reviewWaits))
 
 pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
   observed and not(sensitive) and shown != WithheldView and peer.takes
@@ -674,7 +689,21 @@ owner's own message whose words name it or supply the text to fill, runs
 right after the reply with no card. Ask before Alpha acts covers the
 actions named in Settings (`spec/app/settings/preferences.md`). Several
 controls of one reply run in order, stopping at the first that does not run
-or once the view, layer, tab or heading in front has changed. Every
+or once the view, layer, tab or heading in front has changed. A press of an
+answer of the question in front needs no card: the question is its own
+review. eliza's rule decides whether the owner's own message chooses it
+(a message that asks, negates or backs out never does, and neither does a
+spoken message of one word, which a recognizer can make of noise or of
+Alpha's own voice; a turn is spoken when Alpha sends it on the voice
+channel). When it does, the phone runs the press right after the reply, as
+that live message's direct request, whatever Ask before Alpha acts says,
+and the question closes as the owner's own tap closes it; otherwise
+nothing is pressed and no card is shown, and the agent tells the owner
+what the question asks and its choices and waits for their answer, in chat
+or by their own tap. The phone never draws a review card for a press of a
+button the turn described as an answer, whatever a reply proposes, and
+runs one only as that direct request, never for a workflow, a scheduled
+run or a native control. Every other
 consequential control and every other press or fill requires a review card
 that names the control ("Press “Delete”") and where it stands (the layer,
 tab and heading in front, the group it sits in, and its fields and their
@@ -683,8 +712,9 @@ it stands where the card showed it.
 An Inbox draft field stays bound to the composer session, account and
 draft in front at the time of the request. An offered rewrite also stops
 if that draft's revision changes before approval.
-Whether a control is consequential is decided on the phone when it runs,
-whatever the agent was told. A control inside a review or approval card is
+Whether a control is consequential, and whether it answers the question
+in front as the turn's description said it did, is decided on the phone
+when it runs, whatever the agent was told. A control inside a review or approval card is
 never described and never matched, so no press of the agent's can approve
 one.
 
@@ -693,7 +723,8 @@ withheld view, or once the owner's request is no longer the current one,
 and that on Home a step runs only when the owner's request explicitly
 asked to press that control.
 The rest of this rule, the exact label, the disabled and read-only
-controls, the review card and its approval, is kept by the phone's shell
+controls, whether a button answers the question in front, the review card
+and its approval, is kept by the phone's shell
 when it runs the step, and the model does not check it.
 
 ```quint

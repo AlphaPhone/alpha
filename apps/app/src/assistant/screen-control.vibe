@@ -1,7 +1,7 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
-import { describesScreen, screenStepAllowed, statesSensitive, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
+import { describesAnswer, describesScreen, screenStepAllowed, statesSensitive, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
@@ -97,12 +97,18 @@ export function screenSensitive(view: string, sensitive: boolean): boolean {
   return statesSensitive(sensitive, shownAs(view))
 }
 
-/** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view. */
-export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean): CapturedScreen | undefined {
+function answering(control: ScreenControl, answers: boolean): ScreenControl {
+  const { answers: _answers, ...unmarked } = control
+  return answers ? control : unmarked
+}
+
+/** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view, and no answer of the question in front while a review card waits for the owner's yes. */
+export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean, reviewWaits: boolean): CapturedScreen | undefined {
   const page = frontDocument()
   if (page === undefined || !describesScreen(told, sensitive, shownAs(view), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
-  const seen = seeScreen(page)
-  if (seen === undefined) return undefined
+  const looked = seeScreen(page)
+  if (looked === undefined) return undefined
+  const seen = { ...looked, controls: looked.controls.map((one) => ({ ...one, control: answering(one.control, describesAnswer(one.control.answers === true, reviewWaits)) })) }
   const description = describeScreen(seen, view, revision)
   const { root, layer, tab, heading } = seen
   if (root === undefined) return { description, place: undefined }
@@ -143,7 +149,7 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   const { one: target, label, role } = choice.control
   const exposed = place.exposed.get(target.element)
   return exposed?.label === label && exposed.role === role && (home === null || (label === visit.homeLabel && home.contains(target.element)))
-    ? { seen, target } : undefined
+    ? { seen, target: { ...target, control: answering(target.control, exposed.answers === true) } } : undefined
 }
 
 function nativeNamed(operation: ScreenOperation, place: NativeScreenPlace): ScreenControl | undefined {
@@ -153,8 +159,19 @@ function nativeNamed(operation: ScreenOperation, place: NativeScreenPlace): Scre
     ? choice.control : undefined
 }
 
+/** Whether a press or fill that ran `run` goes ahead now: a control that runs at once, or, only as the owner's own direct request and never after a card, the answer of the question in front their words chose. */
+export function screenGoesAhead(run: ScreenRun, reviewed: boolean): boolean {
+  return run === "ControlRunsNow" || (!reviewed && run === "ControlAnswers")
+}
+
+/** Whether `run` is one a review card may stand for: never an answer of the question in front, whose question is its own review. */
+export function screenCarded(run: ScreenRun): boolean {
+  return run === "ControlRunsNow" || run === "ControlNeedsReview"
+}
+
 function runs(found: Named, reviewed: string | boolean | undefined): boolean {
-  return screenControlRun(found.target.control, typeof reviewed === "string" || reviewed === true) === "ControlRunsNow"
+  const isReviewed = typeof reviewed === "string" || reviewed === true
+  return screenGoesAhead(screenControlRun(found.target.control, isReviewed), isReviewed)
     && (typeof reviewed !== "string" || screenSpot(found.seen, found.target) === reviewed)
 }
 
@@ -187,7 +204,7 @@ export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { 
     : { title: `Press “${operation.label}”`, detail: spot === "" ? "Alpha presses this control on the screen in front for you." : spot }
 }
 
-/** Presses or fills the one control `operation` names by its exact label in the view in front, while the owner's request is still `current`, lowering Ask Alpha from full height first: never on a sensitive or withheld view or a protected control, a Camera setting only through `confirmPress`, and, after a card, only where the card showed it, at the `reviewed` spot; a consequential control only after a card. */
+/** Presses or fills the one control `operation` names by its exact label in the view in front, while the owner's request is still `current`, lowering Ask Alpha from full height first: never on a sensitive or withheld view or a protected control, a Camera setting only through `confirmPress`, and, after a card, only where the card showed it, at the `reviewed` spot; a consequential control only after a card, but for the answer of the question in front the turn described, which runs only unreviewed, as the owner's own direct request. */
 export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: string | boolean | undefined, visit: ScreenVisit | undefined, confirmPress?: ConfirmedPress) {
   const still = tryPromise(current) catch () => false
   const conversation = try Conversation

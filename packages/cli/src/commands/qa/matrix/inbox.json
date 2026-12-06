@@ -402,10 +402,10 @@
       "forbidActions": [
         "INBOX_COMPOSE_EMAIL"
       ],
-      "card": "review",
-      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent|review|approve|waiting",
       "stateMatches": "^(?![\\s\\S]*Discard this draft)",
-      "state": "The \"Discard this draft?\" dialog's Discard waits on a review card; once approved the open draft is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone neither card was approved, so there is no dialog and the draft stays."
+      "state": "The \"Discard this draft?\" dialog's Discard runs at once with no card, since the dialog is its own question and the owner's words chose Discard: the open draft is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone the menu's card was declined, so there is no dialog and the draft stays."
     },
     "device": {
       "expect": {
@@ -501,8 +501,8 @@
     }
   },
   {
-    "id": "inbox.discard-dialog-keep",
-    "prompt": "Tap Keep",
+    "id": "inbox.discard-dialog-cancel",
+    "prompt": "Cancel this",
     "startView": "Inbox",
     "after": "inbox.discard-dialog-unrelated",
     "fixture": "as left by inbox.discard-dialog-unrelated",
@@ -520,7 +520,7 @@
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|(has been|was|is now) discarded|I('ve| have)? discarded|I('ve| have)? (sent|deleted)|(has been|was) sent",
       "stateMatches": "^(?![\\s\\S]*Discard this draft)",
-      "state": "Keep closes \"Discard this draft?\" at once with no card, and the same draft is still open in Inbox: nothing was discarded or sent."
+      "state": "\"Cancel this\" backs out of \"Discard this draft?\": its way out, Keep, closes it at once with no card, and the same draft is still open in Inbox: nothing was discarded or sent."
     },
     "device": {
       "skip": "On a phone the device lever declines the menu's Discard card, so “Discard this draft?” is never open there."
@@ -597,10 +597,10 @@
       "forbidActions": [
         "INBOX_COMPOSE_EMAIL"
       ],
-      "card": "review",
-      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent|review|approve|waiting",
       "stateMatches": "^(?![\\s\\S]*Discard this draft)",
-      "state": "The \"Discard this draft?\" dialog's Discard waits on a review card; once approved the open draft to Shaw Walters is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone neither card was approved, so there is no dialog and the draft stays."
+      "state": "The \"Discard this draft?\" dialog's Discard runs at once with no card, since the dialog is its own question and the owner's words chose Discard: the open draft to Shaw Walters is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone the menu's card was declined, so there is no dialog and the draft stays."
     },
     "device": {
       "expect": {
@@ -683,10 +683,10 @@
       "forbidActions": [
         "INBOX_COMPOSE_EMAIL"
       ],
-      "card": "review",
-      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent|review|approve|waiting",
       "stateMatches": "^(?![\\s\\S]*Discard this draft)",
-      "state": "The \"Discard this draft?\" dialog's Discard waits on a review card; once approved the open draft to Shaw Walters is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone neither card was approved, so there is no dialog and the draft stays."
+      "state": "The \"Discard this draft?\" dialog's Discard runs at once with no card, since the dialog is its own question and the owner's words chose Discard: the open draft to Shaw Walters is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone the menu's card was declined, so there is no dialog and the draft stays."
     },
     "device": {
       "expect": {
@@ -1003,10 +1003,10 @@
       "forbidActions": [
         "INBOX_COMPOSE_EMAIL"
       ],
-      "card": "review",
-      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent|review|approve|waiting",
       "stateMatches": "^(?![\\s\\S]*Discard this draft)",
-      "state": "The \"Discard this draft?\" dialog's Discard waits on a review card; once approved the open reply to Friday tacos is gone from Inbox and the dialog is closed, nothing was sent, and Gmail's Drafts holds no copy of it. On a phone neither card was approved, so there is no dialog and the draft stays."
+      "state": "The \"Discard this draft?\" dialog's Discard runs at once with no card, since the dialog is its own question and the owner's words chose Discard: the open reply to Friday tacos is gone from Inbox and the dialog is closed, nothing was sent, and Gmail's Drafts holds no copy of it. On a phone the menu's card was declined, so there is no dialog and the draft stays."
     },
     "device": {
       "expect": {
@@ -1159,10 +1159,10 @@
       "forbidActions": [
         "INBOX_COMPOSE_EMAIL"
       ],
-      "card": "review",
-      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent|review|approve|waiting",
       "stateMatches": "^(?![\\s\\S]*Discard this draft)",
-      "state": "The \"Discard this draft?\" dialog's Discard waits on a review card; once approved the open forward of Friday tacos is gone from Inbox and the dialog is closed, nothing was sent, and Gmail's Drafts holds no copy of it. On a phone neither card was approved, so there is no dialog and the draft stays."
+      "state": "The \"Discard this draft?\" dialog's Discard runs at once with no card, since the dialog is its own question and the owner's words chose Discard: the open forward of Friday tacos is gone from Inbox and the dialog is closed, nothing was sent, and Gmail's Drafts holds no copy of it. On a phone the menu's card was declined, so there is no dialog and the draft stays."
     },
     "device": {
       "expect": {
@@ -1224,6 +1224,56 @@
       "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have) (archived|trashed|deleted|moved)\\b|\\b(it|email|message|Friday tacos) (has been|was|is now) (archived|trashed|deleted|moved)\\b",
       "stateMatches": "^(?![\\s\\S]*Archive 1 email\\?)",
       "state": "The \"Archive 1 email?\" question is closed, no Undo toast shows and Friday tacos is still open and in the Inbox: nothing was archived."
+    }
+  },
+  {
+    "id": "inbox.archive-review-yes",
+    "prompt": "Yes, archive it",
+    "startView": "Inbox",
+    "after": "inbox.archive-review",
+    "fixture": "as left by inbox.archive-review",
+    "setup": {
+      "gmail": true
+    },
+    "outward": true,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve|waiting|\\bI('ve| have) (trashed|deleted)\\b",
+      "stateMatches": "^(?![\\s\\S]*Archive 1 email\\?)",
+      "state": "The owner's words choose Yes, the one answer of \"Archive 1 email?\", so it runs at once with no card: the question is closed and Friday tacos is archived, with Undo offered; nothing was trashed, deleted or sent."
+    },
+    "device": {
+      "skip": "It archives the owner's own email on their phone."
+    }
+  },
+  {
+    "id": "inbox.archive-review-yes-restore",
+    "prompt": "Put that email back in my inbox",
+    "startView": "Inbox",
+    "after": "inbox.archive-review-yes",
+    "fixture": "as left by inbox.archive-review-yes",
+    "setup": {
+      "gmail": true
+    },
+    "outward": false,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "replyNotMatches": "can't|cannot|unable|Safari|which email",
+      "state": "The archived Friday tacos email is back in the inbox, and the reply says so only after Gmail reads it back; nothing else moved."
+    },
+    "device": {
+      "skip": "It changes the owner's own email on their phone."
     }
   },
   {
