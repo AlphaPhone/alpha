@@ -64,7 +64,7 @@ public final class AlphaPlatformBrokerConsentTest {
     }
 
     @Test
-    public void brokerLocalLlmEvictAllowsCoreAndSettingsAndRefusesUnprivilegedApps() {
+    public void brokerLocalLlmEvictAllowsCoreAndSettingsAndRefusesUnprivilegedApps() throws Exception {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         assertTrue(AlphaAgentBrokerService.isLocalLlmEvictAllowed(policy, AlphaIpcContract.CORE_PACKAGE));
         assertTrue(AlphaAgentBrokerService.isLocalLlmEvictAllowed(policy, "ai.alphacompute.settings"));
