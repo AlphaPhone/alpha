@@ -559,6 +559,19 @@ export function pressElement(element: HTMLElement): void {
 type ScreenPressReceipt = false | (() => boolean);
 type PressReceiptSlot = { result?: Promise<ScreenPressReceipt> };
 const pressReceipts = new WeakMap<HTMLElement, PressReceiptSlot>();
+const pressVisits = new WeakMap<HTMLElement, { readonly visit: object | false }>();
+
+/** Binds an owned press to its mounted visit, or keeps it owner-only while its view is settling. */
+export function bindScreenPressVisit(element: HTMLButtonElement, visit: object | false): () => void {
+  const binding = { visit };
+  pressVisits.set(element, binding);
+  return () => { if (pressVisits.get(element) === binding) pressVisits.delete(element); };
+}
+
+/** The current app-owned visit of this press, when the app binds one. */
+export function screenPressVisit(element: HTMLElement): object | false | undefined {
+  return pressVisits.get(element)?.visit;
+}
 
 /** Supplies the exact result of the owner handler reached by the current synthetic press. @throws {never} */
 export function reportScreenPress(element: HTMLElement, result: Promise<ScreenPressReceipt>): void {

@@ -300,7 +300,7 @@ describe("Browser hit-test", () => {
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  it('Asks from the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
+  it('Works the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
@@ -341,6 +341,46 @@ describe("Browser hit-test", () => {
     await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
     await expect.element(london).not.toBeInTheDocument();
     expect(world.clock.world).toEqual([]);
+    const picker = sheet.element();
+    const close = { type: "screen_press", label: "Close add city" } as const;
+    const askClose = async (id: string) => {
+      world.ask.nextReplyChunks = ["Returning to World Clock."];
+      world.ask.nextActions = () => { alsoPending(review, id, close, lastOwnerTurn(world).messageId); return [directProposal(id)]; };
+      await composer.fill("Press Close add city");
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    const held = Promise.withResolvers<void>();
+    const priorReads = review.pendingReads;
+    review.proposalsGate = held.promise;
+    try {
+      await askClose("launcher-city-search-retired-close");
+      await expect.poll(() => review.pendingReads).toBeGreaterThan(priorReads);
+      await search.fill("London");
+      await expect.element(london).toBeVisible();
+      expect(sheet.element()).toBe(picker);
+    } finally {
+      review.proposalsGate = undefined;
+      held.resolve();
+    }
+    await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+    await later(alpha, 150);
+    expect(review.claims).not.toContain("launcher-city-search-retired-close");
+    await expect.element(search).toHaveValue("London");
+    await askClose("launcher-city-search-current-close");
+    await deviceReceipts(alpha, review).toEqual([
+      expect.objectContaining({ outcome: "applied", operationId: "fill-city-search" }),
+      expect.objectContaining({ outcome: "applied", operationId: "launcher-city-search-current-close" }),
+    ]);
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect(picker.isConnected).toBe(false);
+    await expect.element(worldTab).toHaveAttribute("aria-selected", "true");
+    expect(world.clock.world).toEqual([]);
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await page.getByRole("button", { name: "Add city", exact: true }).click();
+    await expect.element(search).toHaveValue("");
+    await dock.getByRole("button", { name: "Open conversation" }).click();
     await userEvent.keyboard("{Escape}");
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
     await expect.element(sheet).toBeVisible();

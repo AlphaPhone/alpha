@@ -5,7 +5,7 @@ import { Machine as Conversation, type Showing } from "../../gen/app__assistant.
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDraftLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenObserveOnly, screenPressVisit, screenSpot, screenWithheld, seeScreen, walletPassDraftLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -32,6 +32,11 @@ export type ScreenRun = ReturnType<typeof screenControlRun>
 
 export type ConfirmedPress = (setting: string, press: () => boolean) => Promise<boolean>
 
+interface ExposedControl {
+  readonly control: ScreenControl
+  readonly pressVisit: object | false | undefined
+}
+
 interface DomScreenPlace {
   readonly kind: "dom"
   readonly root: Element
@@ -40,7 +45,7 @@ interface DomScreenPlace {
   readonly heading: SeenScreen["heading"]
   readonly layerVisit: number | undefined
   readonly homeAddVisit: string | undefined
-  readonly exposed: ReadonlyMap<HTMLElement, ScreenControl>
+  readonly exposed: ReadonlyMap<HTMLElement, ExposedControl>
 }
 
 interface NativeScreenPlace {
@@ -112,8 +117,8 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
   const open = layer === undefined ? undefined : layerVisit(root)
   if (layer !== undefined && open === undefined) return { description, place: undefined }
   const described = new Set(description.controls)
-  const exposed = new Map<HTMLElement, ScreenControl>()
-  for (const { element, control } of seen.controls) if (described.has(control)) exposed.set(element, control)
+  const exposed = new Map<HTMLElement, ExposedControl>()
+  for (const { element, control } of seen.controls) if (described.has(control)) exposed.set(element, { control, pressVisit: screenPressVisit(element) })
   return { description, place: { kind: "dom", root, layer, tab, heading, exposed, layerVisit: open,
     homeAddVisit: view === "home" && layer !== undefined ? homeAddVisitOf(root) : undefined } }
 }
@@ -154,10 +159,12 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   if (choice.kind !== "one" || choice.control.label !== operation.label) return undefined
   const { one: target, label, role } = choice.control
   const exposed = place.exposed.get(target.element)
+  const pressVisit = screenPressVisit(target.element)
   if (visit.view === "wallet" && role === "tab" && target.control.value === "selected") return undefined
   const insideHome = homeAdd ? target.element.hasAttribute("data-home-add-row") && place.root.contains(target.element)
     : home?.contains(target.element) === true
-  return exposed?.label === label && exposed.role === role && !screenObserveOnly(target.element) && (!atHome || (label === visit.homeLabel && insideHome))
+  return exposed?.control.label === label && exposed.control.role === role && pressVisit !== false && exposed.pressVisit === pressVisit
+    && !screenObserveOnly(target.element) && (!atHome || (label === visit.homeLabel && insideHome))
     ? { seen, target } : undefined
 }
 
