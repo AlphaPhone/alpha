@@ -5,6 +5,16 @@ export const stableOsTag = "os-stable";
 export const stableOsManifest = "https://github.com/AlphaPhone/alpha/releases/download/" + stableOsTag + "/alpha-os-update.json";
 export const stableOsHosts: readonly string[] = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
 
+const versionedLauncherTag = /^alpha-v([1-9][0-9]{0,9})$/;
+const versionedOsBuildTag = /^alpha-os-alpha\.[1-9][0-9]{0,24}\.[1-9][0-9]{0,24}$/;
+
+/** Whether `tag` names a versioned Pixel release (`alpha-v<version>` or `alpha-os-alpha.<run>.<attempt>`). */
+export function isVersionedPixelTag(tag: string): boolean {
+  const launcher = versionedLauncherTag.exec(tag);
+  if (launcher !== null) return Number(launcher[1]) <= 2_100_000_000;
+  return versionedOsBuildTag.test(tag);
+}
+
 export type PixelPublication = {
   readonly manifest: Readonly<Record<string, unknown>>;
   readonly pins: Readonly<Record<string, unknown>>;
@@ -23,6 +33,7 @@ type Port = {
   readonly receipts: Receipts;
   readonly channel: () => Promise<Pointer | undefined>;
   readonly open: () => Promise<void>;
+  readonly prepare?: (incoming: PixelPublication, prior?: PixelPublication) => Promise<PixelPublication>;
   readonly admit: (current: PixelPublication, prior?: PixelPublication) => Promise<void>;
   readonly publish: (current: PixelPublication, observed?: PixelPublication) => Promise<void>;
   readonly readback: (current: PixelPublication) => Promise<void>;
@@ -127,19 +138,20 @@ export async function publishStable(incoming: PixelPublication, port: Port) {
     current = pending.publication;
     parent = ota(current);
   }
-  if (current && parent === ota(incoming)) {
-    if (!isDeepStrictEqual(current, incoming)) throw mismatch();
+  const candidate = port.prepare ? await port.prepare(incoming, current) : incoming;
+  if (current && parent === ota(candidate)) {
+    if (!isDeepStrictEqual(current, candidate)) throw mismatch();
     if (verified !== parent) await port.readback(current);
     return { sha256: parent };
   }
-  await port.admit(incoming, current);
+  await port.admit(candidate, current);
   if (!current) await port.open();
   live = await port.channel();
   if (current ? !isDeepStrictEqual(live?.manifest, current.manifest) : live !== undefined) throw mismatch();
-  const next: Claim = { schema: 1, parent, publication: incoming };
+  const next: Claim = { schema: 1, parent, publication: candidate };
   await receipts.create("next/" + parent, next);
   await finish(next, current);
-  return { sha256: ota(incoming) };
+  return { sha256: ota(candidate) };
 }
 
 const bucket = "alpha-aosp-lab-20261024-private-apks";
