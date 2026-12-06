@@ -319,6 +319,9 @@ contact empty and cause Google to reject the increase. Runtime authentication us
 GitHub OIDC. The existing five secrets in the
 protected GitHub `release` environment supply both enrolled identities. They stay out of
 Terraform, service-account JSON files, VM metadata, and the host images.
+The Pixel dispatch passes those five names to the compute workflow. Its pinned signer
+inherits them and reads their values in the `release` environment. Keep both calls wired
+when changing the workflows or GitHub supplies empty values to the signer.
 Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the reviewed
 `main` commit to verify the public fingerprints.
 
