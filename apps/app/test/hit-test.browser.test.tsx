@@ -3929,10 +3929,36 @@ describe("Browser hit-test", () => {
     await expect.element(videoLink).toHaveAttribute("aria-checked", "false");
     await expect.element(draft.getByRole("button", { name: "Open in Android Calendar", exact: true })).not.toBeInTheDocument();
     expect(activity()).toEqual(beforeVideo);
+
+    const repeatGroup = draft.getByRole("group", { name: "Repeat", exact: true });
+    const repeatChip = (label: string) => repeatGroup.getByRole("button", { name: label, exact: true });
+    await expect.element(repeatChip("Once")).toHaveAttribute("aria-pressed", "true");
+    repeatChip("Daily").element().scrollIntoView({ block: "center" });
+    const beforeRepeat = activity();
+    await actThin("Daily");
+    await expect.element(repeatChip("Daily")).toHaveAttribute("aria-pressed", "true");
+    await actThin("Weekly");
+    await expect.element(repeatChip("Weekly")).toHaveAttribute("aria-pressed", "true");
+    const staleRepeat = thinOffer()?.controls.find(({ label }) => label === "Weekdays");
+    expect(staleRepeat).toMatchObject({ label: "Weekdays", role: "toggle" });
+    expect(staleRepeat?.id).toBeTypeOf("string");
+    expect(activity()).toEqual(beforeRepeat);
+    title.element().scrollIntoView({ block: "center" });
+    await actThin("Back to calendar");
+    await expect.element(draft).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Resume event draft", exact: true }).click();
+    await expect.element(repeatChip("Weekly")).toHaveAttribute("aria-pressed", "true");
+    await expect.element(phoneCalendar).toHaveAttribute("aria-pressed", "true");
+    expect(thinBridge()?.perform(staleRepeat?.id ?? "")).toBe("refused");
+    repeatChip("Once").element().scrollIntoView({ block: "center" });
+    await actThin("Once");
+    await expect.element(repeatChip("Once")).toHaveAttribute("aria-pressed", "true");
+    videoLink.element().scrollIntoView({ block: "center" });
     const phoneVideo = thinOffer()?.controls.find(({ label }) => label === "Video link")?.id ?? "";
     expect(phoneVideo).not.toBe("");
     await agentCalendar.click();
     await expect.element(videoLink).not.toBeInTheDocument();
+    await expect.element(repeatGroup).not.toBeInTheDocument();
     expect(thinBridge()?.perform(phoneVideo)).toBe("refused");
     title.element().scrollIntoView({ block: "center" });
     const save = thinOffer()?.controls.find(({ label }) => label === "Save event");
@@ -3960,7 +3986,7 @@ describe("Browser hit-test", () => {
     await expect.element(endTime).toHaveValue("10:46");
     expect(thinBridge()?.perform(staleTitle, "Stale title")).toBe("refused");
     await actThin("Back to calendar");
-    expect(world.calendar.phoneEvents).toEqual([]);
+    expect([world.calendar.phoneEvents, world.calendar.phoneSaves, world.calendar.handedOff, world.calendar.writes]).toEqual([[], 0, 0, []]);
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/calendar/editor.md, "Story: Write an event"

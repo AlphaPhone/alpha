@@ -921,6 +921,24 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(browser, libraryOffer.replace(",\"id\":\"b54c40df-7eb4-4cfe-ad11-6095294b63c4\"", "")));
     }
 
+    @Test public void describesCalendarRepeatOnItsSignedNewEventDraft() {
+        var policy = AlphaSuitePolicy.defaults();
+        var calendar = new ThinNotesObservation.Profile(policy.ruleForView("Calendar"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(calendar.app(), ThinNotesObservation.ACTION);
+        String displayed = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-new-event","revision":2,
+             "controls":[{"role":"button","label":"Back to calendar","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"toggle","label":"Daily","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+                         {"role":"toggle","label":"Weekly","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
+            """;
+        var offered = ThinNotesObservation.offer(calendar, displayed);
+        assertNotNull(offered);
+        assertEquals("New event", offered.publicTitle());
+        assertEquals(List.of("Back to calendar", "Daily", "Weekly"), offered.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, displayed));
+        assertNull(ThinNotesObservation.offer(calendar, displayed.replace("\"role\":\"toggle\",\"label\":\"Daily\"", "\"role\":\"field\",\"label\":\"Daily\"")));
+    }
+
     @Test public void reviewedCreateMatchesTheExactDisplayedFilesOffer() {
         var files = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         String offerJson = """

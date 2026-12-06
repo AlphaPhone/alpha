@@ -1169,6 +1169,7 @@ interface FormOptionsProps {
   readonly choosesAlert: boolean;
   readonly offeredRepeats: typeof repeats;
   readonly offeredAlerts: typeof alerts;
+  readonly repeatDraft?: RepeatDraft;
   readonly destinations: ReadonlyArray<{ readonly name: string; readonly value: NonNullable<Fields["calendar"]> }>;
   readonly destination: NonNullable<Fields["calendar"]>;
   readonly change: (next: Fields, edit: Editor.Event) => void;
@@ -1178,7 +1179,7 @@ interface FormOptionsProps {
 
 function FormOptionsCard({
   fields, e, editor, reminder, canEdit, plain, choosesCalendar, choosesRepeat, choosesAlert, offeredRepeats, offeredAlerts,
-  destinations, destination, change, withExtras, picked,
+  repeatDraft, destinations, destination, change, withExtras, picked,
 }: FormOptionsProps) {
   return (
     <CalendarFormCard className="gap-1 py-2 pr-3 pl-4">
@@ -1201,18 +1202,20 @@ function FormOptionsCard({
       ) : null}
       {choosesRepeat ? (
         <CalendarFormRow icon={<Repeat />}>
-          <div className="flex min-w-0 flex-[1_1_0] flex-wrap gap-1.5">
+          <div role="group" aria-label="Repeat" className="flex min-w-0 flex-[1_1_0] flex-wrap gap-1.5">
             {reminder ? reminderRepeats.map(({ repeat, label }) => (
               <CalendarChip key={repeat} label={label} chosen={(fields.reminderRepeat ?? "none") === repeat} disabled={!canEdit}
                 onClick={() => change({ ...fields, reminderRepeat: repeat }, plain)} />
-            )) : offeredRepeats.map(({ repeat, label }) => (
-              <CalendarChip key={repeat} label={destination === "Agent" && repeat === "NoRepeat" ? "No repeat" : label} chosen={(fields.repeat ?? "NoRepeat") === repeat}
-                disabled={!canEdit} onClick={() => {
-                  const repeating = repeat !== "NoRepeat";
-                  const edit: Editor.Event = editor.can({ type: "setRepeats", repeats: repeating }) ? { type: "setRepeats", repeats: repeating } : plain;
-                  (repeating ? picked : withExtras)({ ...fields, repeat }, edit);
-                }} />
-            ))}
+            )) : offeredRepeats.map(({ repeat, label }) => {
+              const repeating = repeat !== "NoRepeat";
+              const chosen = (fields.repeat ?? "NoRepeat") === repeat;
+              const edit: Editor.Event = editor.can({ type: "setRepeats", repeats: repeating }) ? { type: "setRepeats", repeats: repeating } : plain;
+              const thin = repeatDraft !== undefined && !chosen;
+              return <CalendarChip key={repeat} label={destination === "Agent" && !repeating ? "No repeat" : label} chosen={chosen}
+                data-calendar-repeat={repeatDraft === undefined ? undefined : repeat} data-alpha-thin-control={thin ? newEventLayer : undefined}
+                ref={thin ? (button) => bindRepeat(button, repeatDraft, repeat, edit) : undefined} disabled={!canEdit}
+                onClick={() => (repeating ? picked : withExtras)({ ...fields, repeat }, edit)} />;
+            })}
           </div>
         </CalendarFormRow>
       ) : null}
@@ -1310,6 +1313,41 @@ const toDay = (value: string) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? civilDay(n
 
 const newEventLayer = "calendar-new-event";
 const editorReady = (state: Editor.Editor) => JSON.stringify([state.owner, state.form, state.target, state.revision, state.draft.edits, state.draft.base]);
+
+type RepeatChoice = NonNullable<Fields["repeat"]>;
+type RepeatDraft = {
+  readonly runtime: CalendarProps["runtime"];
+  readonly day: number;
+  readonly ready: string;
+  readonly chosen: RepeatChoice;
+  readonly calendar: Fields["calendar"];
+};
+
+function bindRepeat(button: HTMLButtonElement | null, { runtime, day, ready, chosen, calendar }: RepeatDraft, repeat: RepeatChoice, edit: Editor.Event) {
+  if (button === null) return undefined;
+  const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
+  return thinScreenDestination(button, () => {
+    const form = button.closest(`[data-alpha-thin-layer='${newEventLayer}']`);
+    const group = button.closest("[role='group'][aria-label='Repeat']");
+    const before = readEditor();
+    const shown = (value: RepeatChoice) => group?.querySelector("button[aria-pressed='true']")?.getAttribute("data-calendar-repeat") === value;
+    const keptChoice = (value: RepeatChoice, destination: Fields["calendar"]) => {
+      const saved = runtime.runSync(kept(day, before.owner));
+      return saved.calendar === destination && (saved.repeat ?? "NoRepeat") === value;
+    };
+    if (!form || !group || !form.contains(group) || form.getAttribute("data-alpha-thin-ready") !== ready || !shown(chosen)
+      || editorReady(before) !== ready || before.day !== day || before.extras || before.unreadable || before.banner !== "NoBanner"
+      || !Editor.enabled(before, edit) || !keptChoice(chosen, calendar)) return undefined;
+    const expected = editorReady(Editor.step(before, edit).state);
+    return (arrived) => {
+      if (arrived !== form || !form.contains(button) || button.getAttribute("aria-pressed") !== "true"
+        || form.getAttribute("data-alpha-thin-ready") !== expected || !shown(repeat)) return false;
+      const after = readEditor();
+      return editorReady(after) === expected && after.day === day && after.kept && after.repeats === (repeat !== "NoRepeat")
+        && keptChoice(repeat, repeat === "NoRepeat" ? calendar : "Phone");
+    };
+  }, JSON.stringify([ready, chosen, calendar]));
+}
 
 function drawnTiming(form: Element) {
   const startDate = form.querySelector<HTMLInputElement>("input[aria-label='Calendar date']");
@@ -1538,6 +1576,12 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const offeredAlerts = alerts.filter(({ minutes }) => offeredOn(onAgent, false, minutes !== undefined, false));
   const choosesRepeat = reminder || (choosesOptions && (!onAgent || (fields.repeat ?? "NoRepeat") !== "NoRepeat"));
   const choosesAlert = choosesOptions && (!onAgent || fields.alert !== undefined);
+  const chosenRepeat = fields.repeat ?? "NoRepeat";
+  const repeatDraft = thinNew && thinDraft && peopleScope !== undefined && choosesRepeat && destination === "Phone" && !noAccess
+    && !e.extras && people.length === 0 && fields.alert === undefined && fields.video !== true
+    && !e.unreadable && e.banner === "NoBanner" && e.owner === viewOwner
+    && offeredRepeats.some(({ repeat }) => repeat === chosenRepeat)
+    ? { runtime, day: e.day, ready: peopleScope.ready, chosen: chosenRepeat, calendar: fields.calendar } : undefined;
   const picked = (next: Fields, fallback?: Editor.Event) => withExtras({ ...next, calendar: destination }, fallback);
   const close = () => (editor.can({ type: "close" }) ? void editor.send({ type: "close" }) : undefined);
   const submit = () => {
@@ -1640,7 +1684,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
         {choosesCalendar || choosesRepeat || choosesAlert ? (
           <FormOptionsCard fields={fields} e={e} editor={editor} reminder={reminder} canEdit={canEdit} plain={plain}
             choosesCalendar={choosesCalendar} choosesRepeat={choosesRepeat} choosesAlert={choosesAlert}
-            offeredRepeats={offeredRepeats} offeredAlerts={offeredAlerts}
+            offeredRepeats={offeredRepeats} offeredAlerts={offeredAlerts} repeatDraft={repeatDraft}
             destinations={destinations} destination={destination} change={change} withExtras={withExtras} picked={picked} />
         ) : null}
         {!reminder && (fields.video || fields.alert !== undefined) ? <p className="text-sm text-muted-foreground">Opens in Android Calendar</p> : null}

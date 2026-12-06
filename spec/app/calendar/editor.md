@@ -28,6 +28,11 @@ title, dates, times, location or notes, toggle All day and return to the
 calendar. The app keeps draft values on the phone and the owner saves in
 Calendar.
 
+For a new event on this phone's calendar, Ask Alpha can press a visible
+Repeat choice. Calendar confirms the choice only when the same draft shows
+and keeps it. The choice changes the draft, which the owner can leave and
+resume without scheduling an event or opening Android Calendar.
+
 The owner can open an existing event and use Ask Alpha to enter its
 ordinary local editor. Fields the form can change carry their fixed
 labels. Back returns to the same event and keeps any draft as Calendar
