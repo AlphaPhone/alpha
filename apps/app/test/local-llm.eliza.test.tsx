@@ -299,6 +299,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Discard" },
       },
       {
+        text: "Press Use draft", view: "workflows", layer: "workflows-generated-draft", ownerApproval: true,
+        controls: [{ role: "button", label: "Discard" }, { role: "button", label: "Use draft", consequence: "destructive" }],
+        operation: { type: "screen_press", label: "Use draft" },
+      },
+      {
         text: "Press Cancel", view: "workflows", layer: "workflows-drafting",
         controls: [{ role: "button", label: "Cancel" }],
         operation: { type: "screen_press", label: "Cancel" },

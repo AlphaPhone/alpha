@@ -385,7 +385,7 @@ public final class ThinNotesObservation {
             if (workflowsClock && (!workflows || controls.length() != 1)) return null;
             if ((workflowsInput || workflowsOperation) && !workflows) return null;
             if (workflowsReview && (!workflows || controls.length() < 1 || controls.length() > 2)) return null;
-            if (workflowsGenerated && (!workflows || controls.length() > 1)) return null;
+            if (workflowsGenerated && (!workflows || controls.length() > 2)) return null;
             if (workflowsDrafting && (!workflows || controls.length() != 1)) return null;
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 8)) return null;
@@ -529,8 +529,12 @@ public final class ThinNotesObservation {
                     default -> true;
                 })) return null;
                 if ("Save workflow".equals(label) && !workflowsReview) return null;
-                if (workflowsGenerated && (!"button".equals(role) || !"Discard".equals(label) || consequence != null
-                    || (id != null && disabled))) return null;
+                if (workflowsGenerated && (!"button".equals(role) || switch (label) {
+                    case "Discard" -> consequence != null || (id != null && disabled);
+                    case "Use draft" -> !"destructive".equals(consequence) || id != null || disabled;
+                    default -> true;
+                })) return null;
+                if ("Use draft".equals(label) && !workflowsGenerated) return null;
                 if (workflowsDrafting && (!"button".equals(role) || !"Cancel".equals(label) || consequence != null
                     || id == null || disabled)) return null;
                 String workflowReadLayer = switch (label) {
@@ -954,7 +958,11 @@ public final class ThinNotesObservation {
         String label = switch (profile.app().id()) {
             case "files" -> "files-new-folder".equals(offer.layer()) ? "Create" : null;
             case "contacts" -> "contacts-new".equals(offer.layer()) ? "Save" : null;
-            case "workflows" -> APP_ACTION.equals(profile.carrier()) && "workflows-save-review".equals(offer.layer()) ? "Save workflow" : null;
+            case "workflows" -> APP_ACTION.equals(profile.carrier()) ? switch (offer.layer()) {
+                case "workflows-save-review" -> "Save workflow";
+                case "workflows-generated-draft" -> "Use draft";
+                default -> null;
+            } : null;
             case "notes" -> notesChecklistView(profile, offer.layer()) ? "Add item"
                 : notesEditor(profile, offer.layer()) ? "Turn into checklist" : null;
             case "reminders" -> {
@@ -975,8 +983,9 @@ public final class ThinNotesObservation {
             var control = controls.optJSONObject(0);
             if (control == null || control.length() != 2 || !label.equals(control.opt("label"))
                 || !(control.opt(ID) instanceof String id) || !validHandle(id)) return Map.of();
+            String consequence = "Use draft".equals(label) ? "destructive" : "outward";
             boolean matches = offer.controls().stream().anyMatch(target -> label.equals(target.label())
-                && "button".equals(target.role()) && "outward".equals(target.consequence()) && !target.disabled());
+                && "button".equals(target.role()) && consequence.equals(target.consequence()) && !target.disabled());
             return matches ? Map.of(label, id) : Map.of();
         } catch (JSONException invalid) {
             return Map.of();
@@ -990,6 +999,11 @@ public final class ThinNotesObservation {
         boolean textFormat = offer != null && notesEditor(profile, offer.layer()) && offer.controls().stream()
             .anyMatch(target -> convertsNotesText(profile, offer.layer(), target.role(), target.label())
                 && target.id() == null && "outward".equals(target.consequence()) && !target.disabled());
+        boolean generatedWorkflow = profile != null && "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && offer != null && "workflows-generated-draft".equals(offer.layer()) && offer.controls().stream().anyMatch(target ->
+                "Use draft".equals(target.label()) && "button".equals(target.role()) && target.id() == null
+                    && "destructive".equals(target.consequence()) && !target.disabled());
+        if (offer != null && "workflows-generated-draft".equals(offer.layer()) && !generatedWorkflow) return null;
         boolean detailed = checklistAdd || textFormat;
         if (encoded == null || encoded.length() > (detailed ? 8_600 : 2_400)) return null;
         try {
@@ -998,8 +1012,9 @@ public final class ThinNotesObservation {
                 || !(payload.opt(REVIEW_NONCE) instanceof String nonce) || !validHandle(nonce)
                 || !(payload.opt(REVIEW_TITLE) instanceof String title) || !plain(title, 80)
                 || (textFormat && !"Turn note into checklist".equals(title))
+                || (generatedWorkflow && !"Use generated draft".equals(title))
                 || !(payload.opt(REVIEW_DETAIL) instanceof String detail)
-                || !plain(textFormat ? detail.replace('\n', ' ') : detail, detailed ? 4_200 : 512)) return null;
+                || !plain(textFormat || generatedWorkflow ? detail.replace('\n', ' ') : detail, detailed ? 4_200 : 512)) return null;
             return new PreparedReview(nonce, title, detail);
         } catch (JSONException invalid) {
             return null;

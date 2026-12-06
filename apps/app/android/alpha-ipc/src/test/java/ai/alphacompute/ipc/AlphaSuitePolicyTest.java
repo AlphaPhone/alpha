@@ -560,6 +560,37 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
     }
 
+    @Test public void preparesOnlyAnApprovedUseOfTheCurrentWorkflowSuggestion() throws Exception {
+        var rule = AlphaSuitePolicy.defaults().ruleForView("Workflows");
+        var profile = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(rule, ThinNotesObservation.ACTION);
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c1";
+        String advertised = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-generated-draft","revision":12,"controls":[
+            {"role":"button","label":"Discard","id":"%s"},
+            {"role":"button","label":"Use draft","consequence":"destructive"}]}
+            """.formatted(handle);
+        var offer = ThinNotesObservation.offer(profile, advertised);
+        assertNotNull(offer);
+        assertNull(offer.controls().getLast().id());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, advertised));
+        assertNull(ThinNotesObservation.offer(profile, advertised.replace("destructive", "outward")));
+        assertNull(ThinNotesObservation.offer(profile, advertised.replace("\"consequence\":\"destructive\"", "\"id\":\"" + handle + "\"")));
+        String review = """
+            {"layer":"workflows-generated-draft","revision":12,"controls":[{"label":"Use draft","id":"%s"}]}
+            """.formatted(handle);
+        assertEquals(Map.of("Use draft", handle), ThinNotesObservation.reviewOffer(profile, offer, review));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(wrongCarrier, offer, review));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(profile, offer, review.replace("12", "13")));
+        String detail = "Current draft\nOld text.\n\nGenerated replacement\nNew text.";
+        String prepared = new org.json.JSONObject().put("status", "prepared").put("reviewNonce", handle)
+            .put("reviewTitle", "Use generated draft").put("reviewDetail", detail).toString();
+        assertEquals(new ThinNotesObservation.PreparedReview(handle, "Use generated draft", detail),
+            ThinNotesObservation.preparedReview(profile, offer, prepared));
+        assertNull(ThinNotesObservation.preparedReview(wrongCarrier, offer, prepared));
+        assertNull(ThinNotesObservation.preparedReview(profile, offer, prepared.replace("Use generated draft", "Use a different draft")));
+    }
+
     @Test public void onlyAdmitsTheLiveCancelFromTheSignedDraftingWorkflow() {
         var policy = AlphaSuitePolicy.defaults();
         var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);

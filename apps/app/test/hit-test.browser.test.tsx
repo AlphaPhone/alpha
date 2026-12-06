@@ -1403,15 +1403,16 @@ describe("Browser hit-test", () => {
     const discard = sheet.getByRole("button", { name: "Discard", exact: true });
     await expect.element(discard).toBeEnabled();
     await expect.element(sheet.getByRole("button", { name: "Use draft", exact: true })).toBeEnabled();
-    expect(thinOffer()).toMatchObject({ layer: "workflows-generated-draft", controls: [
+    await expect.poll(thinOffer).toMatchObject({ layer: "workflows-generated-draft", controls: [
       { role: "button", label: "Discard", id: expect.any(String) },
+      { role: "button", label: "Use draft", consequence: "destructive" },
     ] });
     await expect.element(sheet.getByText("Compose text", { exact: true })).toBeVisible();
     const firstOffer = thinOffer();
-    expect(firstOffer?.controls.map(({ label }) => label)).toEqual(["Discard"]);
+    expect(firstOffer?.controls[1]?.id).toBeUndefined();
     const observed = seeScreen(document);
-    expect(observed?.controls.map(({ control }) => control.label)).toEqual(["Discard"]);
-    expect([observed?.text, JSON.stringify(firstOffer)].join(" ")).not.toMatch(/Private|Compose text|Use draft|What should it do/u);
+    expect(observed?.controls.map(({ control }) => control.label)).toEqual(["Discard", "Use draft"]);
+    expect([observed?.text, JSON.stringify(firstOffer)].join(" ")).not.toMatch(/Private|Compose text|What should it do/u);
     const staleDiscard = firstOffer?.controls[0]?.id ?? "";
     expect(staleDiscard).not.toBe("");
     await discard.click();
@@ -1433,7 +1434,44 @@ describe("Browser hit-test", () => {
     expect(draftSteps.getByRole("listitem").element()).toBe(retainedStep);
     await expect.element(name).toHaveValue("Retained workflow fixture");
     await expect.element(draftSteps.getByRole("listitem")).toHaveTextContent("Supplied text");
-    expect(requests).toEqual(Array(3).fill("/api/workflow/phone/generate"));
+
+    const bridge = thinBridge();
+    if (!bridge) throw new Error("The Workflows activity has no signed screen bridge");
+    const useDraft = sheet.getByRole("button", { name: "Use draft", exact: true });
+    const prepareUse = async () => {
+      await expect.element(useDraft).toBeEnabled();
+      const offered = bridge.read();
+      const id = offered?.reviewOffer?.controls.find(({ label }) => label === "Use draft")?.id;
+      if (!id) throw new Error("The current suggestion did not offer an owner review");
+      expect(JSON.stringify(offered)).not.toMatch(/Private|Retained supplied text/u);
+      expect(bridge.perform(id)).toBe("refused");
+      expect(bridge.prepare(id)).toBe("pending");
+      await expect.poll(() => bridge.reviewStatus(id)).toMatchObject({ status: "prepared", reviewTitle: "Use generated draft" });
+      const prepared = bridge.reviewStatus(id);
+      if (typeof prepared === "string") throw new Error("There was no exact prepared replacement");
+      expect(prepared.reviewDetail).toContain('Current draft\nDescription "".\n1. Supplied text "Retained supplied text"');
+      expect(prepared.reviewDetail).toContain('Generated replacement\nDescription "Private suggested description".\n1. Supplied text "Private generated text"');
+      expect(prepared.reviewDetail).toContain('2. Compose text from step 1, prefix "Private prefix", suffix ""');
+      expect(prepared.reviewDetail).not.toContain("Private generation request");
+      return prepared.reviewNonce;
+    };
+    await actThin("Describe to Alpha");
+    await generate.click();
+    const staleReview = await prepareUse();
+    await discard.click();
+    await expect.element(generate).toBeEnabled();
+    await generate.click();
+    await expect.element(useDraft).toBeEnabled();
+    expect(bridge.commit(staleReview)).toBe("refused");
+    const currentReview = await prepareUse();
+    expect(bridge.commit(currentReview)).toBe("pending");
+    await expect.poll(() => bridge.status(currentReview)).toBe("applied");
+    expect(bridge.commit(currentReview)).toBe("refused");
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect(name.element()).toBe(retainedName);
+    await expect.element(name).toHaveValue("Retained workflow fixture");
+    expect(draftSteps.getByRole("listitem").elements().map((step) => step.textContent)).toEqual(["Supplied text", "Compose text"]);
+    expect(requests).toEqual(Array(5).fill("/api/workflow/phone/generate"));
     expect([world.workflows.created, world.workflows.changes, world.workflows.run]).toEqual([[], [], false]);
   }, 30_000);
 

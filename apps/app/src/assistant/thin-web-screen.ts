@@ -126,6 +126,10 @@ function actionOf({ control, element }: SeenControl, ownerReview: boolean): Acti
   return undefined;
 }
 
+function preparedConsequence(view: string, layer: string, label: string): "destructive" | "outward" {
+  return view === "workflows" && layer === "workflows-generated-draft" && label === "Use draft" ? "destructive" : "outward";
+}
+
 function sameAction(one: Action, other: Action): boolean {
   if (one.kind === "confirmation") return other.kind === one.kind && other.binding.witness === one.binding.witness;
   if (one.kind === "navigation") {
@@ -288,7 +292,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         const action = actionOf(seen, reviewed !== undefined);
         const id = action ? host.crypto.randomUUID() : undefined;
         if (action && id) handles.set(id, { seen, spot: screenSpot(displayed.seen, seen), action, ownerReview: reviewed !== undefined });
-        const binding = role === "button" && consequence === "outward" && screenControlRun(seen.control, true) === "ControlRunsNow"
+        const binding = role === "button" && consequence === preparedConsequence(wireView, displayed.layer, label)
+          && screenControlRun(seen.control, true) === "ControlRunsNow"
           ? reviews.get(seen.element) : undefined;
         if (binding) review.set(host.crypto.randomUUID(), { seen, binding });
         return { role, label, ...(disabled === undefined ? {} : { disabled }), ...(consequence === undefined ? {} : { consequence }),
@@ -302,7 +307,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       }
       const offer = controls.length > 0 || displayed.anchor.hasAttribute(descriptionMarker) ? candidate : undefined;
       const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
-        .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled && control.consequence === "outward"));
+        .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled
+          && control.consequence === preparedConsequence(wireView, displayed.layer, label)));
       const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
       const draft = Array.from(handles.values()).some(({ ownerReview }) => ownerReview) ? draftValues(displayed) : undefined;
       const notesOptions = displayed.layer === "notes-list" ? Array.from(handles).find(([, { seen, action, ownerReview }]) =>
@@ -405,7 +411,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         return !!screen && sameVisit(screen, capture)
           && reviews.get(target.seen.element)?.draft === target.binding.draft
           && screen.controls.some(({ element, control }) => element === target.seen.element && control.role === "button"
-            && control.label === target.seen.control.label && control.consequence === "outward"
+            && control.label === target.seen.control.label && control.consequence === preparedConsequence(wireView, screen.layer, control.label)
             && (!requireEnabled || screenControlRun(control, true) === "ControlRunsNow"));
       };
       if (!currentTarget()) return "refused";

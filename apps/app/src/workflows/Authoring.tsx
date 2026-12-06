@@ -16,13 +16,14 @@ import type { Preset } from "../../gen/app__workflows__schedule.ts";
 import { bindScreenFill, reportScreenPress } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { type DraftOperation, DraftWords, appendDraft, available, describeDraft, discardDraft, keepMyDraft, textWorkflowSaveReview, removeDraftStep, renameDraft, saveReviewedWorkflow, takeSavedDraft, adoptGeneratedDraft } from "./authoring.vibe";
+import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, generatedDraftReview, keepMyDraft, textWorkflowSaveReview, removeDraftStep, renameDraft, saveReviewedWorkflow, takeSavedDraft } from "./authoring.vibe";
 import { weekdayNames } from "./when.ts";
 
 interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | GenerateMachine | RunsMachine | DraftWords>, "runtime"> {
   readonly owner: number;
   /** Whether Add to Workflows shows its further choices, where a workflow of steps is one. */
   readonly offered?: boolean;
+  readonly standalone: boolean;
 }
 
 const titles: Readonly<Record<DraftOperation, string>> = {
@@ -317,7 +318,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
 }
 
 /** Create a typed workflow, set when it runs, and review exactly what the agent will save. */
-export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
+export function Authoring({ runtime, owner, offered = true, standalone }: AuthoringProps) {
   const builder = useBuilder(runtime);
   const generate = useGenerate(runtime);
   const runs = useRuns(runtime);
@@ -352,8 +353,9 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const thinDrafting = mayOfferPrompt && drafting;
   const suggestion = model !== undefined && model.drafted.length > 0;
   const thinGenerated = mayOfferPrompt && suggestion && model.describing && model.generation.status === "Loaded"
-    && draft.generated !== undefined && draft.owner === state.owner;
+    && draft.generated?.ticket === model.generation.ticket && draft.owner === state.owner;
   const offersDiscard = thinGenerated && model.baseline === state.draft.edits && generate.can(discardSuggestion);
+  const reviewedSuggestion = standalone && thinGenerated ? generatedDraftReview(state, model, draft) : undefined;
   const draftRevision = draftStamp(state);
   const bindDestination = (element: HTMLButtonElement | null, layer: typeof describeLayer | typeof builderLayer) => element === null ? undefined
     : thinScreenDestination(element, () => {
@@ -425,6 +427,38 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
       pendingPromptPressRef.current = press;
       return (anchor) => press.confirmed() && (action.type === "discardGenerated" ? anchor === press.sheet : anchor.contains(press.editor));
     }, `${draftRevision}/${model.generation.ticket}/${model.baseline}`, "local-draft");
+  };
+  const bindUseDraft = (button: HTMLButtonElement | null) => {
+    if (!button || !reviewedSuggestion) return;
+    const held = reviewedSuggestion;
+    return thinScreenReview(button, held.draft, () => {
+      const editor = builderRef.current;
+      const sheet = promptRef.current;
+      const input = promptInputRef.current;
+      const list = stepsRef.current;
+      if (!editor || !sheet?.contains(button) || !input || !sheet.contains(input) || !list) return Promise.resolve(undefined);
+      const promptValue = input.value;
+      const mounted = () => builderRef.current === editor && promptRef.current === sheet && sheet.isConnected && sheet.contains(button)
+        && promptInputRef.current === input && sheet.contains(input) && input.value === promptValue && stepsRef.current === list
+        && draftWords.snapshot() === held.draft && generatedDraftReview(readBuilder(), readGeneration(), held.draft)?.detail === held.detail;
+      if (!mounted()) return Promise.resolve(undefined);
+      const confirmed = (anchor: Element) => {
+        const after = readBuilder();
+        const generated = readGeneration();
+        const words = draftWords.snapshot();
+        const replaced = held.generated.spec;
+        return anchor.contains(editor) && builderRef.current === editor && stepsRef.current === list && editor.contains(list)
+          && !sheet.isConnected && generated.ending === "Used" && !generated.describing && generated.generation.ticket === held.generated.ticket
+          && confirmsDraftEdit(state, after) && after.when.preset === "Manual" && after.saved === held.saved
+          && words.name === held.draft.name && words.description === replaced.description && words.steps === replaced.steps
+          && words.generated === undefined && Array.from(list.children, (step) => step.textContent).join("\n")
+            === replaced.steps.map((step) => titles[step.operation]).join("\n");
+      };
+      return Promise.resolve({ title: "Use generated draft", detail: held.detail, perform: async (approved) => {
+        const result = await runtime.runPromise(adoptReviewedDraft(held, mounted, approved));
+        return result === "applied" ? confirmed : result;
+      } });
+    });
   };
   const keptForReview = (current: Builder) => current.open && draftStamp(current) === draftRevision
     && current.draft.sync === "Kept" && !current.save.offered && !current.save.live;
@@ -641,7 +675,10 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
               data-screen-observe-only={offersDiscard ? undefined : ""} data-screen-press-receipt={offersDiscard ? "" : undefined}
               ref={offersDiscard ? (button) => bindPromptPress(button, discardSuggestion) : undefined}
               onClick={(event) => pressPrompt(discardSuggestion, event.currentTarget)}>Discard</Button>
-            <Button data-screen-withheld="" disabled={!canUseGenerated} onClick={() => void runtime.runPromiseExit(adoptGeneratedDraft())}>Use draft</Button>
+            <Button data-screen-withheld={reviewedSuggestion === undefined ? "" : undefined} data-screen-observe-only=""
+              data-consequence={reviewedSuggestion === undefined ? undefined : "destructive"}
+              data-alpha-thin-control={reviewedSuggestion === undefined ? undefined : ""} ref={bindUseDraft}
+              disabled={!canUseGenerated} onClick={() => void runtime.runPromiseExit(adoptGeneratedDraft())}>Use draft</Button>
           </>
         ) : (
           <>
@@ -663,7 +700,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
             {drafting && <Spinner aria-label="Drafting workflow" />}
             {model?.generation.status === "Failed" && model.ending !== "Cancelled" && <Alert variant="warn" role="status">Couldn’t draft</Alert>}
             {suggestion ? <ol className="list-inside list-decimal" data-alpha-generated-steps="">
-              {draft.generated?.steps.map((step) => <li key={step.id}>{titles[step.operation]}</li>)}
+              {draft.generated?.spec.steps.map((step) => <li key={step.id}>{titles[step.operation]}</li>)}
             </ol> : null}
           </div>
         </SheetContent>

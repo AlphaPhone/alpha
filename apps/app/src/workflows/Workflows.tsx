@@ -413,7 +413,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
           <button type="button" aria-expanded={more} data-alpha-thin-control={more ? "workflows-add" : "workflows-add-more"} onClick={() => setMore(!more)}
             className={cn(focusRing, "min-h-11 py-2.5 text-left text-lg text-muted-foreground")}>{more ? "Fewer options" : "More options"}</button>
         </>}
-        {!editingAutomation && <Authoring runtime={runtime} owner={state.owner} offered={more} />}
+        {!editingAutomation && <Authoring runtime={runtime} owner={state.owner} offered={more} standalone={standalone} />}
         {!editingAutomation && !editingWorkflow && more && (
           <WorkflowChoice label="Phone reminder" icon={<Phone />} onClick={() => void runtime.runPromiseExit(newPhoneReminder())} />
         )}

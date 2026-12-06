@@ -21,8 +21,12 @@ is what the agent offers ([Steps](./steps.md)).
 In Launcher and standalone Workflows, Ask Alpha can describe the generated suggestion
 by its fixed title and press Discard. It returns to the same description
 field with its words intact and leaves the kept workflow draft unchanged.
-The description and suggested steps stay private. The owner can still
-choose Use draft.
+The description and suggested steps stay private. On standalone Workflows,
+the owner can approve Ask Alpha's Use draft on a kept, named manual draft
+when both versions use only supplied and composed text and fit in the
+review. Only the on-phone approval shows the exact old and new contents.
+The same builder displays the replacement, keeping its name and trigger.
+It is still a draft. The owner can use any other offered suggestion directly.
 
 ### Generate holds the description, the generation and its ticket, the steps drafted, the draft's edit count when it was asked for, and how the last generation ended
 
