@@ -670,16 +670,20 @@ describe("Browser hit-test", () => {
     expect(world.clock.timers).toEqual([]);
   }, 30_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/workflows/builder.md, "Story: Choose when a workflow runs"
   it('Edits a manual draft in standalone Workflows (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     world.workflows.catalogGeneration = 1;
     const mutations: string[] = [];
+    const workflowRequests: string[] = [];
     const { agent } = services(world);
     await openOver(fakeWorld(world, { agent: (request) => {
       const { pathname } = new URL(request.url);
-      if (request.method !== "GET" && /^\/api\/(?:workflow\/|triggers|scheduled-tasks)/u.test(pathname)) mutations.push(pathname);
+      if (/^\/api\/(?:workflow\/|triggers|scheduled-tasks)/u.test(pathname)) {
+        workflowRequests.push(pathname);
+        if (request.method !== "GET") mutations.push(pathname);
+      }
       return agent(request);
     } }), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
     await expect.element(page.getByRole("list", { name: "Workflows", exact: true })).toBeVisible();
@@ -711,6 +715,43 @@ describe("Browser hit-test", () => {
     const steps = page.getByRole("list", { name: "Workflow steps", exact: true });
     await expect.element(steps.getByRole("listitem")).toHaveTextContent("Supplied text");
     await expect.element(input).toHaveValue("");
+    const schedule = page.getByRole("group", { name: "When", exact: true });
+    const manual = schedule.getByRole("button", { name: "Manual", exact: true });
+    const custom = schedule.getByRole("button", { name: "Custom", exact: true });
+    const wednesday = schedule.getByRole("button", { name: "Wednesday", exact: true });
+    const time = schedule.getByLabelText(/^Time(?: in .+)?$/u);
+    await expect.element(manual).toHaveAttribute("aria-pressed", "true");
+    await expect.element(custom).toBeEnabled();
+    custom.element().scrollIntoView({ block: "center" });
+    const beforeSchedule = [...workflowRequests];
+    await actThin("Custom");
+    await expect.element(custom).toHaveAttribute("aria-pressed", "true");
+    await expect.element(wednesday).toBeEnabled();
+    wednesday.element().scrollIntoView({ block: "center" });
+    await actThin("Wednesday");
+    await expect.element(wednesday).toHaveAttribute("aria-pressed", "true");
+    await expect.element(time).toBeEnabled();
+    time.element().scrollIntoView({ block: "center" });
+    const zoneLabel = time.element().closest("label")?.textContent ?? "";
+    expect(zoneLabel).toMatch(/^Time in /u);
+    const beforeDayEdit = thinOffer()?.controls.find(({ label }) => label === "Time")?.id ?? "";
+    expect(beforeDayEdit).not.toBe("");
+    const monday = schedule.getByRole("button", { name: "Monday", exact: true });
+    await monday.click();
+    await expect.element(monday).toHaveAttribute("aria-pressed", "false");
+    expect(thinBridge()?.perform(beforeDayEdit, "09:30")).toBe("refused");
+    time.element().scrollIntoView({ block: "center" });
+    await actThin("Time", "09:30");
+    await expect.element(time).toHaveValue("09:30");
+    const timedDraft = JSON.stringify(thinOffer());
+    expect(timedDraft).not.toContain(zoneLabel);
+    expect(timedDraft).not.toContain("09:30");
+    manual.element().scrollIntoView({ block: "center" });
+    await actThin("Manual");
+    await expect.element(manual).toHaveAttribute("aria-pressed", "true");
+    await expect.element(time).not.toBeInTheDocument();
+    await expect.element(wednesday).not.toBeInTheDocument();
+    expect(workflowRequests).toEqual(beforeSchedule);
     const review = page.getByRole("button", { name: "Review workflow", exact: true });
     await expect.element(review).toBeEnabled();
     await review.click();
@@ -766,6 +807,7 @@ describe("Browser hit-test", () => {
     await expect.element(name).toHaveValue(draftName);
     await actThin("Back");
     await expect.element(name).not.toBeInTheDocument();
+    expect(thinOffer()?.layer).toBe("workflows-add-more");
     await actThin("Back");
     await expect.element(page.getByRole("list", { name: "Workflows", exact: true })).toBeVisible();
     expect({ created: world.workflows.created, changes: world.workflows.changes, run: world.workflows.run }).toEqual({ created: [], changes: [], run: false });

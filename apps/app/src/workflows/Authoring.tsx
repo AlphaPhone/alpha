@@ -1,10 +1,11 @@
 // spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
 import { Alert, Button, Checkbox, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetClose, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
+import { Effect } from "effect";
 import { ListChecks, Plus, Sparkles } from "lucide-react";
 import { useRef, useState, useSyncExternalStore } from "react";
-import type { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
+import { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
-import { type Event, maxName, unlocked } from "../../gen/app__workflows__builder.ts";
+import { type Builder, type Event, canSetPreset, canSetTime, maxName, unlocked } from "../../gen/app__workflows__builder.ts";
 import type { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
 import { useMachine as useGenerate } from "../../gen/app__workflows__generate.react.ts";
 import { maxDescription } from "../../gen/app__workflows__generate.ts";
@@ -12,6 +13,7 @@ import type { Machine as RunsMachine } from "../../gen/app__workflows__runs.effe
 import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
 import type { Preset } from "../../gen/app__workflows__schedule.ts";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { type DraftOperation, DraftWords, appendDraft, available, describeDraft, discardDraft, keepMyDraft, removeDraftStep, renameDraft, takeSavedDraft, adoptGeneratedDraft } from "./authoring.vibe";
@@ -32,6 +34,16 @@ const presets: readonly { key: Preset; label: string }[] = [
   { key: "Weekends", label: "Weekends" }, { key: "Custom", label: "Custom" },
 ];
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+function scheduleTime(value: string): Extract<Event, { type: "setTime" }> | undefined {
+  const parts = /^(\d{2}):(\d{2})$/u.exec(value);
+  return parts ? { type: "setTime", hour: Number(parts[1]), minute: Number(parts[2]) } : undefined;
+}
+
+const draftScope = (state: Builder) => [state.owner, state.workflow, state.version, state.offer.ticket].join("/");
+const draftStamp = (state: Builder) => `${draftScope(state)}/${state.draft.base}/${state.draft.edits}`;
+const confirmsDraftEdit = (before: Builder, after: Builder) => after.open && !after.review.showing
+  && draftScope(after) === draftScope(before) && after.draft.edits === before.draft.edits + 1;
 
 function StepInput({ options, prior, notes, calendars, list, calendarAccess, openSettings, loading, failed, zone, runDay, onAdd }: {
   options: readonly DraftOperation[];
@@ -196,7 +208,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   const builderLayer = "workflows-step-draft";
   const mayOfferPrompt = editable && !activeRun && !state.review.showing;
   const thinPrompt = mayOfferPrompt && model?.describing && model.generation.status !== "Loading" && model.drafted.length === 0;
-  const draftRevision = JSON.stringify([state.owner, state.workflow, state.version, state.offer.ticket, state.draft.base, state.draft.edits]);
+  const draftRevision = draftStamp(state);
   const bindDestination = (element: HTMLButtonElement | null, layer: typeof describeLayer | typeof builderLayer) => element === null ? undefined
     : thinScreenDestination(element, () => {
       const currentBuilder = builderRef.current;
@@ -216,7 +228,41 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
     else tell({ type: "listChoices", op });
   };
   const canRename = builder.can({ type: "rename", chars: draft.name.length });
-  const canSetTime = builder.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
+  const canEditTime = builder.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
+  const thinSchedule = mayOfferPrompt && state.schedules;
+  const readBuilder = () => runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get()));
+  const bindPreset = (button: HTMLButtonElement | null, preset: Preset) => {
+    if (button === null) return;
+    return thinScreenDestination(button, () => {
+      const before = readBuilder();
+      const form = builderRef.current;
+      if (!form?.contains(button) || draftStamp(before) !== draftRevision || before.review.showing || !canSetPreset(before, preset)) return undefined;
+      return (anchor) => {
+        const after = readBuilder();
+        return anchor.contains(form) && builderRef.current === form && form.contains(button)
+          && button.getAttribute("aria-pressed") === "true" && confirmsDraftEdit(before, after) && after.when.preset === preset;
+      };
+    }, `${draftRevision}:${preset}`);
+  };
+  const bindTime = (input: HTMLInputElement | null) => {
+    if (input === null || !thinSchedule) return;
+    return bindScreenFill(input, (value) => {
+      const edit = scheduleTime(value);
+      const before = readBuilder();
+      const form = builderRef.current;
+      if (!edit || !form?.contains(input) || draftStamp(before) !== draftRevision
+        || before.review.showing || !canSetTime(before, edit.hour, edit.minute)) return undefined;
+      return {
+        apply: () => tell(edit),
+        confirmed: () => {
+          const after = readBuilder();
+          return builderRef.current === form && form.contains(input) && input.value === value && confirmsDraftEdit(before, after)
+            && after.when.preset === before.when.preset
+            && after.when.hour === edit.hour && after.when.minute === edit.minute;
+        },
+      };
+    });
+  };
   const canGenerateNow = generate.can({ type: "generate", chars: prompt.trim().length, supported: true, edits: state.draft.edits });
   const canUseGenerated = model !== undefined && generate.can({ type: "useGenerated", edits: state.draft.edits })
     && builder.can({ type: "useGenerated", steps: model.drafted, baseline: model.baseline });
@@ -258,7 +304,9 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         <div className="flex flex-wrap gap-2">
           {presets.map(({ key, label }) => {
             const event = { type: "setPreset", preset: key } as const;
+            const offersPreset = thinSchedule && builder.can(event);
             return <Button key={key} size="sm" variant={state.when.preset === key ? "primary" : "secondary"} aria-pressed={state.when.preset === key}
+              data-alpha-thin-control={offersPreset ? builderLayer : undefined} ref={offersPreset ? (button) => bindPreset(button, key) : undefined}
               disabled={state.when.preset !== key && !builder.can(event)} onClick={() => tell(event)}>{label}</Button>;
           })}
         </div>
@@ -267,13 +315,17 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
             const toggleDay = { type: "toggleDay", day: index } as const;
             return <Button key={day} size="sm" variant={state.when.days.includes(index) ? "primary" : "secondary"}
               aria-label={day} aria-pressed={state.when.days.includes(index)} disabled={!builder.can(toggleDay)}
+              data-alpha-thin-control={thinSchedule ? "" : undefined}
               onClick={() => tell(toggleDay)}>{day.slice(0, 3)}</Button>;
           })}
         </div>}
-        {state.when.preset !== "Manual" && <label className="grid gap-1 text-sm">Time in {draft.zone}
-          <Input type="time" value={clock} disabled={!canSetTime} onChange={(event) => {
-            const [hour, minute] = event.currentTarget.value.split(":").map(Number);
-            if (hour !== undefined && minute !== undefined) tell({ type: "setTime", hour, minute });
+        {state.when.preset !== "Manual" && <label className="grid gap-1 text-sm">
+          <span data-screen-withheld={thinSchedule ? "" : undefined}>Time in {draft.zone}</span>
+          <Input ref={thinSchedule ? bindTime : undefined} type="time" value={clock} disabled={!canEditTime}
+            aria-label={thinSchedule ? "Time" : undefined} data-alpha-thin-control={thinSchedule ? "" : undefined}
+            data-screen-value-withheld={thinSchedule ? "" : undefined} onChange={(event) => {
+            const edit = scheduleTime(event.currentTarget.value);
+            if (edit) tell(edit);
           }} />
         </label>}
       </fieldset>}

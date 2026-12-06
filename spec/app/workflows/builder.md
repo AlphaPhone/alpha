@@ -246,6 +246,14 @@ pure def sometimesNotesAreChosen(b: Builder): bool = b.steps.some(s => s.op == T
 A schedule is set only by the owner; a draft the agent writes never brings
 one.
 
+The standalone Steps builder can offer the available preset choices,
+the days of a Custom schedule and its Time field to Ask Alpha. A press
+or fill changes the same owner's open draft. The Time receipt confirms
+the machine's time and the value drawn in that field. Leaving the draft
+retires the offer. The offer uses the fixed Time label and carries no
+time value or time zone. Saving or running the workflow is a separate
+owner action.
+
 ```quint
 pure def canSetPreset(b: Builder, preset: S::Preset): bool =
   unlocked(b) and S::canPickPreset(b.when, preset) and (preset == S::Manual or b.schedules)
