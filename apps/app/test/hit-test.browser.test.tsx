@@ -2090,7 +2090,7 @@ describe("Browser hit-test", () => {
     const caller = "Private voicemail caller";
     const transcript = "Private fixture transcript";
     phone.telephony.playableVoicemail = true;
-    phone.telephony.voicemails = [{ id: 11, number: "+14155550100", date: phone.now, heard: false, deleted: false, name: caller, transcript }];
+    phone.telephony.voicemails = [{ id: 11, number: "+14155550123", date: phone.now, heard: false, deleted: false, name: caller, transcript }];
     const phoneView = await openOver(fakeWorld(phone), only("view:Phone", "notice"), { world: phone, surface: { mode: "app", view: "Phone" } });
     const keypad = page.getByRole("tab", { name: "Keypad", exact: true });
     const phoneNumber = page.getByRole("textbox", { name: "Phone number", exact: true });
@@ -2174,7 +2174,7 @@ describe("Browser hit-test", () => {
     await expect.poll(playbackOffer).toEqual([{ role: "button", label: "Pause" }]);
     const activePlayback = thinOffer();
     expect(activePlayback).toMatchObject({ view: "phone", layer: "phone-voicemail-playback" });
-    expect(JSON.stringify(activePlayback)).not.toMatch(/Private voicemail caller|Private fixture transcript|14155550100|data:audio/u);
+    expect(JSON.stringify(activePlayback)).not.toMatch(/Private voicemail caller|Private fixture transcript|14155550123|data:audio/u);
     await actThin("Pause");
     await expect.element(play).toBeEnabled();
     expect(player.paused).toBe(true);
