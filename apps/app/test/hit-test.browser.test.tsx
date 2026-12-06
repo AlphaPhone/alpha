@@ -4928,9 +4928,9 @@ describe("Browser hit-test", () => {
     await expect.element(channel).toBeVisible();
     const slackSearch = page.getByRole("searchbox", { name: "Search Slack", exact: true });
     await expect.element(slackSearch).toBeEnabled();
-    const searchOffer = thinOffer();
-    expect(searchOffer?.controls.map(({ label }) => label)).toEqual(["Search Slack", "All", "Channels", "DMs"]);
-    const searchId = searchOffer?.controls.find(({ label }) => label === "Search Slack")?.id ?? "";
+    const slackSearchOffer = thinOffer();
+    expect(slackSearchOffer?.controls.map(({ label }) => label)).toEqual(["Search Slack", "All", "Channels", "DMs"]);
+    const searchId = slackSearchOffer?.controls.find(({ label }) => label === "Search Slack")?.id ?? "";
     const heldSearch = Promise.withResolvers<void>();
     slack.slack.holdConversations = new Map([[slackAccount, heldSearch.promise]]);
     const query = "Slack history";
