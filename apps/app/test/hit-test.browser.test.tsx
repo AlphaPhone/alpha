@@ -2475,6 +2475,67 @@ describe("Browser hit-test", () => {
     }
   }, 30_000);
 
+  it('Pages contacts in thin New message (spec/app/messages/index.md, "Story: Start a new message")', async () => {
+    const messages = { ...scene(), phone: true, image: true };
+    messages.telephony.contactPageLimit = 1;
+    const world = fakeWorld(messages, { nativePlugins: { AlphaLegacyMessagesDraft: () => ({ presence: () => Promise.resolve({ status: "absent" }) }) } });
+    const { alpha, close } = await openOver(world, only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    try {
+      await expect.poll(() => thinOffer()?.controls.some(({ label }) => label === "New message")).toBe(true);
+      await actThin("New message");
+      const to = page.getByRole("textbox", { name: "To", exact: true });
+      const more = page.getByRole("button", { name: "More contacts", exact: true });
+      const rows = () => [...document.querySelectorAll("[data-alpha-messages-contact-picker] > li")];
+      const moreId = () => thinOffer()?.controls.find(({ label }) => label === "More contacts")?.id ?? "";
+      await expect.element(to).toHaveValue("");
+      await expect.element(more).toBeVisible();
+      await expect.poll(moreId).not.toBe("");
+      expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back", "To", "More contacts", "Message"]);
+      const stale = moreId();
+      await to.fill("Ben");
+      await later(alpha, typingPause);
+      await expect.element(page.getByRole("button", { name: "Ben Ortiz", exact: true })).toBeVisible();
+      await expect.element(more).not.toBeInTheDocument();
+      await to.fill("");
+      await later(alpha, typingPause);
+      await expect.element(more).toBeVisible();
+      expect(thinBridge()?.perform(stale)).toBe("refused");
+      const [initial] = rows();
+      expect(rows()).toHaveLength(1);
+      const slot = "sms-draft:v2:new";
+      const before = messages.secrets.get(slot);
+      const beforeContacts = JSON.stringify(messages.telephony.people);
+      const requested = Promise.withResolvers<readonly [string, string]>();
+      const accepted = Promise.withResolvers<void>();
+      messages.telephony.readContacts = async (query, cursor) => {
+        if (cursor === undefined) return;
+        requested.resolve([query, cursor]);
+        await accepted.promise;
+      };
+      const read = moreId();
+      try {
+        expect(thinBridge()?.perform(read)).toBe("pending");
+        expect(await requested.promise).toEqual(["", expect.any(String)]);
+        expect(thinBridge()?.status(read)).toBe("pending");
+        expect(rows()).toEqual([initial]);
+      } finally {
+        delete messages.telephony.readContacts;
+        accepted.resolve();
+      }
+      await expect.poll(() => thinBridge()?.status(read)).toBe("applied");
+      expect(rows()).toHaveLength(2);
+      expect(rows()[0]).toBe(initial);
+      await expect.element(more).not.toBeInTheDocument();
+      await expect.element(to).toHaveValue("");
+      expect(thinBridge()?.perform(read)).toBe("refused");
+      expect(JSON.stringify(thinOffer())).not.toMatch(/Maya|Ben|41555501|Send/u);
+      expect([messages.secrets.get(slot), messages.telephony.contacts, JSON.stringify(messages.telephony.people), messages.telephony.sent])
+        .toEqual([before, true, beforeContacts, []]);
+    } finally {
+      await close();
+    }
+  }, 30_000);
+
   it('Saves a reviewed New message body (spec/app/messages/index.md, "Story: Start a new message")', async () => {
     const messages = { ...scene(), phone: true, image: true };
     messages.telephony.sms = "denied";

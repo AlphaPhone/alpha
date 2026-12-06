@@ -1085,6 +1085,11 @@ before is refused, but the phone is read only once
 [typing pauses](../../kit/read.md), and the choices shown stay until it
 answers.
 
+Ask Alpha can press More contacts in the standalone New draft with address
+book access held and To still empty. The next page keeps the current picker
+and earlier contact rows in order, without choosing a recipient. The contact
+rows and address-book cursor stay private to Messages.
+
 ```quint
 pure def canFindChoices(s: Messages): bool = holdsChoices(s) and P::allows(s.book)
 

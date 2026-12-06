@@ -104,6 +104,7 @@ const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
 const messagesDraftLayer = "messages-new";
 const messagesListLayer = "messages-list";
 const loadedThreads = "loaded-threads";
+const loadedContacts = "loaded-contacts";
 const messagesSearchLayer = "messages-search";
 const clearedSearch = "cleared-search";
 const messagesConversationLayer = "messages-conversation";
@@ -1182,7 +1183,8 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   };
   if (!state || !fresh) return null;
   const editable = !composer.state || !newDraftHeld(composer.state, fresh.revision);
-  const kept = runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.newDraft()));
+  const readNewDraft = () => runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.newDraft()));
+  const kept = readNewDraft();
   const chosen = messageRecipients(textSave?.edit.to ?? prefill?.address ?? kept.recipients);
   const picked = (number: string) => chosen.some((one) => sameNumber(one, number));
   const holder = (number: string) => choices.find((contact) => contact.phones.some((phone) => sameNumber(phone, number)));
@@ -1194,6 +1196,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const showList = fresh.picking || chosen.length === 0;
   const openContacts = { type: "openNewContacts", visit: fresh.visit } as const;
   const closeContacts = { type: "closeNewContacts", visit: fresh.visit } as const;
+  const loadMore = { type: "loadMoreChoices" } as const;
   const lookFor = (text: string, typing: boolean) => {
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: text.trim() })));
     const find = typing ? { type: "typeChoices", now: untimed } as const : { type: "findChoices" } as const;
@@ -1247,6 +1250,10 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const thinBody = thinDraft && fresh.recipient === 0 && query === "" && kept.revision === fresh.revision && kept.body === "" && isUnaddressedTextDraft(kept);
   const sameDraft = (page: MessagesState) => page.front && page.pane === "New"
     && page.newDraft.visit === fresh.visit && page.newDraft.revision === fresh.revision;
+  const readyPicker = (page: MessagesState) => sameDraft(page) && page.newDraft.picking === fresh.picking && page.newDraft.recipient === 0
+    && page.picker.status === "Loaded" && page.book.grant === "Granted";
+  const thinPicker = thinDraft && query === "" && kept.revision === fresh.revision && isUnaddressedTextDraft(kept) && readyPicker(state);
+  const thinMore = thinPicker && can(loadMore) && rows.length > 0;
   const bindTo: RefCallback<HTMLInputElement> = (input) => {
     inputRef.current = input;
     if (!input || !thinDraft) return;
@@ -1265,11 +1272,10 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
       const to = inputRef.current;
       const here = () => panel?.contains(field) === true && to !== null && panel.contains(to)
         && messageRef.current === field && inputRef.current === to && field.isConnected && to.value === "" && saves.snapshot() === undefined;
-      const readDraft = () => runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.newDraft()));
       const ready = () => {
         if (!here() || panel?.getAttribute("data-alpha-draft-revision") !== draftWitness || field.readOnly || field.value !== "") return false;
         const live = currentMessages(runtime);
-        const draft = readDraft();
+        const draft = readNewDraft();
         return sameDraft(live) && live.newDraft.recipient === 0 && live.newDraft.picking === fresh.picking
           && draft.revision === fresh.revision && draft.body === "" && isUnaddressedTextDraft(draft)
           && runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get())).telecom === "NoCall";
@@ -1283,7 +1289,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
         confirmed: () => {
           if (!saved || !here() || field.value !== value || panel?.getAttribute("data-alpha-draft-revision") !== draftWitnessAt(fresh.revision + 1)) return false;
           const live = currentMessages(runtime);
-          const draft = readDraft();
+          const draft = readNewDraft();
           return live.front && live.pane === "New" && live.newDraft.visit === fresh.visit && live.newDraft.picking === fresh.picking
             && live.newDraft.recipient === 0 && live.newDraft.revision === fresh.revision + 1
             && draft.revision === live.newDraft.revision && draft.body === value && isUnaddressedTextDraft(draft);
@@ -1291,6 +1297,41 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
       };
     });
     return () => { detach(); if (messageRef.current === field) messageRef.current = null; };
+  };
+  const bindMore: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || !thinMore || draftWitness === undefined) return;
+    return thinScreenDestination(button, () => {
+      const panel = button.closest("[data-alpha-messages-draft-visit]");
+      const viewport = button.closest("[data-alpha-messages-picks]");
+      const list = viewport?.querySelector("[data-alpha-messages-contact-picker]");
+      const to = inputRef.current;
+      if (!panel || !viewport || !list || !to) return undefined;
+      const retainsDraft = () => {
+        const draft = readNewDraft();
+        return inputRef.current === to && panel.contains(to) && to.value === "" && saves.snapshot() === undefined
+          && panel.getAttribute("data-alpha-draft-revision") === draftWitness && isUnaddressedTextDraft(draft)
+          && draft.revision === kept.revision && draft.body === kept.body;
+      };
+      const before = currentMessages(runtime);
+      const readChoices = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
+      const held = readChoices();
+      if (!retainsDraft() || !readyPicker(before) || !before.moreChoices || before.picker.ticket !== state.picker.ticket
+        || held.typed !== "" || held.choicesNext === undefined || held.choices !== choices || before.choices !== choices.length
+        || list.children.length !== rows.length) return undefined;
+      const prefix = Array.from(list.children);
+      return (anchor) => {
+        const after = currentMessages(runtime);
+        const arrived = readChoices();
+        const shown = arrived.choices.flatMap((contact) => contact.phones.map((phone) => ({ contact, phone })));
+        const more = viewport.querySelector("[data-alpha-messages-more-contacts]");
+        return anchor === panel && panel.contains(viewport) && viewport.contains(list) && retainsDraft() && readyPicker(after)
+          && after.picker.ticket === before.picker.ticket + 1 && arrived.typed === "" && after.choices === arrived.choices.length
+          && list.children.length === shown.length
+          && rows.every(({ contact, phone }, index) => shown[index]?.contact.id === contact.id && shown[index].phone === phone && list.children[index] === prefix[index])
+          && (after.moreChoices ? more !== null && shown.length > prefix.length && arrived.choicesNext !== undefined && arrived.choicesNext !== held.choicesNext
+            : more === null && arrived.choicesNext === undefined);
+      };
+    }, `${draftWitness}:${state.picker.ticket}`);
   };
   const bindBack: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || draftWitness === undefined) return;
@@ -1326,7 +1367,8 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-alpha-thin-layer={thinDraft ? messagesDraftLayer : undefined}
-      data-alpha-draft-revision={draftWitness} data-alpha-messages-draft-visit={thinDraft ? fresh.visit : undefined}>
+      data-alpha-draft-revision={draftWitness} data-alpha-messages-draft-visit={thinDraft ? fresh.visit : undefined}
+      data-alpha-thin-ready={thinPicker ? loadedContacts : undefined}>
       <header data-alpha-navigation-header className={cn(header, "items-start pr-3 pb-2", messagesTop)}>
         {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"}
           ref={thinDraft ? bindBack : undefined} data-alpha-thin-control={thinDraft ? fresh.picking ? messagesDraftLayer : messagesListLayer : undefined}
@@ -1351,7 +1393,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
           {can(settings) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(settings)}>Open Settings for Contacts access</button>}
           {noChoices(state) && !offerTyped && <EmptyState title={looked === "" ? "No contacts with a number" : "No matching contacts"} />}
           {state.choices > 0 && (
-            <ul aria-label="Contacts" data-alpha-messages-contact-picker>
+            <ul aria-label="Contacts" data-alpha-messages-contact-picker data-screen-withheld={standalone ? "" : undefined}>
               {rows.map(({ contact, phone, on }) => (
                 <li key={`${contact.id}:${phone}`}>
                   <button type="button" className={contactRow} aria-pressed={on} aria-label={contact.name} aria-description={displayNumber(phone)} disabled={!editable || full && !on}
@@ -1365,7 +1407,9 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
               ))}
             </ul>
           )}
-          {can({ type: "loadMoreChoices" }) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send({ type: "loadMoreChoices" })}>More contacts</button>}
+          {can(loadMore) && <button type="button" className={`${textLink} mx-4`} data-alpha-messages-more-contacts=""
+            ref={thinMore ? bindMore : undefined} data-alpha-thin-control={thinMore ? messagesDraftLayer : undefined}
+            data-alpha-thin-ready={thinMore ? loadedContacts : undefined} onClick={() => void send(loadMore)}>More contacts</button>}
         </>}
       </div>
       <NewMessageDock runtime={runtime} scope={fresh} contactsAllowed={contactsAllowed} draft={kept} textarea={messageRef}

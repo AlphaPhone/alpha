@@ -107,6 +107,11 @@ public final class ThinNotesObservation {
         return "messages-new".equals(layer) && messageDraftField(profile, layer, role, label);
     }
 
+    public static boolean loadsMoreMessageContacts(Profile profile, String layer, String role, String label) {
+        return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "messages-new".equals(layer) && "button".equals(role) && "More contacts".equals(label);
+    }
+
     public static boolean loadsOlderConversations(Profile profile, String layer, String role, String label) {
         return profile != null && "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "messages-list".equals(layer) && "button".equals(role) && "Older conversations".equals(label);
@@ -198,7 +203,7 @@ public final class ThinNotesObservation {
             boolean messagesSearch = "messages-search".equals(layer);
             if (messagesSearch && (!messages || controls.length() > 3)) return null;
             boolean newMessage = "messages-new".equals(layer);
-            if (newMessage && (!messages || controls.length() > 3)) return null;
+            if (newMessage && (!messages || controls.length() > 4)) return null;
             boolean messageConversation = "messages-conversation".equals(layer);
             if (messageConversation && (!messages || controls.length() > 2)) return null;
             boolean telegramApp = "telegram".equals(profile.app().id());
@@ -396,7 +401,8 @@ public final class ThinNotesObservation {
                     || (inboxSearch && (id == null || !("button".equals(role) && "Back to inbox".equals(label)
                         || "field".equals(role) && "Search mail".equals(label))))
                     || (newMessage && (id == null || !("button".equals(role) && "Back".equals(label)
-                        || "field".equals(role) && "To".equals(label) || messageDraftField(profile, layer, role, label))))
+                        || "field".equals(role) && "To".equals(label) || messageDraftField(profile, layer, role, label)
+                        || (!disabled && consequence == null && loadsMoreMessageContacts(profile, layer, role, label)))))
                     || (messagesList && (disabled || consequence != null || id == null || !"button".equals(role)
                         || !("New message".equals(label) || "Search messages".equals(label) || "Older conversations".equals(label) || "Retry".equals(label))))
                     || (messagesSearch && (disabled || consequence != null || id == null

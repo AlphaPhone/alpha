@@ -81,7 +81,7 @@ export interface TelephonyScene {
   editable: boolean;
   /** While this waits, Android has queued the contact deletion and still holds the contact. */
   holdContactDeletion: Promise<void> | undefined;
-  readContacts?: (query: string) => Promise<void>;
+  readContacts?: (query: string, cursor?: string) => Promise<void>;
   /** Optional cap on contacts returned per list page, to exercise cursor pagination in tests. */
   contactPageLimit?: number;
   /** Optional failure mode for contacts.list reads. */
@@ -497,7 +497,7 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
         return Promise.resolve(status());
       },
       list: async ({ query, limit, cursor }) => {
-        if (world.readContacts) await world.readContacts(query);
+        if (world.readContacts) await world.readContacts(query, cursor);
         if (world.contactsListFails) throw rejection("Contacts unavailable", "unavailable");
         const q = query.toLowerCase();
         const digits = query.replace(/[^\d+]/g, "");

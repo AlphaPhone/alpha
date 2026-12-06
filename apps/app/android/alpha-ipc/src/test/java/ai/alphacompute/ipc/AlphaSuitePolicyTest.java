@@ -149,6 +149,30 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(messages, draft.layer(), "field", "Message", "Do not split\nthis draft"));
     }
 
+    @Test public void pagesOnlyTheSignedNewMessageContacts() {
+        var rule = AlphaSuitePolicy.defaults().ruleForView("Messages");
+        var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(rule, ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"messages","layer":"messages-new","revision":8,"controls":[
+              {"role":"button","label":"Back","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+              {"role":"field","label":"To","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+              {"role":"button","label":"More contacts","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+              {"role":"field","label":"Message","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
+            """;
+        var draft = ThinNotesObservation.offer(messages, offered);
+        assertNotNull(draft);
+        assertEquals(List.of("Back", "To", "More contacts", "Message"), draft.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("More contacts", "Private contact name")));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("More contacts", "Allow Contacts access")));
+        assertNull(ThinNotesObservation.offer(messages, offered.replace("\"label\":\"More contacts\"", "\"label\":\"More contacts\",\"value\":\"private cursor\"")));
+        assertTrue(ThinNotesObservation.loadsMoreMessageContacts(messages, draft.layer(), "button", "More contacts"));
+        assertFalse(ThinNotesObservation.needsActionFocus(messages, draft.layer(), "button", "More contacts"));
+        assertFalse(ThinNotesObservation.loadsMoreMessageContacts(messages, "messages-list", "button", "More contacts"));
+        assertFalse(ThinNotesObservation.loadsMoreMessageContacts(wrongCarrier, draft.layer(), "button", "More contacts"));
+    }
+
     @Test public void admitsOnlyPublicControlsAndTheOlderReadOnTheSignedMessagesList() {
         var rule = AlphaSuitePolicy.defaults().ruleForView("Messages");
         var messages = new ThinNotesObservation.Profile(rule, ThinNotesObservation.APP_ACTION);

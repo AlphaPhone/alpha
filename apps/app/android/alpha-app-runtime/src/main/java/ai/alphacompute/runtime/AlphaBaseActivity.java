@@ -305,6 +305,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         boolean longerReadback = needsFocus || "camera".equals(offered.profile().app().id())
             || ThinNotesObservation.opensLocalMessageDraft(offered.profile(), offered.offer().layer(), target.role(), target.label())
             || ThinNotesObservation.savesNewMessageBody(offered.profile(), offered.offer().layer(), target.role(), target.label())
+            || ThinNotesObservation.loadsMoreMessageContacts(offered.profile(), offered.offer().layer(), target.role(), target.label())
             || ThinNotesObservation.loadsOlderConversations(offered.profile(), offered.offer().layer(), target.role(), target.label())
             || ThinNotesObservation.clearsMessagesSearch(offered.profile(), offered.offer().layer(), target.role(), target.label())
             || ThinNotesObservation.retriesMessagesThreads(offered.profile(), offered.offer().layer(), target.role(), target.label())
