@@ -184,7 +184,18 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(turn.consumeActionReview(back));
         assertTrue(turn.consumeActionReview(done));
         assertFalse(turn.consumeActionReview(done));
-        assertEquals(List.of(false, true, true), results);
+        var add = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Add item"));
+        String addDetail = add.draftReviewDetail("notes", "notes-checklist-draft");
+        assertEquals("Press “Add item”", add.draftReviewTitle());
+        assertEquals("Notes\n\nThis adds the pending item and can save the checklist automatically.", addDetail);
+        turn.review(add.draftReviewTitle(), addDetail, add, results::add);
+        assertFalse(turn.consumeActionReview(add));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(done));
+        assertTrue(turn.consumeActionReview(add));
+        assertFalse(turn.consumeActionReview(add));
+        assertEquals(List.of(false, true, true, true), results);
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

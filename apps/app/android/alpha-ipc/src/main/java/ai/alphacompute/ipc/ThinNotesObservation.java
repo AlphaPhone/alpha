@@ -233,7 +233,7 @@ public final class ThinNotesObservation {
             };
             if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist || notesShare || notesVoicePlayback)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                    || controls.length() > (notesOptions ? 4 : notesChecklist || notesVoice ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
+                    || controls.length() > (notesOptions || notesChecklist ? 4 : notesVoice ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
             if (((notesSelection || notesShare || notesVoicePlayback) && controls.length() != 1)
                 || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
@@ -531,6 +531,7 @@ public final class ThinNotesObservation {
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
                     && id != null && !disabled && consequence == null;
                 boolean notesDone = finishesNotesEditor(profile, layer, role, label);
+                boolean notesAdd = addsNotesChecklistItem(profile, layer, role, label);
                 boolean notesPlay = startsNotesRecording(profile, layer, role, label) && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
@@ -541,8 +542,10 @@ public final class ThinNotesObservation {
                         && (!notesShare || id == null || disabled || consequence != null || !"button".equals(role) || !"Close share".equals(label)))
                     || ((notesVoicePlayback || (VIEW.equals(profile.app().id()) && "Stop recording playback".equals(label)))
                         && (id == null || disabled || consequence != null || !stopsNotesRecording(profile, layer, role, label)))
-                    || (((notesChecklist && !notesMore && !notesDone) || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
+                    || (((notesChecklist && !notesMore && !notesDone && !notesAdd) || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
                         && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))
+                    || ((notesAdd || (VIEW.equals(profile.app().id()) && "Add item".equals(label)))
+                        && (!notesAdd || id == null || disabled || !"destructive".equals(consequence)))
                     || ((notesEditor(profile, layer) || notesChecklist) && "Done".equals(label)
                         && (!notesDone || id == null || disabled || !"destructive".equals(consequence)))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
@@ -670,6 +673,7 @@ public final class ThinNotesObservation {
             boolean voicePlayOnly = notesVoice && allowed.size() == 1 && "Play recording".equals(allowed.getFirst().label());
             if (notesDetail && ((!voicePlayOnly && allowed.stream().noneMatch(control -> "Back to notes".equals(control.label())))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
+            if (notesChecklist && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
             if (inboxSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || allowed.stream().noneMatch(control -> "Search mail".equals(control.label()))
                 || allowed.stream().noneMatch(control -> "Back to inbox".equals(control.label())))) return null;
@@ -695,7 +699,7 @@ public final class ThinNotesObservation {
         if (messageComposer(profile, layer)) {
             return "field".equals(role) && "Message".equals(label) ? "destructive" : null;
         }
-        if (finishesNotesEditor(profile, layer, role, label)) return "destructive";
+        if (finishesNotesEditor(profile, layer, role, label) || addsNotesChecklistItem(profile, layer, role, label)) return "destructive";
         if (!notesEditor(profile, layer)) return null;
         if ("field".equals(role) && ("Title".equals(label) || "Note".equals(label))) return "outward";
         return "button".equals(role) && "Back to notes".equals(label) ? "destructive" : null;
@@ -723,6 +727,11 @@ public final class ThinNotesObservation {
     private static boolean notesChecklistItem(Profile profile, String layer, String role, String label) {
         return VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-checklist-draft".equals(layer)
             && "field".equals(role) && "New item".equals(label);
+    }
+
+    private static boolean addsNotesChecklistItem(Profile profile, String layer, String role, String label) {
+        return VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-checklist-draft".equals(layer)
+            && "button".equals(role) && "Add item".equals(label);
     }
 
     private static boolean messageComposer(Profile profile, String layer) {

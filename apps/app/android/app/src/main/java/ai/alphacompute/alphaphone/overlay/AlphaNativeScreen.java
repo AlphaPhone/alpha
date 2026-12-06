@@ -294,9 +294,14 @@ final class AlphaNativeScreen {
         }
 
         String draftReviewDetail(String app, String layer) {
-            if (value == null) return "notes".equals(app) && "Done".equals(control.label())
-                ? "Notes\n\nDone closes the editor and can save the current changes."
-                : "Notes\n\nGoing back can save changes to the note.";
+            if (value == null) {
+                if ("notes".equals(app) && "notes-checklist-draft".equals(layer) && "Add item".equals(control.label())) {
+                    return "Notes\n\nThis adds the pending item and can save the checklist automatically.";
+                }
+                return "notes".equals(app) && "Done".equals(control.label())
+                    ? "Notes\n\nDone closes the editor and can save the current changes."
+                    : "Notes\n\nGoing back can save changes to the note.";
+            }
             String text = value.isEmpty() ? "Clear the field." : value;
             if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";
             if ("maps".equals(app)) return text + "\n\nMaps\n\nThis replaces the place name draft on the open card.";

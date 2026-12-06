@@ -158,6 +158,7 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
 
 function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
   if (view === "notes" && (layer === "notes-editor" || layer === "notes-checklist-draft") && role === "button" && label === "Done") return "destructive";
+  if (view === "notes" && layer === "notes-checklist-draft" && role === "button" && label === "Add item") return "destructive";
   if (view === "notes" && layer === "notes-editor") {
     if (role === "field" && (label === "Title" || label === "Note")) return "outward";
     if (role === "button" && label === "Back to notes") return "destructive";
