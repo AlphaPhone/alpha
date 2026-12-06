@@ -274,6 +274,11 @@ Clock** dismissed the Clock alarms dialog and returned to the same Add to
 Workflows screen. Core confirmed the press. Reopening Clock alarms showed
 the same unsent synthetic alarm label in the draft.
 
+With signed Core from `8795b94c9c` and Reminders from `9bda640037`, **Press
+Close list editor** dismissed a New list dialog with a synthetic unsaved
+name and returned to My Lists. Core confirmed the press. The draft name
+did not appear in My Lists.
+
 With signed Core from `2e37b73c1e` and Calendar from `c752c22ef8`, Ask Alpha
 pressed **10 min** in an open Phone-calendar draft in the Android 35 lab.
 The elected Assistant read the draft controls, Core confirmed the action,
