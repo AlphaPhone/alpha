@@ -62,6 +62,7 @@ public final class AlphaSuitePolicyTest {
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/control/state"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/control/stop"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/notifications/status"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/notifications"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/control/lease"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/approvals"));
 
@@ -131,6 +132,25 @@ public final class AlphaSuitePolicyTest {
         assertFalse(policy.isAgentUnaryRequestAllowed("ai.alphacompute.os.settings", "POST", lease, resume, false));
         assertFalse(policy.isAgentUnaryRequestAllowed("com.example.untrusted", "POST", lease, resume, false));
         assertTrue(policy.isAgentUnaryRequestAllowed(AlphaIpcContract.CORE_PACKAGE, "POST", lease, grant, false));
+    }
+
+    @Test public void nativeOverlayCanReadNotificationsFeedWithoutMarkingRead() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        String overlay = "ai.alphacompute.os.overlay";
+        String feed = "/api/notifications?nativeTransport=true&afterSequence=0&limit=32";
+        String markRead = "/api/notifications/550e8400-e29b-41d4-a716-446655440000/read";
+        assertTrue(policy.isAgentUnaryRequestAllowed(overlay, "GET", feed, null, false));
+        assertTrue(policy.isAgentUnaryRequestAllowed(overlay, "GET", "/api/notifications?nativeTransport=true", new byte[0], false));
+        assertFalse(policy.isAgentRouteAllowed(overlay, "/api/notifications"));
+        assertFalse(policy.isAgentRouteAllowed(overlay, feed));
+        assertFalse(policy.isAgentRouteAllowed(overlay, markRead));
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "POST", markRead, null, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "GET", markRead, null, false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "POST", "/api/notifications", "{}".getBytes(StandardCharsets.UTF_8), false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "GET", feed, "{}".getBytes(StandardCharsets.UTF_8), false));
+        assertFalse(policy.isAgentUnaryRequestAllowed(overlay, "GET", feed, null, true));
+        assertFalse(policy.isAgentUnaryRequestAllowed("ai.alphacompute.os.settings", "GET", feed, null, false));
+        assertTrue(policy.isAgentUnaryRequestAllowed("ai.alphacompute.settings", "POST", markRead, null, false));
     }
 
     @Test public void rejectsPathTraversalAndUnsafeCharacters() {
