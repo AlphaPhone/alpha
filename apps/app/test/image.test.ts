@@ -17,7 +17,7 @@ import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Observed, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
-  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningSecrets, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
+  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningRequest, pixelSigningSecrets, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
 
@@ -1933,7 +1933,11 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     const enrolled = zipped(directory, "stock-firmware", {
       ...board, "META/apkcerts.txt": "", "PRODUCT/etc/build.prop": `ro.build.fingerprint=${target.targetFingerprint}\nro.build.date.utc=${target.buildTimestamp}\n`,
     });
-    await Effect.runPromise(admitPixelTargetFiles(enrolled));
+    const request = { targetFiles: enrolled, targetFilesSha256: digestOf(readFileSync(enrolled)), out: join(directory, "signed") };
+    const admittedRequest = pixelSigningRequest(write(directory, "request.json", request));
+    expect(admittedRequest).toEqual({ ...request, apksigner: "/usr/local/bin/apksigner" });
+    expect(() => pixelSigningRequest(write(directory, "override.json", { ...request, apksigner: join(directory, "apksigner") }))).toThrow(/executable or policy overrides/);
+    await Effect.runPromise(admitPixelTargetFiles(admittedRequest.targetFiles));
     expect((await osBuildOf(enrolled, plan, pin, target)).build).toMatchObject({ abUpdate: true, hooks: false });
     for (const [name, entries] of [
       ["missing-firmware", { ...admitted, "META/misc_info.txt": board["META/misc_info.txt"] }],

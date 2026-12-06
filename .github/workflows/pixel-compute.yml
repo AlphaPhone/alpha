@@ -132,7 +132,7 @@ jobs:
       actions: read
       contents: read
       id-token: write
-    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@522a4759799f5c37f03672f2cc44cd2d5b843ff4
+    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@3f00d97df3a4354b339aa525061334b6f857b3a2
     secrets: inherit
     with:
       source: ${{ inputs.source }}
