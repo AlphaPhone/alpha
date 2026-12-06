@@ -996,14 +996,47 @@ describe("Browser hit-test", () => {
     await expect.element(time).not.toBeInTheDocument();
     await expect.element(wednesday).not.toBeInTheDocument();
     expect(workflowRequests).toEqual(beforeSchedule);
-    const review = page.getByRole("button", { name: "Review workflow", exact: true });
-    await expect.element(review).toBeEnabled();
-    await review.click();
-    const confirmation = page.getByRole("alertdialog", { name: `Save “${draftName}”?` });
-    await expect.element(confirmation.getByRole("button", { name: "Save workflow", exact: true })).toBeVisible();
-    expect(thinOffer()).toBeUndefined();
-    await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect.element(confirmation).not.toBeInTheDocument();
+    // spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"
+    const reviewWorkflow = page.getByRole("button", { name: "Review workflow", exact: true });
+    await expect.element(reviewWorkflow).toBeEnabled();
+    reviewWorkflow.element().scrollIntoView({ block: "center" });
+    const staleReview = thinOffer()?.controls.find(({ label }) => label === "Review workflow")?.id ?? "";
+    expect(staleReview).not.toBe("");
+    await reviewWorkflow.click();
+    const saveReview = page.getByRole("alertdialog", { name: `Save “${draftName}”?`, exact: true });
+    await expect.element(saveReview).toBeVisible();
+    await expect.element(saveReview.getByRole("button", { name: "Save workflow", exact: true })).toBeEnabled();
+    expect(thinOffer()).toMatchObject({ layer: "workflows-save-review", controls: [
+      { role: "button", label: "Cancel", id: expect.any(String) },
+    ] });
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Cancel"]);
+    const reviewScreen = JSON.stringify(thinBridge()?.read());
+    expect(reviewScreen).not.toContain(draftName);
+    expect(reviewScreen).not.toMatch(/Save workflow|Runs only/u);
+    const visibleReview = seeScreen(document);
+    expect(visibleReview?.layer).toBe("Review workflow");
+    expect(visibleReview?.controls.map(({ control }) => control.label)).toEqual(["Cancel"]);
+    expect(visibleReview?.text).not.toContain(draftName);
+    expect(visibleReview?.text).not.toMatch(/Save workflow|Runs only/u);
+    const staleCancel = thinOffer()?.controls.find(({ label }) => label === "Cancel")?.id ?? "";
+    expect(staleCancel).not.toBe("");
+    await saveReview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(saveReview).not.toBeInTheDocument();
+    await name.fill("Owner is revising the workflow");
+    await expect.element(reviewWorkflow).toBeEnabled();
+    expect(thinBridge()?.perform(staleReview)).toBe("refused");
+    await name.fill(draftName);
+    await expect.element(reviewWorkflow).toBeEnabled();
+    reviewWorkflow.element().scrollIntoView({ block: "center" });
+    await actThin("Review workflow");
+    await expect.element(saveReview).toBeVisible();
+    expect(thinBridge()?.perform(staleCancel)).toBe("refused");
+    await expect.element(saveReview).toBeVisible();
+    await actThin("Cancel");
+    await expect.element(saveReview).not.toBeInTheDocument();
+    await expect.element(name).toHaveValue(draftName);
+    await expect.element(steps.getByRole("listitem")).toHaveTextContent("Supplied text");
+    expect(workflowRequests).toEqual(beforeSchedule);
 
     // spec/app/workflows/generate.md, "Story: Close the prompt"
     const describe = page.getByRole("button", { name: "Describe to Alpha", exact: true });
@@ -1162,47 +1195,6 @@ describe("Browser hit-test", () => {
     await actThin("Input from", "Step 1");
     await expect.element(inputFrom).toHaveTextContent("Step 1");
     await expect.element(steps.getByRole("listitem").nth(2)).not.toBeInTheDocument();
-    expect(workflowRequests).toEqual(beforeCompose);
-
-    const reviewWorkflow = page.getByRole("button", { name: "Review workflow", exact: true });
-    await expect.element(reviewWorkflow).toBeEnabled();
-    reviewWorkflow.element().scrollIntoView({ block: "center" });
-    const staleReview = thinOffer()?.controls.find(({ label }) => label === "Review workflow")?.id ?? "";
-    expect(staleReview).not.toBe("");
-    await reviewWorkflow.click();
-    const saveReview = page.getByRole("alertdialog", { name: `Save “${draftName}”?`, exact: true });
-    await expect.element(saveReview).toBeVisible();
-    await expect.element(saveReview.getByRole("button", { name: "Save workflow", exact: true })).toBeEnabled();
-    expect(thinOffer()).toMatchObject({ layer: "workflows-save-review", controls: [
-      { role: "button", label: "Cancel", id: expect.any(String) },
-    ] });
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Cancel"]);
-    const reviewScreen = JSON.stringify(thinBridge()?.read());
-    expect(reviewScreen).not.toContain(draftName);
-    expect(reviewScreen).not.toMatch(/Save workflow|Runs only/u);
-    const visibleReview = seeScreen(document);
-    expect(visibleReview?.layer).toBe("Review workflow");
-    expect(visibleReview?.controls.map(({ control }) => control.label)).toEqual(["Cancel"]);
-    expect(visibleReview?.text).not.toContain(draftName);
-    expect(visibleReview?.text).not.toMatch(/Save workflow|Runs only/u);
-    const staleCancel = thinOffer()?.controls.find(({ label }) => label === "Cancel")?.id ?? "";
-    expect(staleCancel).not.toBe("");
-    await saveReview.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect.element(saveReview).not.toBeInTheDocument();
-    await name.fill("Owner is revising the workflow");
-    await expect.element(reviewWorkflow).toBeEnabled();
-    expect(thinBridge()?.perform(staleReview)).toBe("refused");
-    await name.fill(draftName);
-    await expect.element(reviewWorkflow).toBeEnabled();
-    reviewWorkflow.element().scrollIntoView({ block: "center" });
-    await actThin("Review workflow");
-    await expect.element(saveReview).toBeVisible();
-    expect(thinBridge()?.perform(staleCancel)).toBe("refused");
-    await expect.element(saveReview).toBeVisible();
-    await actThin("Cancel");
-    await expect.element(saveReview).not.toBeInTheDocument();
-    await expect.element(name).toHaveValue(draftName);
-    await expect.element(steps.getByRole("listitem").nth(1)).toHaveTextContent("Compose text");
     expect(workflowRequests).toEqual(beforeCompose);
 
     name.element().scrollIntoView({ block: "center" });
