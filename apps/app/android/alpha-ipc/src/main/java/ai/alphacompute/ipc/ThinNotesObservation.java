@@ -164,7 +164,7 @@ public final class ThinNotesObservation {
             boolean fileOptions = "files-options".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
             boolean fileTrash = "files-trash".equals(layer);
-            boolean fileSelection = "files-selection".equals(layer);
+            boolean fileSelection = "files-selection".equals(layer) || "files-selection-empty".equals(layer);
             String fileDestinationTitle = switch (layer) {
                 case "files-copy-to" -> "Copy to";
                 case "files-move-to" -> "Move to";
@@ -291,7 +291,7 @@ public final class ThinNotesObservation {
                 case "files-preview-details" -> fileDetails ? "File details" : null;
                 case "files-filter" -> "Filter files";
                 case "files-trash" -> "Trash";
-                case "files-selection" -> "File selection";
+                case "files-selection", "files-selection-empty" -> "File selection";
                 case "files-copy-to", "files-move-to" -> fileDestinationTitle;
                 case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
@@ -384,6 +384,7 @@ public final class ThinNotesObservation {
                     || (files && "Cancel selection".equals(label) && !fileSelection)
                     || (files && "Refresh".equals(label) && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
+                    || (files && "Select".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (fileDestinationTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (photoSections && !(photoTools || photoTab))

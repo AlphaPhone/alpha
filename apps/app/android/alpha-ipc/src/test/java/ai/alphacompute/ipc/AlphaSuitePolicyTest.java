@@ -513,6 +513,14 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, browseStorage.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), browseStorage));
 
+        String select = browseStorage.replace("Browse storage", "Select");
+        var selectOffer = ThinNotesObservation.offer(files, select);
+        assertNotNull(selectOffer);
+        assertEquals(handle, selectOffer.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, select.replace("files-options", "files-library")));
+        assertNull(ThinNotesObservation.offer(files, select.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), select));
+
         String details = actions.replace("files-preview-options", "files-preview-details").replace("\"Details\"", "\"Close details\"");
         var card = ThinNotesObservation.offer(files, details);
         assertNotNull(card);
@@ -544,6 +552,16 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, selection.replace("\"revision\":8", "\"revision\":8,\"title\":\"Receipts.txt\"")));
         assertNull(ThinNotesObservation.offer(notes, selection.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.ACTION), selection));
+
+        String emptySelection = selection.replace("files-selection", "files-selection-empty");
+        var empty = ThinNotesObservation.offer(files, emptySelection);
+        assertNotNull(empty);
+        assertEquals("File selection", empty.publicTitle());
+        assertEquals(handle, empty.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, emptySelection.replace("Cancel selection", "Select all")));
+        assertNull(ThinNotesObservation.offer(files, emptySelection.replace("Cancel selection", "Select private file")));
+        assertNull(ThinNotesObservation.offer(notes, emptySelection.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), emptySelection));
 
         String copy = selection.replace("files-selection", "files-copy-to").replace("Cancel selection", "Cancel");
         var destination = ThinNotesObservation.offer(files, copy);

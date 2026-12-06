@@ -1476,6 +1476,34 @@ describe("Browser hit-test", () => {
     const listingBeforeSelection = browseRows.element();
     const rowsBeforeSelection = Array.from(listingBeforeSelection.children);
     const callsBeforeSelection = library.files.calls.length;
+    const emptySelectionTitle = page.getByRole("heading", { name: "0 selected", exact: true });
+    const ownerSelect = page.getByRole("menuitem", { name: "Select", exact: true });
+    await actThin("Files options");
+    await expect.element(ownerSelect).toBeEnabled();
+    const selectOffer = thinOffer();
+    expect(selectOffer?.controls.find(({ label }) => label === "Select")).toEqual({ role: "button", label: "Select", id: expect.any(String) });
+    expect(JSON.stringify(selectOffer)).not.toMatch(/Unindexed download|Private download folder|Internal storage/u);
+    await actThin("Select");
+    await expect.element(emptySelectionTitle).toBeVisible();
+    await expect.element(otherRow).toHaveAttribute("aria-pressed", "false");
+    const emptySelection = thinOffer();
+    expect(emptySelection).toMatchObject({ layer: "files-selection-empty", controls: [
+      { role: "button", label: "Cancel selection", id: expect.any(String) },
+    ] });
+    expect(JSON.stringify(emptySelection)).not.toMatch(/Unindexed download|Private download folder|Internal storage|Select all/u);
+    const staleEmptyCancel = emptySelection?.controls[0]?.id ?? "";
+    await ownerCancel.click();
+    await expect.element(emptySelectionTitle).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Files options", exact: true }).click();
+    await ownerSelect.click();
+    await expect.element(emptySelectionTitle).toBeVisible();
+    expect(thinBridge()?.perform(staleEmptyCancel)).toBe("refused");
+    await actThin("Cancel selection");
+    await expect.element(emptySelectionTitle).not.toBeInTheDocument();
+    await expect.element(otherRow).not.toHaveAttribute("aria-pressed");
+    const unchangedRows = browseRows.element() === listingBeforeSelection && listingBeforeSelection.children.length === rowsBeforeSelection.length
+      && rowsBeforeSelection.every((row, index) => listingBeforeSelection.children[index] === row);
+    expect([unchangedRows, library.files.calls.slice(callsBeforeSelection), paths(), library.files.trash]).toEqual([true, [], original, discarded]);
     const selectTwo = async () => {
       selectDownload.element().focus();
       await userEvent.keyboard(" ");

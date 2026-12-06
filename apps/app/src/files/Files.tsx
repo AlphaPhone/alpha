@@ -168,6 +168,7 @@ const cancelSelectionEvent = { type: "cancelSelection" } as const;
 const closeDestinationEvent = { type: "closeMoveTo" } as const;
 const refreshEvent = { type: "refresh" } as const;
 const openTopEvent = { type: "openTop" } as const;
+const emptySelectionLayer = "files-selection-empty";
 const destinationLayers = { copy: "files-copy-to", move: "files-move-to" } as const;
 type ListingDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
 type Sort = Pick<ListingDisplay, "order" | "reversed">;
@@ -212,6 +213,12 @@ function canBrowseStorage(state: FilesState): boolean {
     && settledLibrary(state) && enabled(state, openTopEvent, "Owner");
 }
 
+function filesOptionsMenu(item: HTMLElement, library: HTMLElement, trigger: HTMLButtonElement | null): Element | undefined {
+  const menu = item.closest("[role='menu'][data-alpha-thin-layer='files-options']");
+  return menu?.id && trigger && library.contains(trigger) && trigger.getAttribute("aria-expanded") === "true"
+    && trigger.getAttribute("aria-controls") === menu.id ? menu : undefined;
+}
+
 function bindLibraryMove({ element, move, runtime, currentLibrary, sourceVisit, storageMenu }: {
   element: HTMLElement;
   move: LibraryMove;
@@ -225,13 +232,11 @@ function bindLibraryMove({ element, move, runtime, currentLibrary, sourceVisit, 
     const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
     if (!source || source.dataset.alphaFilesNavigation !== sourceVisit || libraryVisit(before) !== sourceVisit) return undefined;
     const frame = source.parentElement;
-    const menu = storageMenu === undefined ? null : element.closest("[role='menu'][data-alpha-thin-layer='files-options']");
+    const menu = storageMenu === undefined ? undefined : filesOptionsMenu(element, source, storageMenu.trigger());
     if (storageMenu === undefined) {
       if (!source.contains(element) || !takesLibraryMove(before, move)) return undefined;
     } else {
-      const trigger = storageMenu.trigger();
-      if (move.type !== "openTop" || !frame || !trigger || !source.contains(trigger) || !menu?.id
-        || trigger.getAttribute("aria-expanded") !== "true" || trigger.getAttribute("aria-controls") !== menu.id
+      if (move.type !== "openTop" || !frame || !menu
         || !canBrowseStorage(before) || before.storage.ticket !== storageMenu.ticket) return undefined;
     }
     const destination = libraryVisit(step(before, move, "Owner").state);
@@ -320,17 +325,22 @@ function heldSelectionRows(library: HTMLElement, before: FilesState) {
   const rows = Array.from(listing.children);
   const marked = Array.from(listing.querySelectorAll('button[aria-pressed="true"]'));
   if (marked.length !== before.picked.length) return undefined;
-  return (after: FilesState, selection: "clear" | "keep") => {
+  return (after: FilesState, selection: "clear" | "empty" | "keep") => {
     if (!library.contains(listing) || after.items !== before.items || !displaysListing(listing, after)
       || listing.children.length !== rows.length || !rows.every((row, index) => listing.children[index] === row)) return false;
     if (selection === "clear") return listing.querySelector("button[aria-pressed]") === null;
     const retained = listing.querySelectorAll('button[aria-pressed="true"]');
+    if (selection === "empty") return retained.length === 0 && rows.every((row) => row.querySelector('button[aria-pressed="false"]') !== null);
     return retained.length === marked.length && marked.every((row, index) => retained[index] === row);
   };
 }
 
 function folderListingVisit(state: FilesState): string | undefined {
   return !state.inCategory && state.items.length > 0 ? listingDisplayVisit(state) : undefined;
+}
+
+function emptySelectionFolderVisit(state: FilesState): string | undefined {
+  return !state.handed && backLayer(state) === "UpLayer" && settledLibrary(state) ? folderListingVisit(state) : undefined;
 }
 
 function bindListingDisplay({ element, runtime, currentLibrary, source, change }: {
@@ -605,9 +615,32 @@ export function Files({ runtime, alpha }: FilesProps) {
   };
   const ordinaryFolder = !previewing && !scan.state?.open && !filtering && activeNaming === undefined;
   const selectionVisit = ordinaryFolder && state.picked.length > 1 ? selectedFolderVisit(state) : undefined;
+  const emptyFolderVisit = ordinaryFolder ? emptySelectionFolderVisit(state) : undefined;
+  const chooseVisit = canChoose && navigationVisit !== undefined ? emptyFolderVisit : undefined;
+  const emptySelectionVisit = choosing ? emptyFolderVisit : undefined;
+  const cancelSelectionVisit = selectionVisit ?? emptySelectionVisit;
+  const selectionLayer = emptySelectionVisit !== undefined ? emptySelectionLayer : selectionVisit !== undefined ? "files-selection" : "files-library";
   const destinationLayer = destinationLayers[destination];
   const returnVisit = ordinaryFolder ? destinationReturnVisit(state) : undefined;
   const readFiles = () => runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
+  const bindStartSelection: RefCallback<HTMLDivElement> = (item) => {
+    if (!item || chooseVisit === undefined || firstListed === undefined) return;
+    return thinScreenDestination(item, () => {
+      const library = libraryRef.current;
+      const before = readFiles();
+      if (!library || library.dataset.alphaFilesNavigation !== navigationVisit || emptySelectionFolderVisit(before) !== chooseVisit
+        || before.items !== state.items || !enabled(before, { type: "toggle", target: firstListed.id }, "Owner")) return undefined;
+      const menu = filesOptionsMenu(item, library, toolsRef.current);
+      const rows = heldSelectionRows(library, before);
+      if (!menu || !rows?.(before, "clear")) return undefined;
+      return (anchor) => {
+        const after = readFiles();
+        return anchor === library && libraryRef.current === library && !menu.isConnected
+          && library.querySelector('button[data-screen-label="Cancel selection"]') !== null
+          && emptySelectionFolderVisit(after) === chooseVisit && rows(after, "empty");
+      };
+    }, chooseVisit);
+  };
   const bindRefresh: RefCallback<HTMLDivElement> = (element) => {
     if (!element || refreshVisit === undefined) return;
     return thinScreenDestination(element, () => {
@@ -629,18 +662,20 @@ export function Files({ runtime, alpha }: FilesProps) {
     }, refreshVisit, "read");
   };
   const bindCancelSelection: RefCallback<HTMLButtonElement> = (element) => {
-    if (!element || selectionVisit === undefined) return;
+    if (!element || cancelSelectionVisit === undefined) return;
+    const empty = emptySelectionVisit !== undefined;
     return thinScreenDestination(element, () => {
       const library = libraryRef.current;
       const before = readFiles();
-      if (!library?.contains(element) || selectedFolderVisit(before) !== selectionVisit
+      const liveVisit = empty ? emptySelectionFolderVisit(before) : selectedFolderVisit(before);
+      if (!library?.contains(element) || library.dataset.alphaThinLayer !== selectionLayer || liveVisit !== cancelSelectionVisit
         || before.items !== state.items || before.picked !== state.picked) return undefined;
       const rows = heldSelectionRows(library, before);
-      if (!rows) return undefined;
+      if (!rows || (empty && !rows(before, "empty"))) return undefined;
       return (anchor) => {
         const after = readFiles();
         return anchor === library && libraryRef.current === library && !element.isConnected
-          && library.dataset.alphaFilesNavigation === filterVisit && settledLibrary(after) && listingDisplayVisit(after) === selectionVisit
+          && library.dataset.alphaFilesNavigation === filterVisit && settledLibrary(after) && listingDisplayVisit(after) === cancelSelectionVisit
           && rows(after, "clear");
       };
     }, state.picked);
@@ -667,14 +702,14 @@ export function Files({ runtime, alpha }: FilesProps) {
     layer: destinationLayer, destination: state.picked.length > 1 ? "files-selection" : "files-library", ref: bindCancelDestination,
   };
   const selectionCancel = <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing}
-    ref={selectionVisit === undefined ? undefined : bindCancelSelection}
-    data-screen-label={selectionVisit === undefined ? undefined : "Cancel selection"}
-    data-alpha-thin-control={selectionVisit === undefined ? undefined : "files-library"}><X /></Button>;
+    ref={cancelSelectionVisit === undefined ? undefined : bindCancelSelection}
+    data-screen-label={cancelSelectionVisit === undefined ? undefined : "Cancel selection"}
+    data-alpha-thin-control={cancelSelectionVisit === undefined ? undefined : "files-library"}><X /></Button>;
   const selectionActions = actionsOf({ owner, tell, chosenCount: marks.size, setDestination, rename: () => setNaming({ work: "Rename", name: firstPicked?.name ?? "", place: currentPlace }) });
   const canDetails = firstPicked !== undefined && picked.length === 1 && owner({ type: "showDetails", target: firstPicked.id });
   return (
     <section aria-label="Files" className={frame}>
-      <div key={atTop ? "top" : "folder"} ref={libraryRef} inert={previewing} data-alpha-thin-layer={selectionVisit === undefined ? "files-library" : "files-selection"} data-alpha-thin-ready={filterVisit}
+      <div key={atTop ? "top" : "folder"} ref={libraryRef} inert={previewing} data-alpha-thin-layer={selectionLayer} data-alpha-thin-ready={filterVisit}
         data-alpha-files-navigation={navigationVisit}
         className={cn("flex min-h-0 flex-1 flex-col", !atTop && "motion-safe:animate-rise")}>
         <AppHeader title={title} detail={selecting || !atTop} className={cn(selecting || !atTop ? cn("[&>h1]:ms-1.5 in-data-[alpha-title-row]:[&>h1]:ms-0", launcherInnerHeader) : launcherFirstHeader, selecting && "[&>h1]:font-display [&>h1]:text-2xl [&>h1]:font-light")} leading={selecting && (choosing || owner(cancelSelectionEvent)) ? selectionCancel : atTop ? firstBack : back}>
@@ -708,7 +743,9 @@ export function Files({ runtime, alpha }: FilesProps) {
                     </MenuItem>
                   );
                 })}
-                {!atTop && canChoose && <MenuItem className={sortRow} onSelect={() => setChoosingAt(here)}><Check className="size-5" /><span className="min-w-0 flex-1">Select</span></MenuItem>}
+                {!atTop && canChoose && <MenuItem className={sortRow} onSelect={() => setChoosingAt(here)}
+                  ref={chooseVisit === undefined ? undefined : bindStartSelection} data-alpha-thin-control={chooseVisit === undefined ? undefined : emptySelectionLayer}>
+                  <Check className="size-5" /><span className="min-w-0 flex-1">Select</span></MenuItem>}
                 {showFilter && <MenuItem ref={(element) => filterDestination(element, "form")} className={atTop ? topRow : optionRow} data-alpha-thin-control="files-filter"
                   onSelect={() => { setDraft((was) => ({ text: state.search.filter.text, kind: state.search.filter.anyKind ? undefined : state.search.filter.kind, from: was.from + 1, visit: filterVisit })); setFiltering(true); }}>{!atTop && <Search />}Filter files</MenuItem>}
                 {refresh && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => tell(refreshEvent)}

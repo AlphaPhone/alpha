@@ -1019,6 +1019,12 @@ can see File selection and press Cancel selection through the visible Cancel
 button. The receipt waits for the same folder and listing to return with the
 selection cleared. The offer carries neither file names nor selection details.
 
+In an ordinary nested folder with a settled nonempty listing, Select in
+Files options opens the mode for choosing items. Ask Alpha can press Select
+and then the visible Cancel while no item is marked. Its receipt checks the
+same mounted folder and rows in each mode without picking a file or changing
+storage. An offer from the empty selection only applies to that visit.
+
 ```quint
 pure def selected(picked: List[int], s: Files): Files =
   { ...s, picked: picked, change: if (picked != s.picked) C::invalidate(s.change) else s.change,
