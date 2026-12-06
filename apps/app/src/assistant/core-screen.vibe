@@ -63,11 +63,12 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const offer = try getNativeScreen()
   if (offer === undefined) return { kind: "unavailable" } as const
   const current = async () => (await port.current({ id: input.id, lease: offer.lease })).current === true
-  const peer = statusRead(try tryPromise(() => runtime.request("/api/status")))
-  if (!sendsOptionalFields(learnPeer(notLearned, peer), peer)) return { kind: "unavailable" } as const
   const captured = nativeScreenShown(offer, offer.view, offer.revision, false, true)
   const visit = screenVisit(captured, input.text)
   if (captured === undefined || visit === undefined) return { kind: "unavailable" } as const
+  const peerStatus = tryPromise(() => runtime.request("/api/status")) catch () => undefined
+  const peer = statusRead(peerStatus)
+  if (!sendsOptionalFields(learnPeer(notLearned, peer), peer)) return { kind: "failed" } as const
   let dispatched = false
   let approvedReview: { readonly proposalId: string; readonly label: string; readonly nonce: string } | undefined
   const nativeAction = (operation: ScreenOperation): NativeScreenAction => operation.type === "screen_fill"
