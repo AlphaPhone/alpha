@@ -6,6 +6,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
+import { fresh } from "../src/platform/preferenceDocuments.vibe";
 import { enrolledPhone } from "./eliza/conversation.ts";
 import {
   agentCall, makeScratch, packedAgentRequest, startOfflineLocalAgent, waitForReady, writeOfflineLaunchDocument,
@@ -27,6 +28,11 @@ const proposalList = Schema.decodeUnknownSync(Schema.Struct({
 const reviewTerminal = Schema.decodeUnknownOption(Schema.Struct({
   proposalId: Schema.String, state: Schema.Literal("pending"), executed: Schema.Literal(false),
   approvalRequired: Schema.Literal(true), awaitingUserInput: Schema.Literal(true),
+}));
+const modelRequest = Schema.decodeUnknownSync(Schema.Struct({
+  id: Schema.String,
+  op: Schema.String,
+  messages: Schema.optional(Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.optional(Schema.Unknown) }))),
 }));
 
 it('Shows a packed Notes screen review after another turn (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
@@ -188,3 +194,137 @@ it('Shows a packed Notes screen review after another turn (spec/app/assistant/co
     await new Promise<void>((resolve) => model.close(() => resolve()));
   }
 }, 240_000);
+
+it('Fills the same Wallet draft after an earlier screen press (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const stateDir = makeScratch("alpha-core-wallet-room-");
+  const modelSocket = path.join(stateDir, "model.sock");
+  const openPass = "Press Add pass";
+  const title = "Alpha Prototype Pass";
+  const fill = `Fill Pass title with ${title}`;
+  const factPrompts: string[] = [];
+  const releaseFacts = Promise.withResolvers<void>();
+  const model = net.createServer((connection) => {
+    let pending = "";
+    connection.setEncoding("utf8").on("data", (chunk: string) => {
+      pending += chunk;
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) {
+        const { id, op, messages } = modelRequest(JSON.parse(line));
+        const generating = op === "generate" || op === "generate_stream";
+        const subject = messages?.findLast(({ role }) => role === "user")?.content;
+        const facts = typeof subject === "string" && subject.includes("The owner's message:")
+          && subject.includes("PERSONAL_ASSISTANT_OWNER_");
+        const write = (text: string) => {
+          if (connection.destroyed) return;
+          const reply = generating ? { ...(op === "generate_stream" ? { event: "done" } : {}),
+            text, toolCalls: [], finishReason: "stop" } : { loadedModelId: "gemma-4-e2b-it-q4" };
+          connection.write(`${JSON.stringify({ id, ok: true, ...reply })}\n`);
+        };
+        if (generating && facts && typeof subject === "string" && subject.includes(JSON.stringify(openPass))) {
+          factPrompts.push(openPass);
+          void releaseFacts.promise.then(() => write('{"PERSONAL_ASSISTANT_OWNER_TRAVEL":{"signal":"none","until":""},"PERSONAL_ASSISTANT_OWNER_TIMEZONE":{"zone":""}}'));
+        } else {
+          write("[answer] The inference fixture cannot operate controls.");
+        }
+      }
+    });
+  });
+  await new Promise<void>((resolve) => model.listen(modelSocket, resolve));
+  const launch = writeOfflineLaunchDocument(stateDir, {
+    ALPHA_AI_MODE: "local", ALPHA_LOCAL_MODEL: "gemma-4-e2b-it-q4", ALPHA_LOCAL_LLM_SOCKET: modelSocket,
+  });
+  const resident = startOfflineLocalAgent(stateDir, launch);
+  const { world } = enrolledPhone();
+  const traffic = new Map<string, string>();
+  const agent = async (request: Request) => {
+    const response = await packedAgentRequest(resident, request);
+    const route = new URL(request.url).pathname;
+    if (!route.endsWith("/messages/stream") || response.body === null) return response;
+    const decoder = new TextDecoder();
+    return new Response(response.body.pipeThrough(new TransformStream({
+      transform(bytes, next) {
+        traffic.set(route, (traffic.get(route) ?? "") + decoder.decode(bytes, { stream: true }));
+        next.enqueue(bytes);
+      },
+    })), { status: response.status, headers: response.headers });
+  };
+  let sendEvent: ((name: string, value: unknown) => void) | undefined;
+  let lease = "";
+  let revision = 0;
+  let draft: string | undefined;
+  const actions: { role: string; label: string; value?: string }[] = [];
+  const replies = new Map<string, { kind: string; text?: string }>();
+  const unplug = plugIn({
+    ...plugins(world, { agent, cloud: () => Promise.resolve(new Response(null, { status: 503 })) }),
+    AlphaPreferences: () => ({ get: () => ({ found: true, value: JSON.stringify({ ...fresh, askFirst: false }) }) }),
+    AlphaCoreScreen: (emit) => {
+      sendEvent = emit;
+      return {
+        ready: () => undefined,
+        current: (asked: { lease: string }) => ({ current: asked.lease === lease }),
+        reply: ({ id, kind, text }: { id: string; kind: string; text?: string }) => {
+          if (kind !== "preview") replies.set(id, { kind, text });
+        },
+      };
+    },
+    AlphaOverlayHost: () => ({
+      getNativeScreen: () => ({ screen: {
+        view: "wallet", layer: draft === undefined ? "wallet-sections" : "wallet-add-pass",
+        text: draft === undefined ? "Wallet sections" : "Add to Passes", revision, lease, actionable: [0],
+        controls: draft === undefined ? [{ role: "button", label: "Add pass" }] : [{ role: "field", label: "Pass title" }],
+      } }),
+      performNativeScreenAction: (action: { lease: string; role: string; label: string; value?: string }) => {
+        if (action.lease !== lease) return { applied: false };
+        const { role, label, value } = action;
+        actions.push({ role, label, ...(value === undefined ? {} : { value }) });
+        if (role === "button" && label === "Add pass" && draft === undefined) draft = "";
+        else if (role === "field" && label === "Pass title" && draft === "" && value === title) draft = value;
+        else return { applied: false };
+        return { applied: true };
+      },
+    }),
+  });
+  try {
+    await waitForReady(resident);
+    await attachCoreScreen();
+    const open = async () => conversationFrom((await agentCall(resident, "POST", "/api/conversations", {})).body).conversation;
+    const send = (id: string, text: string, conversation: ReturnType<typeof conversationFrom>["conversation"]) => {
+      revision += 1;
+      lease = crypto.randomUUID();
+      sendEvent?.("turn", { id, text, conversation });
+    };
+    const streamOf = ({ id }: ReturnType<typeof conversationFrom>["conversation"]) => `/api/conversations/${id}/messages/stream`;
+    const done = (id: string) => vi.waitFor(() => expect(replies.get(id)).toMatchObject({ kind: "finished", text: "Done." }), { timeout: 15_000 });
+    const original = await open();
+    const freshRoom = await open();
+    send("open", openPass, original);
+    await done("open");
+    expect(draft).toBe("");
+    send("read-new-room", "What can you see on this screen?", freshRoom);
+    await vi.waitFor(() => expect(replies.get("read-new-room")).toMatchObject({ kind: "finished", text: expect.stringContaining("Pass title") }), { timeout: 15_000 });
+    expect(traffic.get(streamOf(freshRoom))).toContain('"type":"done"');
+    traffic.delete(streamOf(original));
+    send("fill-same-room", fill, original);
+    await vi.waitFor(() => expect(traffic.get(streamOf(original))).toContain('"type":"reply_ready"'), { timeout: 15_000 });
+    await done("fill-same-room").catch(() => undefined);
+    expect({
+      previousRoomFactModelCalls: factPrompts.length,
+      terminal: traffic.get(streamOf(original))?.includes('"type":"done"'),
+      reply: replies.get("fill-same-room"),
+      draft,
+      actions,
+    }).toEqual({
+      previousRoomFactModelCalls: 0,
+      terminal: true,
+      reply: { kind: "finished", text: "Done." },
+      draft: title,
+      actions: [{ role: "button", label: "Add pass" }, { role: "field", label: "Pass title", value: title }],
+    });
+  } finally {
+    releaseFacts.resolve();
+    unplug();
+    await resident.stop();
+    await new Promise<void>((resolve) => model.close(() => resolve()));
+  }
+}, 120_000);
