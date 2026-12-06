@@ -239,6 +239,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       },
     ] as const;
     const inferredExactRequests: { readonly text: string; readonly op: string }[] = [];
+    const exactModelTraffic: { readonly op: string; readonly roles: readonly string[]; readonly tools: readonly string[]; readonly localReceipt: boolean }[] = [];
     const contactWitnesses: string[] = [];
     const menuQuestion = "What menu is in front of this Files preview";
     const browserMenuQuestion = "What menu is in front of this Browser screen";
@@ -262,7 +263,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             id?: string;
             op?: string;
             modelId?: string;
-            messages?: { role?: string; content?: string }[];
+            messages?: { role?: string; content?: string; toolCallId?: string; tool_call_id?: string }[];
             tools?: { function?: { name?: string } }[];
           };
           const id = req.id ?? "";
@@ -282,6 +283,14 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             const screenQuestion = [menuQuestion, browserMenuQuestion, controlsQuestion, visibleQuestion].find((question) => subject.startsWith(question));
             if (screenQuestion !== undefined) inferredScreenAnswers.push(screenQuestion);
             const canPropose = req.tools?.some((tool) => tool.function?.name === "PROPOSE_DEVICE_ACTION") === true;
+            if (repeating !== undefined) {
+              exactModelTraffic.push({
+                op,
+                roles: (req.messages ?? []).map((message) => message.role ?? ""),
+                tools: (req.tools ?? []).map((tool) => tool.function?.name ?? ""),
+                localReceipt: (req.messages ?? []).some((message) => (message.toolCallId ?? message.tool_call_id ?? "").startsWith("call_local_screen_")),
+              });
+            }
             if (repeating !== undefined && (op === "generate_stream" || canPropose)) {
               inferredExactRequests.push({ text: repeating.text, op });
               if (canPropose) {
@@ -539,6 +548,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       const requestMessageIds: string[] = [];
       for (const [index, request] of exactScreenRequests.entries()) {
         const revision = index + 1;
+        const trafficStart = exactModelTraffic.length;
         repeating = request;
         const answer = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
           text: request.text,
@@ -552,7 +562,15 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         const reply = await readReplyStream(Readable.from([Buffer.from(answer.sseText)]));
         expect(reply.kind).toBe("Done");
         if (reply.kind !== "Done") throw new Error("The exact screen turn did not finish");
-        expect(reply.text).toBe("I’ve prepared that action.");
+        if (reply.text !== "I’ve prepared that action.") {
+          const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
+          const shape = Schema.decodeUnknownOption(Schema.Struct({
+            proposals: Schema.Array(Schema.Struct({ payload: Schema.Struct({ requestMessageId: Schema.String }) })),
+          }))(listed.body);
+          const hasProposal = shape._tag === "Some" && shape.value.proposals.some(({ payload }) => payload.requestMessageId === reply.userMessageId);
+          expect(reply.text, JSON.stringify({ index, hasProposal, proposalStatus: listed.status,
+            traffic: exactModelTraffic.slice(trafficStart), actionResults: (reply.actionResults ?? []).map(({ action }) => action) })).toBe("I’ve prepared that action.");
+        }
         expect(reply.actionResults).toMatchObject([{
           action: "PROPOSE_DEVICE_ACTION",
           data: { proposalId: expect.any(String), state: "pending", executed: false, awaitingDeviceExecution: true },
