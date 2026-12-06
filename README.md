@@ -214,6 +214,11 @@ With signed Core from `d3fadf1b8a` and Photos from `a697832d0b`, Ask Alpha
 pressed **Play video** on a five-minute synthetic clip. The same video
 advanced and displayed **Pause video**. Core confirmed the action after
 Photos reported playback.
+In the same lab, **Pause video** reached the resident turn deadline before
+Core attempted a press. A signed Notes options request reached the resident's
+`reply_ready` frame about 4.5 seconds after the stream opened. Its `done`
+frame arrived 42 seconds later, then the mounted Notes screen rejected the
+press. The menu stayed closed.
 With Core and Photos from `d7b506`, Ask Alpha opened **Albums** and
 then described the owner-opened **Photos tools** menu, naming **New album**.
 **Press New album** opened a blank draft and **Fill Album name with Alpha
@@ -257,6 +262,8 @@ access were all denied. The renderer showed the draft and Core reported
 that it could not confirm the open. **Fill To with 415-555-0139** put that exact
 synthetic text in the visible **To** field. Core replied **Done.** after the
 field was confirmed. The draft kept the number as uncommitted search text.
+An attempted **Back** reached the resident turn deadline without dispatch.
+The rendered **To** field still showed the same uncommitted search text.
 The newer readback for **New message** waits for the protected local draft
 and the actual **To** field. Its mounted journey holds the storage answer
 past the original deadline and confirms the first press when the field opens.
