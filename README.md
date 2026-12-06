@@ -326,6 +326,13 @@ same editor showed the replacement and kept its checklist items. After
 restarting Notes, the new title appeared in the list and reopened the same
 checklist with its items intact.
 
+With signed Core and Notes from `99dfc60650`, Ask Alpha filled the
+pending **New item** field. **Press Add item** displayed the exact
+checklist title and proposed item in the owner's review. After approval,
+Core showed **Done.** The pending field cleared, one new checkbox appeared,
+and the existing items stayed in place. The new checkbox remained after
+restarting Notes and reopening the checklist.
+
 With signed Core from `979b37c124` and Workflows from `810c921a25`, **Press Close
 Clock** dismissed the Clock alarms dialog and returned to the same Add to
 Workflows screen. Core confirmed the press. Reopening Clock alarms showed
