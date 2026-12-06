@@ -2,8 +2,15 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +21,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -33,11 +41,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
@@ -64,6 +72,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -80,7 +91,7 @@ fun MessagesScreen(
     onCloseThread: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
-    onSendAttachmentCaption: (String) -> Unit,
+    onDismissSendError: () -> Unit = {},
     onDismissDigest: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
     onNewChatDraftChange: (NewChatField, String) -> Unit,
@@ -103,11 +114,14 @@ fun MessagesScreen(
             thread = activeThread,
             composerText = uiState.composerText,
             showAttachSheet = uiState.showAttachSheet,
+            hasSendSmsPermission = uiState.permissions.sendSms,
+            lastSendError = uiState.lastSendError,
             onBack = onCloseThread,
             onComposerChange = onComposerChange,
             onSendMessage = onSendMessage,
+            onDismissSendError = onDismissSendError,
             onAttachSheetChange = onAttachSheetChange,
-            onSendAttachmentCaption = onSendAttachmentCaption,
+            onRequestPermissions = onRequestPermissions,
         )
     }
 
@@ -379,12 +393,16 @@ private fun ConversationThreadScreen(
     thread: MessageThread,
     composerText: String,
     showAttachSheet: Boolean,
+    hasSendSmsPermission: Boolean,
+    lastSendError: String?,
     onBack: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
+    onDismissSendError: () -> Unit,
     onAttachSheetChange: (Boolean) -> Unit,
-    onSendAttachmentCaption: (String) -> Unit,
+    onRequestPermissions: () -> Unit,
 ) {
+    val context = LocalContext.current
     val listState = rememberLazyListState()
     LaunchedEffect(thread.messages.size) {
         if (thread.messages.isNotEmpty()) {
@@ -424,9 +442,9 @@ private fun ConversationThreadScreen(
                             )
                             Text(
                                 text = if (thread.transport == MessageTransportKind.RCS) {
-                                    "RCS · End-to-end encrypted"
+                                    "RCS - End-to-end encrypted"
                                 } else {
-                                    "SMS · ${thread.phoneNumber}"
+                                    "SMS - ${thread.phoneNumber}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -435,17 +453,91 @@ private fun ConversationThreadScreen(
                         }
                     }
                 },
+                actions = {
+                    if (thread.phoneNumber.any(Char::isDigit)) {
+                        IconButton(onClick = { openDialer(context, thread.phoneNumber) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Call,
+                                contentDescription = "Call ${thread.senderName}",
+                            )
+                        }
+                    }
+                },
             )
         },
         bottomBar = {
-            // Pure native Material 3 SMS/RCS composer - ZERO cheesy AI reply chips!
-            MessageComposerBar(
-                value = composerText,
-                transport = thread.transport,
-                onValueChange = onComposerChange,
-                onAttachClick = { onAttachSheetChange(true) },
-                onSend = onSendMessage,
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (lastSendError != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = lastSendError,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (composerText.isNotBlank()) {
+                                TextButton(onClick = onSendMessage) {
+                                    Text("Retry")
+                                }
+                            }
+                            IconButton(
+                                onClick = onDismissSendError,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Dismiss error",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                } else if (!hasSendSmsPermission && thread.transport == MessageTransportKind.SMS) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Allow SMS send permission to send over carrier",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onRequestPermissions) {
+                                Text("Allow")
+                            }
+                        }
+                    }
+                }
+                MessageComposerBar(
+                    value = composerText,
+                    transport = thread.transport,
+                    onValueChange = onComposerChange,
+                    onAttachClick = { onAttachSheetChange(true) },
+                    onSend = onSendMessage,
+                )
+            }
         },
     ) { innerPadding ->
         LazyColumn(
@@ -501,25 +593,63 @@ private fun ConversationThreadScreen(
                     .padding(bottom = 16.dp),
             ) {
                 ListItem(
-                    leadingContent = { Icon(Icons.Outlined.Image, contentDescription = null) },
-                    headlineContent = { Text("Photo") },
-                    modifier = Modifier.clickable { onSendAttachmentCaption("Shared a photo") },
+                    leadingContent = { Icon(Icons.Outlined.ContentPaste, contentDescription = null) },
+                    headlineContent = { Text("Paste from clipboard") },
+                    modifier = Modifier.clickable {
+                        val clip = readClipboardText(context)
+                        if (!clip.isNullOrBlank()) {
+                            val next = if (composerText.isBlank()) clip else "$composerText $clip"
+                            onComposerChange(next)
+                        }
+                        onAttachSheetChange(false)
+                    },
                 )
-                ListItem(
-                    leadingContent = { Icon(Icons.Outlined.LocationOn, contentDescription = null) },
-                    headlineContent = { Text("Current location") },
-                    modifier = Modifier.clickable { onSendAttachmentCaption("Shared location · San Francisco, CA") },
-                )
-                ListItem(
-                    leadingContent = { Icon(Icons.Outlined.Person, contentDescription = null) },
-                    headlineContent = { Text("Contact card") },
-                    modifier = Modifier.clickable { onSendAttachmentCaption("Shared contact card") },
-                )
+                if (thread.phoneNumber.any(Char::isDigit)) {
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.Call, contentDescription = null) },
+                        headlineContent = { Text("Call ${thread.senderName}") },
+                        modifier = Modifier.clickable {
+                            onAttachSheetChange(false)
+                            openDialer(context, thread.phoneNumber)
+                        },
+                    )
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                        headlineContent = { Text("Copy phone number") },
+                        supportingContent = { Text(thread.phoneNumber) },
+                        modifier = Modifier.clickable {
+                            copyToClipboard(context, "Phone number", thread.phoneNumber)
+                            onAttachSheetChange(false)
+                        },
+                    )
+                }
             }
         }
     }
 }
 
+private fun openDialer(context: Context, phoneNumber: String) {
+    val dialable = phoneNumber.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+    if (dialable.isEmpty()) return
+    val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", dialable, null))
+    runCatching { context.startActivity(intent) }
+}
+
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val manager = context.getSystemService(ClipboardManager::class.java) ?: return
+    runCatching { manager.setPrimaryClip(ClipData.newPlainText(label, text)) }
+}
+
+private fun readClipboardText(context: Context): String? {
+    val manager = context.getSystemService(ClipboardManager::class.java) ?: return null
+    return runCatching {
+        val clip = manager.primaryClip ?: return@runCatching null
+        if (clip.itemCount <= 0) return@runCatching null
+        clip.getItemAt(0)?.coerceToText(context)?.toString()
+    }.getOrNull()
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubbleItem(
     message: MessageBubble,
@@ -527,6 +657,8 @@ private fun MessageBubbleItem(
     groupedWithNext: Boolean,
     showDeliveryMeta: Boolean,
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val shape = if (message.fromMe) {
         RoundedCornerShape(
             topStart = 20.dp,
@@ -559,7 +691,16 @@ private fun MessageBubbleItem(
             } else {
                 MaterialTheme.colorScheme.onSurface
             },
-            modifier = Modifier.widthIn(max = 296.dp),
+            modifier = Modifier
+                .widthIn(max = 296.dp)
+                .clip(shape)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = {
+                        copyToClipboard(context, "Message", message.body)
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    },
+                ),
         ) {
             Text(
                 text = message.body,
@@ -625,12 +766,12 @@ private fun MessageComposerBar(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp),
+                    .heightIn(min = 48.dp, max = 120.dp),
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 16.dp, end = 6.dp),
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -650,7 +791,7 @@ private fun MessageComposerBar(
                         BasicTextField(
                             value = value,
                             onValueChange = onValueChange,
-                            singleLine = true,
+                            maxLines = 4,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),

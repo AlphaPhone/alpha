@@ -2,6 +2,8 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
+import ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider;
+import ai.alphacompute.alphaphone.widget.AlphaSearchWidgetProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaUiControlExecutor;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -303,10 +305,12 @@ public final class AlphaFloatingOverlayController implements
     private final ContentObserver themeObserver = new ContentObserver(mainHandler) {
         @Override public void onChange(boolean selfChange) {
             refreshThemePalette();
+            refreshHomeWidgets();
         }
 
         @Override public void onChange(boolean selfChange, Uri uri) {
             refreshThemePalette();
+            refreshHomeWidgets();
         }
     };
     private Runnable restoreDodgeTask;
@@ -319,6 +323,7 @@ public final class AlphaFloatingOverlayController implements
         AlphaAccessibilityService.setOverlayLifecycleListener(this);
         AlphaUiControlExecutor.setOverlayBridge(this);
         registerScreenReceiver();
+        registerThemeObserver();
     }
 
     /** Returns the process-wide floating Ask Alpha overlay controller singleton. */
@@ -880,7 +885,6 @@ public final class AlphaFloatingOverlayController implements
         clearPendingExpand();
         endAssist();
         unregisterBackCallback();
-        unregisterThemeObserver();
         if (restoreDodgeTask != null) {
             mainHandler.removeCallbacks(restoreDodgeTask);
             restoreDodgeTask = null;
@@ -1553,20 +1557,20 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private void registerThemeObserver() {
-        if (themeObserverRegistered) return;
+    private void refreshHomeWidgets() {
         try {
-            appContext.getContentResolver().registerContentObserver(ACTIVE_THEME_URI, false, themeObserver);
-            themeObserverRegistered = true;
+            AlphaDayWidgetProvider.refreshAll(appContext);
+            AlphaSearchWidgetProvider.refreshAll(appContext);
         } catch (RuntimeException ignored) {
         }
     }
 
-    private void unregisterThemeObserver() {
-        if (!themeObserverRegistered) return;
-        themeObserverRegistered = false;
+    private void registerThemeObserver() {
+        if (themeObserverRegistered) return;
+        if (!AlphaIpcContract.hasCoreSignature(appContext, NATIVE_SETTINGS_PACKAGE)) return;
         try {
-            appContext.getContentResolver().unregisterContentObserver(themeObserver);
+            appContext.getContentResolver().registerContentObserver(ACTIVE_THEME_URI, false, themeObserver);
+            themeObserverRegistered = true;
         } catch (RuntimeException ignored) {
         }
     }

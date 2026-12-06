@@ -1,6 +1,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -118,6 +119,7 @@ class ControlBridgePlanTest(unittest.TestCase):
         self.assertIn('certificate: "platform"', bp)
         self.assertIn('platform_apis: true', bp)
         self.assertIn('name: "AlphaControlBridgePrivappPermissions"', bp)
+        self.assertEqual(bp.count('system_ext_specific: true'), 2)
 
         mk = (ROOT / 'control-bridge.mk').read_text()
         self.assertIn('AlphaControlBridge', mk)
@@ -137,6 +139,11 @@ class ControlBridgePlanTest(unittest.TestCase):
             'android.permission.START_ACTIVITIES_FROM_BACKGROUND',
         })
         self.assertNotIn('android.permission.INTERNET', perms)
+        queries = manifest.find('queries')
+        self.assertIsNotNone(queries)
+        queried_packages = {node.attrib[ANDROID_NS + 'name'] for node in queries.findall('package')}
+        self.assertIn('ai.alphacompute.alphaphone', queried_packages)
+        self.assertIn('ai.alphacompute.os.settings', queried_packages)
 
         privapp = ET.fromstring((ROOT / 'privapp-permissions-alpha-control.xml').read_text())
         blocks = privapp.findall('privapp-permissions')
@@ -277,6 +284,22 @@ public final class BridgePolicyTest {{
                 "userdebug build accepts debug signer");
         check(!AlphaControlBridgeService.isAuthorizedSigner(true, false, false),
                 "userdebug build rejects unknown signer");
+        check(AlphaControlBridgeService.isAuthorizedCallerPackage("ai.alphacompute.alphaphone", false),
+                "core package authorized for automation RPCs");
+        check(AlphaControlBridgeService.isAuthorizedCallerPackage("ai.alphacompute.alphaphone", true),
+                "core package authorized for settings RPCs");
+        check(!AlphaControlBridgeService.isAuthorizedCallerPackage("ai.alphacompute.os.settings", false),
+                "native OS settings strictly blocked from capture/inject/virtual-display RPCs");
+        check(AlphaControlBridgeService.isAuthorizedCallerPackage("ai.alphacompute.os.settings", true),
+                "native OS settings authorized for metadata and accessibility toggle");
+        check(!AlphaControlBridgeService.isAuthorizedCallerPackage("ai.alphacompute.os.overlay", true),
+                "overlay package rejected by control bridge");
+        check(!AlphaControlBridgeService.isAuthorizedCallerPackage("ai.alphacompute.native.assistant", true),
+                "assistant package rejected by control bridge");
+        check(!AlphaControlBridgeService.isAuthorizedCallerPackage("com.evil.spoof", true),
+                "third-party package rejected by control bridge");
+        check(!AlphaControlBridgeService.isAuthorizedCallerPackage(null, true),
+                "null package rejected by control bridge");
 
         String talkback = "com.google.android.marvin.talkback/.TalkBackService";
         String alpha = AlphaControlBridgeService.ALPHA_ACCESSIBILITY_COMPONENT;
@@ -359,6 +382,26 @@ public final class BridgePolicyTest {{
                 "blocks launching privileged Alpha OS Settings");
         check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.vending", "BillingActivity"),
                 "blocks Play billing activity");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.vending", "billingactivity"),
+                "blocks Play billing activity case-insensitively");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.google.android.gms", "com.google.android.gms.AUTH.login"),
+                "blocks GMS auth activity case-insensitively");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.credentialmanager", null),
+                "blocks Android CredentialManager");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.vpndialogs", null),
+                "blocks Android VPN confirmation dialogs");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.certinstaller", null),
+                "blocks Android CertInstaller");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.keychain", null),
+                "blocks Android KeyChain");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.managedprovisioning", null),
+                "blocks Android ManagedProvisioning");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("org.keepassxc.android", null),
+                "blocks KeePassXC");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.yubico.yubioath", null),
+                "blocks Yubico Authenticator");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.beemdevelopment.aegis", null),
+                "blocks Aegis Authenticator");
         check(!AlphaControlBridgeService.isBlockedLaunchTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity"),
                 "allows normal app launch");
         check(AlphaControlBridgeService.isValidActivityClassName(".HomeActivity"), "allows relative activity");
@@ -391,6 +434,16 @@ public final class BridgePolicyTest {{
                 text=True,
             )
             self.assertIn('PASS control-bridge compile and policy tests', output)
+
+    def test_blocked_launch_packages_matches_alpha_control_policy(self) -> None:
+        bridge_src = (ROOT / 'src/ai/alphacompute/control/AlphaControlBridgeService.java').read_text()
+        policy_src = (
+            ROOT.parent.parent / 'android/alpha-control/src/main/java/ai/alphacompute/control/AlphaControlPolicy.java'
+        ).read_text()
+        bridge_blocked = set(re.findall(r'blocked\.add\("([^"]+)"\);', bridge_src))
+        policy_blocked = set(re.findall(r'blocked\.add\("([^"]+)"\);', policy_src))
+        self.assertEqual(len(policy_blocked), 36)
+        self.assertEqual(bridge_blocked, policy_blocked)
 
 
 if __name__ == '__main__':

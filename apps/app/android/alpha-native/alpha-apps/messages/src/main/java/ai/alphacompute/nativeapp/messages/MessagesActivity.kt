@@ -65,9 +65,7 @@ class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
                     onCloseThread = store::closeThread,
                     onComposerChange = store::updateComposer,
                     onSendMessage = { store.sendMessage(userInitiatedTap = true) },
-                    onSendAttachmentCaption = { caption ->
-                        store.sendMessage(explicitBody = caption, userInitiatedTap = true)
-                    },
+                    onDismissSendError = store::dismissSendError,
                     onDismissDigest = store::dismissDigest,
                     onNewChatDialogChange = store::setNewChatDialogOpen,
                     onNewChatDraftChange = store::updateNewChatDraft,
@@ -140,20 +138,24 @@ class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
             MessagesAgentOpenHandler.apply(store, verified)
             return
         }
-        if (intent.action == Intent.ACTION_SENDTO || intent.action == Intent.ACTION_SEND) {
-            val number = intent.data?.schemeSpecificPart?.trim().orEmpty()
-            val draftBody = intent.getStringExtra("sms_body")
-                ?: intent.getStringExtra(Intent.EXTRA_TEXT)
-                ?: ""
-            if (number.isNotEmpty()) {
-                // Strictly pre-fills draft only; NEVER auto-sends on intent launch!
-                store.startOrOpenChat(
-                    recipientName = number,
-                    phoneNumber = number,
-                    initialMessage = draftBody,
-                    userInitiatedSend = false,
-                )
-            }
+        val parsed = SmsIntentParser.parse(
+            action = intent.action,
+            dataUri = intent.dataString,
+            smsBodyExtra = intent.getStringExtra("sms_body"),
+            extraText = intent.getStringExtra(Intent.EXTRA_TEXT),
+        ) ?: return
+
+        val recipient = parsed.primaryRecipient
+        if (recipient != null) {
+            // Strictly pre-fills draft only; NEVER auto-sends on intent launch!
+            store.startOrOpenChat(
+                recipientName = "",
+                phoneNumber = recipient,
+                initialMessage = parsed.body,
+                userInitiatedSend = false,
+            )
+        } else if (parsed.body.isNotEmpty()) {
+            store.openNewChatWithDraft(message = parsed.body)
         }
     }
 }

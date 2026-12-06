@@ -2,14 +2,16 @@ package ai.alphacompute.runtime;
 
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
+import android.os.DeadObjectException;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONException;
 
 /** Core-proxied {@code AlphaLocalLlm} plugin delegating on-device Gemma catalog, downloads, lifecycle, inference, and progress events to AlphaCore. */
@@ -18,7 +20,7 @@ public final class RemoteLocalLlmPlugin extends CorePluginProxy {
     private static final String EVENT_DOWNLOAD_PROGRESS = "downloadProgress";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final AtomicBoolean observerRegistered = new AtomicBoolean(false);
+    private final AtomicReference<IBinder> registeredBrokerBinder = new AtomicReference<>();
     private volatile boolean destroyed;
 
     private final IAlphaEventCallback.Stub progressObserver = new IAlphaEventCallback.Stub() {
@@ -39,21 +41,23 @@ public final class RemoteLocalLlmPlugin extends CorePluginProxy {
         }
 
         @Override public void onEnd(String subId, String kind, String failCode) {
-            observerRegistered.set(false);
+            registeredBrokerBinder.set(null);
         }
     };
 
     @Override protected String corePluginName() { return "AlphaLocalLlm"; }
 
     @Override public void load() {
+        destroyed = false;
         super.load();
         registerObserverAsync();
     }
 
     @Override protected void handleOnDestroy() {
         destroyed = true;
-        if (observerRegistered.compareAndSet(true, false)) {
-            IAlphaPlatformBroker broker = connectBroker(300L);
+        mainHandler.removeCallbacksAndMessages(null);
+        if (registeredBrokerBinder.getAndSet(null) != null) {
+            IAlphaPlatformBroker broker = peekBroker();
             if (broker != null) {
                 try {
                     broker.unregisterSignInObserver(progressObserver);
@@ -75,20 +79,33 @@ public final class RemoteLocalLlmPlugin extends CorePluginProxy {
     @PluginMethod public void setMode(PluginCall call) { forwardLocalLlm(call, "setMode"); }
 
     private void registerObserverAsync() {
-        if (destroyed || observerRegistered.get()) return;
+        if (destroyed) return;
         runBackground(() -> {
-            if (destroyed || observerRegistered.get()) return;
+            if (destroyed) return;
             IAlphaPlatformBroker broker = connectBroker();
             if (broker != null) ensureObserverRegistered(broker);
         });
     }
 
     private void ensureObserverRegistered(IAlphaPlatformBroker broker) {
-        if (destroyed || !observerRegistered.compareAndSet(false, true)) return;
+        if (destroyed || broker == null) return;
+        IBinder remote = broker.asBinder();
+        if (remote == null) return;
+        IBinder previous = registeredBrokerBinder.get();
+        if (previous == remote) return;
+        if (!registeredBrokerBinder.compareAndSet(previous, remote)) return;
         try {
             broker.registerSignInObserver(progressObserver);
+            if (destroyed) {
+                registeredBrokerBinder.compareAndSet(remote, null);
+                try {
+                    broker.unregisterSignInObserver(progressObserver);
+                } catch (RemoteException | SecurityException ignored) {
+                }
+            }
         } catch (RemoteException | SecurityException failed) {
-            observerRegistered.set(false);
+            registeredBrokerBinder.compareAndSet(remote, null);
+            if (failed instanceof DeadObjectException) invalidateBroker(broker);
         }
     }
 
@@ -105,6 +122,10 @@ public final class RemoteLocalLlmPlugin extends CorePluginProxy {
                 String raw = broker.corePluginCall(corePluginName(), method, argsJson);
                 resolveCoreReply(call, raw);
             } catch (RemoteException | SecurityException refused) {
+                if (refused instanceof DeadObjectException) {
+                    registeredBrokerBinder.set(null);
+                    invalidateBroker(broker);
+                }
                 String code = refused instanceof SecurityException ? "Rejected" : "AlphaCoreUnavailable";
                 call.reject(code, code);
             }

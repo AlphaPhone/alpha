@@ -81,8 +81,11 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onAddChecklistItem = { noteId -> store.addChecklistItem(noteId) },
                     onUpdateChecklistItemText = store::updateChecklistItemText,
                     onRemoveChecklistItem = store::removeChecklistItem,
+                    onClearCompletedChecklist = store::clearCompletedChecklistItems,
                     onAddToChecklist = store::addToChecklist,
                     onDeleteNote = store::deleteNote,
+                    onUndoDelete = store::undoDelete,
+                    onDismissUndoDelete = store::dismissUndoDelete,
                     onAskAlpha = { noteId ->
                         lifecycleScope.launch { store.askAlphaAboutNote(noteId) }
                     },
@@ -162,19 +165,20 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             NotesAgentOpenHandler.apply(store, verified)
             return
         }
-        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
-            val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().trim()
-            if (sharedText.isNotEmpty() || sharedSubject.isNotEmpty()) {
-                store.createNote(initialTitle = sharedSubject, initialBody = sharedText, openInEditor = true)
-            }
-            return
-        }
-        val createTitle = intent.getStringExtra(EXTRA_CREATE_TITLE)?.trim().orEmpty()
-        val createBody = intent.getStringExtra(EXTRA_CREATE_BODY)?.trim().orEmpty()
-        if (createTitle.isNotEmpty() || createBody.isNotEmpty()) {
-            store.createNote(initialTitle = createTitle, initialBody = createBody, openInEditor = false)
-        }
+        val parsed = NotesIntentParser.parse(
+            action = intent.action,
+            mimeType = intent.type,
+            subjectExtra = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            textExtra = intent.getStringExtra(Intent.EXTRA_TEXT),
+            createTitleExtra = intent.getStringExtra(EXTRA_CREATE_TITLE),
+            createBodyExtra = intent.getStringExtra(EXTRA_CREATE_BODY),
+            useStylusMode = intent.getBooleanExtra(NotesIntentParser.EXTRA_USE_STYLUS_MODE, false),
+        ) ?: return
+        store.createNote(
+            initialTitle = parsed.title,
+            initialBody = parsed.body,
+            openInEditor = parsed.openInEditor,
+        )
     }
 
     companion object {

@@ -197,6 +197,16 @@ public final class AppFunctionsBridgeTest {
         check("done".equals(discovered.outcome), "executor app_functions_discover routes through AppFunctionsBridge");
         JSONArray fns = discovered.result.getJSONArray("functions");
         check(fns.length() == 1 && "browser.openTab".equals(fns.getJSONObject(0).getString("functionId")), "executor returns real discovered functions");
+
+        AlphaUiControlExecutor.StepOutcome discoverMismatch = executor.executeOperation(
+            new JSONObject().put("type", "app_functions_discover").put("packageName", "com.spotify.music"),
+            0,
+            "org.mozilla.firefox"
+        );
+        check(
+            "refused".equals(discoverMismatch.outcome) && "PACKAGE_MISMATCH".equals(discoverMismatch.refusalCode),
+            "executor app_functions_discover refuses mismatched package against active lease"
+        );
     }
 
     @Test

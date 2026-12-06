@@ -3,11 +3,17 @@ package ai.alphacompute.nativeapp.phone
 import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,9 +87,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,6 +110,7 @@ fun PhoneScreen(
     onSelectContact: (ContactEntry?) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onNewContact: () -> Unit,
+    onAddRecentToContacts: (String) -> Unit = {},
     onNewContactDraftChange: (Long, NewContactField, String) -> Unit,
     onCloseContactDraft: (Long) -> Unit,
     onSaveContactDraft: (Long) -> Unit,
@@ -111,6 +121,7 @@ fun PhoneScreen(
     onStartCall: (phoneNumber: String, displayName: String?) -> Unit,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
+    onAnswerCall: () -> Unit = {},
     onEndCall: () -> Unit,
     onRequestPermissions: () -> Unit = {},
 ) {
@@ -244,6 +255,7 @@ fun PhoneScreen(
                 },
                 onCall = onStartCall,
                 onOpenContact = onSelectContact,
+                onAddContact = onAddRecentToContacts,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
@@ -268,6 +280,7 @@ fun PhoneScreen(
                 onBackspace = onDialBackspace,
                 onClear = onDialClear,
                 onCall = onStartCall,
+                onAddToContacts = onAddRecentToContacts,
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
@@ -301,9 +314,40 @@ fun PhoneScreen(
                 callState = callState,
                 onToggleMute = onToggleMute,
                 onToggleSpeaker = onToggleSpeaker,
+                onMinimize = { callOverlayMinimized = true },
+                onAnswerCall = onAnswerCall,
                 onEndCall = onEndCall,
             )
         }
+    }
+}
+
+private fun openSmsComposer(context: Context, phoneNumber: String) {
+    val dialable = PhoneDialUriParser.parseDialableNumber(phoneNumber)
+    if (dialable.isEmpty()) return
+    val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", dialable, null))
+    runCatching { context.startActivity(intent) }
+}
+
+private fun openCallNotes(context: Context, callerLabel: String) {
+    val subject = "Call with $callerLabel"
+    val directNotes = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        setPackage("ai.alphacompute.native.notes")
+        putExtra(Intent.EXTRA_SUBJECT, subject)
+        putExtra(Intent.EXTRA_TEXT, "")
+    }
+    val openedDirect = runCatching {
+        context.startActivity(directNotes)
+        true
+    }.getOrDefault(false)
+    if (!openedDirect) {
+        val fallback = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, "")
+        }
+        runCatching { context.startActivity(Intent.createChooser(fallback, "Take call notes")) }
     }
 }
 
@@ -318,8 +362,10 @@ private fun RecentsTab(
     onToggleExpand: (String) -> Unit,
     onCall: (String, String?) -> Unit,
     onOpenContact: (ContactEntry) -> Unit,
+    onAddContact: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val filtered = remember(recents, searchQuery) {
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) {
@@ -445,7 +491,7 @@ private fun RecentsTab(
                                     } else if (entry.displayName == null) {
                                         append(entry.phoneNumber)
                                     } else {
-                                        append("Mobile")
+                                        append(matchedContact?.phoneLabel ?: "Mobile")
                                     }
                                     append(" · ")
                                     append(entry.timeLabel)
@@ -509,6 +555,14 @@ private fun RecentsTab(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Call", style = MaterialTheme.typography.labelLarge)
                             }
+                            FilledTonalButton(
+                                onClick = { openSmsComposer(context, entry.phoneNumber) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.Message, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Message", style = MaterialTheme.typography.labelLarge)
+                            }
                             if (matchedContact != null) {
                                 FilledTonalButton(
                                     onClick = { onOpenContact(matchedContact) },
@@ -517,6 +571,15 @@ private fun RecentsTab(
                                     Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Contact", style = MaterialTheme.typography.labelLarge)
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = { onAddContact(entry.phoneNumber) },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                ) {
+                                    Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Save", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -684,6 +747,7 @@ private fun ContactsTab(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun KeypadTab(
     dialInput: String,
@@ -692,11 +756,12 @@ private fun KeypadTab(
     onBackspace: () -> Unit,
     onClear: () -> Unit,
     onCall: (String, String?) -> Unit,
+    onAddToContacts: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
     val matches = remember(dialInput, contacts) { T9DialMatcher.matchContacts(dialInput, contacts) }
-    val darkTheme = isSystemInDarkTheme()
+    val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val callGreenBg = if (darkTheme) Color(0xFF6DD58C) else Color(0xFF146C2E)
     val callGreenFg = if (darkTheme) Color(0xFF0A3818) else Color(0xFFFFFFFF)
 
@@ -713,6 +778,32 @@ private fun KeypadTab(
                 .fillMaxWidth(),
             contentPadding = PaddingValues(vertical = 8.dp),
         ) {
+            if (dialInput.isNotEmpty() && matches.isEmpty()) {
+                item(key = "keypad-add-contact") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onAddToContacts(dialInput) }
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PersonAdd,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Add to contacts",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
             items(matches.take(4), key = { "t9-${it.id}" }) { match ->
                 Row(
                     modifier = Modifier
@@ -765,15 +856,27 @@ private fun KeypadTab(
                 modifier = Modifier.weight(1f),
             )
             if (dialInput.isNotEmpty()) {
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onBackspace()
-                    },
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .semantics { contentDescription = DIAL_BACKSPACE_LABEL }
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onBackspace()
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onClear()
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Backspace,
-                        contentDescription = DIAL_BACKSPACE_LABEL,
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -805,10 +908,22 @@ private fun KeypadTab(
                                 .weight(1f)
                                 .height(64.dp)
                                 .clip(RoundedCornerShape(28.dp))
-                                .clickable(enabled = dialInput.hasRoomForDialDigit, role = Role.Button) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onDialChar(key.digit)
-                                },
+                                .combinedClickable(
+                                    enabled = dialInput.hasRoomForDialDigit,
+                                    role = Role.Button,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onDialChar(key.digit)
+                                    },
+                                    onLongClick = if (key.digit == "0") {
+                                        {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onDialChar("+")
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                ),
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxSize(),
@@ -855,8 +970,7 @@ private fun KeypadTab(
                     .height(58.dp)
                     .clip(CircleShape)
                     .clickable(enabled = dialInput.isNotEmpty()) {
-                        val match = matches.firstOrNull()
-                        onCall(dialInput, match?.name)
+                        onCall(dialInput, null)
                         onClear()
                     },
             ) {
@@ -880,6 +994,7 @@ private fun ContactDetailBottomSheet(
     onCall: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -908,11 +1023,16 @@ private fun ContactDetailBottomSheet(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilledTonalButton(onClick = onCall) {
                     Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Call")
+                }
+                FilledTonalButton(onClick = { openSmsComposer(context, contact.phoneNumber) }) {
+                    Icon(Icons.AutoMirrored.Outlined.Message, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Message")
                 }
                 FilledTonalButton(onClick = onToggleFavorite) {
                     Icon(
@@ -1024,21 +1144,31 @@ private fun ActiveCallOverlay(
     callState: ActiveCallState,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
+    onMinimize: () -> Unit,
+    onAnswerCall: () -> Unit,
     onEndCall: () -> Unit,
 ) {
-    var elapsedSeconds by remember(callState.phoneNumber) { mutableIntStateOf(0) }
-    LaunchedEffect(callState.phoneNumber) {
-        while (true) {
-            delay(1000L)
-            elapsedSeconds += 1
+    val context = LocalContext.current
+    val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
+    val answerGreenBg = if (darkTheme) Color(0xFF6DD58C) else Color(0xFF146C2E)
+    val answerGreenFg = if (darkTheme) Color(0xFF0A3818) else Color(0xFFFFFFFF)
+    var elapsedSeconds by remember(callState.phoneNumber, callState.isIncomingRinging) { mutableIntStateOf(0) }
+    LaunchedEffect(callState.phoneNumber, callState.isIncomingRinging) {
+        if (!callState.isIncomingRinging) {
+            while (true) {
+                delay(1000L)
+                elapsedSeconds += 1
+            }
         }
     }
-    val statusText = if (elapsedSeconds == 0) {
-        "Calling…"
-    } else {
-        val mins = (elapsedSeconds / 60).toString().padStart(2, '0')
-        val secs = (elapsedSeconds % 60).toString().padStart(2, '0')
-        "$mins:$secs"
+    val statusText = when {
+        callState.isIncomingRinging -> "Incoming call"
+        elapsedSeconds == 0 -> "Calling..."
+        else -> {
+            val mins = (elapsedSeconds / 60).toString().padStart(2, '0')
+            val secs = (elapsedSeconds % 60).toString().padStart(2, '0')
+            "$mins:$secs"
+        }
     }
 
     Surface(
@@ -1064,7 +1194,7 @@ private fun ActiveCallOverlay(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "${callState.phoneNumber} · $statusText",
+                    text = "${callState.phoneNumber} - $statusText",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1074,41 +1204,66 @@ private fun ActiveCallOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(28.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                    CallToggleCircle(
-                        icon = Icons.Rounded.MicOff,
-                        label = "Mute",
-                        active = callState.isMuted,
-                        onClick = onToggleMute,
-                    )
-                    CallToggleCircle(
-                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                        label = "Speaker",
-                        active = callState.isSpeakerOn,
-                        onClick = onToggleSpeaker,
-                    )
-                    CallToggleCircle(
-                        icon = Icons.AutoMirrored.Outlined.Message,
-                        label = "Notes",
-                        active = false,
-                        onClick = {},
-                    )
+                if (!callState.isIncomingRinging) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                        CallToggleCircle(
+                            icon = Icons.Rounded.MicOff,
+                            label = "Mute",
+                            active = callState.isMuted,
+                            onClick = onToggleMute,
+                        )
+                        CallToggleCircle(
+                            icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                            label = "Speaker",
+                            active = callState.isSpeakerOn,
+                            onClick = onToggleSpeaker,
+                        )
+                        CallToggleCircle(
+                            icon = Icons.AutoMirrored.Outlined.Message,
+                            label = "Notes",
+                            active = false,
+                            onClick = {
+                                onMinimize()
+                                openCallNotes(context, callState.displayName)
+                            },
+                        )
+                    }
                 }
 
-                FilledIconButton(
-                    onClick = onEndCall,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    modifier = Modifier.size(width = 88.dp, height = 60.dp),
-                    shape = CircleShape,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CallEnd,
-                        contentDescription = "End call",
-                        modifier = Modifier.size(28.dp),
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    if (callState.isIncomingRinging) {
+                        FilledIconButton(
+                            onClick = onAnswerCall,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = answerGreenBg,
+                                contentColor = answerGreenFg,
+                            ),
+                            modifier = Modifier.size(width = 88.dp, height = 60.dp),
+                            shape = CircleShape,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Call,
+                                contentDescription = "Answer call",
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+
+                    FilledIconButton(
+                        onClick = onEndCall,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        modifier = Modifier.size(width = 88.dp, height = 60.dp),
+                        shape = CircleShape,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CallEnd,
+                            contentDescription = if (callState.isIncomingRinging) "Decline call" else "End call",
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
                 }
             }
         }

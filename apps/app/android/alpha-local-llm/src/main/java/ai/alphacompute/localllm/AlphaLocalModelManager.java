@@ -750,7 +750,7 @@ public final class AlphaLocalModelManager {
         String currentActiveId = activeModelId();
         String currentActiveStatus = activeStatus();
         for (AlphaLocalLlmCatalog.ModelEntry entry : AlphaLocalLlmCatalog.all()) {
-            AlphaLocalLlmCatalog.DeviceFit fit = AlphaLocalLlmCatalog.deviceFit(entry, totalRamMb, freeDiskMb);
+            AlphaLocalLlmCatalog.DeviceFit fit = AlphaLocalLlmCatalog.deviceFit(entry, totalRamMb, availableRamMb, freeDiskMb);
             JSONObject item = AlphaLocalLlmCatalog.toJson(entry, fit);
             boolean installed = isInstalled(entry);
             long partialBytes = installed ? entry.sizeBytes() : existingPartialBytes(entry);

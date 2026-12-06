@@ -224,26 +224,93 @@ public final class AlphaSuitePolicy {
         return PRIV_PREFERENCE_WRITERS.contains(packageName);
     }
 
-    /** Validates and strips query/fragment from a request path, rejecting traversal or control characters anywhere in {@code rawPath}. */
+    /** Validates and strips query from a request path, rejecting traversal, fragments, encoded delimiters, or control characters anywhere in {@code rawPath}. */
     public static String normalizePath(String rawPath) {
         if (rawPath == null || rawPath.isEmpty() || rawPath.length() > 2048 || hasUnsafeChars(rawPath)) return null;
-        int cut = rawPath.length();
+        if (rawPath.indexOf('#') >= 0) return null;
         int query = rawPath.indexOf('?');
-        if (query >= 0 && query < cut) cut = query;
-        int hash = rawPath.indexOf('#');
-        if (hash >= 0 && hash < cut) cut = hash;
-        String path = rawPath.substring(0, cut);
-        if (!path.startsWith("/") || path.contains("\\") || path.contains("//")) {
-            return null;
+        String path = query >= 0 ? rawPath.substring(0, query) : rawPath;
+        if (!isSafeRawPath(path)) return null;
+        String decoded = path;
+        for (int pass = 0; pass < 3; pass++) {
+            String next = decodePathPercentPass(decoded, pass == 0);
+            if (next == null || !hasSafeSegments(next)) return null;
+            if (next.equals(decoded)) return path;
+            decoded = next;
         }
-        String lower = path.toLowerCase(Locale.ROOT);
-        if (lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")) {
-            return null;
+        return containsPercentHexPair(decoded) ? null : path;
+    }
+
+    private static boolean isSafeRawPath(String path) {
+        if (!path.startsWith("/") || path.contains("\\") || path.contains("//") || path.indexOf(';') >= 0) {
+            return false;
+        }
+        for (int index = 0; index < path.length(); index++) {
+            char ch = path.charAt(index);
+            if (ch <= 0x20 || ch == 0x7f) return false;
+        }
+        return hasSafeSegments(path);
+    }
+
+    private static boolean hasSafeSegments(String path) {
+        if (path.contains("\\") || path.contains("//") || path.indexOf(';') >= 0
+            || path.indexOf('?') >= 0 || path.indexOf('#') >= 0) {
+            return false;
         }
         for (String segment : path.split("/")) {
-            if (".".equals(segment) || "..".equals(segment)) return null;
+            if (".".equals(segment) || "..".equals(segment)) return false;
         }
-        return path;
+        return true;
+    }
+
+    private static String decodePathPercentPass(String input, boolean strictSyntax) {
+        int len = input.length();
+        StringBuilder out = null;
+        for (int index = 0; index < len; index++) {
+            char ch = input.charAt(index);
+            if (ch != '%') {
+                if (out != null) out.append(ch);
+                continue;
+            }
+            int hi = index + 1 < len ? hexDigit(input.charAt(index + 1)) : -1;
+            int lo = index + 2 < len ? hexDigit(input.charAt(index + 2)) : -1;
+            if (hi < 0 || lo < 0) {
+                if (strictSyntax) return null;
+                if (out != null) out.append(ch);
+                continue;
+            }
+            int decodedByte = (hi << 4) | lo;
+            if (decodedByte < 0x20 || decodedByte == 0x7f
+                || decodedByte == '/' || decodedByte == '\\'
+                || decodedByte == '?' || decodedByte == '#' || decodedByte == ';') {
+                return null;
+            }
+            if (out == null) {
+                out = new StringBuilder(len);
+                out.append(input, 0, index);
+            }
+            out.append((char) decodedByte);
+            index += 2;
+        }
+        return out == null ? input : out.toString();
+    }
+
+    private static boolean containsPercentHexPair(String value) {
+        for (int index = 0; index + 2 < value.length(); index++) {
+            if (value.charAt(index) == '%'
+                && hexDigit(value.charAt(index + 1)) >= 0
+                && hexDigit(value.charAt(index + 2)) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int hexDigit(char ch) {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+        return -1;
     }
 
     private static boolean matchesPrefix(String normalizedPath, Set<String> prefixes) {
@@ -331,7 +398,7 @@ public final class AlphaSuitePolicy {
             Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"),
             Set.of(), false);
         put(rules, "native_assistant", null, "native", "ai.alphacompute.native.assistant",
-            Set.of("/api/health", "/api/status", "/api/chat", "/api/alpha/control/state", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "native_phone", null, "native", "ai.alphacompute.native.phone",
             Set.of("/api/health", "/api/status", "/api/views/phone/lookup"), Set.of(), Set.of(), false);
         put(rules, "native_messages", null, "native", "ai.alphacompute.native.messages",
@@ -339,7 +406,7 @@ public final class AlphaSuitePolicy {
         put(rules, "native_notes", null, "native", "ai.alphacompute.native.notes",
             Set.of("/api/health", "/api/status", "/api/notes/ask"), Set.of(), Set.of(), false);
         put(rules, "os_overlay", null, "native", OVERLAY_PACKAGE,
-            Set.of("/api/health", "/api/status", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
         return new AlphaSuitePolicy(rules);

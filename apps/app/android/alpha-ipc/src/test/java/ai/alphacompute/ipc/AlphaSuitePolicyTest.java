@@ -2398,10 +2398,12 @@ public final class AlphaSuitePolicyTest {
         }
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/chat"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/conversations"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/conversations/conv-1/messages"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/alpha/control/state"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/alpha/notifications/status"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/alpha/control/stop"));
-        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/conversations"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/approvals"));
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.phone", "/api/views/phone/lookup"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.phone", "/api/views/notes"));
@@ -2410,6 +2412,8 @@ public final class AlphaSuitePolicyTest {
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/delete"));
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/chat"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/conversations"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/conversations/conv-1/messages"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/control/state"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/control/stop"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/notifications/status"));
@@ -2514,10 +2518,38 @@ public final class AlphaSuitePolicyTest {
         assertNull(AlphaSuitePolicy.normalizePath("/api/notes/state?q=ok\r\nX-Injected: 1"));
         assertNull(AlphaSuitePolicy.normalizePath("/api/notes/state?q=\u0000"));
         assertNull(AlphaSuitePolicy.normalizePath("/api/notes/state#frag\u007f"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/state#frag"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/state?q=ok#frag"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%252e%252e/wallet"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%25252e%25252e/wallet"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%2525252e/wallet"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%2f..%2fwallet"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%252fwallet"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%5cwallet"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%255cwallet"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%00/state"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%0d%0a"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%7f"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/state%3fadmin=1"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/state%23frag"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/..;/wallet"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/..%3b/wallet"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/state extra"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%2"));
+        assertNull(AlphaSuitePolicy.normalizePath("/api/notes/%ZZ"));
+        assertEquals("/api/notes/my%20note", AlphaSuitePolicy.normalizePath("/api/notes/my%20note"));
+        assertEquals("/api/notes/100%25", AlphaSuitePolicy.normalizePath("/api/notes/100%25"));
+        assertEquals("/api/notes/caf%C3%A9", AlphaSuitePolicy.normalizePath("/api/notes/caf%C3%A9"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.notes", "/api/notes/../wallet"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.notes", "/api/notes/%2e%2e/wallet"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.notes", "/api/notes/%252e%252e/wallet"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.notes", "/api/notes/..;/wallet"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.notes", "/api/notes/state#frag"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.notes", "/api/notes/state?q=ok\r\nInjected: 1"));
         assertFalse(policy.isCloudRouteAllowed("ai.alphacompute.maps", "/api/v1/maps/routes?q=ok\n"));
+        assertFalse(policy.isCloudRouteAllowed("ai.alphacompute.maps", "/api/v1/maps/%252e%252e/user"));
+        assertFalse(policy.isCloudRouteAllowed("ai.alphacompute.maps", "/api/v1/maps/routes#frag"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.notes", "/api/notes/my%20note?draft=1"));
     }
 
     @Test public void signatureMatchHelperEnforcesNonEmptyAndMatchResult() {

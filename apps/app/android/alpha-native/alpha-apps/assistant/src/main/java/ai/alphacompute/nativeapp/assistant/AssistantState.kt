@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +25,7 @@ data class AssistantTurn(
     val text: String,
     val timestampLabel: String,
     val receipts: List<ToolCallReceipt> = emptyList(),
+    val attachments: List<AssistantScreenshotAttachment> = emptyList(),
 )
 
 data class AssistantThread(
@@ -37,14 +39,21 @@ data class AssistantUiState(
     val threads: List<AssistantThread> = emptyList(),
     val activeThreadId: String = "",
     val composerText: String = "",
+    val attachedScreenshots: List<AssistantScreenshotAttachment> = emptyList(),
     val isSending: Boolean = false,
     val isVoiceSheetOpen: Boolean = false,
     val voiceMode: VoiceCaptureMode = VoiceCaptureMode.IDLE,
     val voiceTranscript: String = "",
     val isRuntimeSheetOpen: Boolean = false,
+    val lastError: String? = null,
+    val retryablePrompt: String? = null,
+    val retryableAttachments: List<AssistantScreenshotAttachment> = emptyList(),
 ) {
     val activeThread: AssistantThread?
         get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
+
+    val canSendPrompt: Boolean
+        get() = !isSending && (composerText.isNotBlank() || attachedScreenshots.isNotEmpty())
 }
 
 object AssistantShareIntentParser {
@@ -90,6 +99,81 @@ object AssistantShareIntentParser {
         return explicitPrompt?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    fun extractSharePayload(
+        action: String?,
+        mimeType: String?,
+        subject: String?,
+        text: String?,
+        streamUris: List<String>,
+        explicitPrompt: String? = null,
+        sourcePackage: String? = null,
+    ): AssistantSharePayload? {
+        val isScreenshotAction = action == AssistantScreenshotCodec.ACTION_ADD_SCREENSHOT_TO_CHAT
+        val isSendAction = action == "android.intent.action.SEND" || action == "android.intent.action.SEND_MULTIPLE"
+        if (!isScreenshotAction && !isSendAction) {
+            val prompt = explicitPrompt?.trim().orEmpty()
+            return if (prompt.isNotEmpty()) {
+                AssistantSharePayload(
+                    draftText = prompt,
+                    suggestedDisplayName = null,
+                    imageUris = emptyList(),
+                    nonImageUris = emptyList(),
+                    isScreenshotAction = false,
+                    blockedSelfCapture = false,
+                )
+            } else {
+                null
+            }
+        }
+        val cleanSubject = subject?.trim().orEmpty()
+        val cleanText = text?.trim().orEmpty()
+        if (isScreenshotAction && AssistantScreenshotCodec.isSelfScreenshotSource(sourcePackage)) {
+            return AssistantSharePayload(
+                draftText = cleanText,
+                suggestedDisplayName = cleanSubject.takeIf { it.isNotEmpty() },
+                imageUris = emptyList(),
+                nonImageUris = emptyList(),
+                isScreenshotAction = true,
+                blockedSelfCapture = true,
+            )
+        }
+        val validUris = streamUris
+            .map { it.trim() }
+            .filter { AssistantScreenshotCodec.isAllowedAttachmentUri(it) }
+            .distinct()
+            .take(AssistantScreenshotCodec.MAX_ATTACHMENTS)
+        val imageUris = mutableListOf<String>()
+        val nonImageUris = mutableListOf<String>()
+        for (uri in validUris) {
+            if (isScreenshotAction || AssistantScreenshotCodec.isImageMimeOrUri(mimeType, uri)) {
+                imageUris += uri
+            } else {
+                nonImageUris += uri
+            }
+        }
+        val draftText = if (isScreenshotAction || imageUris.isNotEmpty()) {
+            cleanText
+        } else {
+            when {
+                cleanSubject.isNotEmpty() && cleanText.isNotEmpty() && !cleanText.startsWith(cleanSubject) ->
+                    "$cleanSubject\n$cleanText"
+                cleanText.isNotEmpty() -> cleanText
+                else -> cleanSubject
+            }
+        }
+        if (draftText.isEmpty() && imageUris.isEmpty() && nonImageUris.isEmpty()) {
+            return null
+        }
+        return AssistantSharePayload(
+            draftText = draftText,
+            suggestedDisplayName = cleanSubject.takeIf { it.isNotEmpty() },
+            imageUris = imageUris,
+            nonImageUris = nonImageUris,
+            isScreenshotAction = isScreenshotAction,
+            blockedSelfCapture = false,
+        )
+    }
+
     private fun extractUriName(rawUri: String): String {
         val stripped = rawUri.substringBefore('?').substringBefore('#').trimEnd('/')
         val segment = stripped.substringAfterLast('/').trim()
@@ -131,9 +215,51 @@ class AssistantStore(
         _uiState.update { it.copy(composerText = clean) }
     }
 
+    fun attachScreenshots(
+        incoming: List<AssistantScreenshotAttachment>,
+        draftText: String? = null,
+    ) {
+        if (incoming.isEmpty() && draftText.isNullOrBlank()) return
+        _uiState.update { state ->
+            val existingBySource = state.attachedScreenshots.mapNotNull { it.sourceUri }.toMutableSet()
+            val combined = state.attachedScreenshots.toMutableList()
+            for (shot in incoming) {
+                if (shot.sourceUri != null && shot.sourceUri in existingBySource) continue
+                if (!AssistantScreenshotCodec.batchFits(combined, shot)) continue
+                combined += shot
+                if (shot.sourceUri != null) existingBySource += shot.sourceUri
+            }
+            val nextText = if (!draftText.isNullOrBlank()) draftText.trim() else state.composerText
+            state.copy(
+                attachedScreenshots = combined,
+                composerText = nextText,
+            )
+        }
+    }
+
+    fun removeScreenshot(attachmentId: String) {
+        _uiState.update { state ->
+            val filtered = state.attachedScreenshots.filterNot { it.id == attachmentId }
+            if (filtered.size == state.attachedScreenshots.size) state else state.copy(attachedScreenshots = filtered)
+        }
+    }
+
+    fun clearScreenshots() {
+        _uiState.update { state ->
+            if (state.attachedScreenshots.isEmpty()) state else state.copy(attachedScreenshots = emptyList())
+        }
+    }
+
     fun selectThread(threadId: String) {
         if (_uiState.value.threads.any { it.id == threadId }) {
-            _uiState.update { it.copy(activeThreadId = threadId) }
+            _uiState.update {
+                it.copy(
+                    activeThreadId = threadId,
+                    lastError = null,
+                    retryablePrompt = null,
+                    retryableAttachments = emptyList(),
+                )
+            }
         }
     }
 
@@ -152,6 +278,10 @@ class AssistantStore(
                 threads = listOf(fresh) + state.threads,
                 activeThreadId = newId,
                 composerText = "",
+                attachedScreenshots = emptyList(),
+                lastError = null,
+                retryablePrompt = null,
+                retryableAttachments = emptyList(),
             )
         }
     }
@@ -197,12 +327,28 @@ class AssistantStore(
         _uiState.update { it.copy(isRuntimeSheetOpen = open) }
     }
 
-    suspend fun submitPrompt(explicitPrompt: String? = null) {
-        val prompt = (explicitPrompt ?: _uiState.value.composerText).trim()
-        if (prompt.isEmpty() || _uiState.value.isSending) return
+    suspend fun retryLastPrompt() {
+        val state = _uiState.value
+        val prompt = state.retryablePrompt ?: return
+        submitPrompt(explicitPrompt = prompt, explicitAttachments = state.retryableAttachments)
+    }
+
+    suspend fun submitPrompt(
+        explicitPrompt: String? = null,
+        explicitAttachments: List<AssistantScreenshotAttachment>? = null,
+    ) {
+        val currentState = _uiState.value
+        if (currentState.isSending) return
+        val pendingScreenshots = explicitAttachments
+            ?: if (explicitPrompt == null) currentState.attachedScreenshots else emptyList()
+        val rawPrompt = (explicitPrompt ?: currentState.composerText).trim()
+        if (rawPrompt.isEmpty() && pendingScreenshots.isEmpty()) return
+        val prompt = rawPrompt.ifEmpty {
+            AssistantScreenshotCodec.defaultPromptForAttachments(pendingScreenshots.size)
+        }
 
         voiceBridge.endCapture()
-        val existingThread = _uiState.value.activeThread
+        val existingThread = currentState.activeThread
         val currentThread = if (existingThread != null) {
             existingThread
         } else {
@@ -225,44 +371,99 @@ class AssistantStore(
         }
 
         val threadId = currentThread.id
-        epochClock += 1L
-        val userSeq = currentThread.turns.size
-        val userTurn = AssistantTurn(
-            id = "u-${epochClock}-${++turnCounter}",
-            author = TurnAuthor.USER,
-            text = prompt,
-            timestampLabel = "Now",
-        )
+        val isRetryOfLastUserTurn = currentState.retryablePrompt == prompt &&
+            currentThread.turns.lastOrNull()?.let { it.author == TurnAuthor.USER && it.text == prompt } == true
         val updatedTitle = if (currentThread.turns.isEmpty()) prompt.take(32) else currentThread.title
-        persistence.saveThreadHeader(
-            currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
-            epochClock,
-        )
-        persistence.appendTurn(threadId, userTurn, userSeq)
+        val assistantSeq: Int
 
-        _uiState.update { state ->
-            val updatedThreads = state.threads.map { thread ->
-                if (thread.id == threadId) {
-                    thread.copy(
-                        title = updatedTitle,
-                        updatedLabel = "Now",
-                        turns = thread.turns + userTurn,
-                    )
-                } else {
-                    thread
-                }
+        if (isRetryOfLastUserTurn) {
+            assistantSeq = currentThread.turns.size
+            _uiState.update { state ->
+                state.copy(
+                    isSending = true,
+                    isVoiceSheetOpen = false,
+                    voiceMode = VoiceCaptureMode.IDLE,
+                    voiceTranscript = "",
+                    lastError = null,
+                    retryablePrompt = null,
+                    retryableAttachments = emptyList(),
+                )
             }
-            state.copy(
-                threads = updatedThreads,
-                composerText = if (explicitPrompt == null) "" else state.composerText,
-                isSending = true,
-                isVoiceSheetOpen = false,
-                voiceMode = VoiceCaptureMode.IDLE,
-                voiceTranscript = "",
+        } else {
+            epochClock += 1L
+            val userSeq = currentThread.turns.size
+            assistantSeq = userSeq + 1
+            val userTurn = AssistantTurn(
+                id = "u-${epochClock}-${++turnCounter}",
+                author = TurnAuthor.USER,
+                text = prompt,
+                timestampLabel = "Now",
+                attachments = pendingScreenshots,
             )
+            persistence.saveThreadHeader(
+                currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
+                epochClock,
+            )
+            persistence.appendTurn(threadId, userTurn, userSeq)
+
+            _uiState.update { state ->
+                val updatedThreads = state.threads.map { thread ->
+                    if (thread.id == threadId) {
+                        thread.copy(
+                            title = updatedTitle,
+                            updatedLabel = "Now",
+                            turns = thread.turns + userTurn,
+                        )
+                    } else {
+                        thread
+                    }
+                }
+                state.copy(
+                    threads = updatedThreads,
+                    composerText = if (explicitPrompt == null) "" else state.composerText,
+                    attachedScreenshots = if (explicitAttachments == null && explicitPrompt == null) {
+                        emptyList()
+                    } else {
+                        state.attachedScreenshots
+                    },
+                    isSending = true,
+                    isVoiceSheetOpen = false,
+                    voiceMode = VoiceCaptureMode.IDLE,
+                    voiceTranscript = "",
+                    lastError = null,
+                    retryablePrompt = null,
+                    retryableAttachments = emptyList(),
+                )
+            }
         }
 
-        val reply = transport.sendAssistantPrompt(prompt = prompt, threadId = threadId)
+        val reply = try {
+            if (pendingScreenshots.isEmpty()) {
+                transport.sendAssistantPrompt(prompt = prompt, threadId = threadId)
+            } else {
+                transport.sendAssistantPrompt(
+                    prompt = prompt,
+                    threadId = threadId,
+                    attachments = emptyList(),
+                    images = pendingScreenshots.map { it.toWireImage() },
+                )
+            }
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isSending = false) }
+            throw e
+        } catch (t: Throwable) {
+            val message = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Could not reach Alpha right now."
+            _uiState.update {
+                it.copy(
+                    isSending = false,
+                    lastError = message,
+                    retryablePrompt = prompt,
+                    retryableAttachments = pendingScreenshots,
+                )
+            }
+            return
+        }
+
         epochClock += 1L
         val assistantTurn = AssistantTurn(
             id = "a-${epochClock}-${++turnCounter}",
@@ -275,7 +476,7 @@ class AssistantStore(
             currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
             epochClock,
         )
-        persistence.appendTurn(threadId, assistantTurn, userSeq + 1)
+        persistence.appendTurn(threadId, assistantTurn, assistantSeq)
 
         _uiState.update { state ->
             val updatedThreads = state.threads.map { thread ->
@@ -291,6 +492,9 @@ class AssistantStore(
             state.copy(
                 threads = updatedThreads,
                 isSending = false,
+                lastError = null,
+                retryablePrompt = null,
+                retryableAttachments = emptyList(),
             )
         }
     }

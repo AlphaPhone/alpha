@@ -79,4 +79,61 @@ public final class AlphaPlatformBrokerConsentTest {
             assertEquals("UNSUPPORTED_METHOD", refused.getString("error"));
         }
     }
+
+    @Test
+    public void corePluginDispatchServesLocalLlmStatusModeAndUnloadForOsSettingsPolicy() throws Exception {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        assertTrue(policy.isKnownPackage("ai.alphacompute.os.settings"));
+
+        JSONObject statusEnv = new JSONObject(
+            AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaLocalLlm", "status", "{}")
+        );
+        assertTrue(statusEnv.getBoolean("ok"));
+        JSONObject status = statusEnv.getJSONObject("result");
+        assertTrue(status.getJSONArray("models").length() > 0);
+        assertTrue(status.has("mode"));
+        assertTrue(status.has("deviceRamMb"));
+        assertTrue(status.has("freeDiskMb"));
+
+        JSONObject setLocal = new JSONObject(
+            AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaLocalLlm", "setMode", "{\"mode\":\"local\"}")
+        );
+        assertTrue(setLocal.getBoolean("ok"));
+        assertEquals("local", setLocal.getJSONObject("result").getString("mode"));
+
+        JSONObject unload = new JSONObject(
+            AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaLocalLlm", "unload", "{}")
+        );
+        assertTrue(unload.getBoolean("ok"));
+        assertEquals("idle", unload.getJSONObject("result").getString("activeStatus"));
+
+        JSONObject invalidMode = new JSONObject(
+            AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaLocalLlm", "setMode", "{\"mode\":\"auto\"}")
+        );
+        assertFalse(invalidMode.getBoolean("ok"));
+        assertEquals("INVALID_MODE", invalidMode.getString("error"));
+
+        JSONObject restoreCloud = new JSONObject(
+            AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaLocalLlm", "setMode", "{\"mode\":\"cloud\"}")
+        );
+        assertTrue(restoreCloud.getBoolean("ok"));
+    }
+
+    @Test
+    public void brokerTargetBuilderAndEnvelopeValidationRejectTraversalAndInvalidInputs() {
+        assertEquals("/api/v1/user", AlphaPlatformBrokerService.buildTarget("/api/v1/user", "{}"));
+        assertEquals("/api/v1/maps/routes?q=a+b", AlphaPlatformBrokerService.buildTarget("/api/v1/maps/routes", "{\"q\":\"a b\"}"));
+        assertEquals(null, AlphaPlatformBrokerService.buildTarget("/api/v1/maps/../user", "{}"));
+        assertEquals(null, AlphaPlatformBrokerService.buildTarget("/api/v1/maps/%252e%252e/user", "{}"));
+        assertEquals(null, AlphaPlatformBrokerService.buildTarget("/api/v1/user#frag", "{}"));
+        assertEquals(null, AlphaPlatformBrokerService.buildTarget("/api/v1/user", "{\"k\":null}"));
+        assertEquals(null, AlphaPlatformBrokerService.buildTarget("/api/v1/user", "{\"k\":{\"nested\":1}}"));
+
+        assertTrue(AlphaAgentBrokerService.isValidRequestEnvelope("call-1", "GET"));
+        assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("", "GET"));
+        assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("   ", "GET"));
+        assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope(null, "GET"));
+        assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("call-1", ""));
+        assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("call-1", null));
+    }
 }

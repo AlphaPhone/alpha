@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,6 +71,7 @@ data class ActiveCallState(
     val phoneNumber: String,
     val isMuted: Boolean = false,
     val isSpeakerOn: Boolean = false,
+    val isIncomingRinging: Boolean = false,
 )
 
 enum class NewContactField(val label: String) {
@@ -99,6 +101,41 @@ data class PhoneUiState(
     val newContactDraft: NewContactDraft? = null,
     val activeCall: ActiveCallState? = null,
 )
+
+object PhoneDialUriParser {
+    fun decodePercentEscapes(raw: String): String {
+        if (!raw.contains('%')) return raw
+        val out = ByteArrayOutputStream(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '%' && i + 2 < raw.length) {
+                val hi = raw[i + 1].digitToIntOrNull(16)
+                val lo = raw[i + 2].digitToIntOrNull(16)
+                if (hi != null && lo != null) {
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            out.write(ch.toString().toByteArray(Charsets.UTF_8))
+            i += 1
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    fun parseDialableNumber(raw: String): String {
+        val trimmed = raw.trim()
+        val withoutScheme = if (trimmed.startsWith("tel:", ignoreCase = true)) {
+            trimmed.substring(4)
+        } else {
+            trimmed
+        }
+        val withoutParams = withoutScheme.substringBefore(';').substringBefore('?').substringBefore('#')
+        val decoded = decodePercentEscapes(withoutParams)
+        return decoded.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+    }
+}
 
 /**
  * Pure-Kotlin T9 keypad matcher and North American phone number formatter.
@@ -280,7 +317,7 @@ class PhoneStore(
     }
 
     fun prefillDialFromIntent(number: String) {
-        val cleaned = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        val cleaned = PhoneDialUriParser.parseDialableNumber(number)
         if (cleaned.isNotEmpty()) {
             _uiState.update { it.copy(selectedTab = PhoneTab.KEYPAD, dialInput = cleaned) }
         }
@@ -306,6 +343,24 @@ class PhoneStore(
         return _uiState.value.newContactDraft === draft
     }
 
+    fun startAddContactFromNumber(phoneNumber: String): Boolean {
+        val formatted = T9DialMatcher.formatDialNumber(phoneNumber.trim())
+        val draft = NewContactDraft(visit = ++nextContactDraft, phone = formatted)
+        _uiState.update { state ->
+            if (state.activeCall != null || state.newContactDraft != null) {
+                state
+            } else {
+                state.copy(
+                    selectedTab = PhoneTab.CONTACTS,
+                    selectedContact = null,
+                    expandedRecentId = null,
+                    newContactDraft = draft,
+                )
+            }
+        }
+        return _uiState.value.newContactDraft === draft
+    }
+
     fun updateNewContactDraft(visit: Long, field: NewContactField, value: String): Boolean =
         _uiState.getAndUpdate { state ->
             val draft = state.newContactDraft?.takeIf { it.visit == visit } ?: return@getAndUpdate state
@@ -327,9 +382,12 @@ class PhoneStore(
     }
 
     fun toggleFavorite(contactId: String) {
+        val target = _uiState.value.contacts.firstOrNull { it.id == contactId } ?: return
+        val nextStarred = !target.isFavorite
+        systemProvider.setContactStarred(contactId, nextStarred)
         _uiState.update { state ->
             val updated = state.contacts.map { contact ->
-                if (contact.id == contactId) contact.copy(isFavorite = !contact.isFavorite) else contact
+                if (contact.id == contactId) contact.copy(isFavorite = nextStarred) else contact
             }
             val updatedSelected = state.selectedContact?.let { sel ->
                 updated.firstOrNull { it.id == sel.id }
@@ -414,6 +472,7 @@ class PhoneStore(
     }
 
     fun toggleMute() {
+        if (TelecomCallBridge.toggleMuted()) return
         _uiState.update { state ->
             val next = state.activeCall?.copy(isMuted = !state.activeCall.isMuted)
             if (next != null) TelecomCallBridge.setMuted(next.isMuted)
@@ -422,6 +481,7 @@ class PhoneStore(
     }
 
     fun toggleSpeaker() {
+        if (TelecomCallBridge.toggleSpeaker()) return
         _uiState.update { state ->
             val next = state.activeCall?.copy(isSpeakerOn = !state.activeCall.isSpeakerOn)
             if (next != null) TelecomCallBridge.setSpeaker(next.isSpeakerOn)
@@ -429,8 +489,15 @@ class PhoneStore(
         }
     }
 
+    fun answerCall() {
+        TelecomCallBridge.answerActiveCall()
+        _uiState.update { state ->
+            state.copy(activeCall = state.activeCall?.copy(isIncomingRinging = false))
+        }
+    }
+
     fun endCall() {
-        TelecomCallBridge.disconnectActiveCall()
+        TelecomCallBridge.endOrRejectActiveCall()
         _uiState.update { it.copy(activeCall = null) }
     }
 

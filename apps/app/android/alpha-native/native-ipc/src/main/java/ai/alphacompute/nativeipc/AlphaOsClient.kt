@@ -7,6 +7,8 @@ import ai.alphacompute.control.ReversibleProfileController
 import ai.alphacompute.control.VirtualDisplaySessionManager
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaAgentBroker
+import ai.alphacompute.ipc.IAlphaEventCallback
+import ai.alphacompute.ipc.IAlphaPlatformBroker
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.playbridge.AlphaPlayBridge
 import android.app.ActivityManager
@@ -54,6 +56,7 @@ class AlphaOsClient(
     private val avfBridge: AvfTerminalBridge? = context?.let { AvfTerminalBridge.forAndroid(it.applicationContext) },
     private val onEvictLocalLlm: (() -> Boolean)? = null,
     private val onLifecycleCommand: ((String) -> String?)? = null,
+    private val onPlatformPluginCall: ((String, String, String) -> String?)? = null,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val playStepDelayMs: Long = 450L,
@@ -111,11 +114,74 @@ class AlphaOsClient(
 
     private var agentBroker: IAlphaAgentBroker? = null
     private var agentServiceBound: Boolean = false
+    @Volatile
+    private var platformBroker: IAlphaPlatformBroker? = null
+    @Volatile
+    private var platformServiceBound: Boolean = false
     private var playJob: Job? = null
     private var avfLaunchJob: Job? = null
     private var linuxBridgeJob: Job? = null
     @Volatile
+    private var localAiJob: Job? = null
+    @Volatile
+    private var platformBindTimeoutJob: Job? = null
+    @Volatile
     private var activeLinuxBridgeToken: String? = null
+
+    private val platformEventCallback = object : IAlphaEventCallback.Stub() {
+        override fun onEvent(subId: String?, index: Long, eventJson: String?) {
+            if (subId == "downloadProgress" && !eventJson.isNullOrBlank()) {
+                applyLocalAiDownloadProgressJson(eventJson)
+            }
+        }
+
+        override fun onEnd(subId: String?, kind: String?, failCode: String?) {
+        }
+    }
+
+    private val platformConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            platformBindTimeoutJob?.cancel()
+            platformBindTimeoutJob = null
+            val proxy = IAlphaPlatformBroker.Stub.asInterface(service)
+            platformBroker = proxy
+            if (proxy != null) {
+                runCatching { proxy.registerSignInObserver(platformEventCallback) }
+            }
+            _state.update { current ->
+                current.copy(
+                    localAi = current.localAi.copy(
+                        brokerConnected = proxy != null,
+                        errorMessage = if (proxy != null) null else current.localAi.errorMessage,
+                    ),
+                )
+            }
+            if (proxy != null) {
+                refreshLocalAiStatus()
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            platformBindTimeoutJob?.cancel()
+            platformBindTimeoutJob = null
+            platformBroker = null
+            applyLocalAiDisconnected("Alpha Core platform service disconnected.")
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            platformBindTimeoutJob?.cancel()
+            platformBindTimeoutJob = null
+            unbindPlatformBroker()
+            applyLocalAiDisconnected("Alpha Core platform connection ended. Tap Retry connection.")
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            platformBindTimeoutJob?.cancel()
+            platformBindTimeoutJob = null
+            unbindPlatformBroker()
+            applyLocalAiDisconnected("Alpha Core declined platform broker binding.")
+        }
+    }
 
     private sealed class BrokerCallOutcome {
         data class Ok(val rawJson: String) : BrokerCallOutcome()
@@ -183,6 +249,14 @@ class AlphaOsClient(
     fun start() {
         val ctx = context?.applicationContext ?: return
         bindAgentBroker(ctx)
+        if (!bindPlatformBroker(ctx)) {
+            applyLocalAiDisconnected("Alpha Core is not connected. Start Alpha Core to manage local AI models.")
+        } else {
+            _state.update { current ->
+                current.copy(localAi = current.localAi.copy(busy = true, errorMessage = null))
+            }
+            schedulePlatformBindTimeout()
+        }
         scope.launch(Dispatchers.IO) {
             val bridgeConnected = runCatching {
                 controlBridgeClient?.connect(600L) ?: false
@@ -249,8 +323,12 @@ class AlphaOsClient(
         playJob?.cancel()
         avfLaunchJob?.cancel()
         linuxBridgeJob?.cancel()
+        localAiJob?.cancel()
+        platformBindTimeoutJob?.cancel()
+        platformBindTimeoutJob = null
         activeLinuxBridgeToken = null
         runCatching { virtualDisplaySessionManager.stopSession("client_closed") }
+        unbindPlatformBroker()
         val ctx = context?.applicationContext
         if (ctx != null && agentServiceBound) {
             runCatching { ctx.unbindService(agentConnection) }
@@ -824,7 +902,442 @@ class AlphaOsClient(
         }
     }
 
+    // ---- On-Device Local AI (AlphaCore AlphaPlatformBroker) ----
+
+    fun refreshLocalAiStatus() {
+        if (localAiJob?.isActive == true) return
+        val ctx = context?.applicationContext
+        if (platformBroker == null && onPlatformPluginCall == null && ctx != null) {
+            if (!bindPlatformBroker(ctx)) {
+                applyLocalAiDisconnected("Alpha Core is not connected. Start Alpha Core to manage local AI models.")
+            } else {
+                _state.update { current ->
+                    current.copy(
+                        localAi = current.localAi.copy(
+                            busy = true,
+                            busyModelId = null,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+                schedulePlatformBindTimeout()
+            }
+            return
+        }
+        _state.update { current ->
+            current.copy(
+                localAi = current.localAi.copy(
+                    busy = true,
+                    busyModelId = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+        localAiJob = scope.launch(ioDispatcher) {
+            refreshLocalAiStatusSync(statusMessage = null)
+        }
+    }
+
+    fun setLocalAiMode(mode: LocalAiMode, modelId: String? = null) {
+        if (localAiJob?.isActive == true) return
+        _state.update { current ->
+            current.copy(
+                localAi = current.localAi.copy(
+                    busy = true,
+                    busyModelId = modelId,
+                    meteredPromptModelId = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+        localAiJob = scope.launch(ioDispatcher) {
+            val args = JSONObject().put("mode", mode.id)
+            if (!modelId.isNullOrBlank()) {
+                args.put("modelId", modelId)
+            }
+            when (val outcome = invokeLocalLlmPlugin("setMode", args)) {
+                is BrokerCallOutcome.Disconnected -> applyLocalAiDisconnected("Alpha Core platform service is disconnected.")
+                is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
+                is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
+                    is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(env.message)
+                    is LocalAiJsonParser.PluginEnvelope.Ok ->
+                        refreshLocalAiStatusSync(statusMessage = "AI mode set to ${mode.title}.")
+                }
+            }
+        }
+    }
+
+    fun downloadLocalAiModel(modelId: String, allowMetered: Boolean = false) {
+        if (localAiJob?.isActive == true) return
+        val trimmed = modelId.trim()
+        if (trimmed.isEmpty()) return
+        _state.update { current ->
+            current.copy(
+                localAi = current.localAi.copy(
+                    busy = true,
+                    busyModelId = trimmed,
+                    meteredPromptModelId = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+        localAiJob = scope.launch(ioDispatcher) {
+            val args = JSONObject()
+                .put("modelId", trimmed)
+                .put("allowMetered", allowMetered)
+            when (val outcome = invokeLocalLlmPlugin("download", args)) {
+                is BrokerCallOutcome.Disconnected -> applyLocalAiDisconnected("Alpha Core platform service is disconnected.")
+                is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
+                is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
+                    is LocalAiJsonParser.PluginEnvelope.Failure -> {
+                        if (env.code == LocalAiJsonParser.ERROR_METERED_NETWORK) {
+                            _state.update { current ->
+                                current.copy(
+                                    localAi = current.localAi.copy(
+                                        busy = false,
+                                        busyModelId = null,
+                                        metered = true,
+                                        meteredPromptModelId = trimmed,
+                                        errorMessage = env.message,
+                                    ),
+                                )
+                            }
+                        } else {
+                            applyLocalAiError(env.message)
+                        }
+                    }
+                    is LocalAiJsonParser.PluginEnvelope.Ok ->
+                        refreshLocalAiStatusSync(statusMessage = "Download started for $trimmed.")
+                }
+            }
+        }
+    }
+
+    fun dismissMeteredDownloadPrompt() {
+        _state.update { current ->
+            current.copy(
+                localAi = current.localAi.copy(
+                    meteredPromptModelId = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+    }
+
+    fun cancelLocalAiDownload(modelId: String) {
+        if (localAiJob?.isActive == true) return
+        val trimmed = modelId.trim()
+        if (trimmed.isEmpty()) return
+        _state.update { current ->
+            current.copy(
+                localAi = current.localAi.copy(
+                    busy = true,
+                    busyModelId = trimmed,
+                    errorMessage = null,
+                ),
+            )
+        }
+        localAiJob = scope.launch(ioDispatcher) {
+            val args = JSONObject().put("modelId", trimmed)
+            when (val outcome = invokeLocalLlmPlugin("cancelDownload", args)) {
+                is BrokerCallOutcome.Disconnected -> applyLocalAiDisconnected("Alpha Core platform service is disconnected.")
+                is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
+                is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
+                    is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(env.message)
+                    is LocalAiJsonParser.PluginEnvelope.Ok ->
+                        refreshLocalAiStatusSync(statusMessage = "Download paused. Partial file kept for resume.")
+                }
+            }
+        }
+    }
+
+    fun activateLocalAiModel(modelId: String) {
+        if (localAiJob?.isActive == true) return
+        val trimmed = modelId.trim()
+        if (trimmed.isEmpty()) return
+        _state.update { current ->
+            current.copy(
+                localAi = current.localAi.copy(
+                    busy = true,
+                    busyModelId = trimmed,
+                    errorMessage = null,
+                ),
+            )
+        }
+        localAiJob = scope.launch(ioDispatcher) {
+            val args = JSONObject().put("modelId", trimmed)
+            when (val outcome = invokeLocalLlmPlugin("activate", args)) {
+                is BrokerCallOutcome.Disconnected -> applyLocalAiDisconnected("Alpha Core platform service is disconnected.")
+                is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
+                is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
+                    is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(env.message)
+                    is LocalAiJsonParser.PluginEnvelope.Ok -> {
+                        val modeArgs = JSONObject()
+                            .put("mode", LocalAiMode.LOCAL.id)
+                            .put("modelId", trimmed)
+                        when (val modeOutcome = invokeLocalLlmPlugin("setMode", modeArgs)) {
+                            is BrokerCallOutcome.Disconnected ->
+                                applyLocalAiDisconnected("Alpha Core platform service is disconnected.")
+                            is BrokerCallOutcome.Failed -> applyLocalAiError(modeOutcome.message)
+                            is BrokerCallOutcome.Ok -> when (val modeEnv = LocalAiJsonParser.parseEnvelope(modeOutcome.rawJson)) {
+                                is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(modeEnv.message)
+                                is LocalAiJsonParser.PluginEnvelope.Ok ->
+                                    refreshLocalAiStatusSync(statusMessage = "Verified and activated $trimmed.")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun deleteLocalAiModel(modelId: String) {
+        if (localAiJob?.isActive == true) return
+        val trimmed = modelId.trim()
+        if (trimmed.isEmpty()) return
+        _state.update { current ->
+            current.copy(
+                localAi = current.localAi.copy(
+                    busy = true,
+                    busyModelId = trimmed,
+                    meteredPromptModelId = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+        localAiJob = scope.launch(ioDispatcher) {
+            val args = JSONObject().put("modelId", trimmed)
+            when (val outcome = invokeLocalLlmPlugin("delete", args)) {
+                is BrokerCallOutcome.Disconnected -> applyLocalAiDisconnected("Alpha Core platform service is disconnected.")
+                is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
+                is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
+                    is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(env.message)
+                    is LocalAiJsonParser.PluginEnvelope.Ok ->
+                        refreshLocalAiStatusSync(statusMessage = "Deleted local model files for $trimmed.")
+                }
+            }
+        }
+    }
+
+    fun unloadLocalAiModels() {
+        if (localAiJob?.isActive == true) return
+        _state.update { current ->
+            current.copy(
+                localAi = current.localAi.copy(
+                    busy = true,
+                    busyModelId = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+        localAiJob = scope.launch(ioDispatcher) {
+            when (val outcome = invokeLocalLlmPlugin("unload", JSONObject())) {
+                is BrokerCallOutcome.Disconnected -> applyLocalAiDisconnected("Alpha Core platform service is disconnected.")
+                is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
+                is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
+                    is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(env.message)
+                    is LocalAiJsonParser.PluginEnvelope.Ok ->
+                        refreshLocalAiStatusSync(statusMessage = "Released resident local model weights from RAM.")
+                }
+            }
+        }
+    }
+
+    fun adoptPreStagedLocalAiModels() {
+        if (localAiJob?.isActive == true) return
+        _state.update { current ->
+            current.copy(
+                localAi = current.localAi.copy(
+                    busy = true,
+                    busyModelId = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+        localAiJob = scope.launch(ioDispatcher) {
+            when (val outcome = invokeLocalLlmPlugin("adoptPreStaged", JSONObject())) {
+                is BrokerCallOutcome.Disconnected -> applyLocalAiDisconnected("Alpha Core platform service is disconnected.")
+                is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
+                is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
+                    is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(env.message)
+                    is LocalAiJsonParser.PluginEnvelope.Ok -> {
+                        val adoptedCount = env.result.optInt("adoptedCount", 0)
+                        val msg = if (adoptedCount > 0) {
+                            "Detected $adoptedCount pre-staged local model(s)."
+                        } else {
+                            "No additional pre-staged models found."
+                        }
+                        val parsed = LocalAiJsonParser.parseStatusPayload(
+                            payload = env.result,
+                            previous = _state.value.localAi,
+                            statusMessage = msg,
+                        )
+                        if (parsed != null) {
+                            applyParsedLocalAiState(parsed)
+                        } else {
+                            refreshLocalAiStatusSync(statusMessage = msg)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun applyLocalAiDownloadProgressJson(eventJson: String) {
+        val event = LocalAiJsonParser.parseDownloadProgress(eventJson) ?: return
+        _state.update { current ->
+            current.copy(localAi = LocalAiJsonParser.applyDownloadProgress(current.localAi, event))
+        }
+        if (event.phase == "installed" || event.phase == "failed" || event.phase == "cancelled") {
+            scope.launch {
+                if (localAiJob?.isActive != true) {
+                    localAiJob = scope.launch(ioDispatcher) {
+                        refreshLocalAiStatusSync(statusMessage = _state.value.localAi.statusMessage)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshLocalAiStatusSync(statusMessage: String?) {
+        when (val outcome = invokeLocalLlmPlugin("status", JSONObject())) {
+            is BrokerCallOutcome.Disconnected -> applyLocalAiDisconnected("Alpha Core platform service is disconnected.")
+            is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
+            is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
+                is LocalAiJsonParser.PluginEnvelope.Failure -> applyLocalAiError(env.message)
+                is LocalAiJsonParser.PluginEnvelope.Ok -> {
+                    val parsed = LocalAiJsonParser.parseStatusPayload(
+                        payload = env.result,
+                        previous = _state.value.localAi,
+                        statusMessage = statusMessage,
+                    )
+                    if (parsed == null) {
+                        applyLocalAiError("Received invalid Local AI status from Alpha Core.")
+                    } else {
+                        applyParsedLocalAiState(parsed)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyParsedLocalAiState(next: LocalAiState) {
+        _state.update { current ->
+            val resolvedModelLabel = next.activeModel?.displayName ?: current.agent.modelLabel
+            val resolvedRoutingLabel = next.mode?.title ?: current.agent.routingLabel
+            current.copy(
+                localAi = next,
+                agent = current.agent.copy(
+                    modelLabel = resolvedModelLabel,
+                    routingLabel = resolvedRoutingLabel,
+                ),
+            )
+        }
+    }
+
+    private fun applyLocalAiDisconnected(message: String) {
+        _state.update { current ->
+            current.copy(
+                localAi = LocalAiState(
+                    brokerConnected = false,
+                    loaded = false,
+                    busy = false,
+                    errorMessage = message,
+                ),
+            )
+        }
+    }
+
+    private fun applyLocalAiError(message: String) {
+        _state.update { current ->
+            current.copy(
+                localAi = current.localAi.copy(
+                    busy = false,
+                    busyModelId = null,
+                    errorMessage = message,
+                ),
+            )
+        }
+    }
+
+    private fun invokeLocalLlmPlugin(method: String, args: JSONObject): BrokerCallOutcome {
+        val argsJson = args.toString()
+        val hook = onPlatformPluginCall
+        if (hook != null) {
+            return try {
+                val raw = hook.invoke(PLUGIN_LOCAL_LLM, method, argsJson)
+                if (raw.isNullOrBlank()) {
+                    BrokerCallOutcome.Disconnected
+                } else {
+                    BrokerCallOutcome.Ok(raw)
+                }
+            } catch (denied: SecurityException) {
+                BrokerCallOutcome.Failed("Alpha Core denied Local AI access.")
+            } catch (failed: RuntimeException) {
+                BrokerCallOutcome.Failed("Alpha Core platform service unavailable.")
+            }
+        }
+        val broker = platformBroker ?: return BrokerCallOutcome.Disconnected
+        return try {
+            val raw = broker.corePluginCall(PLUGIN_LOCAL_LLM, method, argsJson)
+            if (raw.isNullOrBlank()) {
+                BrokerCallOutcome.Failed("Empty reply from Alpha Core.")
+            } else {
+                BrokerCallOutcome.Ok(raw)
+            }
+        } catch (denied: SecurityException) {
+            BrokerCallOutcome.Failed("Alpha Core denied Local AI access.")
+        } catch (failed: Exception) {
+            BrokerCallOutcome.Failed("Alpha Core platform service unavailable.")
+        }
+    }
+
+    private fun unbindPlatformBroker() {
+        val currentBroker = platformBroker
+        platformBroker = null
+        if (currentBroker != null) {
+            runCatching { currentBroker.unregisterSignInObserver(platformEventCallback) }
+        }
+        val ctx = context?.applicationContext
+        if (ctx != null && platformServiceBound) {
+            runCatching { ctx.unbindService(platformConnection) }
+        }
+        platformServiceBound = false
+    }
+
+    private fun schedulePlatformBindTimeout() {
+        platformBindTimeoutJob?.cancel()
+        platformBindTimeoutJob = scope.launch {
+            delay(PLATFORM_BIND_TIMEOUT_MS)
+            if (platformBroker == null) {
+                unbindPlatformBroker()
+                applyLocalAiDisconnected("Timed out connecting to Alpha Core. Tap Retry connection.")
+            }
+        }
+    }
+
+    private fun bindPlatformBroker(ctx: Context): Boolean {
+        if (platformServiceBound && platformBroker != null) return true
+        if (platformServiceBound && platformBroker == null) {
+            unbindPlatformBroker()
+        }
+        if (!AlphaIpcContract.hasCoreSignature(ctx, AlphaIpcContract.CORE_PACKAGE)) return false
+        val intent = Intent(AlphaIpcContract.ACTION_PLATFORM_BROKER).apply {
+            setPackage(AlphaIpcContract.CORE_PACKAGE)
+        }
+        val canResolve = runCatching {
+            ctx.packageManager.resolveService(intent, 0) != null
+        }.getOrDefault(false)
+        if (!canResolve) return false
+        platformServiceBound = runCatching {
+            ctx.bindService(intent, platformConnection, Context.BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        return platformServiceBound
+    }
+
     companion object {
+        const val PLUGIN_LOCAL_LLM = "AlphaLocalLlm"
+        private const val PLATFORM_BIND_TIMEOUT_MS = 4_000L
         const val CMD_LINUX_BRIDGE_STATUS = "linuxBridgeStatus"
         const val CMD_LINUX_BRIDGE_START = "linuxBridgeStart"
         const val CMD_LINUX_BRIDGE_STOP = "linuxBridgeStop"

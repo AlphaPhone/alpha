@@ -23,6 +23,7 @@ class PhoneLogicTest {
         private val placeOutcome: CallPlaceOutcome = CallPlaceOutcome.IN_APP_FALLBACK,
     ) : PhoneSystemProvider {
         val placedNumbers = mutableListOf<String>()
+        val starredMutations = mutableListOf<Pair<String, Boolean>>()
 
         override fun permissionsSnapshot(): PhonePermissionsSnapshot = perms
 
@@ -48,6 +49,15 @@ class PhoneLogicTest {
                 role = role,
                 isFavorite = isFavorite,
             )
+            return true
+        }
+
+        override fun setContactStarred(contactId: String, starred: Boolean): Boolean {
+            if (!perms.writeContacts) return false
+            val idx = contactsList.indexOfFirst { it.id == contactId }
+            if (idx < 0) return false
+            contactsList[idx] = contactsList[idx].copy(isFavorite = starred)
+            starredMutations += contactId to starred
             return true
         }
 
@@ -407,5 +417,95 @@ class PhoneLogicTest {
         assertTrue(PhoneAgentOpenHandler.apply(store, contactsTab))
         assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
         assertEquals("Maya", store.uiState.value.searchQuery)
+    }
+
+    @Test
+    fun dialUriParserDecodesPercentEncodedTelUrisAndStripsParams() {
+        assertEquals("+14155550142", PhoneDialUriParser.parseDialableNumber("tel:%2B1-415-555-0142;isub=9"))
+        assertEquals("+14155550142", PhoneDialUriParser.parseDialableNumber("%2B1%20415%20555%200142?foo=bar"))
+        assertEquals("*674155550142", PhoneDialUriParser.parseDialableNumber("*67 (415) 555-0142"))
+
+        val store = createStore()
+        store.prefillDialFromIntent("%2B1%20415%20555%200142")
+        assertEquals(PhoneTab.KEYPAD, store.uiState.value.selectedTab)
+        assertEquals("+14155550142", store.uiState.value.dialInput)
+    }
+
+    @Test
+    fun toggleFavoritePersistsToSystemProviderAndSurvivesRefresh() {
+        val provider = FakePhoneSystemProvider(
+            perms = PhonePermissionsSnapshot(readContacts = true, writeContacts = true),
+            contactsList = mutableListOf(
+                ContactEntry(id = "sys-1", name = "Ada Lovelace", phoneNumber = "(415) 555-0101", isFavorite = false),
+            ),
+        )
+        val store = createStore(provider)
+        store.refreshFromSystemProviders()
+        store.openContactDetail(store.uiState.value.contacts.single())
+
+        store.toggleFavorite("sys-1")
+        assertEquals(listOf("sys-1" to true), provider.starredMutations)
+        assertTrue(store.uiState.value.contacts.single().isFavorite)
+        assertTrue(store.uiState.value.selectedContact!!.isFavorite)
+
+        store.refreshFromSystemProviders()
+        assertTrue(store.uiState.value.contacts.single().isFavorite)
+
+        store.toggleFavorite("sys-1")
+        assertEquals("sys-1" to false, provider.starredMutations.last())
+        store.refreshFromSystemProviders()
+        assertFalse(store.uiState.value.contacts.single().isFavorite)
+    }
+
+    @Test
+    fun startAddContactFromNumberOpensPrefilledDraftAndShortDialDoesNotMislabelContact() {
+        val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
+        assertTrue(store.startAddContactFromNumber("4158902410"))
+        assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
+        val draft = requireNotNull(store.uiState.value.newContactDraft)
+        assertEquals("(415) 890-2410", draft.phone)
+        store.updateNewContactDraft(draft.visit, NewContactField.NAME, "Coffee Roaster")
+        store.saveNewContactDraft(draft.visit)
+        assertNull(store.uiState.value.newContactDraft)
+        assertTrue(store.uiState.value.contacts.any { it.name == "Coffee Roaster" })
+
+        store.startCall("6292", null)
+        assertEquals("(629) 2", store.uiState.value.activeCall!!.displayName)
+        assertNull(store.uiState.value.recents.first().displayName)
+        store.endCall()
+
+        store.startCall("4155550142", null)
+        assertEquals("Maya Lin", store.uiState.value.activeCall!!.displayName)
+        assertEquals("Maya Lin", store.uiState.value.recents.first().displayName)
+    }
+
+    @Test
+    fun incomingRingingCallStateChecksAndAnswerEndTransitionsWorkCleanly() {
+        assertTrue(TelecomCallBridge.isRingingCallState(android.telecom.Call.STATE_RINGING))
+        assertFalse(TelecomCallBridge.isRingingCallState(android.telecom.Call.STATE_ACTIVE))
+        assertFalse(TelecomCallBridge.isRingingCallState(android.telecom.Call.STATE_DISCONNECTED))
+
+        val ringingState = PhoneUiState(
+            activeCall = ActiveCallState(
+                displayName = "(415) 555-9999",
+                phoneNumber = "(415) 555-9999",
+                isIncomingRinging = true,
+            ),
+        )
+        val snapshot = PhoneContextBuilder.fromState(ringingState)
+        assertTrue(snapshot.sensitive)
+        assertEquals("Active call", snapshot.summary)
+        assertFalse(snapshot.toBoundedSnapshotJson().contains("9999"))
+
+        val store = createStore(initialContacts = fixtureContacts())
+        store.startCall("4155550142", null)
+        store.answerCall()
+        assertFalse(store.uiState.value.activeCall!!.isIncomingRinging)
+        store.toggleMute()
+        assertTrue(store.uiState.value.activeCall!!.isMuted)
+        store.toggleSpeaker()
+        assertTrue(store.uiState.value.activeCall!!.isSpeakerOn)
+        store.endCall()
+        assertNull(store.uiState.value.activeCall)
     }
 }

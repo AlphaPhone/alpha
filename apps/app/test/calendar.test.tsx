@@ -2086,15 +2086,28 @@ describe("on a phone", () => {
     await closeAll();
     const { world, alpha, agent } = await fileTwoCalendarRequests(...requests);
     world.calendar.syncedEvents = [...world.calendar.events];
+    world.calendar.holdCalendars = true;
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
     expect(world.calendar.writes).toEqual([`approve ${requests[0]}`, "create ev-camera-setup"]);
-    await waitForApprovalOutcomeRows((rows) => {
-      const earlierReply = rows.findIndex((row) => row.includes("I've proposed camera setup"));
-      const laterReply = rows.findIndex((row) => row.includes("I've proposed lens check"));
-      const outcome = rows.findIndex((row) => row.includes("Sent, not yet visible"));
-      expect([earlierReply >= 0, outcome - earlierReply, laterReply > outcome]).toEqual([true, 1, true]);
-    });
+    const nextProposal = agent.runPromise(relistRequests);
+    try {
+      await vi.waitFor(() => expect(world.calendar.heldCalendars.length).toBeGreaterThan(0));
+      await waitForApprovalOutcomeRows((rows) => {
+        const earlierReply = rows.findIndex((row) => row.includes("I've proposed camera setup"));
+        const laterReply = rows.findIndex((row) => row.includes("I've proposed lens check"));
+        expect(earlierReply, rows.join("\n")).toBeGreaterThanOrEqual(0);
+        expect(rows[earlierReply + 1]).toContain("Sent, not yet visible");
+        expect(laterReply).toBeGreaterThan(earlierReply + 1);
+      });
+    } finally {
+      world.calendar.holdCalendars = false;
+      await drawn(() => world.calendar.heldCalendars.splice(0).forEach((release) => release()));
+      await nextProposal;
+    }
+    await vi.waitFor(() => expect(askedCard()).toContain("lens check"));
+    expect([Boolean(button("Approve")), document.body.textContent?.includes("Sent, not yet visible"), world.calendar.writes])
+      .toEqual([true, false, [`approve ${requests[0]}`, "create ev-camera-setup"]]);
   });
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"

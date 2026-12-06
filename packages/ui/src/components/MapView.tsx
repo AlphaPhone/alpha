@@ -3,7 +3,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import type { GeoJSONSource, Map as MapLibre, StyleSpecification } from "maplibre-gl";
 import mapWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import { Minus, Plus } from "lucide-react";
-import { memo, type ReactNode, useCallback, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { cn, focusRing } from "../lib/cn.ts";
 import { Button } from "./Button.tsx";
 
@@ -30,9 +30,9 @@ export type MapCamera =
   | { kind: "fit"; key: string; points: readonly MapPoint[]; maxZoom: number; bottom?: number }
   | { kind: "northUp"; key: string };
 
-/** What the map draws: a vector style by its address, or the provider's raster tiles, fetched by `tile`, over the same tiles one zoom coarser up to `coarseMaxZoom` and two zooms coarser up to `coarsestMaxZoom`. */
+/** What the map draws: a vector style by its address (with an optional dark-theme style address), or the provider's raster tiles, fetched by `tile`, over the same tiles one zoom coarser up to `coarseMaxZoom` and two zooms coarser up to `coarsestMaxZoom`. */
 export type MapStyle =
-  | { kind: "vector"; url: string }
+  | { kind: "vector"; url: string; darkUrl?: string }
   | {
       kind: "raster";
       tileSize: 256 | 512;
@@ -221,8 +221,8 @@ function ringAround(now: MercatorView, ring: number, raster: RasterZooms): Tile[
 /** How long a sharp tile takes to show over the coarser one beneath it, in milliseconds. */
 const sharpFade = 100;
 
-function styleOf(style: MapStyle, protocol: string, land: string): string | StyleSpecification {
-  if (style.kind === "vector") return style.url;
+function styleOf(style: MapStyle, protocol: string, land: string, dark: boolean): string | StyleSpecification {
+  if (style.kind === "vector") return dark && style.darkUrl ? style.darkUrl : style.url;
   const tiles = [`${protocol}://tiles/{z}/{x}/{y}`];
   return {
     version: 8,
@@ -252,6 +252,34 @@ const visibleBandAboveSheet = 120;
 const reducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 
+/** Whether the active document surface is dark, matching the design system's `.dark` / `.light` / system-preference rule. */
+function isDarkSurface(root: HTMLElement | null): boolean {
+  if (!root) return false;
+  if (root.classList.contains("dark")) return true;
+  if (root.classList.contains("light")) return false;
+  if (root.style.colorScheme === "dark") return true;
+  if (root.style.colorScheme === "light") return false;
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches === true;
+}
+
+const readDarkSurface = () => typeof document !== "undefined" && isDarkSurface(document.documentElement);
+
+function subscribeDarkSurface(onChange: () => void): () => void {
+  if (typeof document === "undefined") return () => undefined;
+  const observer = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(onChange);
+  observer?.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-alpha-theme"] });
+  const media = typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-color-scheme: dark)")
+    : undefined;
+  media?.addEventListener?.("change", onChange);
+  if (typeof window !== "undefined") window.addEventListener("alpha-theme-change", onChange);
+  return () => {
+    observer?.disconnect();
+    media?.removeEventListener?.("change", onChange);
+    if (typeof window !== "undefined") window.removeEventListener("alpha-theme-change", onChange);
+  };
+}
+
 const hexByte = (value: number) => value.toString(16).padStart(2, "0");
 
 function resolveCssColor(node: HTMLElement, token: string): string {
@@ -272,8 +300,8 @@ function resolveCssColor(node: HTMLElement, token: string): string {
 
 const pinDotClass = (chosen: boolean) =>
   chosen
-    ? "block size-5.5 rounded-full border-2 border-alpha-foreground bg-map shadow-sm"
-    : "block size-5.5 rounded-full border-3 border-map bg-alpha-foreground shadow-sm";
+    ? "block size-5.5 rounded-full border-2 border-alpha-foreground bg-map shadow-sm dark:border-foreground dark:bg-primary"
+    : "block size-5.5 rounded-full border-3 border-map bg-alpha-foreground shadow-sm dark:border-primary dark:bg-background";
 
 function pinElement(pin: MapPin, onClick: () => void): { button: HTMLButtonElement; dot: HTMLSpanElement } {
   const button = document.createElement("button");
@@ -288,9 +316,14 @@ function pinElement(pin: MapPin, onClick: () => void): { button: HTMLButtonEleme
   return { button, dot };
 }
 
-/** The map accent, `--map`, resolved to a MapLibre-safe hex color. */
+/** The map accent, `--primary` in dark themes and `--map` in light themes, resolved to a MapLibre-safe hex color. */
 const mapAccent = (node: HTMLElement) => {
-  const raw = getComputedStyle(node).getPropertyValue("--map").trim();
+  const styles = getComputedStyle(node);
+  if (isDarkSurface(node.ownerDocument.documentElement)) {
+    const primary = styles.getPropertyValue("--primary").trim();
+    if (primary) return resolveCssColor(node, "--primary");
+  }
+  const raw = styles.getPropertyValue("--map").trim();
   return resolveCssColor(node, raw ? "--map" : "--primary");
 };
 
@@ -300,14 +333,14 @@ const mapLand = (node: HTMLElement) => {
   return raw ? resolveCssColor(node, "--muted") : "transparent";
 };
 
-/** Where the phone is: a dot in the map accent ringed in white, the same in both themes. */
+/** Where the phone is: a dot in the map accent with a high-contrast halo in both light and dark themes. */
 function puck(): HTMLElement {
   const element = document.createElement("span");
   element.setAttribute("role", "img");
   element.setAttribute("aria-label", "Your location");
   element.className = "pointer-events-none relative block size-7";
   const spot = document.createElement("span");
-  spot.className = "absolute top-1.25 left-1.25 size-4.5 rounded-full border-3 border-alpha-foreground bg-map shadow-sm";
+  spot.className = "absolute top-1.25 left-1.25 size-4.5 rounded-full border-3 border-alpha-foreground bg-map shadow-sm dark:border-foreground dark:bg-primary";
   element.append(spot);
   return element;
 }
@@ -426,19 +459,35 @@ function drawsTheSame(before: MapViewProps, after: MapViewProps): boolean {
  * tilts; it shows pins, the phone and a route, goes where `camera` says once per key, and reports its presses. It decides
  * nothing: whether a trouble breaks the map, whether the compass shows and what a press does are its owner's.
  */
+interface CameraCarry {
+  readonly surface: number;
+  readonly center: [number, number];
+  readonly zoom: number;
+  readonly bearing: number;
+  readonly pitch: number;
+  readonly cameraKey: string;
+}
+
 export const MapView = memo(function MapView(props: MapViewProps) {
   const { label, surface, style, drawn = true, zoomControls = true, compassBottom, children, className } = props;
   const latestRef = useRef(props);
   const [map, setMap] = useState<MapLibre>();
   const [turn, setTurn] = useState({ bearing: 0, pitch: 0 });
   const paintedRef = useRef<Painted>(unpainted());
-  const styleKey = style.kind === "raster" ? `${style.tileSize}/${style.minZoom}/${style.maxZoom}/${style.coarseMaxZoom}/${style.coarsestMaxZoom}` : style.url;
+  const cameraCarryRef = useRef<CameraCarry | undefined>(undefined);
+  const dark = useSyncExternalStore(subscribeDarkSurface, readDarkSurface, () => false);
+  const styleKey = style.kind === "raster"
+    ? `${style.tileSize}/${style.minZoom}/${style.maxZoom}/${style.coarseMaxZoom}/${style.coarsestMaxZoom}`
+    : (dark && style.darkUrl ? style.darkUrl : style.url);
 
   const mount = useCallback((node: HTMLDivElement | null) => {
     if (!node || !drawn) return;
     const protocol = `alphamap${++protocols}`;
     const chosen = latestRef.current.style;
     const opening = latestRef.current.opening;
+    const carried = cameraCarryRef.current?.surface === surface ? cameraCarryRef.current : undefined;
+    cameraCarryRef.current = undefined;
+    const darkSurface = isDarkSurface(node.ownerDocument.documentElement);
     if (chosen.kind === "raster") {
       maplibregl.addProtocol(protocol, async (params, abort) => {
         const address = /:\/\/tiles\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})$/.exec(params.url);
@@ -458,8 +507,10 @@ export const MapView = memo(function MapView(props: MapViewProps) {
       maplibregl.setWorkerCount(1);
       maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS_PER_FRAME = maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS;
       instance = new maplibregl.Map({
-        container: node, style: styleOf(chosen, protocol, mapLand(node)), attributionControl: false, cancelPendingTileRequestsWhileZooming: false,
-        center: opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat], zoom: opening?.zoom ?? 1.5,
+        container: node, style: styleOf(chosen, protocol, mapLand(node), darkSurface), attributionControl: false, cancelPendingTileRequestsWhileZooming: false,
+        center: carried !== undefined ? carried.center : opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat],
+        zoom: carried !== undefined ? carried.zoom : opening?.zoom ?? 1.5,
+        ...(carried !== undefined ? { bearing: carried.bearing, pitch: carried.pitch } : {}),
         ...(chosen.kind === "raster" ? { minZoom: chosen.minZoom, maxZoom: chosen.maxZoom } : {}),
       });
     } catch {
@@ -469,18 +520,21 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     }
     const pin = (key: string) => latestRef.current.onPin(key);
     let themeObserver: MutationObserver | undefined;
+    const syncPaint = () => {
+      if (instance.getLayer("route-line")) instance.setPaintProperty("route-line", "line-color", mapAccent(node));
+      if (instance.getLayer("land")) instance.setPaintProperty("land", "background-color", mapLand(node));
+    };
     instance.once("style.load", () => {
       styleLoaded = true;
       instance.addSource("route", { type: "geojson", data: lineOf([]) });
       instance.addLayer({ id: "route-line", type: "line", source: "route", paint: { "line-width": 6, "line-color": mapAccent(node) } });
       if (typeof MutationObserver !== "undefined") {
-        themeObserver = new MutationObserver(() => {
-          if (instance.getLayer("route-line")) instance.setPaintProperty("route-line", "line-color", mapAccent(node));
-          if (instance.getLayer("land")) instance.setPaintProperty("land", "background-color", mapLand(node));
-        });
-        themeObserver.observe(node.ownerDocument.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
+        themeObserver = new MutationObserver(syncPaint);
+        themeObserver.observe(node.ownerDocument.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-alpha-theme"] });
       }
+      window.addEventListener("alpha-theme-change", syncPaint);
       paintedRef.current = unpainted();
+      if (carried !== undefined) paintedRef.current.camera = carried.cameraKey;
       paint(instance, paintedRef.current, latestRef.current, pin);
       setMap(instance);
     });
@@ -560,7 +614,19 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     instance.on("rotate", turned);
     instance.on("pitch", turned);
     return () => {
+      if (styleLoaded) {
+        const centre = instance.getCenter().wrap();
+        cameraCarryRef.current = {
+          surface,
+          center: [centre.lng, centre.lat],
+          zoom: instance.getZoom(),
+          bearing: instance.getBearing(),
+          pitch: instance.getPitch(),
+          cameraKey: paintedRef.current.camera,
+        };
+      }
       window.removeEventListener("mouseup", end);
+      window.removeEventListener("alpha-theme-change", syncPaint);
       themeObserver?.disconnect();
       for (const entry of paintedRef.current.markers.values()) entry.marker.remove();
       paintedRef.current.markers.clear();

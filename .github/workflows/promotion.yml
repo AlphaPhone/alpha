@@ -43,7 +43,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
-        run: node vibestack/spec.ts ci precompute-simulations
+        run: node vibestack/spec.ts ci precompute-simulations --weights scripts/ci/simulation-weights.json
       - uses: actions/upload-artifact@v7
         with:
           name: promotion-simulations-${{ matrix.shard }}

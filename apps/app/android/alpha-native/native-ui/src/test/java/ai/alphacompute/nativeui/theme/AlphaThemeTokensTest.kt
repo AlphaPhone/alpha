@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeui.theme
 
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -168,5 +169,25 @@ class AlphaThemeTokensTest {
         assertFalse(dynamicLightSemantic.isDark)
         assertEquals(crispScheme.surfaceContainer, dynamicLightSemantic.screenSurface)
         assertEquals(crispScheme.surfaceBright, dynamicLightSemantic.cardSurface)
+    }
+
+    @Test
+    fun localeRootInvarianceAndStrictHexArgbValidation() {
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            assertEquals(AlphaThemeMode.InkDark, AlphaThemeMode.fromId("INK-DARK"))
+            assertEquals(AlphaThemeMode.CrispLight, AlphaThemeMode.fromId("CRISP-LIGHT"))
+            assertEquals("8A93FF", AlphaThemeRegistry.InkDark.seedHex)
+            assertEquals("7AA8FE", AlphaThemeRegistry.TokyoNight.seedHex)
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
+
+        assertEquals(0xFF161925L, AlphaThemeRegistry.parseHexArgb("#161925"))
+        for (badHex in listOf("-12345", "+12345", "#-12345", "#12345", "#1234567", "#12345G", "")) {
+            val rejected = runCatching { AlphaThemeRegistry.parseHexArgb(badHex) }.isFailure
+            assertTrue("Expected parseHexArgb to reject '$badHex'", rejected)
+        }
     }
 }

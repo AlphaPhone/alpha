@@ -19,44 +19,90 @@ import java.util.function.Function;
 public final class CoreServiceConnector<T extends IInterface> implements Closeable {
     private static final long DEFAULT_CONNECT_TIMEOUT_MS = 5_000L;
 
-    private final Context context;
-    private final String action;
+    interface Transport {
+        boolean hasCoreSignature();
+        boolean bindService(ServiceConnection connection);
+        void unbindService(ServiceConnection connection);
+        boolean isMainThread();
+    }
+
+    private static final class AndroidTransport implements Transport {
+        private final Context context;
+        private final String action;
+
+        AndroidTransport(Context context, String action) {
+            this.context = context;
+            this.action = action;
+        }
+
+        @Override public boolean hasCoreSignature() {
+            return AlphaIpcContract.hasSameSignatureAsCore(context);
+        }
+
+        @Override public boolean bindService(ServiceConnection connection) {
+            Intent intent = new Intent(action).setPackage(AlphaIpcContract.CORE_PACKAGE);
+            try {
+                return context.bindService(intent, connection, Context.BIND_AUTO_CREATE);
+            } catch (SecurityException | IllegalArgumentException refused) {
+                return false;
+            }
+        }
+
+        @Override public void unbindService(ServiceConnection connection) {
+            try {
+                context.unbindService(connection);
+            } catch (IllegalArgumentException | IllegalStateException ignored) {
+            }
+        }
+
+        @Override public boolean isMainThread() {
+            return Looper.myLooper() == Looper.getMainLooper();
+        }
+    }
+
+    private final Transport transport;
     private final Function<IBinder, T> converter;
     private final Object lock = new Object();
 
     private T service;
     private IBinder rawBinder;
+    private IBinder.DeathRecipient activeDeathRecipient;
     private boolean bound;
+    private boolean binding;
     private boolean closed;
+    private long generation;
+    private long inBindCallGen = -1L;
     private CountDownLatch pending;
-
-    private final IBinder.DeathRecipient deathRecipient = () -> {
-        synchronized (lock) {
-            service = null;
-            rawBinder = null;
-        }
-    };
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
-            T proxy = converter.apply(binder);
+            T proxy = binder == null ? null : converter.apply(binder);
+            IBinder.DeathRecipient recipient = binder == null ? null : () -> handleBinderDied(binder);
+            boolean needUnbind = false;
             synchronized (lock) {
                 if (closed) {
-                    unbindQuietly();
-                    return;
+                    clearProxyLocked();
+                    binding = false;
+                    completePendingLocked();
+                    needUnbind = takeUnbindOutsideLockLocked();
+                } else {
+                    clearProxyLocked();
+                    if (binder != null && proxy != null) {
+                        try {
+                            binder.linkToDeath(recipient, 0);
+                            rawBinder = binder;
+                            service = proxy;
+                            activeDeathRecipient = recipient;
+                        } catch (RemoteException dead) {
+                            clearProxyLocked();
+                        }
+                    }
+                    binding = false;
+                    completePendingLocked();
                 }
-                rawBinder = binder;
-                service = proxy;
-                try {
-                    binder.linkToDeath(deathRecipient, 0);
-                } catch (RemoteException dead) {
-                    service = null;
-                    rawBinder = null;
-                }
-                if (pending != null) {
-                    pending.countDown();
-                    pending = null;
-                }
+            }
+            if (needUnbind) {
+                unbindOutsideLock();
             }
         }
 
@@ -67,27 +113,35 @@ public final class CoreServiceConnector<T extends IInterface> implements Closeab
         }
 
         @Override public void onBindingDied(ComponentName name) {
-            synchronized (lock) {
-                clearProxyLocked();
-                unbindQuietly();
-            }
+            resetDeadBinding();
         }
 
         @Override public void onNullBinding(ComponentName name) {
-            synchronized (lock) {
-                clearProxyLocked();
-                if (pending != null) {
-                    pending.countDown();
-                    pending = null;
-                }
-            }
+            resetDeadBinding();
         }
     };
 
     public CoreServiceConnector(Context context, String action, Function<IBinder, T> converter) {
-        this.context = Objects.requireNonNull(context, "context").getApplicationContext();
-        this.action = Objects.requireNonNull(action, "action");
+        this(
+            new AndroidTransport(
+                Objects.requireNonNull(context, "context").getApplicationContext(),
+                Objects.requireNonNull(action, "action")
+            ),
+            converter
+        );
+    }
+
+    CoreServiceConnector(Transport transport, Function<IBinder, T> converter) {
+        this.transport = Objects.requireNonNull(transport, "transport");
         this.converter = Objects.requireNonNull(converter, "converter");
+    }
+
+    /** Returns the currently connected verified proxy without initiating a bind or blocking. */
+    public T peekConnected() {
+        synchronized (lock) {
+            if (closed || service == null || rawBinder == null) return null;
+            return rawBinder.isBinderAlive() ? service : null;
+        }
     }
 
     /** Returns an active verified Binder proxy, binding to {@code AlphaCore} if necessary. */
@@ -97,10 +151,13 @@ public final class CoreServiceConnector<T extends IInterface> implements Closeab
 
     /** Returns an active verified Binder proxy within {@code timeoutMs}, or {@code null} when unavailable. */
     public T connect(long timeoutMs) {
-        if (!AlphaIpcContract.hasSameSignatureAsCore(context)) {
+        if (!transport.hasCoreSignature()) {
             return null;
         }
         CountDownLatch latch;
+        long attemptGen;
+        boolean startBind = false;
+        boolean unbindStale = false;
         synchronized (lock) {
             if (closed) return null;
             if (service != null && rawBinder != null && rawBinder.isBinderAlive()) {
@@ -108,27 +165,24 @@ public final class CoreServiceConnector<T extends IInterface> implements Closeab
             }
             clearProxyLocked();
             if (pending == null) {
+                unbindStale = takeUnbindOutsideLockLocked();
+                attemptGen = ++generation;
                 pending = new CountDownLatch(1);
-                Intent intent = new Intent(action).setPackage(AlphaIpcContract.CORE_PACKAGE);
-                boolean started;
-                try {
-                    started = context.bindService(intent, connection, Context.BIND_AUTO_CREATE);
-                } catch (SecurityException | IllegalArgumentException refused) {
-                    started = false;
-                }
-                if (!started) {
-                    pending.countDown();
-                    pending = null;
-                    return null;
-                }
-                bound = true;
+                binding = true;
+                startBind = true;
+            } else {
+                attemptGen = generation;
             }
             latch = pending;
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            synchronized (lock) {
-                return service;
-            }
+        if (unbindStale) {
+            unbindOutsideLock();
+        }
+        if (startBind && !performBind(attemptGen)) {
+            return null;
+        }
+        if (transport.isMainThread()) {
+            return peekConnected();
         }
         try {
             latch.await(Math.max(100L, timeoutMs), TimeUnit.MILLISECONDS);
@@ -136,61 +190,169 @@ public final class CoreServiceConnector<T extends IInterface> implements Closeab
             Thread.currentThread().interrupt();
             return null;
         }
+        boolean unbindTimedOut = false;
         synchronized (lock) {
-            return service != null && rawBinder != null && rawBinder.isBinderAlive() ? service : null;
+            if (!closed && service != null && rawBinder != null && rawBinder.isBinderAlive()) {
+                return service;
+            }
+            if (!closed && generation == attemptGen && service == null && pending == latch) {
+                generation++;
+                binding = false;
+                completePendingLocked();
+                unbindTimedOut = takeUnbindOutsideLockLocked();
+            }
         }
+        if (unbindTimedOut) {
+            unbindOutsideLock();
+        }
+        return null;
     }
 
     /** Proactively triggers asynchronous binding without blocking the calling thread. */
     public void warmUp() {
-        if (!AlphaIpcContract.hasSameSignatureAsCore(context)) return;
+        if (!transport.hasCoreSignature()) return;
+        long attemptGen;
         synchronized (lock) {
-            if (closed || bound) return;
+            if (closed || bound || binding || pending != null) return;
+            attemptGen = ++generation;
             pending = new CountDownLatch(1);
-            Intent intent = new Intent(action).setPackage(AlphaIpcContract.CORE_PACKAGE);
-            try {
-                bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE);
-                if (!bound) {
-                    pending.countDown();
-                    pending = null;
-                }
-            } catch (SecurityException | IllegalArgumentException refused) {
-                bound = false;
-                pending.countDown();
-                pending = null;
+            binding = true;
+        }
+        performBind(attemptGen);
+    }
+
+    /** Invalidates a dead proxy after a {@link android.os.DeadObjectException} so the next {@link #connect} rebinds cleanly. */
+    public void invalidate(T failedProxy) {
+        boolean needUnbind;
+        synchronized (lock) {
+            if (failedProxy != null && service != null && service != failedProxy) {
+                return;
             }
+            clearProxyLocked();
+            generation++;
+            binding = false;
+            completePendingLocked();
+            needUnbind = takeUnbindOutsideLockLocked();
+        }
+        if (needUnbind) {
+            unbindOutsideLock();
         }
     }
 
     @Override public void close() {
+        boolean needUnbind;
         synchronized (lock) {
             closed = true;
             clearProxyLocked();
-            if (pending != null) {
-                pending.countDown();
-                pending = null;
+            generation++;
+            binding = false;
+            completePendingLocked();
+            needUnbind = takeUnbindOutsideLockLocked();
+        }
+        if (needUnbind) {
+            unbindOutsideLock();
+        }
+    }
+
+    private boolean performBind(long attemptGen) {
+        synchronized (lock) {
+            if (closed || generation != attemptGen) {
+                return false;
             }
-            unbindQuietly();
+            inBindCallGen = attemptGen;
+        }
+        boolean started;
+        try {
+            started = transport.bindService(connection);
+        } catch (RuntimeException refused) {
+            started = false;
+        }
+        boolean unbindImmediately = false;
+        synchronized (lock) {
+            if (inBindCallGen == attemptGen) {
+                inBindCallGen = -1L;
+            }
+            if (!started) {
+                if (generation == attemptGen) {
+                    binding = false;
+                    bound = false;
+                    completePendingLocked();
+                }
+                return false;
+            }
+            if (closed || generation != attemptGen) {
+                bound = false;
+                unbindImmediately = true;
+            } else {
+                bound = true;
+            }
+        }
+        if (unbindImmediately) {
+            unbindOutsideLock();
+            return false;
+        }
+        return true;
+    }
+
+    private void handleBinderDied(IBinder deadBinder) {
+        boolean needUnbind;
+        synchronized (lock) {
+            if (rawBinder != deadBinder) {
+                return;
+            }
+            clearProxyLocked();
+            generation++;
+            binding = false;
+            completePendingLocked();
+            needUnbind = takeUnbindOutsideLockLocked();
+        }
+        if (needUnbind) {
+            unbindOutsideLock();
+        }
+    }
+
+    private void resetDeadBinding() {
+        boolean needUnbind;
+        synchronized (lock) {
+            clearProxyLocked();
+            generation++;
+            binding = false;
+            completePendingLocked();
+            needUnbind = takeUnbindOutsideLockLocked();
+        }
+        if (needUnbind) {
+            unbindOutsideLock();
         }
     }
 
     private void clearProxyLocked() {
-        if (rawBinder != null) {
+        if (rawBinder != null && activeDeathRecipient != null) {
             try {
-                rawBinder.unlinkToDeath(deathRecipient, 0);
+                rawBinder.unlinkToDeath(activeDeathRecipient, 0);
             } catch (RuntimeException ignored) {
             }
         }
         rawBinder = null;
+        activeDeathRecipient = null;
         service = null;
     }
 
-    private void unbindQuietly() {
-        if (!bound) return;
-        bound = false;
-        try {
-            context.unbindService(connection);
-        } catch (IllegalArgumentException ignored) {
+    private void completePendingLocked() {
+        if (pending != null) {
+            pending.countDown();
+            pending = null;
         }
+    }
+
+    private boolean takeUnbindOutsideLockLocked() {
+        if (!bound || inBindCallGen != -1L) {
+            return false;
+        }
+        bound = false;
+        return true;
+    }
+
+    private void unbindOutsideLock() {
+        transport.unbindService(connection);
     }
 }

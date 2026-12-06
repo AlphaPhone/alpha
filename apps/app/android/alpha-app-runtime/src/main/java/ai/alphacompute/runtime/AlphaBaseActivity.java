@@ -49,6 +49,7 @@ import java.util.function.Consumer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -471,6 +472,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     @Override public void onResume() {
         super.onResume();
         resumed = true;
+        registerPreferencesObserver();
         registerThemeObserver();
         syncSharedAppearanceAndTextScale();
     }
@@ -489,9 +491,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     }
 
     @Override public void onDestroy() {
+        leaveScreenVisit();
+        mainHandler.removeCallbacksAndMessages(null);
         clearForegroundContext();
         unregisterPreferencesObserver();
         unregisterThemeObserver();
+        bufferedIntent = null;
+        bufferedViewIntent = null;
         failPendingActions("ActivityDestroyed");
         diagnosticWorker.shutdownNow();
         super.onDestroy();
@@ -651,7 +657,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 true,
                 preferencesObserver
             );
-        } catch (SecurityException ignored) {
+        } catch (RuntimeException ignored) {
             preferencesObserver = null;
         }
     }
@@ -773,7 +779,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }
         Log.i(TAG, "event=agent_open app=" + alphaAppId() + " view=" + alphaViewName() + " verified=true claimId=" + (claimId == null ? "" : claimId));
         if (callback != null && claimId != null && !claimId.isEmpty()) {
-            pendingActions.put(claimId, callback);
+            IAlphaActionCallback replaced = pendingActions.put(claimId, callback);
+            if (replaced != null && replaced != callback) {
+                try {
+                    replaced.onResult(claimId, false, null, "Superseded");
+                } catch (RemoteException ignored) {
+                }
+            }
         }
         JSONObject detail = new JSONObject();
         try {
@@ -793,7 +805,14 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         if (page != null && pageLoaded) {
             dispatchIntentToPage(page, detail);
         } else {
+            JSONObject superseded = bufferedIntent;
             bufferedIntent = detail;
+            if (superseded != null) {
+                String supersededClaimId = superseded.optString("claimId", "");
+                if (!supersededClaimId.isEmpty() && !supersededClaimId.equals(claimId)) {
+                    replyAction(supersededClaimId, false, null, "Superseded");
+                }
+            }
         }
     }
 
@@ -891,7 +910,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String action = intent == null || intent.getAction() == null ? "none" : intent.getAction();
         Uri data = intent == null ? null : intent.getData();
         String uriSummary = data == null ? "none" : (data.getScheme() + "://" + data.getHost() + (data.getPath() == null ? "" : data.getPath()));
-        diagnosticWorker.execute(() -> {
+        try {
+            diagnosticWorker.execute(() -> {
             boolean coreSignature = AlphaIpcContract.hasSameSignatureAsCore(this);
             boolean prefsConnected = false;
             int prefsKeys = 0;
@@ -937,7 +957,9 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 + " aiMode=" + aiMode
                 + " agentBrokerBound=" + brokerBound
                 + " agentState=" + agentState);
-        });
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     private void failPendingActions(String errorCode) {

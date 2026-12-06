@@ -43,7 +43,8 @@ object AlphaOverlayBrokerProtocol {
     const val CALLBACK_ON_RESPONSE: Int = 1 // IBinder.FIRST_CALL_TRANSACTION + 0
     const val CALLBACK_ON_ERROR: Int = 2 // IBinder.FIRST_CALL_TRANSACTION + 1
 
-    /** Resident agent HTTP-over-Binder endpoints for chat, control, and notifications. */
+    /** Resident agent HTTP-over-Binder endpoints for conversations, chat, control, and notifications. */
+    const val PATH_CONVERSATIONS: String = "/api/conversations"
     const val PATH_CHAT: String = "/api/chat"
     const val PATH_CONTROL_STATE: String = "/api/alpha/control/state"
     const val PATH_CONTROL_LEASE: String = "/api/alpha/control/lease"
@@ -54,14 +55,18 @@ object AlphaOverlayBrokerProtocol {
 
     const val DEFAULT_STOP_REASON: String = "kill_switch"
     const val DEFAULT_TIMEOUT_MS: Long = 2_000L
-    const val CHAT_TIMEOUT_MS: Long = 20_000L
+    const val CHAT_TIMEOUT_MS: Long = 30_000L
     const val INLINE_BODY_LIMIT_BYTES: Int = 65_536
+    const val MAX_PFD_BODY_BYTES: Int = 16 * 1024 * 1024
+    const val MAX_METADATA_BYTES: Int = 64 * 1024
 
     private val HIDDEN_FORMAT_CHARS_REGEX = Regex("\\p{Cf}")
     private val ASCII_CONTROL_CHARS_REGEX = Regex("[\\u0000-\\u001F\\u007F]")
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val RAW_ERROR_TOKEN_REGEX = Regex("^[A-Z][A-Z0-9_]{2,}$")
     private const val MAX_DIGEST_SUMMARY_CHARS: Int = 220
+    internal const val MAX_SCAN_NOTIFICATIONS: Int = 256
+    internal const val MAX_DIGEST_ENTRIES: Int = 64
 
     /** System host / shell / self packages that should never be surfaced as foreground reading targets. */
     private val IGNORED_CONTEXT_PACKAGES: Set<String> = setOf(
@@ -137,12 +142,117 @@ object AlphaOverlayBrokerProtocol {
         val context: ActiveAppContext,
     )
 
-    /** Builds a `POST /api/chat` Binder frame for Ask Alpha. */
+    /** Unified image payload matching Alpha Photos-to-Chat `{ data, mimeType, name }` contract. */
+    data class OverlayImageAttachment(
+        val data: String,
+        val mimeType: String,
+        val name: String,
+    )
+
+    /** Builds a `GET /api/conversations` Binder frame to resolve the active Ask Alpha conversation. */
+    fun buildConversationListRequest(callId: String): BrokerRequestFrame = BrokerRequestFrame(
+        callId = callId,
+        method = "GET",
+        path = PATH_CONVERSATIONS,
+        inlineBody = null,
+        headersJson = defaultHeadersJson(),
+    )
+
+    /** Builds a `POST /api/conversations` Binder frame matching Core Ask Alpha conversation creation. */
+    fun buildConversationCreateRequest(
+        callId: String,
+        title: String = "Ask Alpha",
+    ): BrokerRequestFrame {
+        val payload = JSONObject().put("title", title.trim().ifEmpty { "Ask Alpha" }).toString()
+        return BrokerRequestFrame(
+            callId = callId,
+            method = "POST",
+            path = PATH_CONVERSATIONS,
+            inlineBody = payload.toByteArray(StandardCharsets.UTF_8),
+            headersJson = defaultHeadersJson(),
+        )
+    }
+
+    /**
+     * Builds a unified `POST /api/conversations/{id}/messages` Binder frame matching Alpha's
+     * Photos-to-Chat `{ text, images: [{ data, mimeType, name }], metadata }` vision contract.
+     */
+    fun buildConversationMessageRequest(
+        callId: String,
+        conversationId: String,
+        prompt: String,
+        activeContext: ActiveAppContext? = null,
+        images: List<OverlayImageAttachment> = emptyList(),
+        sharedAttachments: List<String> = emptyList(),
+    ): BrokerRequestFrame {
+        val safeId = java.net.URLEncoder.encode(conversationId.trim(), "UTF-8").replace("+", "%20")
+        val root = JSONObject().put("text", prompt.trim())
+        val validImages = images.filter { it.data.isNotBlank() && it.mimeType.isNotBlank() && it.name.isNotBlank() }
+        if (validImages.isNotEmpty()) {
+            val imageArray = JSONArray()
+            for (img in validImages) {
+                imageArray.put(
+                    JSONObject()
+                        .put("data", img.data)
+                        .put("mimeType", img.mimeType)
+                        .put("name", img.name),
+                )
+            }
+            root.put("images", imageArray)
+        }
+        val metadata = JSONObject().put("source", "os-overlay")
+        if (activeContext != null) {
+            if (activeContext.packageName.isNotBlank()) {
+                metadata.put("contextPackage", activeContext.packageName)
+            }
+            if (activeContext.appName.isNotBlank()) {
+                metadata.put("contextLabel", activeContext.appName)
+            }
+        }
+        val safeRefs = sharedAttachments
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("data:", ignoreCase = true) }
+            .distinct()
+        if (safeRefs.isNotEmpty()) {
+            val array = JSONArray()
+            safeRefs.forEach { array.put(it) }
+            metadata.put("attachments", array)
+            if (metadata.toString().toByteArray(StandardCharsets.UTF_8).size > MAX_METADATA_BYTES) {
+                metadata.remove("attachments")
+            }
+        }
+        root.put("metadata", metadata)
+        return BrokerRequestFrame(
+            callId = callId,
+            method = "POST",
+            path = "$PATH_CONVERSATIONS/$safeId/messages",
+            inlineBody = root.toString().toByteArray(StandardCharsets.UTF_8),
+            headersJson = defaultHeadersJson(),
+        )
+    }
+
+    /** Parses a conversation ID from `GET /api/conversations` or `POST /api/conversations` JSON. */
+    fun parseConversationId(rawJson: String): String? = runCatching {
+        val root = JSONObject(rawJson)
+        val created = root.optJSONObject("conversation")?.optString("id", "")?.trim().orEmpty()
+        if (created.isNotEmpty()) return@runCatching created
+        val list = root.optJSONArray("conversations")
+        if (list != null) {
+            for (i in 0 until list.length()) {
+                val id = list.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
+                if (id.isNotEmpty()) return@runCatching id
+            }
+        }
+        root.optString("id", "").trim().takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    /** Builds a `POST /api/chat` Binder frame for Ask Alpha (legacy fallback + unified image fields). */
     fun buildChatRequest(
         callId: String,
         prompt: String,
         activeContext: ActiveAppContext? = null,
         sharedAttachments: List<String> = emptyList(),
+        images: List<OverlayImageAttachment> = emptyList(),
     ): BrokerRequestFrame {
         val root = JSONObject()
             .put("message", prompt.trim())
@@ -160,6 +270,19 @@ object AlphaOverlayBrokerProtocol {
             val array = JSONArray()
             cleanAttachments.forEach { array.put(it) }
             root.put("attachments", array)
+        }
+        val validImages = images.filter { it.data.isNotBlank() && it.mimeType.isNotBlank() && it.name.isNotBlank() }
+        if (validImages.isNotEmpty()) {
+            val imageArray = JSONArray()
+            for (img in validImages) {
+                imageArray.put(
+                    JSONObject()
+                        .put("data", img.data)
+                        .put("mimeType", img.mimeType)
+                        .put("name", img.name),
+                )
+            }
+            root.put("images", imageArray)
         }
         return BrokerRequestFrame(
             callId = callId,
@@ -204,11 +327,16 @@ object AlphaOverlayBrokerProtocol {
         }
     }
 
-    /** Parses a live `/api/chat` JSON payload safely (returns null when empty or malformed). */
+    /** Parses a live `/api/conversations/{id}/messages` or `/api/chat` JSON payload safely. */
     fun parseChatResponse(rawJson: String, nextSnapId: Int = 1): BrokerChatReply? = runCatching {
         val root = JSONObject(rawJson)
+        val nestedReplyText = root.optJSONObject("reply")?.let { nested ->
+            firstNonBlank(nested.optString("fullText", ""), nested.optString("text", ""), nested.optString("content", ""))
+        }.orEmpty()
         val rawReply = firstNonBlank(
-            root.optString("reply", ""),
+            root.optString("fullText", ""),
+            nestedReplyText,
+            if (root.opt("reply") is String) root.optString("reply", "") else "",
             root.optString("text", ""),
             root.optString("message", ""),
             root.optString("content", ""),
@@ -487,7 +615,8 @@ object AlphaOverlayBrokerProtocol {
         val clearGroups = LinkedHashMap<String, MutableClearGroup>()
         val redactedEntries = mutableListOf<Pair<Long, NotificationDigestEntry>>()
 
-        for (index in 0 until array.length()) {
+        val scanCount = minOf(array.length(), MAX_SCAN_NOTIFICATIONS)
+        for (index in 0 until scanCount) {
             val item = array.optJSONObject(index) ?: continue
             if (isNotificationRead(item)) continue
             val expiresAt = item.optLong("expiresAt", 0L)
@@ -539,31 +668,28 @@ object AlphaOverlayBrokerProtocol {
                 NotificationPrivacyFilter.Sensitivity.OPTED_OUT -> continue
                 NotificationPrivacyFilter.Sensitivity.OTP_CODE -> {
                     val safeApp = safeRedactedAppName(appName)
-                    val safeTitle = safeRedactedTitle(rawTitle, "Verification alert")
                     redactedEntries += sortKey to NotificationDigestEntry.redactedOtp(
                         id = id,
                         appName = safeApp,
-                        senderTitle = safeTitle,
+                        senderTitle = "Verification alert",
                         timestampLabel = timestampLabel,
                     )
                 }
                 NotificationPrivacyFilter.Sensitivity.CREDENTIAL -> {
                     val safeApp = safeRedactedAppName(appName)
-                    val safeTitle = safeRedactedTitle(rawTitle, "Credential alert")
                     redactedEntries += sortKey to NotificationDigestEntry.redactedCredential(
                         id = id,
                         appName = safeApp,
-                        senderTitle = safeTitle,
+                        senderTitle = "Credential alert",
                         timestampLabel = timestampLabel,
                     )
                 }
                 NotificationPrivacyFilter.Sensitivity.FINANCIAL -> {
                     val safeApp = safeRedactedAppName(appName)
-                    val safeTitle = safeRedactedTitle(rawTitle, "Financial alert")
                     redactedEntries += sortKey to NotificationDigestEntry.redactedFinancial(
                         id = id,
                         appName = safeApp,
-                        senderTitle = safeTitle,
+                        senderTitle = "Financial alert",
                         timestampLabel = timestampLabel,
                     )
                 }
@@ -627,7 +753,7 @@ object AlphaOverlayBrokerProtocol {
             )
         }
         combined.sortByDescending { it.first }
-        combined.map { it.second }
+        combined.take(MAX_DIGEST_ENTRIES).map { it.second }
     }.getOrNull()
 
     /** Applies a live resident-agent control snapshot cleanly onto [PhoneUseHudState]. */
@@ -819,21 +945,11 @@ object AlphaOverlayBrokerProtocol {
     private fun safeRedactedAppName(appName: String): String {
         val cleaned = cleanDisplayText(appName)
         if (cleaned.isEmpty()) return "Protected app"
-        if (NotificationPrivacyFilter.isSensitiveText(cleaned) || AntiSlopPolicy.containsPotentialOtpCode(cleaned)) {
-            return "Protected app"
-        }
-        return cleaned
-    }
-
-    private fun safeRedactedTitle(rawTitle: String, fallback: String): String {
-        val cleaned = cleanDisplayText(rawTitle)
-        if (cleaned.isEmpty()) return fallback
-        if (NotificationPrivacyFilter.isSensitiveText(cleaned) ||
-            AntiSlopPolicy.containsPotentialOtpCode(cleaned) ||
-            NotificationPrivacyFilter.isSensitiveText(stripHiddenChars(rawTitle)) ||
-            NotificationPrivacyFilter.isSensitiveText(replaceHiddenCharsWithSpaces(rawTitle))
+        if (NotificationPrivacyFilter.isSensitiveText(appName) ||
+            NotificationPrivacyFilter.isSensitiveText(cleaned) ||
+            AntiSlopPolicy.containsPotentialOtpCode(cleaned)
         ) {
-            return fallback
+            return "Protected app"
         }
         return cleaned
     }

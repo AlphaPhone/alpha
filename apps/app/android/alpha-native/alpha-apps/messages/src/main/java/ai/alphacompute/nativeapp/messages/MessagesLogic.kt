@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -65,9 +66,99 @@ data class MessagesUiState(
     val newChatDraft: NewChatDraft? = null,
     val showAttachSheet: Boolean = false,
     val digestDismissed: Boolean = false,
+    val lastSendError: String? = null,
 ) {
     val activeThread: MessageThread?
         get() = activeThreadId?.let { id -> threads.firstOrNull { it.id == id } }
+}
+
+data class ParsedSmsIntent(
+    val recipients: List<String> = emptyList(),
+    val body: String = "",
+) {
+    val primaryRecipient: String?
+        get() = recipients.firstOrNull()
+}
+
+object SmsIntentParser {
+    private val supportedSchemes = setOf("sms", "smsto", "mms", "mmsto")
+
+    fun parse(
+        action: String?,
+        dataUri: String?,
+        smsBodyExtra: String?,
+        extraText: String?,
+    ): ParsedSmsIntent? {
+        if (action != "android.intent.action.SENDTO" &&
+            action != "android.intent.action.VIEW" &&
+            action != "android.intent.action.SEND" &&
+            action != "android.intent.action.RESPOND_VIA_MESSAGE"
+        ) {
+            return null
+        }
+
+        val rawUri = dataUri?.trim().orEmpty()
+        var recipients = emptyList<String>()
+        var queryBody = ""
+
+        val schemeSep = rawUri.indexOf(':')
+        if (schemeSep > 0) {
+            val scheme = rawUri.substring(0, schemeSep).lowercase(Locale.ROOT)
+            if (scheme in supportedSchemes) {
+                val ssp = rawUri.substring(schemeSep + 1).substringBefore('#')
+                val rawRecipients = ssp.substringBefore('?')
+                val rawQuery = ssp.substringAfter('?', "")
+                recipients = rawRecipients
+                    .split(';', ',')
+                    .map { decodePercent(it.trim(), plusAsSpace = false).trim() }
+                    .filter { it.isNotEmpty() }
+                if (rawQuery.isNotEmpty()) {
+                    queryBody = extractQueryParam(rawQuery, "body").orEmpty()
+                }
+            }
+        }
+
+        val resolvedBody = queryBody
+            .ifBlank { smsBodyExtra?.trim().orEmpty() }
+            .ifBlank { extraText?.trim().orEmpty() }
+
+        if (recipients.isEmpty() && resolvedBody.isEmpty()) return null
+        return ParsedSmsIntent(recipients = recipients, body = resolvedBody)
+    }
+
+    private fun extractQueryParam(rawQuery: String, key: String): String? {
+        for (pair in rawQuery.split('&')) {
+            if (pair.isEmpty()) continue
+            val name = decodePercent(pair.substringBefore('='), plusAsSpace = true)
+            if (name.equals(key, ignoreCase = true)) {
+                val rawVal = pair.substringAfter('=', "")
+                return decodePercent(rawVal, plusAsSpace = true).trim()
+            }
+        }
+        return null
+    }
+
+    private fun decodePercent(raw: String, plusAsSpace: Boolean): String {
+        val normalized = if (plusAsSpace) raw.replace('+', ' ') else raw
+        if (!normalized.contains('%')) return normalized
+        val out = ByteArrayOutputStream(normalized.length)
+        var i = 0
+        while (i < normalized.length) {
+            val ch = normalized[i]
+            if (ch == '%' && i + 2 < normalized.length) {
+                val hi = normalized[i + 1].digitToIntOrNull(16)
+                val lo = normalized[i + 2].digitToIntOrNull(16)
+                if (hi != null && lo != null) {
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            out.write(ch.toString().toByteArray(Charsets.UTF_8))
+            i += 1
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
 }
 
 /**
@@ -189,11 +280,42 @@ class MessagesStore(
         val perms = smsProvider.permissionsSnapshot()
         val sysThreads = if (perms.readSms) smsProvider.readSystemThreads().orEmpty() else null
         _uiState.update { state ->
-            state.copy(
-                permissions = perms,
-                threads = sysThreads ?: state.threads,
-                dataSource = if (sysThreads != null) MessagesDataSource.SYSTEM_TELEPHONY else MessagesDataSource.PERMISSION_REQUIRED,
-            )
+            if (sysThreads == null) {
+                state.copy(
+                    permissions = perms,
+                    dataSource = MessagesDataSource.PERMISSION_REQUIRED,
+                )
+            } else {
+                val activeLocal = state.activeThread?.takeIf { it.id.startsWith("msg-") }
+                val matchedSys = activeLocal?.let { local ->
+                    val localDigits = local.phoneNumber.filter(Char::isDigit)
+                    sysThreads.firstOrNull { sys ->
+                        val sysDigits = sys.phoneNumber.filter(Char::isDigit)
+                        when {
+                            localDigits.length >= 7 && sysDigits.length >= 7 ->
+                                sysDigits.endsWith(localDigits.takeLast(7))
+                            localDigits.length in 3..6 -> sysDigits == localDigits
+                            else -> false
+                        }
+                    }
+                }
+                val mergedThreads = if (activeLocal != null && matchedSys == null) {
+                    listOf(activeLocal) + sysThreads
+                } else {
+                    sysThreads
+                }
+                val nextActiveId = when {
+                    matchedSys != null -> matchedSys.id
+                    state.activeThreadId != null && mergedThreads.any { it.id == state.activeThreadId } -> state.activeThreadId
+                    else -> null
+                }
+                state.copy(
+                    permissions = perms,
+                    threads = mergedThreads,
+                    activeThreadId = nextActiveId,
+                    dataSource = MessagesDataSource.SYSTEM_TELEPHONY,
+                )
+            }
         }
     }
 
@@ -202,6 +324,7 @@ class MessagesStore(
     }
 
     fun openThread(threadId: String) {
+        smsProvider.markThreadRead(threadId)
         _uiState.update { state ->
             val updated = state.threads.map { thread ->
                 if (thread.id == threadId) thread.copy(unreadCount = 0) else thread
@@ -210,12 +333,38 @@ class MessagesStore(
                 threads = updated,
                 activeThreadId = threadId,
                 composerText = "",
+                lastSendError = null,
             )
         }
     }
 
     fun closeThread() {
-        _uiState.update { it.copy(activeThreadId = null, composerText = "", showAttachSheet = false) }
+        _uiState.update {
+            it.copy(
+                activeThreadId = null,
+                composerText = "",
+                showAttachSheet = false,
+                lastSendError = null,
+            )
+        }
+    }
+
+    fun openNewChatWithDraft(recipient: String = "", phoneNumber: String = "", message: String = "") {
+        _uiState.update { state ->
+            state.copy(
+                activeThreadId = null,
+                newChatDraft = NewChatDraft(
+                    recipient = recipient.trim(),
+                    phoneNumber = phoneNumber.trim(),
+                    message = message.trim(),
+                ),
+                lastSendError = null,
+            )
+        }
+    }
+
+    fun dismissSendError() {
+        _uiState.update { it.copy(lastSendError = null) }
     }
 
     fun updateComposer(text: String) {
@@ -268,11 +417,21 @@ class MessagesStore(
         if (outcome == SmsDispatchOutcome.BLOCKED_SAFETY_GATE) {
             return outcome
         }
+        if (outcome == SmsDispatchOutcome.FAILED_CARRIER_ERROR) {
+            _uiState.update { state ->
+                state.copy(
+                    composerText = if (explicitBody != null && state.composerText.isBlank()) body else state.composerText,
+                    showAttachSheet = false,
+                    lastSendError = "Message could not be sent via carrier. Check signal or SIM and try again.",
+                )
+            }
+            return outcome
+        }
 
         epochClock += 60L
         val delivery = when {
-            outcome == SmsDispatchOutcome.SENT_VIA_CARRIER -> "Sent · SMS"
-            thread.transport == MessageTransportKind.RCS -> "Delivered · RCS"
+            outcome == SmsDispatchOutcome.SENT_VIA_CARRIER -> "Sent - SMS"
+            thread.transport == MessageTransportKind.RCS -> "Delivered - RCS"
             else -> "Saved locally"
         }
         val bubble = MessageBubble(
@@ -301,6 +460,7 @@ class MessagesStore(
                 threads = updated,
                 composerText = if (explicitBody == null) "" else state.composerText,
                 showAttachSheet = false,
+                lastSendError = null,
             )
         }
         return outcome
@@ -317,14 +477,23 @@ class MessagesStore(
         initialMessage: String = "",
         userInitiatedSend: Boolean = false,
     ) {
-        val cleanName = recipientName.trim().ifEmpty { phoneNumber.trim() }
-        val cleanPhone = phoneNumber.trim().ifEmpty { cleanName }
+        val rawName = recipientName.trim()
+        val cleanPhone = phoneNumber.trim().ifEmpty { rawName }
+        val resolvedName = if (rawName.isEmpty() || rawName == cleanPhone) {
+            smsProvider.resolveContactName(cleanPhone)?.trim()?.takeIf { it.isNotEmpty() } ?: cleanPhone
+        } else {
+            rawName
+        }
+        val cleanName = resolvedName.ifEmpty { cleanPhone }
         if (cleanName.isEmpty()) return
 
-        val existing = _uiState.value.threads.firstOrNull {
-            it.senderName.equals(cleanName, ignoreCase = true) ||
-                (cleanPhone.filter(Char::isDigit).length >= 7 &&
-                    it.phoneNumber.filter(Char::isDigit).endsWith(cleanPhone.filter(Char::isDigit).takeLast(7)))
+        val cleanDigits = cleanPhone.filter(Char::isDigit)
+        val existing = _uiState.value.threads.firstOrNull { thread ->
+            val threadDigits = thread.phoneNumber.filter(Char::isDigit)
+            thread.senderName.equals(cleanName, ignoreCase = true) ||
+                (cleanDigits.length >= 7 && threadDigits.length >= 7 &&
+                    threadDigits.endsWith(cleanDigits.takeLast(7))) ||
+                (cleanDigits.length in 3..6 && threadDigits == cleanDigits)
         }
         if (existing != null) {
             openThread(existing.id)

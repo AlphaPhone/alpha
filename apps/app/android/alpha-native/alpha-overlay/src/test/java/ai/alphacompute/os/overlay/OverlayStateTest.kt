@@ -2,6 +2,7 @@ package ai.alphacompute.os.overlay
 
 import android.content.Intent
 import ai.alphacompute.notifications.NotificationPrivacyFilter
+import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.ipc.OverlayChatTransport
 import ai.alphacompute.os.overlay.ipc.OverlayHudTransport
@@ -1265,5 +1266,149 @@ class OverlayStateTest {
             "Notification inbox is starting up.",
             AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(null, "Notification inbox is starting up.", fallback),
         )
+    }
+
+    @Test
+    fun assistSheetLaunchRequest_parsesPromptAliasesAndStartVoiceFlags() {
+        val primaryPrompt = AlphaAssistSheetActivity.parseLaunchRequest(
+            promptExtra = "  Check my meetings  ",
+            legacyPromptExtra = "ignored legacy",
+            legacyQueryExtra = "ignored query",
+            startVoiceExtra = true,
+            legacyStartVoiceExtra = true,
+        )
+        assertEquals("Check my meetings", primaryPrompt.initialPrompt)
+        assertFalse(primaryPrompt.startVoice)
+
+        val legacyPrompt = AlphaAssistSheetActivity.parseLaunchRequest(
+            promptExtra = "   ",
+            legacyPromptExtra = "Draft reply to Maya",
+            legacyQueryExtra = "fallback query",
+            startVoiceExtra = true,
+            legacyStartVoiceExtra = false,
+        )
+        assertEquals("Draft reply to Maya", legacyPrompt.initialPrompt)
+        assertFalse(legacyPrompt.startVoice)
+
+        val legacyQuery = AlphaAssistSheetActivity.parseLaunchRequest(
+            promptExtra = null,
+            legacyPromptExtra = "",
+            legacyQueryExtra = "Set alarm for 7am",
+            startVoiceExtra = false,
+            legacyStartVoiceExtra = true,
+        )
+        assertEquals("Set alarm for 7am", legacyQuery.initialPrompt)
+        assertFalse(legacyQuery.startVoice)
+
+        val voiceDirect = AlphaAssistSheetActivity.parseLaunchRequest(
+            promptExtra = null,
+            legacyPromptExtra = null,
+            legacyQueryExtra = null,
+            startVoiceExtra = true,
+            legacyStartVoiceExtra = false,
+        )
+        assertNull(voiceDirect.initialPrompt)
+        assertTrue(voiceDirect.startVoice)
+
+        val voiceLegacy = AlphaAssistSheetActivity.parseLaunchRequest(
+            promptExtra = null,
+            legacyPromptExtra = null,
+            legacyQueryExtra = null,
+            startVoiceExtra = false,
+            legacyStartVoiceExtra = true,
+        )
+        assertNull(voiceLegacy.initialPrompt)
+        assertTrue(voiceLegacy.startVoice)
+
+        val emptyLaunch = AlphaAssistSheetActivity.parseLaunchRequest(
+            promptExtra = null,
+            legacyPromptExtra = null,
+            legacyQueryExtra = null,
+            startVoiceExtra = false,
+            legacyStartVoiceExtra = false,
+        )
+        assertNull(emptyLaunch.initialPrompt)
+        assertFalse(emptyLaunch.startVoice)
+    }
+
+    @Test
+    fun notificationDigestHardening_redactsSensitiveTitlesBoundsFeedAndFailsClosedOnKeyguard() {
+        assertTrue(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = true, deviceLocked = false))
+        assertTrue(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = false, deviceLocked = true))
+        assertTrue(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = null, deviceLocked = null))
+        assertFalse(AlphaOverlayAgentClient.resolveDeviceLocked(keyguardLocked = false, deviceLocked = false))
+        assertFalse(AlphaOverlayAgentClient.resolveUserUnlocked(null))
+        assertFalse(AlphaOverlayAgentClient.resolveUserUnlocked(false))
+        assertTrue(AlphaOverlayAgentClient.resolveUserUnlocked(true))
+
+        val nowMs = 1_765_000_000_000L
+        val leakJson = """
+            {
+              "serviceStatus": "ready",
+              "notifications": [
+                {
+                  "id": "fin-title-leak",
+                  "title": "Zelle from Alice ${'$'}450.00",
+                  "body": "Available now",
+                  "category": "general",
+                  "packageName": "com.chase.sig.android",
+                  "appName": "Chase",
+                  "createdAt": ${nowMs - 5_000L},
+                  "readAt": null
+                },
+                {
+                  "id": "cred-title-leak",
+                  "title": "GitHub - alice@company.com",
+                  "body": "Autofill ready",
+                  "category": "general",
+                  "packageName": "com.onepassword.android",
+                  "appName": "1Password",
+                  "createdAt": ${nowMs - 10_000L},
+                  "readAt": null
+                },
+                {
+                  "id": "otp-title-leak",
+                  "title": "G-482910",
+                  "body": "G-482910 is your Google code",
+                  "category": "message",
+                  "packageName": "com.example.sms",
+                  "appName": "Messages",
+                  "createdAt": ${nowMs - 15_000L},
+                  "readAt": null
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = AlphaOverlayBrokerProtocol.parseNotificationsFeedResponse(
+            rawJson = leakJson,
+            nowMs = nowMs,
+            deviceLocked = false,
+            userUnlocked = true,
+        )
+        assertNotNull(parsed)
+        assertEquals(3, parsed!!.size)
+        val fin = parsed.first { it.id == "fin-title-leak" }
+        assertEquals("Financial alert", fin.threadTitle)
+        assertFalse(fin.threadTitle.contains("450"))
+        assertFalse(fin.threadTitle.contains("Alice"))
+        val cred = parsed.first { it.id == "cred-title-leak" }
+        assertEquals("Credential alert", cred.threadTitle)
+        assertFalse(cred.threadTitle.contains("alice@company.com"))
+        val otp = parsed.first { it.id == "otp-title-leak" }
+        assertEquals("Verification alert", otp.threadTitle)
+        assertFalse(otp.threadTitle.contains("482910"))
+
+        val oversizedItems = (1..120).joinToString(",") { idx ->
+            """{"id":"n-$idx","title":"Thread $idx","body":"Update $idx","category":"general","appName":"App$idx","createdAt":${nowMs - idx * 1000L},"readAt":null}"""
+        }
+        val bounded = AlphaOverlayBrokerProtocol.parseNotificationsFeedResponse(
+            rawJson = """{"serviceStatus":"ready","notifications":[$oversizedItems]}""",
+            nowMs = nowMs,
+            deviceLocked = false,
+            userUnlocked = true,
+        )
+        assertNotNull(bounded)
+        assertEquals(AlphaOverlayBrokerProtocol.MAX_DIGEST_ENTRIES, bounded!!.size)
+        assertEquals("n-1", bounded.first().id)
     }
 }
