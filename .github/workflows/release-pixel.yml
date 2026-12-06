@@ -176,7 +176,8 @@ jobs:
             jq -en --slurpfile approved "$manifest" --slurpfile published "$RUNNER_TEMP/prior-os/alpha-os-update.json" '$approved == $published'
           fi
           timestamp=$(jq -er '.buildTimestamp | select(type == "number" and . > 0)' "$manifest")
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/os-stable" --jq '.id')
+          asset_tag=$(jq -er '.url | capture("^https://github\\.com/AlphaPhone/alpha/releases/download/(?<tag>os-stable|alpha-v[1-9][0-9]*|alpha-os-alpha\\.[1-9][0-9]*\\.[1-9][0-9]*)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.zip$").tag' "$manifest")
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$asset_tag" --jq '.id')
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" |
             jq -e --slurpfile baseline "$manifest" '
               [ .[][] | select(.state == "uploaded" and .browser_download_url == $baseline[0].url and
