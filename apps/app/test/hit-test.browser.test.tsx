@@ -2800,6 +2800,8 @@ describe("Browser hit-test", () => {
 
     const settings = { ...scene(), phone: true };
     settings.settings.channels = [{ id: "opaque-standalone-channel", name: "Fixture private channel", importance: 3, blocked: false, groupBlocked: false }];
+    const networkName = "Fixture private Wi-Fi";
+    settings.settings.networks = settings.settings.networks.map((network) => ({ ...network, ssid: networkName }));
     settings.inbox.googleAccounts = [{
       email: "calendar-fixture@example.invalid", connection: "settings-calendar-connection",
       capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"],
@@ -3134,6 +3136,46 @@ describe("Browser hit-test", () => {
     await expect.element(privacyScreen).toBeVisible();
     await expect.element(inboxRow).toHaveFocus();
     expect(inboxWrites()).toEqual(beforeInboxBack);
+
+    await actThin("Back to Settings");
+    await actThin("General");
+    const networkRow = page.getByRole("button", { name: "Network", exact: true });
+    const networkHeading = page.getByRole("heading", { name: "Network", exact: true });
+    const networkOffer = {
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-network", revision: expect.any(Number),
+      controls: [{ role: "button", label: "Back to General", id: expect.any(String) }],
+    };
+    await expect.element(networkRow).toBeEnabled();
+    expect(thinOffer()?.controls.find(({ label }) => label === "Network")).toBeUndefined();
+    const scanPending = Promise.withResolvers<void>();
+    const previousScans = settings.settings.wifiScans;
+    const previousJoins = settings.settings.joins.length;
+    const previousAndroid = settings.settings.opened.length;
+    settings.settings.wifiScanGate = scanPending.promise;
+    try {
+      await networkRow.click();
+      await expect.element(networkHeading).toBeVisible();
+      await expect.poll(() => settings.settings.wifiScans).toBe(previousScans + 1);
+      expect(thinOffer()).toBeUndefined();
+    } finally {
+      scanPending.resolve();
+    }
+    const network = page.getByRole("button", { name: new RegExp(`^${networkName}`, "u") });
+    await expect.element(network).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Scan again", exact: true })).toBeEnabled();
+    await expect.poll(thinOffer).toEqual(networkOffer);
+    const staleNetworkBack = thinOffer()?.controls[0]?.id ?? "";
+    await network.click();
+    await expect.element(page.getByLabelText(`Password for ${networkName}`, { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(staleNetworkBack)).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.poll(thinOffer).toEqual(networkOffer);
+    await actThin("Back to General");
+    await expect.element(networkHeading).not.toBeInTheDocument();
+    await expect.element(networkRow).toHaveFocus();
+    expect([settings.settings.wifiScans, settings.settings.joins.length, settings.settings.opened.length])
+      .toEqual([previousScans + 1, previousJoins, previousAndroid]);
   }, 30_000);
 
   // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

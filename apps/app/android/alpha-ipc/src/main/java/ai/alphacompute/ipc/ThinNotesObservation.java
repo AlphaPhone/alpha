@@ -40,7 +40,8 @@ public final class ThinNotesObservation {
     private static final Set<String> STILL_FILTERS = Set.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir");
     private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
     private static final Map<String, String> SETTINGS_GENERAL_CHILD_TITLES = Map.of(
-        "settings-sound", "Sound", "settings-battery", "Battery", "settings-notifications", "Notifications");
+        "settings-sound", "Sound", "settings-battery", "Battery", "settings-notifications", "Notifications",
+        "settings-network", "Network");
     private static final Map<String, String> SETTINGS_PRIVACY_CHILD_TITLES = Map.of(
         "settings-privacy-calendar", "Calendar", "settings-privacy-inbox", "Inbox",
         "settings-privacy-notifications", "Notifications");

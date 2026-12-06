@@ -1835,6 +1835,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Back to General", settingsDisplay)).toMatchObject(proposal({
           type: "screen_press", label: "Back to General",
         }));
+        const settingsNetwork = { ...settingsDisplay, reading: { layer: "settings-network", text: "Network" } };
+        expect(await ask("Press Back to General", settingsNetwork)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to General",
+        }));
         const privacy = { view: "settings", displayed: [
           { role: "button", label: "Back to Settings" }, { role: "button", label: "Permissions" },
         ], reading: { layer: "settings-privacy", text: "Privacy" } } as const;

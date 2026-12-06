@@ -279,6 +279,16 @@ public final class AlphaSuitePolicyTest {
         var withChoices = ThinNotesObservation.offer(settings, currentChoices);
         assertNotNull(withChoices);
         assertEquals(List.of("Back to General", "Dark", "115 percent"), withChoices.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        String networkLayer = displayLayer.replace("settings-display", "settings-network");
+        var network = ThinNotesObservation.offer(settings, networkLayer);
+        assertNotNull(network);
+        assertEquals("Network", network.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Back to General", null, false)), network.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, networkLayer));
+        assertNull(ThinNotesObservation.offer(files, networkLayer.replace("\"view\":\"settings\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(settings, networkLayer.replace("Back to General", "Scan again")));
+        assertNull(ThinNotesObservation.offer(settings, networkLayer.replace("Back to General", "Join Fixture private Wi-Fi")));
+        assertNull(ThinNotesObservation.offer(settings, networkLayer.replace("\"revision\":8", "\"revision\":8,\"text\":\"Fixture private Wi-Fi\"")));
     }
 
     @Test public void describesOrdinaryTrashWithOnlyItsFilesBackControl() {

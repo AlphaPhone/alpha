@@ -118,6 +118,7 @@ export interface Common {
   readonly onBack?: () => void;
   readonly displayBack?: RefCallback<HTMLButtonElement>;
   readonly displayOpen?: (row: number) => RefCallback<HTMLButtonElement> | undefined;
+  readonly networkBack?: RefCallback<HTMLButtonElement>;
   readonly privacyBack?: RefCallback<HTMLButtonElement>;
   readonly privacyOpen?: (row: number) => RefCallback<HTMLButtonElement> | undefined;
   readonly permissionsOpen?: (row: number) => RefCallback<HTMLButtonElement> | undefined;
@@ -149,6 +150,7 @@ const navigationPanels: Readonly<Partial<Record<Page, { readonly layer: string; 
   Top: { layer: "settings-top", title: "Settings" },
   General: { layer: "settings-general", title: "General" },
   Display: { layer: "settings-display", title: "Display" },
+  NetworkPage: { layer: "settings-network", title: "Network" },
   Permissions: { layer: "settings-app-permissions", title: "App permissions" },
   PrivacyNotifications: { layer: privacyNotificationsLayer, title: "Notifications" },
   InboxApp: { layer: "settings-privacy-inbox", title: "Inbox" },
@@ -815,6 +817,9 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       : undefined,
     onBack: can(goBack) ? () => void send(goBack) : undefined,
     displayBack: panel !== undefined && page === "Display" && can(goBack)
+      ? settingsNavigation(state, backState(state), currentMount, "unmounted")
+      : undefined,
+    networkBack: panel !== undefined && page === "NetworkPage" && can(goBack)
       ? settingsNavigation(state, backState(state), currentMount, "unmounted")
       : undefined,
     displayOpen: panel !== undefined && page === "General" && can(goDisplay)
