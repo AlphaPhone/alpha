@@ -10,6 +10,8 @@ public final class NativeSettingsScreen {
     public static final String SMART_BUNDLES = "Smart bundles";
     public static final String NOTIFICATION_SUMMARIES = "Notification summaries";
     public static final String ACCESSIBILITY_FALLBACK = "Accessibility fallback";
+    public static final String PREVIEW_FOCUS = "Preview diff for Focus Mode";
+    public static final String PREVIEW_RECORDING = "Preview diff for Recording Mode";
     public static final String INSTALL_PLAY = "Install Play services";
     public static final String INSTALLING_PLAY = "Installing…";
     public static final String INSTALLED_PLAY = "Installed in /data/app";
@@ -25,6 +27,7 @@ public final class NativeSettingsScreen {
     );
 
     private static final Set<String> EXECUTION_MODES = Set.of("Foreground display", "Background VirtualDisplay");
+    private static final Set<String> PROFILE_PREVIEWS = Set.of(PREVIEW_FOCUS, PREVIEW_RECORDING);
     private static final Set<String> PLAY_CONTROLS = Set.of(INSTALL_PLAY, INSTALLING_PLAY, INSTALLED_PLAY, REMOVE_PLAY);
 
     public record Choice(String label, boolean selected) {}
@@ -53,7 +56,8 @@ public final class NativeSettingsScreen {
                 case THEMES -> LOCAL_THEMES.contains(label) || NAVIGATION_MODES.contains(label) ? "option" : null;
                 case NOTIFICATIONS -> SUMMARY_MODES.contains(label) ? "option"
                     : SMART_BUNDLES.equals(label) || NOTIFICATION_SUMMARIES.equals(label) ? "toggle" : null;
-                case PHONE_USE -> EXECUTION_MODES.contains(label) ? "option" : ACCESSIBILITY_FALLBACK.equals(label) ? "toggle" : null;
+                case PHONE_USE -> EXECUTION_MODES.contains(label) ? "option"
+                    : ACCESSIBILITY_FALLBACK.equals(label) ? "toggle" : PROFILE_PREVIEWS.contains(label) ? "button" : null;
                 case SANDBOXED_PLAY -> PLAY_CONTROLS.contains(label) ? "button" : null;
             };
         }
@@ -62,7 +66,8 @@ public final class NativeSettingsScreen {
             return switch (this) {
                 case THEMES -> LOCAL_THEMES.contains(label);
                 case NOTIFICATIONS -> SMART_BUNDLES.equals(label);
-                case PHONE_USE, SANDBOXED_PLAY -> false;
+                case PHONE_USE -> PROFILE_PREVIEWS.contains(label);
+                case SANDBOXED_PLAY -> false;
             };
         }
     }

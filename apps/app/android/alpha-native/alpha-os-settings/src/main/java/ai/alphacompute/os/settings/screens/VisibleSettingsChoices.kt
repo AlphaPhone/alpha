@@ -20,7 +20,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import kotlinx.coroutines.flow.first
 
 internal class VisibleSettingsChoices(val listState: LazyListState) {
-    data class Change(val selected: Boolean, val apply: () -> Boolean)
+    sealed interface Change {
+        data class Select(val selected: Boolean, val apply: () -> Boolean) : Change
+        data class Open(val apply: suspend () -> Boolean?) : Change
+    }
 
     private inner class Placed(val itemKey: String, val label: String) {
         var coordinates by mutableStateOf<LayoutCoordinates?>(null)
@@ -28,10 +31,12 @@ internal class VisibleSettingsChoices(val listState: LazyListState) {
         var change: Change? = null
 
         val button = ScreenControl.Button(label) {
-            val requested = change
-            if (bounds() == null || requested == null || !requested.apply()) false
-            else snapshotFlow { selected.takeIf { bounds() != null } }
-                .first { it == null || it == requested.selected }?.let { true }
+            if (bounds() == null) false else when (val requested = change) {
+                is Change.Select -> if (!requested.apply()) false else snapshotFlow { selected.takeIf { bounds() != null } }
+                    .first { it == null || it == requested.selected }?.let { true }
+                is Change.Open -> requested.apply()
+                null -> false
+            }
         }
 
         fun bounds(): Rect? {

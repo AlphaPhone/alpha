@@ -54,6 +54,7 @@ internal class SettingsDetailVisit(
     private val section: SettingsHubSection,
     private val current: () -> Boolean,
     private val readChoices: () -> List<DrawnSettingChoice> = { emptyList() },
+    private val resumed: () -> Boolean = current,
     private val back: () -> Boolean,
 ) {
     private var presented: SettingsDetailFrame? = null
@@ -63,7 +64,7 @@ internal class SettingsDetailVisit(
             presented = null
         } else {
             val choices = section.panel?.let { readChoices() }
-            if (presented == null || presented?.drawnChoices != choices) presented = SettingsDetailFrame(section, choices, current, back)
+            if (presented == null || presented?.drawnChoices != choices) presented = SettingsDetailFrame(section, choices, current, resumed, back)
         }
         return presented
     }
@@ -73,6 +74,7 @@ private class SettingsDetailFrame(
     private val section: SettingsHubSection,
     val drawnChoices: List<DrawnSettingChoice>?,
     private val current: () -> Boolean,
+    private val resumed: () -> Boolean,
     private val back: () -> Boolean,
 ) : SettingsScreenFrame {
     override val settingsChoices get() = drawnChoices?.map { it.choice }
@@ -81,7 +83,7 @@ private class SettingsDetailFrame(
         add(ScreenControl.Button("Back") { back() })
         drawnChoices.orEmpty().mapNotNull { it.button }.forEach { button ->
             add(ScreenControl.Button(button.label) {
-                if (!current()) false else button.press().takeIf { current() }
+                if (!current()) false else button.press().takeIf { resumed() }
             })
         }
     })

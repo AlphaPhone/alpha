@@ -156,6 +156,38 @@ class AlphaSettingsRouteTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
+    fun phoneUseShowsOnlyTheVisiblePreviewButtonAndWaitsForThePrivatePreview() = runTest {
+        var covered = false
+        var resumed = true
+        val invoked = CompletableDeferred<Unit>()
+        val drawnPreview = CompletableDeferred<Boolean>()
+        val label = NativeSettingsScreen.PREVIEW_FOCUS
+        val focus = DrawnSettingChoice(NativeSettingsScreen.Choice(label, false), ScreenControl.Button(label) {
+            covered = true
+            invoked.complete(Unit)
+            drawnPreview.await()
+        })
+        val visit = SettingsDetailVisit(SettingsHubSection.PHONE_USE, current = { resumed && !covered },
+            readChoices = { listOf(focus) }, resumed = { resumed }) { true }
+        val assistant = Any()
+        val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+        val offer = requireNotNull(actions.offer(assistant, visit.frame()))
+        assertEquals(listOf("Back", label), offer.targets.map { it.label })
+        assertTrue(NativeSettingsScreen.Panel.PHONE_USE.admitsPress(label))
+        assertFalse(NativeSettingsScreen.Panel.PHONE_USE.admitsPress("Apply"))
+        val press = async { actions.perform(assistant, visit.frame(), offer.targets.last().id, ScreenInput.Press) }
+        invoked.await()
+        assertFalse(press.isCompleted)
+        assertNull(actions.offer(assistant, visit.frame()))
+        drawnPreview.complete(true)
+        assertEquals(true, press.await())
+        resumed = false
+        covered = false
+        assertNull(actions.offer(assistant, visit.frame()))
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
     fun notificationsShowsPublicChoicesAndOffersOnlySmartBundles() = runTest {
         val panel = NativeSettingsScreen.Panel.NOTIFICATIONS
         var checked = true

@@ -238,8 +238,9 @@ class AlphaOsClient(
         }
     }
 
-    fun previewProfile(profileId: String) {
-        val preview = activeProfileManager.preview(profileId) ?: return
+    fun previewProfile(profileId: String, onlyWhenClosed: Boolean): Boolean {
+        if (onlyWhenClosed && _state.value.phoneUse.previewingProfile != null) return false
+        val preview = activeProfileManager.preview(profileId) ?: return false
         _state.update { current ->
             current.copy(
                 phoneUse = current.phoneUse.copy(
@@ -248,6 +249,7 @@ class AlphaOsClient(
                 ),
             )
         }
+        return true
     }
 
     fun dismissProfilePreview() {
