@@ -381,10 +381,48 @@ it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story:
   await expect.element(stop).toBeVisible();
   await expect.poll(() => world.notes.playing?.noteId).toBe(noteId);
   expect(host.alphaThinScreen?.perform(beforePlaying)).toBe("refused");
-  expect(read()?.offer).toBeUndefined();
-  expect(world.notes.playing?.noteId).toBe(noteId);
-  await stop.click();
+  const stopOffer = () => read()?.offer;
+  expect(stopOffer()).toMatchObject({ layer: "notes-voice-playback", controls: [
+    { id: expect.any(String), role: "button", label: "Stop recording playback" },
+  ] });
+  expect(JSON.stringify(stopOffer())).not.toContain(voiceTitle);
+  const stopHandle = () => stopOffer()?.controls[0]?.id ?? "";
+  const player = stop.element();
+  const earlierClip = stopHandle();
+  world.notes.endPlaying?.();
   await expect.element(play).toBeEnabled();
+  await play.click();
+  await expect.element(stop).toBeEnabled();
+  await expect.poll(() => world.notes.playing?.noteId).toBe(noteId);
+  expect(stop.element()).toBe(player);
+  expect(host.alphaThinScreen?.perform(earlierClip)).toBe("refused");
+  expect(world.notes.playing?.noteId).toBe(noteId);
+
+  world.notes.haltRefused = true;
+  const refusedStop = stopHandle();
+  expect(refusedStop).not.toBe("");
+  const failedStop = host.alphaThinScreen?.perform(refusedStop);
+  await expect.poll(() => failedStop === "pending" ? host.alphaThinScreen?.status(refusedStop) : failedStop, { timeout: 6_000 }).toBe("uncertain");
+  await expect.element(stop).toBeEnabled();
+  expect(world.notes.playing?.noteId).toBe(noteId);
+  delete world.notes.haltRefused;
+
+  const release = Promise.withResolvers<void>();
+  world.notes.haltGate = release.promise;
+  const currentStop = stopHandle();
+  expect(currentStop).not.toBe("");
+  try {
+    expect(host.alphaThinScreen?.perform(currentStop)).toBe("pending");
+    await expect.element(stop).toBeDisabled();
+    expect(world.notes.playing?.noteId).toBe(noteId);
+    expect(host.alphaThinScreen?.status(currentStop)).toBe("pending");
+  } finally {
+    delete world.notes.haltGate;
+    release.resolve();
+  }
+  await expect.poll(() => host.alphaThinScreen?.status(currentStop)).toBe("applied");
+  await expect.element(play).toBeEnabled();
+  expect(play.element()).toBe(player);
   await expect.poll(() => world.notes.playing).toBeUndefined();
   offeredBack("notes-voice-note");
   await pressNamed("Back to notes");

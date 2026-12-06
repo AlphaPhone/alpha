@@ -586,6 +586,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Close share" },
       },
       {
+        text: "Press Stop recording playback", view: "notes", layer: "notes-voice-playback",
+        controls: [{ role: "button", label: "Stop recording playback" }],
+        operation: { type: "screen_press", label: "Stop recording playback" },
+      },
+      {
         text: "Press Done", view: "notes", layer: "notes-selection-empty",
         controls: [{ role: "button", label: "Done" }],
         operation: { type: "screen_press", label: "Done" },
@@ -920,6 +925,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Share is open in Notes. I can see Close share." },
         { view: "notes", layer: "notes-share", title: "Private note title", button: "Close share",
           reply: "In Notes, I can see Close share." },
+        { view: "notes", layer: "notes-voice-playback", title: "Voice note", button: "Stop recording playback",
+          reply: "Voice note is open in Notes. I can see Stop recording playback." },
+        { view: "notes", layer: "notes-voice-playback", title: "Private voice note title", button: "Stop recording playback",
+          reply: "In Notes, I can see Stop recording playback." },
         { view: "notes", layer: "notes-options", title: "Notes options", button: "Select",
           reply: "Notes options is open in Notes. I can see Select." },
         { view: "notes", layer: "notes-selection-empty", title: "Select notes", button: "Done",

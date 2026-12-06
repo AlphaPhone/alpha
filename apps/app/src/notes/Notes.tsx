@@ -12,7 +12,7 @@ import * as Trash from "../../gen/app__notes__trash.ts";
 import { Machine as TrashMachine } from "../../gen/app__notes__trash.effect.vibe";
 import { Machine as LinkMachine } from "../../gen/app__notes__linkNote.effect.vibe";
 import { Machine as VoiceMachine } from "../../gen/app__notes__voice.effect.vibe";
-import type { Destination } from "../../gen/app__notes__voice.ts";
+import type { Destination, VoiceNote as VoiceNoteState } from "../../gen/app__notes__voice.ts";
 import { useMachine as useActions } from "../../gen/app__notes__actions.react.ts";
 import { useMachine as useNotes } from "../../gen/app__notes.react.ts";
 import { useMachine as useEditor } from "../../gen/app__notes__editor.react.ts";
@@ -59,6 +59,7 @@ const editorActionsLayer = "notes-editor-actions";
 const detailActionsLayer = "notes-detail-actions";
 const checklistDraftLayer = "notes-checklist-draft";
 const shareLayer = "notes-share";
+const voicePlaybackLayer = "notes-voice-playback";
 const noteActionsTitle = "Note actions";
 const noteRowNumbers = new WeakMap<HTMLButtonElement, number>();
 
@@ -650,10 +651,12 @@ function VoiceNote(props: NoteDetailProps) {
   const recordingNumber = audio ? numberOf("recording", audioId) : 0;
   const current = state.revision === collection.version;
   const close = voice.can(back, "Owner") ? () => void voice.send(back, From.owner) : undefined;
-  const thin = close && state.owner > 0 && note !== undefined && current && state.play.status === "Idle"
+  const readVoice = () => runtime.runSync(VoiceMachine.use((current) => current.get()));
+  const quiet = state.owner > 0 && note !== undefined && current
     && state.listen.status !== "Loading" && state.writing.outcome !== "Sent" && state.handoff.status !== "Loading"
-    && !state.review.showing && !state.sharing
-    ? noteDetailScreen({ props, layer: "notes-voice-note", state, read: () => runtime.runSync(VoiceMachine.use((current) => current.get())) })
+    && !state.review.showing && !state.sharing;
+  const thin = close && quiet && state.play.status === "Idle"
+    ? noteDetailScreen({ props, layer: "notes-voice-note", state, read: readVoice })
     : undefined;
   const pending = current && state.heard > state.added && staged !== undefined
     && staged.owner === state.owner && staged.note === state.note && staged.revision === state.revision && staged.upTo === state.heard
@@ -680,6 +683,25 @@ function VoiceNote(props: NoteDetailProps) {
     record: { kind: "canonical-note", id: note.id, revision: String(state.revision - 1) },
   })) : undefined;
   const player = device.canPlay && audio;
+  const stopping = props.captureNotesReturn !== undefined && quiet && player && voice.can(stop, "Owner");
+  const bindStop = (button: HTMLButtonElement | null) => {
+    if (!button || !stopping) return;
+    return thinScreenDestination(button, () => {
+      const pane = button.closest(`[data-alpha-thin-layer="${voicePlaybackLayer}"]`);
+      const sameClip = (live: VoiceNoteState) => live.showing && live.owner === state.owner && live.note === state.note
+        && live.opened === state.opened && live.revision === state.revision && live.play.ticket === state.play.ticket
+        && runtime.runSync(NoteContent).snapshot().collection === collection;
+      const before = readVoice();
+      if (!pane || !sameClip(before) || before.play.status !== "Loading" || before.halting
+        || before.listen.status === "Loading" || before.writing.outcome === "Sent" || before.handoff.status === "Loading"
+        || before.review.showing || before.sharing) return undefined;
+      return (anchor) => {
+        const after = readVoice();
+        return anchor === pane && pane.contains(button) && button.getAttribute("aria-label") === "Play recording" && !button.disabled
+          && sameClip(after) && after.play.status === "Idle" && !after.halting && !after.unconfirmed;
+      };
+    }, JSON.stringify([state.owner, state.note, state.opened, state.revision, state.play.ticket]), "read");
+  };
   const canPlay = player && current && voice.can(play, "Owner");
   const toggle = voice.can(stop, "Owner") ? () => void voice.send(stop, From.owner) : canPlay ? () => { review.seekTo(undefined); void voice.send(play, From.owner); } : undefined;
   const segments = Array.isArray(data?.segments) ? data.segments : undefined;
@@ -697,7 +719,9 @@ function VoiceNote(props: NoteDetailProps) {
     className="relative inset-auto min-h-0 flex-1"
     title={note === undefined ? "Voice note" : titleOf(note)}
     meta={note === undefined ? "" : [dated(note, collection.readAt), length].filter(Boolean).join(" · ")}
-    playback={player ? { time: length, playing: state.play.status === "Loading", toggle, seek } : undefined}
+    playback={player ? { time: length, playing: state.play.status === "Loading", toggle, seek,
+      toggleProps: stopping ? { ref: bindStop, "data-alpha-thin-control": "notes-voice-note" } : undefined,
+    } : undefined}
     summary={saved?.summary}
     actions={saved?.actions}
     lines={lines}
@@ -709,6 +733,7 @@ function VoiceNote(props: NoteDetailProps) {
     onAskTranscript={canUseTranscript ? () => void voice.send(ask, From.owner) : undefined}
     onCopyTranscript={copy}
     {...thin?.frame}
+    data-alpha-thin-layer={stopping ? voicePlaybackLayer : thin?.frame["data-alpha-thin-layer"]}
     onBack={close}
     feedback={<>
       <TransferNotice runtime={runtime} />

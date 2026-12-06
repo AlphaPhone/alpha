@@ -215,6 +215,7 @@ public final class ThinNotesObservation {
             boolean notesFolderRename = "notes-folder-rename".equals(layer);
             boolean notesChecklist = "notes-checklist-draft".equals(layer);
             boolean notesShare = "notes-share".equals(layer);
+            boolean notesVoicePlayback = "notes-voice-playback".equals(layer);
             boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
             boolean notesDetail = "notes-linked-note".equals(layer) || "notes-voice-note".equals(layer);
             String notesBack = switch (layer) {
@@ -223,10 +224,11 @@ public final class ThinNotesObservation {
                 case "notes-trash", "notes-linked-note", "notes-voice-note" -> "Back to notes";
                 default -> null;
             };
-            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist || notesShare)
+            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist || notesShare || notesVoicePlayback)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
                     || controls.length() > (notesOptions ? 4 : notesChecklist ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
-            if (((notesSelection || notesShare) && controls.length() != 1) || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
+            if (((notesSelection || notesShare || notesVoicePlayback) && controls.length() != 1)
+                || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
@@ -378,6 +380,7 @@ public final class ThinNotesObservation {
                 case "notes-folder-rename" -> "Rename folder";
                 case "notes-checklist-draft" -> "Checklist";
                 case "notes-share" -> "Share";
+                case "notes-voice-playback" -> "Voice note";
                 case "notes-previous-list" -> "Previous notes";
                 case "notes-previous-note" -> "Previous note";
                 case "notes-trash" -> "Recently deleted";
@@ -505,6 +508,8 @@ public final class ThinNotesObservation {
                     || (notesSelection && (id == null || disabled || consequence != null || !"button".equals(role) || !"Done".equals(label)))
                     || ((notesShare || (VIEW.equals(profile.app().id()) && "Close share".equals(label)))
                         && (!notesShare || id == null || disabled || consequence != null || !"button".equals(role) || !"Close share".equals(label)))
+                    || ((notesVoicePlayback || (VIEW.equals(profile.app().id()) && "Stop recording playback".equals(label)))
+                        && (id == null || disabled || consequence != null || !stopsNotesRecording(profile, layer, role, label)))
                     || (((notesChecklist && !notesMore && !notesDone) || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
                         && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))
                     || ((notesEditor(profile, layer) || notesChecklist) && "Done".equals(label)
@@ -659,6 +664,11 @@ public final class ThinNotesObservation {
     public static boolean finishesNotesEditor(Profile profile, String layer, String role, String label) {
         return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier())
             && ("notes-editor".equals(layer) || "notes-checklist-draft".equals(layer)) && "button".equals(role) && "Done".equals(label);
+    }
+
+    public static boolean stopsNotesRecording(Profile profile, String layer, String role, String label) {
+        return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier())
+            && "notes-voice-playback".equals(layer) && "button".equals(role) && "Stop recording playback".equals(label);
     }
 
     private static boolean notesChecklistItem(Profile profile, String layer, String role, String label) {

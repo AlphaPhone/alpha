@@ -62,6 +62,7 @@ export interface NotesScene {
   viewClaimGate?: Promise<void>;
   /** Whether Android fails to confirm that playback stopped, as a player that did not answer its halt. */
   haltRefused?: boolean;
+  haltGate?: Promise<void>;
   /** Each claim and result a renderer sent eliza's views routes, in order. */
   readonly views: { readonly path: "claim" | "result"; readonly body: Record<string, unknown> }[];
   /** Android's microphone and a recorder that runs on the wall clock, where a capture records on the phone; without it the microphone is granted and `tape` is the recorder. */
@@ -465,10 +466,11 @@ export function alphaNotes(scene: NotesScene, calling: () => boolean): Faked {
         scene.playing = { audioId, noteId, offsetMs };
         return new Promise<{ ok: boolean }>((resolve) => { finish = resolve; });
       },
-      halt: () => {
-        if (scene.haltRefused === true) return Promise.resolve({ ok: false });
+      halt: async () => {
+        if (scene.haltGate !== undefined) await scene.haltGate;
+        if (scene.haltRefused === true) return { ok: false };
         ended(true);
-        return Promise.resolve({ ok: true });
+        return { ok: true };
       },
     };
   };

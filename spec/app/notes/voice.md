@@ -413,6 +413,9 @@ Until then the voice note is still playing, and nothing records
 ([Recording](./recording.md), "Capture starts or goes on only while the
 microphone is allowed and free, nothing of Notes plays, the phone is in no
 call, and Notes is in front").
+In standalone Notes, Ask Alpha can press Stop recording playback for the
+current saved voice note. A confirmed stop retires playback still being
+prepared and returns the same note to its Play recording control.
 
 ```quint
 pure def silent(v: VoiceNote): bool = v.play.status != R::Loading

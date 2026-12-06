@@ -1904,6 +1904,41 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    @Test public void admitsOnlyStopOfSignedNotesVoicePlayback() {
+        var policy = AlphaSuitePolicy.defaults();
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(notes.app(), ThinNotesObservation.APP_ACTION);
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        String id = "f54c40df-7eb4-4cfe-ad11-6095294b63c7";
+        String shape = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-voice-playback","revision":10,"controls":[%s]}
+            """;
+        String entry = """
+            {"role":"button","label":"Stop recording playback","id":"%s"}
+            """.formatted(id).strip();
+        String offered = shape.formatted(entry);
+        var stop = ThinNotesObservation.offer(notes, offered);
+        assertNotNull(stop);
+        assertEquals("Voice note", stop.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Stop recording playback", null, false)), stop.controls());
+        assertTrue(ThinNotesObservation.stopsNotesRecording(notes, stop.layer(), "button", "Stop recording playback"));
+        assertFalse(ThinNotesObservation.stopsNotesRecording(notes, "notes-voice-note", "button", "Stop recording playback"));
+        assertFalse(ThinNotesObservation.stopsNotesRecording(wrongCarrier, stop.layer(), "button", "Stop recording playback"));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(photos, offered.replace("\"view\":\"notes\"", "\"view\":\"photos\"")));
+        assertNull(ThinNotesObservation.offer(notes, offered.replace(stop.layer(), "notes-list")));
+        assertNull(ThinNotesObservation.offer(notes, offered.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(notes, offered.replace(",\"id\":\"" + id + "\"", "")));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted("")));
+        for (String label : List.of("Play recording", "Back to notes", "Share", "Private title")) {
+            assertNull(ThinNotesObservation.offer(notes, offered.replace("Stop recording playback", label)));
+        }
+        assertNull(ThinNotesObservation.offer(notes, offered.replace("\"label\":\"Stop recording playback\"",
+            "\"label\":\"Stop recording playback\",\"disabled\":true")));
+        assertNull(ThinNotesObservation.offer(notes, offered.replace("\"label\":\"Stop recording playback\"",
+            "\"label\":\"Stop recording playback\",\"value\":\"Private notes\"")));
+    }
+
     @Test public void admitsOnlyThePendingFieldAndMoreOfASignedNotesChecklist() {
         var policy = AlphaSuitePolicy.defaults();
         var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
