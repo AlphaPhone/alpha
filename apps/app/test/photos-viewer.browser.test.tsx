@@ -5,6 +5,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { photoAction as agentAsks } from "../src/photos/agent.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { Catalog } from "../src/photos/catalog.vibe";
@@ -84,6 +85,59 @@ async function viewing(name: string, launcher: boolean, world = { ...scene(), ph
 }
 
 const backAndTitle = () => [box(button("Back from photo")), box(viewer()?.querySelector("header h1")).left];
+
+it("Clear a filter from the current Photos Library (spec/app/photos/index.md, \"Story: Browse the library\")", async () => {
+  await page.viewport(412, 915);
+  const world = { ...scene(), phone: true };
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  const { alpha } = await openOver(fakeWorld(world), only("view:Photos", "notice"), { world, surface: { mode: "app", view: "Photos" } });
+  const runtime = photosArea.runtime(alpha);
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.tab === "Library");
+  const filter = (text: string) => runtime.runPromise(agentAsks({ type: "photos_filter", text }));
+  const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+  const clear = page.getByRole("button", { name: "Clear filter", exact: true });
+  const offer = () => bridge?.read()?.offer;
+  const offeredClear = (screen: ReturnType<typeof offer>) => screen?.controls.find(({ label }) => label === "Clear filter");
+  const grid = () => document.querySelector("[data-alpha-subview=photos-list]");
+  const originalGrid = grid();
+  const originalRows = structuredClone(world.photos.rows);
+
+  expect(await filter("Private empty term one")).toMatchObject({ shown: 0 });
+  await expect.element(clear).toBeEnabled();
+  const observed = offer();
+  const old = offeredClear(observed);
+  expect(old).toEqual({ label: "Clear filter", role: "button", id: expect.any(String) });
+  expect(JSON.stringify(observed)).not.toMatch(/Private empty term|Park\.jpg|Camera\.jpg/u);
+  expect(await filter("Private empty term two")).toMatchObject({ shown: 0 });
+  await expect.element(page.getByText("Private empty term two 0")).toBeVisible();
+  expect(bridge?.perform(old?.id ?? "")).toBe("refused");
+  await expect.element(clear).toBeEnabled();
+
+  const next = offeredClear(offer())?.id ?? "";
+  const held = Promise.withResolvers<void>();
+  world.photos.listPermittedGate = (query) => query === undefined ? held.promise : undefined;
+  try {
+    expect(bridge?.perform(next)).toBe("pending");
+    await until(alpha, runtime, Library, (state) => state.filter === "Everything" && state.library.status === "Loading");
+    await expect.element(clear).not.toBeInTheDocument();
+    expect(bridge?.status(next)).toBe("pending");
+  } finally {
+    delete world.photos.listPermittedGate;
+    held.resolve();
+  }
+  await expect.poll(() => bridge?.status(next)).toBe("applied");
+  await expect.element(page.getByRole("button", { name: "Park.jpg", exact: true })).toBeVisible();
+  expect([grid(), world.photos.rows, world.photos.saves]).toEqual([originalGrid, originalRows, []]);
+
+  world.photos.rows.splice(0);
+  expect(await filter("No listed photos")).toMatchObject({ shown: 0 });
+  await expect.element(clear).toBeEnabled();
+  const empty = offeredClear(offer())?.id ?? "";
+  const clearing = bridge?.perform(empty);
+  await expect.poll(() => clearing === "pending" ? bridge?.status(empty) : clearing).toBe("applied");
+  await expect.element(page.getByText("No photos", { exact: true })).toBeVisible();
+  expect([grid(), world.photos.rows, world.photos.saves]).toEqual([originalGrid, [], []]);
+});
 
 // spec/app/photos/viewer.md, "Story: Look at a photo or video"; spec/app/photos/viewer.md, "The owner pans a zoomed photo within its frame and shows or hides the controls from the media surface"
 it("Zoom and pan a photo in its frame (spec/app/photos/viewer.md, \"Story: Look at a photo or video\")", async () => {

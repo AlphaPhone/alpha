@@ -395,6 +395,12 @@ pure def sometimesOwnBeforeAsking(s: Photos): bool =
 > told when they are loading, empty, locked, or could not be read, with a
 > way to try again.
 
+In standalone Photos, Ask Alpha can press **Clear filter** on the current
+unlocked Library, including an empty filtered result. Photos confirms it
+when the next unfiltered read appears in the same Library. Changing the
+filter or leaving the Library retires the action. The offer carries the
+control label without the search words, photos or filenames.
+
 ### Only the newest read's answer is shown, only while Photos is showing, and a further page only adds older items
 
 An answer to an older read is refused. An album list answers the Albums

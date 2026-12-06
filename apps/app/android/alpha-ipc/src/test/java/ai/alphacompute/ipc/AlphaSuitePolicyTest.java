@@ -929,6 +929,20 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, added.replace("Photos tools", "Fixture private photo")));
         assertNull(ThinNotesObservation.offer(photos, added.replace("\"role\":\"tab\"", "\"role\":\"button\"")));
         assertNull(ThinNotesObservation.offer(photos, added.replace("[{", "[{\"role\":\"tab\",\"label\":\"Library\"},{")));
+
+        String clear = "{\"role\":\"button\",\"label\":\"Clear filter\",\"id\":\"bdeca617-7afb-4242-905f-ca38754fbceb\"}";
+        var filtered = ThinNotesObservation.offer(photos, added.replace("]}", "," + clear + "]}"));
+        assertNotNull(filtered);
+        assertEquals(List.of("Photos tools", "Library", "Albums", "Clear filter"), filtered.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, filtered.layer(), "button", "Clear filter"));
+        assertTrue(ThinNotesObservation.clearsPhotoFilter(photos, filtered.layer(), "button", "Clear filter"));
+        String selection = tabs.replace("photos-sections", "photos-library-grid").replaceAll("\\[.*]", "[" + clear + "]");
+        assertNotNull(ThinNotesObservation.offer(photos, selection));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, selection));
+        assertNull(ThinNotesObservation.offer(photos, selection.replace("photos-library-grid", "photos-selection")));
+        assertNull(ThinNotesObservation.offer(photos, selection.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(photos, selection.replace(",\"id\":", ",\"privateId\":")));
+        assertNull(ThinNotesObservation.offer(photos, selection.replace("\"label\":", "\"disabled\":true,\"label\":")));
     }
 
     @Test public void photosCropCarriesOnlyItsPublicTitleAndLocalControls() {

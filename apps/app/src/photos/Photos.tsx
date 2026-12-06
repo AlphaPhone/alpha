@@ -9,7 +9,7 @@ import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { canChooseAlbum, canCloseDialog, canEndSelect, canNewAlbum, canRenameAlbum, canStartSelect, chooseAlbum, chooserTakes, chooserTypes, closeAlbum, memoryShown, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
+import { canChooseAlbum, canCloseDialog, canEndSelect, canNarrow, canNewAlbum, canRenameAlbum, canStartSelect, chooseAlbum, chooserTakes, chooserTypes, closeAlbum, memoryShown, narrow, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
@@ -579,6 +579,28 @@ export function Photos({ runtime, alpha }: PhotosProps) {
     } : undefined;
   const gridShowing = ordinaryLibrary && (state.tab === "Library" ? state.album === 0 : album !== undefined);
   const photosGridLayer = album !== undefined ? "photos-album-grid" : hasSections ? "photos-sections" : "photos-library-grid";
+  const clearFilterSurface = standalone && ordinaryLibrary && opened === 0 && state.tab === "Library"
+    && state.album === 0 && unlocked(state) && still(state);
+  const offersClearFilter = clearFilterSurface && state.filter !== "Everything" && owner(clearFilter);
+  const bindClearFilter = (button: HTMLButtonElement | null) => {
+    if (button === null) return undefined;
+    return thinScreenDestination(button, () => {
+      const grid = gridRef.current;
+      const before = currentPhotoState();
+      if (!grid?.contains(button) || !sameSelectionGrid(state, before) || before.selecting
+        || !still(before) || !canNarrow(before, clearFilter.narrowing, clearFilter.query, "Owner")) return undefined;
+      const ticket = narrow(before, clearFilter.narrowing, clearFilter.query, "Owner").state.library.ticket;
+      return (shown) => {
+        const after = currentPhotoState();
+        return shown === grid && gridRef.current === grid && !button.isConnected && unlocked(after) && !after.locked
+          && after.tab === "Library" && after.album === 0 && !after.selecting && after.memory === before.memory
+          && after.filter === "Everything" && after.query === "" && after.shelf.dialog === "NoDialog"
+          && after.library.status === "Loaded" && after.library.ticket === ticket
+          && shown.getAttribute("data-alpha-photos-unfiltered-read") === String(ticket)
+          && shown.querySelector("[data-alpha-grid-line],[data-alpha-photos-empty]")?.checkVisibility() === true;
+      };
+    }, JSON.stringify([state.library.ticket, state.revision, state.density]), "read");
+  };
   const albumLayer = gridShowing && album !== undefined ? photosGridLayer : undefined;
   const albumVisit = standalone && ordinaryLibrary && (albumLayer !== undefined || (albumList && sectionsLayer !== undefined))
     ? [state.album, state.library.ticket].join("/") : undefined;
@@ -706,8 +728,9 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       <Scan runtime={runtime} alpha={alpha} />
       <div key={album ? `album-${state.album}` : "photos"} ref={gridRef} inert={opened !== 0} aria-hidden={opened !== 0 || undefined}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list"
-        data-alpha-thin-layer={cancelStage === undefined ? albumLayer ?? gridLayer ?? sectionsLayer : selectionLayers[cancelStage]}
+        data-alpha-thin-layer={cancelStage === undefined ? albumLayer ?? gridLayer ?? sectionsLayer ?? (clearFilterSurface ? photosGridLayer : undefined) : selectionLayers[cancelStage]}
         data-alpha-thin-describe={albumLayer ? "" : undefined}
+        data-alpha-photos-unfiltered-read={clearFilterSurface && state.filter === "Everything" ? state.library.ticket : undefined}
         data-alpha-photos-return={gridLayer} data-alpha-photo-album={albumVisit}>
         {header}
         {sections && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={memoryAvailable} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => talk({ type: "showTab", tab })} onOpenMemory={() => talk({ type: "showMemory" })} />}
@@ -718,7 +741,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           </Button>
         ))}
         {!inTrash && state.filter !== "Everything" && owner(clearFilter) &&
-          <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" onClear={() => talk(clearFilter)}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
+          <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" onClear={() => talk(clearFilter)}
+            clearButtonProps={offersClearFilter ? { ref: bindClearFilter, "data-alpha-thin-control": photosGridLayer, "data-consequence": "none" } : undefined}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
         {inTrash && bin.expired && <Alert className="mx-4 mb-2">Confirmation expired</Alert>}
         {!inTrash && dialog === "NoDialog" && albumOutcome && <Alert className="mx-4 mb-2">{albumOutcome}</Alert>}
         {albumList && <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-4", dockClearance)} data-alpha-app-scroll="photos">
@@ -748,7 +772,9 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           <MediaGrid rows={rows} runtime={runtime} revision={inTrash ? bin.revision : state.revision} trash={inTrash} density={state.density} resize={resize} selection={selection ? selectedSet : undefined} grouped={!album && !inTrash}
             day={startOfDay(latest)} now={inTrash ? latest : undefined} open={openFromGrid} start={!selection && canStart ? startWith : undefined} more={canMore ? more : undefined} />}
         {status === "Loading" && <div role="status" aria-label="Loading photos" className="grid place-items-center p-5"><Spinner /></div>}
-        {status === "Loaded" && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35" icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={inTrash ? "Trash empty" : state.filter !== "Everything" ? "No matches" : "No photos"} />}
+        {status === "Loaded" && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35"
+          data-alpha-photos-empty={clearFilterSurface && state.filter === "Everything" ? "" : undefined}
+          icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={inTrash ? "Trash empty" : state.filter !== "Everything" ? "No matches" : "No photos"} />}
         {status === "Failed" && <EmptyState className="m-4" icon={<Image className="size-7" />} title={state.locked && !inTrash ? "Unlock the phone, then reopen Photos" : "Couldn’t load"}>
           {(inTrash ? binOwner({ type: "retry" }) : owner({ type: "retry" })) && <Button variant="secondary" onClick={() => inTrash ? binTalk({ type: "retry" }) : talk({ type: "retry" })}>Try again</Button>}
         </EmptyState>}

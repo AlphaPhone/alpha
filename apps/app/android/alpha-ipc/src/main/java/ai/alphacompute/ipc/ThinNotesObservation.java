@@ -145,6 +145,12 @@ public final class ThinNotesObservation {
             && "contacts-list".equals(layer) && "button".equals(role) && label != null && CONTACTS_LIST_READS.contains(label);
     }
 
+    public static boolean clearsPhotoFilter(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "photos".equals(profile.app().id())
+            && ("photos-sections".equals(layer) || "photos-library-grid".equals(layer))
+            && "button".equals(role) && "Clear filter".equals(label);
+    }
+
     public static boolean stepsBrowserFind(Profile profile, String layer, String role, String label) {
         return profile != null && "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "browser-find".equals(layer) && "button".equals(role) && label != null && BROWSER_FIND_STEPS.contains(label);
@@ -274,8 +280,9 @@ public final class ThinNotesObservation {
             if (remindersOverview && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (voicemailPlayback && (!phoneVoicemailPlayback(profile, layer) || controls.length() != 1)) return null;
             if (photoAlbum && (!photos || controls.length() > 2)) return null;
-            if (photoSections && (!photos || controls.length() > 3)) return null;
-            if ((photoLibrary || photoAlbumTools || photoSelectionTools || photoSelection || photoAlbumChooser) && (!photos || controls.length() != 1)) return null;
+            if (photoSections && (!photos || controls.length() > 4)) return null;
+            if (photoLibrary && (!photos || controls.length() > 2)) return null;
+            if ((photoAlbumTools || photoSelectionTools || photoSelection || photoAlbumChooser) && (!photos || controls.length() != 1)) return null;
             if (photoSelectedItems && (!photos || controls.length() > 2)) return null;
             if ((photoName || photoRenameTools) && (!photos || controls.length() > 2)) return null;
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
@@ -399,6 +406,7 @@ public final class ThinNotesObservation {
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
                 boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;
+                boolean clearPhotoFilter = id != null && !disabled && consequence == null && clearsPhotoFilter(profile, layer, role, label);
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
@@ -422,8 +430,9 @@ public final class ThinNotesObservation {
                     || (files && "Select".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (fileDestinationTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
                     || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
-                    || (photoSections && !(photoTools || photoTab))
-                    || (photoLibrary && !photoTools)
+                    || (photoSections && !(photoTools || photoTab || clearPhotoFilter))
+                    || (photoLibrary && !(photoTools || clearPhotoFilter))
+                    || (photosApp && "Clear filter".equals(label) && !clearPhotoFilter)
                     || (photoSelectionTools && (id == null || !"button".equals(role) || !"Select".equals(label)))
                     || ((photoSelection || photoSelectedItems || photoAlbumChooser) && (id == null || !"button".equals(role) || !photoSelectionControl(layer, label)))
                     || (photoAlbumTools && (id == null || !"button".equals(role) || !"New album".equals(label)))

@@ -200,6 +200,7 @@
     {"id":"photos.standalone-crop","area":"photos","kind":"flow","what":"Open Crop for the current still photo, choose or reset its aspect, and cancel back to its unsaved edit","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.see-open-album","area":"photos","kind":"see","what":"Describe the open album in standalone Photos while keeping its name and media private","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.library-tab","area":"photos","kind":"button","what":"Show the library, from Photos or from Home","cases":["camera-photos.library","camera-photos.library-from-home"],"journeys":["photos.test.tsx"]},
+    {"id":"photos.standalone-clear-filter","area":"photos","kind":"button","what":"Clear the current Photos Library filter and confirm the visible unfiltered read","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.open-photo","area":"photos","kind":"crud-read","resource":"photo","what":"Open a photo in the viewer","cases":["camera-photos.open-first-photo","camera-photos.close-first-photo"],"journeys":["photos-viewer.test.tsx","photos-viewer.browser.test.tsx"]},
     {"id":"photos.viewer-back","area":"photos","kind":"button","what":"Return from the standalone viewer to its library or album","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
     {"id":"photos.viewer-info","area":"photos","kind":"button","what":"Open and close the standalone photo or video info sheet while keeping its contents private","cases":[],"journeys":["photos-viewer.browser.test.tsx"]},
