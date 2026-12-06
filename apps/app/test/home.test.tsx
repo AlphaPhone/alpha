@@ -892,7 +892,7 @@ describe("Home on a phone", () => {
     expect(world.launcher.shades).toBe(0);
 
     // spec/app/home/index.md, "When Android has not answered in time the wait ends; Alpha says nothing of an app, and says Android did not answer about the shade"
-    await pulled();
+    await pulled(68.38, -7.95);
     await until(alpha, homes, Home.Machine, (h) => h.handoff.attempt.outcome === "Sent");
     await later(alpha, 5_000);
     await until(alpha, homes, Home.Machine, (h) => h.handoff.attempt.outcome === "Unknown");
