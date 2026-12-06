@@ -14,9 +14,9 @@ import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
 import type { Preset } from "../../gen/app__workflows__schedule.ts";
 import { bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { thinScreenConfirmation, thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { type DraftOperation, DraftWords, appendDraft, available, describeDraft, discardDraft, keepMyDraft, removeDraftStep, renameDraft, takeSavedDraft, adoptGeneratedDraft } from "./authoring.vibe";
+import { type DraftOperation, DraftWords, appendDraft, available, describeDraft, discardDraft, keepMyDraft, manualWorkflowSaveReview, removeDraftStep, renameDraft, saveReviewedWorkflow, takeSavedDraft, adoptGeneratedDraft } from "./authoring.vibe";
 
 interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | GenerateMachine | RunsMachine | DraftWords>, "runtime"> {
   readonly owner: number;
@@ -362,6 +362,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
     && current.shown === current.draft.edits && current.review.shown === current.review.revision;
   const mayReview = mayOfferPrompt && !state.save.offered && builder.can(review);
   const pendingReview = showingReview(state);
+  const mayPrepareSave = pendingReview && manualWorkflowSaveReview(state, draft) !== undefined;
   const bindReview = (button: HTMLButtonElement | null) => {
     if (!button) return;
     return thinScreenDestination(button, () => {
@@ -385,6 +386,23 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
           && keptForReview(after) && !after.review.showing;
       };
     }, draftRevision);
+  };
+  const bindSaveReview = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return thinScreenReview(button, draft, async () => {
+      const editor = builderRef.current;
+      const dialog = reviewRef.current;
+      const mounted = () => editor !== null && builderRef.current === editor && dialog !== null
+        && reviewRef.current === dialog && dialog.isConnected && dialog.contains(button);
+      if (!mounted() || draftWords.snapshot() !== draft) return undefined;
+      const held = manualWorkflowSaveReview(readBuilder(), draft);
+      if (!held) return undefined;
+      return {
+        title: "Save workflow",
+        detail: held.detail,
+        perform: (approved) => runtime.runPromise(saveReviewedWorkflow(held, mounted, approved)),
+      };
+    });
   };
   const stepScreen: StepScreen | undefined = mayOfferPrompt ? {
     draft: draftRevision,
@@ -534,7 +552,8 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
       )}
       {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Not saved</Alert>}
       <ConfirmDialog {...(pendingReview ? {
-        screenReview: { layer: saveReviewLayer, title: "Review workflow", ref: reviewRef, cancel: { layer: builderLayer, ref: bindCancelReview } },
+        screenReview: { layer: saveReviewLayer, title: "Review workflow", ref: reviewRef,
+          cancel: { layer: builderLayer, ref: bindCancelReview }, confirm: mayPrepareSave ? bindSaveReview : undefined },
       } : { withheld: true })}
         open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
         confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)} onCancel={() => tell(cancelReview)}>

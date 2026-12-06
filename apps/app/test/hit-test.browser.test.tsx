@@ -878,12 +878,18 @@ describe("Browser hit-test", () => {
     world.workflows.catalogGeneration = 1;
     const mutations: string[] = [];
     const workflowRequests: string[] = [];
+    const savedRequests: unknown[] = [];
+    let savePending: Promise<void> | undefined;
     const { agent } = services(world);
-    const { alpha } = await openOver(fakeWorld(world, { agent: (request) => {
+    const { alpha } = await openOver(fakeWorld(world, { agent: async (request) => {
       const { pathname } = new URL(request.url);
       if (/^\/api\/(?:workflow\/|triggers|scheduled-tasks)/u.test(pathname)) {
         workflowRequests.push(pathname);
         if (request.method !== "GET") mutations.push(pathname);
+      }
+      if (pathname === "/api/workflow/phone/workflows" && request.method === "POST") {
+        savedRequests.push(await request.clone().json());
+        await savePending;
       }
       return agent(request);
     } }), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
@@ -1006,18 +1012,22 @@ describe("Browser hit-test", () => {
     const saveReview = page.getByRole("alertdialog", { name: `Save “${draftName}”?`, exact: true });
     await expect.element(saveReview).toBeVisible();
     await expect.element(saveReview.getByRole("button", { name: "Save workflow", exact: true })).toBeEnabled();
+    expect(thinBridge()?.read()?.reviewOffer?.controls).toEqual([
+      { label: "Save workflow", id: expect.any(String) },
+    ]);
     expect(thinOffer()).toMatchObject({ layer: "workflows-save-review", controls: [
       { role: "button", label: "Cancel", id: expect.any(String) },
+      { role: "button", label: "Save workflow", consequence: "outward" },
     ] });
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Cancel"]);
+    expect(thinOffer()?.controls.find(({ label }) => label === "Save workflow")?.id).toBeUndefined();
     const reviewScreen = JSON.stringify(thinBridge()?.read());
     expect(reviewScreen).not.toContain(draftName);
-    expect(reviewScreen).not.toMatch(/Save workflow|Runs only/u);
+    expect(reviewScreen).not.toContain("Runs only");
     const visibleReview = seeScreen(document);
     expect(visibleReview?.layer).toBe("Review workflow");
-    expect(visibleReview?.controls.map(({ control }) => control.label)).toEqual(["Cancel"]);
+    expect(visibleReview?.controls.map(({ control }) => control.label)).toEqual(["Cancel", "Save workflow"]);
     expect(visibleReview?.text).not.toContain(draftName);
-    expect(visibleReview?.text).not.toMatch(/Save workflow|Runs only/u);
+    expect(visibleReview?.text).not.toContain("Runs only");
     const staleCancel = thinOffer()?.controls.find(({ label }) => label === "Cancel")?.id ?? "";
     expect(staleCancel).not.toBe("");
     await saveReview.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -1205,12 +1215,63 @@ describe("Browser hit-test", () => {
     await expect.element(name).toHaveValue(draftName);
     await expect.element(steps.getByRole("listitem").nth(0)).toHaveTextContent("Supplied text");
     await expect.element(steps.getByRole("listitem").nth(1)).toHaveTextContent("Compose text");
-    await actThin("Back");
+    expect({ created: world.workflows.created, changes: world.workflows.changes, run: world.workflows.run }).toEqual({ created: [], changes: [], run: false });
+
+    const prepareSave = async () => {
+      const bridge = thinBridge();
+      const offered = bridge?.read();
+      const id = offered?.reviewOffer?.controls.find(({ label }) => label === "Save workflow")?.id;
+      if (!bridge || !id) throw new Error("The current workflow has no Save review");
+      expect(JSON.stringify(offered)).not.toContain(draftName);
+      expect(bridge.perform(id)).toBe("refused");
+      expect(bridge.prepare(id)).toBe("pending");
+      await expect.poll(() => bridge.reviewStatus(id)).toMatchObject({ status: "prepared", reviewTitle: "Save workflow",
+        reviewDetail: `Save “${draftName}” in Workflows on your current Alpha agent. It starts turned off and runs only when you start it.` });
+      const prepared = bridge.reviewStatus(id);
+      if (typeof prepared === "string") throw new Error("The workflow review was not prepared");
+      return { bridge, nonce: prepared.reviewNonce };
+    };
+    reviewWorkflow.element().scrollIntoView({ block: "center" });
+    await actThin("Review workflow");
+    const declined = await prepareSave();
+    declined.bridge.read();
+    expect(declined.bridge.commit(declined.nonce)).toBe("refused");
+    const staleSave = await prepareSave();
+    await saveReview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(saveReview).not.toBeInTheDocument();
+    await name.fill("Revised after review");
+    expect(staleSave.bridge.commit(staleSave.nonce)).toBe("refused");
+    await name.fill(draftName);
+    await expect.element(reviewWorkflow).toBeEnabled();
+    reviewWorkflow.element().scrollIntoView({ block: "center" });
+    await actThin("Review workflow");
+    const approved = await prepareSave();
+    expect(mutations).toEqual([]);
+    const writer = Promise.withResolvers<void>();
+    savePending = writer.promise;
+    try {
+      expect(approved.bridge.commit(approved.nonce)).toBe("pending");
+      await expect.poll(() => savedRequests.length).toBe(1);
+      expect(approved.bridge.status(approved.nonce)).toBe("pending");
+      expect(approved.bridge.commit(approved.nonce)).toBe("refused");
+      expect(world.workflows.created).toEqual([]);
+    } finally {
+      writer.resolve();
+    }
+    await expect.poll(() => approved.bridge.status(approved.nonce)).toBe("applied");
+    expect(savedRequests).toEqual([expect.objectContaining({ spec: expect.objectContaining({
+      name: draftName, trigger: { kind: "manual" }, steps: [
+        expect.objectContaining({ operation: "supplied_text", text: draftText }),
+        expect.objectContaining({ operation: "compose_draft", prefix: prefixText, suffix: suffixText }),
+      ],
+    }) })]);
     await expect.element(name).not.toBeInTheDocument();
     expect(thinOffer()?.layer).toBe("workflows-add-more");
     await actThin("Back");
-    await expect.element(page.getByRole("list", { name: "Workflows", exact: true })).toBeVisible();
-    expect({ created: world.workflows.created, changes: world.workflows.changes, run: world.workflows.run }).toEqual({ created: [], changes: [], run: false });
+    await expect.element(page.getByRole("list", { name: "Workflows", exact: true }).getByText(draftName, { exact: true })).toBeVisible();
+    expect(world.workflows.created).toEqual([expect.objectContaining({ name: draftName, active: false })]);
+    expect(world.workflows.saves.size).toBe(1);
+    expect([world.workflows.changes, world.workflows.run]).toEqual([[], false]);
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

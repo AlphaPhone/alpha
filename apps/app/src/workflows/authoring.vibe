@@ -126,6 +126,51 @@ function specification(state: Build.Builder, draft: Draft): PhoneWorkflowSpec {
     ...(device === undefined ? {} : { device }) }
 }
 
+export interface WorkflowSaveReview {
+  readonly draft: Draft
+  readonly base: number
+  readonly edits: number
+  readonly review: number
+  readonly attempt: number
+  readonly saved: number
+  readonly detail: string
+}
+
+export function manualWorkflowSaveReview(state: Build.Builder, draft: Draft): WorkflowSaveReview | undefined {
+  if (state.owner <= 0 || draft.owner !== state.owner || state.workflow !== 0 || state.version !== 0
+    || state.when.preset !== "Manual" || state.save.offered || !Build.canConfirmSave(state, false)
+    || state.shown !== state.draft.edits || draft.catalog === undefined || draft.steps.length === 0
+    || draft.steps.some(({ operation }) => operation !== "supplied_text" && operation !== "compose_draft")) return undefined
+  const name = draft.name.trim()
+  if (name === "" || /[\p{Cc}\u2028\u2029]/u.test(name)) return undefined
+  const detail = `Save “${name}” in Workflows on your current Alpha agent. It starts turned off and runs only when you start it.`
+  return { draft, base: state.draft.base, edits: state.draft.edits, review: state.review.revision,
+    attempt: state.save.attempt.id, saved: state.saved, detail }
+}
+
+/** Files the same builder event as the owner and waits for the accepted attempt's typed answer. */
+export effect function saveReviewedWorkflow(held: WorkflowSaveReview, mounted: () => boolean,
+  approved: () => Promise<boolean>): ("applied" | "refused" | "uncertain")!!(DraftWords | Build.Machine) {
+  if (!(tryPromise(approved) catch () => false)) return "refused"
+  const builder = try Build.Machine
+  const words = try DraftWords
+  const current = (state: Build.Builder) => mounted() && words.snapshot() === held.draft
+    && state.draft.base === held.base && state.draft.edits === held.edits && state.review.revision === held.review
+    && state.save.attempt.id === held.attempt && state.saved === held.saved
+    && manualWorkflowSaveReview(state, held.draft) !== undefined
+  const accepted = builder.send({ type: "confirmSave", unfinished: false }, current) catch () => undefined
+  const filed = accepted?.out.find((item) => item.tag === "SaveWorkflow")
+  if (filed === undefined) return "refused"
+  const ticket = filed.id
+  const answers = Stream.filter(builder.changes, (state) => state.owner !== held.draft.owner || state.save.attempt.id > ticket
+    || (state.save.attempt.id === ticket && !state.save.live))
+  const ended = timeout(Stream.runHead(answers), "5 seconds") catch () => Option.none()
+  const status = Option.getOrUndefined(ended)
+  if (status === undefined || status.owner !== held.draft.owner || status.save.attempt.id !== ticket) return "uncertain"
+  if (status.save.attempt.outcome === "Refused") return "refused"
+  return status.save.attempt.outcome === "Confirmed" && status.saved === held.saved + 1 && !status.open ? "applied" : "uncertain"
+}
+
 const draftKey = (scope: string) => `alpha/workflows/draft/${encodeURIComponent(scope)}`
 const saveKey = (scope: string) => `${draftKey(scope)}/submit`
 
@@ -307,7 +352,8 @@ effect function save(id: number, revision: number): Build.Event!!Needs {
   const words = try box.view()
   const catalog = words.catalog
   const scope = ownerAt() catch () => ""
-  if (catalog === undefined || state.shown !== revision || words.owner !== state.owner || !(try (try Rows).sameOwner(scope, state.owner))) return refused
+  if (catalog === undefined || !state.save.live || state.save.attempt.id !== id || state.shown !== revision
+    || words.owner !== state.owner || !(try (try Rows).sameOwner(scope, state.owner))) return refused
   if (words.steps.some(phoneStepUsesDevice)) {
     const actual = try (try MediaReview).workflowDevice()
     if (actual === undefined || actual.installationId !== words.device?.installationId || actual.enrollmentId !== words.device?.enrollmentId) return refused

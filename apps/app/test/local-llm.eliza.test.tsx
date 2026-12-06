@@ -269,6 +269,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Cancel" },
       },
       {
+        text: "Press Save workflow", view: "workflows", layer: "workflows-save-review", ownerApproval: true,
+        controls: [{ role: "button", label: "Cancel" }, { role: "button", label: "Save workflow", consequence: "outward" }],
+        operation: { type: "screen_press", label: "Save workflow" },
+      },
+      {
         text: "Press Refresh list", view: "workflows", layer: "workflows-filters",
         controls: [{ role: "button", label: "Refresh list" }],
         operation: { type: "screen_press", label: "Refresh list" },
@@ -1226,18 +1231,22 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         const reply = await readReplyStream(Readable.from([Buffer.from(answer.sseText)]));
         expect(reply.kind).toBe("Done");
         if (reply.kind !== "Done") throw new Error("The exact screen turn did not finish");
-        if (reply.text !== "I’ve prepared that action.") {
+        const ownerApproval = "ownerApproval" in request && request.ownerApproval;
+        const acknowledgement = ownerApproval ? "Review this action on your phone." : "I’ve prepared that action.";
+        if (reply.text !== acknowledgement) {
           const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
           const shape = Schema.decodeUnknownOption(Schema.Struct({
             proposals: Schema.Array(Schema.Struct({ payload: Schema.Struct({ requestMessageId: Schema.String }) })),
           }))(listed.body);
           const hasProposal = shape._tag === "Some" && shape.value.proposals.some(({ payload }) => payload.requestMessageId === reply.userMessageId);
           expect(reply.text, JSON.stringify({ index, hasProposal, proposalStatus: listed.status,
-            traffic: exactModelTraffic.slice(trafficStart), actionResults: (reply.actionResults ?? []).map(({ action }) => action) })).toBe("I’ve prepared that action.");
+            traffic: exactModelTraffic.slice(trafficStart), actionResults: (reply.actionResults ?? []).map(({ action }) => action) })).toBe(acknowledgement);
         }
         expect(reply.actionResults).toMatchObject([{
           action: "PROPOSE_DEVICE_ACTION",
-          data: { proposalId: expect.any(String), state: "pending", executed: false, awaitingDeviceExecution: true },
+          data: { proposalId: expect.any(String), state: "pending", executed: false,
+            ...(ownerApproval ? { approvalRequired: true, awaitingUserInput: true } : { awaitingDeviceExecution: true }),
+          },
         }]);
         requestMessageIds.push(reply.userMessageId);
       }

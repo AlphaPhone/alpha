@@ -403,6 +403,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("workflows-clock-alarms", "workflows-add")));
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("Close Clock", "Confirm Clock request")));
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+
     }
 
     @Test public void admitsOnlyTheSignedWorkflowStepSourceField() {
@@ -493,6 +494,18 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("Cancel", "Send again")));
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"id\"", "\"title\"")));
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+        String save = offered.replace("}]}", "},{\"role\":\"button\",\"label\":\"Save workflow\",\"consequence\":\"outward\"}]}");
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String prepared = """
+            {"layer":"workflows-save-review","revision":12,"controls":[{"label":"Save workflow","id":"%s"}]}
+            """.formatted(handle);
+        var reviewed = ThinNotesObservation.offer(workflows, save);
+        assertNotNull(reviewed);
+        assertEquals(Map.of("Save workflow", handle), ThinNotesObservation.reviewOffer(workflows, reviewed, prepared));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(wrongCarrier, reviewed, prepared));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(workflows, offer, prepared));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(workflows, reviewed, prepared.replace("\"revision\":12", "\"revision\":13")));
+        assertNull(ThinNotesObservation.offer(workflows, save.replace("\"consequence\":\"outward\"", "\"id\":\"" + handle + "\"")));
     }
 
     @Test public void admitsOnlyTheSignedWorkflowRefreshAndRetryReads() {

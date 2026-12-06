@@ -364,7 +364,7 @@ public final class ThinNotesObservation {
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
             if (workflowsClock && (!workflows || controls.length() != 1)) return null;
             if ((workflowsInput || workflowsOperation) && !workflows) return null;
-            if (workflowsReview && (!workflows || controls.length() != 1)) return null;
+            if (workflowsReview && (!workflows || controls.length() < 1 || controls.length() > 2)) return null;
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
@@ -496,9 +496,14 @@ public final class ThinNotesObservation {
                 String id = control.opt(ID) instanceof String value ? value : null;
                 if ("Input from".equals(label) && (!workflows || !"workflows-step-draft".equals(layer)
                     || !"field".equals(role) || disabled || consequence != null || id == null)) return null;
-                if ((workflowsReview || "Review workflow".equals(label)) && (!workflows || !"button".equals(role)
-                    || disabled || consequence != null || id == null
-                    || (workflowsReview ? !"Cancel".equals(label) : !"workflows-step-draft".equals(layer)))) return null;
+                if ("Review workflow".equals(label) && (!workflows || !"workflows-step-draft".equals(layer)
+                    || !"button".equals(role) || disabled || consequence != null || id == null)) return null;
+                if (workflowsReview && (!"button".equals(role) || disabled || switch (label) {
+                    case "Cancel" -> consequence != null || id == null;
+                    case "Save workflow" -> !"outward".equals(consequence) || id != null;
+                    default -> true;
+                })) return null;
+                if ("Save workflow".equals(label) && !workflowsReview) return null;
                 String workflowReadLayer = switch (label) {
                     case "Refresh list" -> "workflows-filters";
                     case "Retry workflows" -> "workflows-list";
@@ -689,6 +694,7 @@ public final class ThinNotesObservation {
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
             if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
+            if (workflowsReview && allowed.stream().noneMatch(control -> "Cancel".equals(control.label()))) return null;
             return new Offer(revision.longValue(), layer, List.copyOf(allowed), publicTitle);
         } catch (JSONException | IllegalArgumentException invalid) {
             return null;
@@ -842,6 +848,7 @@ public final class ThinNotesObservation {
         String label = switch (profile.app().id()) {
             case "files" -> "files-new-folder".equals(offer.layer()) ? "Create" : null;
             case "contacts" -> "contacts-new".equals(offer.layer()) ? "Save" : null;
+            case "workflows" -> APP_ACTION.equals(profile.carrier()) && "workflows-save-review".equals(offer.layer()) ? "Save workflow" : null;
             case "reminders" -> {
                 if (!APP_ACTION.equals(profile.carrier()) || !"reminders-list-draft".equals(offer.layer())) yield null;
                 var actions = offer.controls().stream().map(Control::label)
