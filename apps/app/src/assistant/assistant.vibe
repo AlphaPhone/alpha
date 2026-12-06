@@ -2199,7 +2199,10 @@ const reached = started(effect {
     const settled = immediate !== undefined || current?.available !== true || current.state === "stopped"
     const first = Stream.succeed({ next: immediate, settled })
     if (settled) return first
-    return Stream.concat(first, Stream.map(Stream.fromEffect(timeout(waitForAuthority, patience) catch () => undefined), (next) => ({ next, settled: true })))
+    return Stream.concat(first, Stream.fromEffect(effect {
+      const next = timeout(waitForAuthority, patience) catch () => undefined
+      return { next, settled: true }
+    }))
   }))
   const reach = (ready: boolean) => contained(conversation.send({ type: "reach", ready }, (state) => Conversation.enabled(state, { type: "reach", ready })), "telling Ask Alpha whether the agent is ready")
   try Stream.runForEach(status, effect ({ next, settled }) => {
