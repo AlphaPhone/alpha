@@ -1,6 +1,6 @@
 // spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"
 import type {
-  SlackAccountView, SlackActivityView, SlackConversationView, SlackDraftView, SlackMessageView, SlackSendRequest, SlackUserView,
+  SlackAccountView, SlackActivityView, SlackCommandCatalogEntry, SlackConversationView, SlackDraftView, SlackMessageView, SlackSendRequest, SlackUserView,
 } from "@elizaos/plugin-slack-client";
 import {
   isHttpsUrl,
@@ -67,7 +67,24 @@ export interface SlackScene {
   revoked: string[];
   /** What the messages were searched for, in order. */
   readonly searched: string[];
+  readonly commands: SlackCommandCatalogEntry[];
+  readonly ranCommands: Array<{
+    readonly accountId: string;
+    readonly channel: string;
+    readonly command: string;
+    readonly text?: string | undefined;
+    readonly threadTs?: string | undefined;
+  }>;
 }
+
+const DEFAULT_SLACK_COMMANDS: SlackCommandCatalogEntry[] = [
+  { name: "me", usage: "/me <action>", description: "Send an action message in this conversation" },
+  { name: "shrug", usage: "/shrug <text>", description: "Append a shrug to your message" },
+  { name: "topic", usage: "/topic <text>", description: "Set the topic for this conversation" },
+  { name: "leave", usage: "/leave", description: "Leave the current channel" },
+  { name: "mute", usage: "/mute", description: "Mute notifications for this conversation" },
+  { name: "unmute", usage: "/unmute", description: "Unmute notifications for this conversation" },
+];
 
 export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/callback"): SlackScene {
   return {
@@ -80,6 +97,8 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
     joins: { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
     started: new Set(), marked: [], posted: [], uploadedFiles: [], revoked: [], searched: [], userLookups: [],
+    commands: DEFAULT_SLACK_COMMANDS.map((entry) => ({ ...entry })),
+    ranCommands: [],
   };
 }
 
@@ -349,6 +368,61 @@ export function slackRoutes(scene: SlackScene): Route[] {
             : rest === "messages/edit" ? { ...one, text: String(body.text), edited: true }
             : { ...one, reactions: body.add === true ? [...one.reactions.filter((r) => r.name !== body.name), { name: String(body.name), count: 1, mine: true }] : one.reactions.filter((r) => r.name !== body.name) }));
           return Response.json(done);
+        }
+        if (get && rest === "commands") {
+          return Response.json({ commands: scene.commands });
+        }
+        if (!get && rest === "commands") {
+          const channel = typeof body.channel === "string" ? body.channel : "";
+          const rawCmd = typeof body.command === "string" ? body.command.trim().replace(/^\/+/u, "").toLowerCase() : "";
+          const text = typeof body.text === "string" ? body.text.trim() : "";
+          const threadTs = typeof body.threadTs === "string" ? body.threadTs : undefined;
+          const target = conversations.find((one) => one.id === channel);
+          if (target === undefined) return refused(404, "SLACK_NO_CONVERSATION");
+          const allowed = scene.commands.some((entry) => entry.name === rawCmd);
+          if (!allowed) return Response.json({ error: { code: "SLACK_UNKNOWN_COMMAND", message: `Unknown command /${rawCmd}.` } }, { status: 400 });
+          if ((rawCmd === "me" || rawCmd === "shrug" || rawCmd === "topic") && text === "") {
+            return Response.json({ error: { code: "SlackBadRequest", message: "Unsupported Slack slash command or missing required arguments." } }, { status: 400 });
+          }
+          if (rawCmd === "me" && threadTs !== undefined) {
+            return Response.json({ error: { code: "SlackBadRequest", message: "Slack /me messages cannot be posted inside a thread." } }, { status: 400 });
+          }
+          scene.ranCommands.push({
+            accountId: owner.accountId,
+            channel,
+            command: rawCmd,
+            ...(text === "" ? {} : { text }),
+            ...(threadTs === undefined ? {} : { threadTs }),
+          });
+          if (rawCmd === "me" || rawCmd === "shrug") {
+            const ts = `1700003${String(scene.ranCommands.length).padStart(3, "0")}.000100`;
+            const postedText = rawCmd === "shrug" ? `${text} \u00af\\_(\u30c4)_/\u00af` : text;
+            const posted: SlackMessageView = {
+              ts,
+              user: owner.userId,
+              userName: owner.userName,
+              text: postedText,
+              replyCount: 0,
+              reactions: [],
+              edited: false,
+              own: true,
+              ...(threadTs === undefined ? {} : { threadTs }),
+            };
+            const shown = scene.messages.get(key(owner.accountId, channel)) ?? [];
+            scene.messages.set(key(owner.accountId, channel), [posted, ...shown]);
+            return Response.json({ ok: true, kind: "posted", message: `Ran /${rawCmd}.`, ts });
+          }
+          if (rawCmd === "topic") {
+            scene.conversations.set(owner.accountId, conversations.map((one) => one.id === channel ? { ...one, topic: text } : one));
+            return Response.json({ ok: true, kind: "updated", message: "Updated channel topic." });
+          }
+          if (rawCmd === "mute" || rawCmd === "unmute") {
+            const muted = rawCmd === "mute";
+            scene.conversations.set(owner.accountId, conversations.map((one) => one.id === channel ? { ...one, muted } : one));
+            return Response.json({ ok: true, kind: "muted", message: muted ? "Muted conversation." : "Unmuted conversation." });
+          }
+          scene.conversations.set(owner.accountId, conversations.filter((one) => one.id !== channel));
+          return Response.json({ ok: true, kind: "left", message: "Left channel." });
         }
         if (get && rest === "search") {
           const query = (url.searchParams.get("query") ?? "").toLowerCase();
