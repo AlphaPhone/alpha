@@ -848,8 +848,10 @@ gh run download "$PIXEL_RUN" --repo AlphaPhone/alpha \
    suitable C has not been cut yet.
 5. Exercise withdrawal of applied B and supersession by C separately on the spare.
    For each, record B's digest, the update engine state, the active and next-boot
-   slots, whether automatic reboot stayed on hold, and the fingerprint after an
-   ordinary reboot. Keep device-bound challenges private. Use the [protected owner
+   slots and whether automatic reboot stayed on hold. While an applied B is held,
+   an ordinary power cycle can still boot B. Keep the spare powered until the
+   owner decision takes effect, then record the next boot's fingerprint and slot.
+   Keep device-bound challenges private. Use the [protected owner
    decision workflow](#authorize-a-held-os-update) for each case. After withdrawal,
    verify recovery retains the source and refuses the same applied artifact. After
    supersession, verify the owner can finish the exact applied build B.
@@ -1004,8 +1006,86 @@ holds provisioning until there is a compatible image. Android continues to repor
 Alpha release-key base. A launcher update changes only the app.
 Install this first signed, enabled image once on the backed-up, release-key pilot under the
 physical operator's control. Build, sign and publish a newer compatible OS release through
-the same workflow, then verify that the enrolled pilot downloads, installs and boots that
-release unattended before expanding deployment.
+the same workflow, then verify its unattended installation on the enrolled pilot before expanding deployment.
+
+### Observe a production OS update on the Pixel
+
+Use the USB workstation with Android Platform Tools and `jq`. Set `ANDROID_SERIAL` to the
+approved physical Pixel 10a and `A_RECORD` to the verified baseline `release-record.json`.
+Start before the successor is offered. Unlock the system user once, connect validated
+unmetered Wi-Fi, and let the display sleep with the phone idle and charging. Leave Update,
+the job scheduler, sideload and reboot controls untouched throughout this observation.
+The cable recovery drill has its own `aosp ota apply` journal. The launcher has a separate
+[PackageInstaller receipt](#check-the-update-channels-and-a-phone).
+
+In one Bash session, capture the source boot and start collecting the two Android log tags.
+The files contain private device identifiers. The updater is `ai.eliza.systemupdater`.
+
+```bash
+set -euo pipefail
+umask 077
+evidence=$(mktemp -d)
+phone() { adb -s "${ANDROID_SERIAL:?select the enrolled Pixel}" "$@"; }
+snapshot() {
+  local dir="$1"
+  mkdir "$dir"
+  phone shell cat /proc/sys/kernel/random/boot_id > "$dir/boot"
+  phone get-serialno > "$dir/serial"
+  phone shell getprop ro.product.device > "$dir/device"
+  phone shell getprop ro.build.fingerprint > "$dir/fingerprint"
+  phone shell getprop ro.boot.slot_suffix > "$dir/slot"
+  phone shell settings get global boot_count > "$dir/count"
+  phone shell getprop sys.boot.reason > "$dir/reason"
+  test "$(cat "$dir/device")" = stallion && test "$(phone shell getprop sys.boot_completed)" = 1 || return 1
+  test -n "$(cat "$dir/boot")" && test "$(cat "$dir/boot")" = "$(phone shell cat /proc/sys/kernel/random/boot_id)" || return 1
+}
+snapshot "$evidence/before"
+test "$(cat "$evidence/before/fingerprint")" = "$(jq -er '.build.fingerprint' "$A_RECORD")"
+case "$(cat "$evidence/before/slot")" in _a) expected=_b ;; _b) expected=_a ;; *) exit 1 ;; esac
+uid=$(phone shell cmd package list packages -U --user 0 ai.eliza.systemupdater |
+  sed -n 's/^package:ai\.eliza\.systemupdater uid:\([0-9][0-9]*\)$/\1/p')
+test -n "$uid"
+uid_name=$(phone shell id -nu "$uid")
+printf '%s %s\n' "$uid" "$uid_name" > "$evidence/updater.uid"
+since=$(phone shell date +%s.%N)
+phone logcat -b main -b system --uid="$uid,1000" -v threadtime -v epoch -v uid -T "$since" \
+  -s ElizaSystemUpdater:I ShutdownThread:I > "$evidence/source-boot.log" 2> "$evidence/logcat.stderr" &
+capture=$!
+test "$(cat "$evidence/before/boot")" = "$(phone shell cat /proc/sys/kernel/random/boot_id)"
+```
+
+Retain the public `os-stable/alpha-os-update.json` offer, the verified whole OTA digest
+and its matching `release-record.json` as `B_RECORD`. After the phone restarts itself,
+wait for the original log stream to end and Android to finish booting. Keep the same
+serial and Bash session.
+
+```bash
+wait "$capture" || true
+phone wait-for-device
+until test "$(phone shell getprop sys.boot_completed)" = 1; do sleep 3; done
+snapshot "$evidence/after"
+cmp "$evidence/before/serial" "$evidence/after/serial"
+test "$(cat "$evidence/after/slot")" = "$expected"
+test "$(cat "$evidence/after/fingerprint")" = "$(jq -er '.build.fingerprint' "$B_RECORD")"
+test "$(cat "$evidence/before/fingerprint")" != "$(cat "$evidence/after/fingerprint")"
+test "$(cat "$evidence/before/boot")" != "$(cat "$evidence/after/boot")"
+jq -es 'length == 2 and all(.[]; type == "number") and .[1] == (.[0] + 1)' \
+  "$evidence/before/count" "$evidence/after/count" >/dev/null
+awk -v uid="$uid" -v name="$uid_name" '
+  ($2 == uid || $2 == name) && $6 == "ElizaSystemUpdater:" && /: Installing system update$/ { stage = 1 }
+  stage == 1 && ($2 == uid || $2 == name) && $6 == "ElizaSystemUpdater:" && /: Restarting to finish the system update$/ { stage = 2 }
+  stage == 2 && $2 == 1000 && $6 == "ShutdownThread:" && /: Rebooting, reason: system-update$/ { stage = 3 }
+  END { print (stage == 3 ? "Native apply and restart observed" : "Unattended attribution unverified") }
+' "$evidence/source-boot.log" | tee "$evidence/native-path.txt"
+```
+
+For an unattended result, keep both snapshots, the uninterrupted source-boot log, its
+`Native apply and restart observed` result and the operator's record that nobody requested
+an update, owner resolution or restart. If a marker is unavailable, the cable dropped
+early or an operator intervened, record the observed slot and build with unattended
+attribution **unverified**. The recorded boot reason adds context when a device supplies
+it. A manual check and an authorized owner decision can also reach the updater's restart
+path. [Native apply and reboot](https://github.com/elizaOS/eliza/blob/d697f55270056ac7660c938306e8b1022f317caf/packages/os/aosp/system-updater/host/ai/eliza/systemupdater/UpdateRunner.java#L326-L426) · [Pixel platform shutdown log](https://android.googlesource.com/platform/frameworks/base/+/94b4c163b7dfe5ce3607f7bb8456f9573f7de57d/services/core/java/com/android/server/power/ShutdownThread.java#761)
 
 ### Evidence boundaries
 

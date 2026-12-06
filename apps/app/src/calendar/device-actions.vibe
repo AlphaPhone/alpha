@@ -188,10 +188,12 @@ function reviewEvent(status: string): Actions.Event {
 
 // spec/app/calendar/actions.md, "There is no direct path: the only way in is the owner's card on the bound screen"; spec/app/calendar/actions.md, "Creating on the phone asks Android for access first; a refusal fails before the phone's review"; spec/app/calendar/actions.md, "The phone reads the open event again; a changed one is refused there, and a cancelled review changes nothing"; spec/app/calendar/actions.md, "A deletion is only held, and what the agent is told is unknown while Undo can still win"
 /** One action the owner's card approved, run through the phone's own review once the screen it is bound to holds. */
-effect function onPhone(exact: CalendarOperation, act: Action, call: ExecutorCall, record: (result: unknown) => unknown) {
+effect function onPhone(exact: CalendarOperation, act: Action, call: ExecutorCall, current: () => Promise<boolean>, record: (result: unknown) => unknown) {
   const machine = try Actions.Machine
   const phone = try PhoneCalendar
   const unbound = act === "CreateOnPhone"
+  const approved = effect { return tryPromise(current) catch () => false }
+  if (unbound && !(try approved)) return refused
   const open = try openNow()
   const target = "target" in exact ? exact.target : undefined
   const bound = unbound || (target !== undefined && sameTarget(open, target))
@@ -204,6 +206,7 @@ effect function onPhone(exact: CalendarOperation, act: Action, call: ExecutorCal
   if (hidden) try send({ type: "goAway" })
   if ((try send({ type: "propose", act })) === undefined) return refused
   if ((try send({ type: "approve" })) === undefined) return refused
+  if (unbound && access && !(try approved)) try send({ type: "goAway" })
   if ((try send({ type: "accessRefused" })) !== undefined) {
     try send({ type: "finish" })
     return refused
@@ -295,7 +298,7 @@ export effect function executeCalendar(op: CalendarOperation, call: ExecutorCall
   if (op.type === "calendar_named" && op.action === "read") return try namedRead(op, call)
   if (op.type !== "calendar_named") {
     const act = actOf(op)
-    return act === undefined ? refused : try onPhone(op, act, call, (result) => result)
+    return act === undefined ? refused : try onPhone(op, act, call, current, (result) => result)
   }
   const at: Pick<EventEdit["event"], "date" | "time"> = op.action === "delete" ? heldAt(op) : {}
   const found = (try openNow()) === undefined ? try openNamed({ title: op.name, ...at }, current) : namedTarget(true, 0)
@@ -310,6 +313,6 @@ export effect function executeCalendar(op: CalendarOperation, call: ExecutorCall
     return { kind: "refused", code: target === undefined ? NOT_DISPATCHED : "name_differs" }
   }
   const exact = (op.action === "update" ? { type: "calendar_update", target, fields: op.fields } : { type: "calendar_delete", target }) as CalendarOperation
-  return try onPhone(exact, op.action === "update" ? "ChangeOpen" : "DeleteOpen", call,
+  return try onPhone(exact, op.action === "update" ? "ChangeOpen" : "DeleteOpen", call, current,
     (record) => ({ version: 1, kind: "calendar_named", action: op.action, name: op.name, basis: "owner-chosen", operation: exact, record }))
 }
