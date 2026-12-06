@@ -184,8 +184,9 @@ The checklist's More button opens the same Note actions menu as a saved
 text note, with the pending item still in the field. Ask Alpha can describe
 the menu title. Its choices remain available to the owner.
 Ask Alpha can press Done in a saved text note or checklist after the owner
-approves that exact press. Done keeps the editor's normal close behavior,
-including adding a checklist's pending nonblank item before closing.
+approves that exact press. The saved checklist also offers its Back to notes
+button with the same approval requirement. Both controls keep the editor's
+normal close behavior, including adding a pending nonblank item before closing.
 
 ```quint
 pure val keepWithin: int = 1000
