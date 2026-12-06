@@ -250,7 +250,7 @@ public final class ThinNotesObservation {
                     || controls.length() > (notesOptions ? 4 : notesVoice ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
             if (notesChecklist && !notesChecklistView(profile, layer)) return null;
             if (((notesSelection || notesShare || notesVoicePlayback) && controls.length() != 1)
-                || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
+                || (notesDetail && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
             boolean files = "files".equals(profile.app().id());
             boolean fileActions = files && "files-preview-options".equals(layer);
@@ -396,7 +396,7 @@ public final class ThinNotesObservation {
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
             if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
-                && !digestList && !digestDraft && !appPermissions && !notesFolderRename && !notesActionsMenu && notesBack == null) return null;
+                && !digestList && !digestDraft && !appPermissions && !notesChecklist && !notesFolderRename && !notesActionsMenu && notesBack == null) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
                 case "photos-video-info" -> "Video info";
@@ -570,6 +570,7 @@ public final class ThinNotesObservation {
                 boolean notesItemTick = ticksNotesChecklistItem(profile, layer, role, label);
                 boolean checklistBack = leavesNotesChecklist(profile, layer, role, label);
                 boolean checklistFormat = convertsNotesChecklist(profile, layer, role, label);
+                boolean textFormat = convertsNotesText(profile, layer, role, label);
                 boolean notesPlay = startsNotesRecording(profile, layer, role, label) && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
@@ -587,6 +588,8 @@ public final class ThinNotesObservation {
                     || ((notesTitle || notesItemField) && (id == null || disabled || !"outward".equals(consequence)))
                     || ((notesAdd || (VIEW.equals(profile.app().id()) && "Add item".equals(label)))
                         && (!notesAdd || id != null || disabled || !"outward".equals(consequence)))
+                    || ((textFormat || (VIEW.equals(profile.app().id()) && "Turn into checklist".equals(label)))
+                        && (!textFormat || id != null || disabled || !"outward".equals(consequence)))
                     || ((notesEditor(profile, layer) || notesChecklist) && "Done".equals(label)
                         && (!notesDone || id == null || disabled || !"destructive".equals(consequence)))
                     || (notesFolderRename && (id == null || !("field".equals(role) && "Folder name".equals(label)
@@ -702,7 +705,7 @@ public final class ThinNotesObservation {
                     || (digestDraft && (id == null || !("field".equals(role) && "Time".equals(label)
                         || "button".equals(role) && "Cancel".equals(label)
                         || "toggle".equals(role) && ("Morning".equals(label) || "Evening".equals(label)))))
-                    || ((notesEditor(profile, layer) || composerBack != null) && requiredReview == null && !notesMore && !chatBack && !chatTools)
+                    || ((notesEditor(profile, layer) || composerBack != null) && requiredReview == null && !notesMore && !textFormat && !chatBack && !chatTools)
                     || !mapsControl(profile, layer, role, label)
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
@@ -714,7 +717,8 @@ public final class ThinNotesObservation {
             boolean voicePlayOnly = notesVoice && allowed.size() == 1 && "Play recording".equals(allowed.getFirst().label());
             if (notesDetail && ((!voicePlayOnly && allowed.stream().noneMatch(control -> "Back to notes".equals(control.label())))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
-            if (notesChecklist && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
+            if ((notesChecklist || notesEditor(profile, layer))
+                && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
             if (inboxSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || allowed.stream().noneMatch(control -> "Search mail".equals(control.label()))
                 || allowed.stream().noneMatch(control -> "Back to inbox".equals(control.label())))) return null;
@@ -798,6 +802,10 @@ public final class ThinNotesObservation {
 
     private static boolean convertsNotesChecklist(Profile profile, String layer, String role, String label) {
         return notesChecklistView(profile, layer) && "button".equals(role) && "Turn into text".equals(label);
+    }
+
+    private static boolean convertsNotesText(Profile profile, String layer, String role, String label) {
+        return notesEditor(profile, layer) && "button".equals(role) && "Turn into checklist".equals(label);
     }
 
     private static boolean messageComposer(Profile profile, String layer) {
@@ -930,7 +938,8 @@ public final class ThinNotesObservation {
             case "files" -> "files-new-folder".equals(offer.layer()) ? "Create" : null;
             case "contacts" -> "contacts-new".equals(offer.layer()) ? "Save" : null;
             case "workflows" -> APP_ACTION.equals(profile.carrier()) && "workflows-save-review".equals(offer.layer()) ? "Save workflow" : null;
-            case "notes" -> notesChecklistView(profile, offer.layer()) ? "Add item" : null;
+            case "notes" -> notesChecklistView(profile, offer.layer()) ? "Add item"
+                : notesEditor(profile, offer.layer()) ? "Turn into checklist" : null;
             case "reminders" -> {
                 if (!APP_ACTION.equals(profile.carrier()) || !"reminders-list-draft".equals(offer.layer())) yield null;
                 var actions = offer.controls().stream().map(Control::label)
@@ -961,13 +970,19 @@ public final class ThinNotesObservation {
         boolean checklistAdd = offer != null && notesChecklistView(profile, offer.layer()) && offer.controls().stream()
             .anyMatch(target -> addsNotesChecklistItem(profile, offer.layer(), target.role(), target.label())
                 && target.id() == null && "outward".equals(target.consequence()) && !target.disabled());
-        if (encoded == null || encoded.length() > (checklistAdd ? 8_600 : 2_400)) return null;
+        boolean textFormat = offer != null && notesEditor(profile, offer.layer()) && offer.controls().stream()
+            .anyMatch(target -> convertsNotesText(profile, offer.layer(), target.role(), target.label())
+                && target.id() == null && "outward".equals(target.consequence()) && !target.disabled());
+        boolean detailed = checklistAdd || textFormat;
+        if (encoded == null || encoded.length() > (detailed ? 8_600 : 2_400)) return null;
         try {
             var payload = new JSONObject(encoded);
             if (payload.length() != 4 || !"prepared".equals(payload.opt(STATUS))
                 || !(payload.opt(REVIEW_NONCE) instanceof String nonce) || !validHandle(nonce)
                 || !(payload.opt(REVIEW_TITLE) instanceof String title) || !plain(title, 80)
-                || !(payload.opt(REVIEW_DETAIL) instanceof String detail) || !plain(detail, checklistAdd ? 4_200 : 512)) return null;
+                || (textFormat && !"Turn note into checklist".equals(title))
+                || !(payload.opt(REVIEW_DETAIL) instanceof String detail)
+                || !plain(textFormat ? detail.replace('\n', ' ') : detail, detailed ? 4_200 : 512)) return null;
             return new PreparedReview(nonce, title, detail);
         } catch (JSONException invalid) {
             return null;

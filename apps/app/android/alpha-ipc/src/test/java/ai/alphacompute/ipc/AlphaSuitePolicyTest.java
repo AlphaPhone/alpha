@@ -2294,6 +2294,35 @@ public final class AlphaSuitePolicyTest {
             ThinNotesObservation.preparedReview(notes, full, preview));
         assertNull(ThinNotesObservation.preparedReview(wrongCarrier, full, preview));
         assertNull(ThinNotesObservation.preparedReview(notes, both, preview));
+        String reverse = """
+            {"role":"button","label":"Turn into checklist","consequence":"outward"}
+            """.strip();
+        String textEditor = shape.formatted(reverse).replace("notes-checklist-draft", "notes-editor");
+        var textFormat = ThinNotesObservation.offer(notes, textEditor);
+        assertNotNull(textFormat);
+        assertNull(textFormat.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(reverse)));
+        assertNull(ThinNotesObservation.offer(notes, shape.formatted(reverse + "," + reverse).replace("notes-checklist-draft", "notes-editor")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, textEditor));
+        assertNull(ThinNotesObservation.offer(notes, textEditor.replace("button", "toggle")));
+        assertNull(ThinNotesObservation.offer(notes, textEditor.replace("outward", "destructive")));
+        assertNull(ThinNotesObservation.offer(notes, textEditor.replace("\"label\":\"Turn into checklist\"",
+            "\"label\":\"Turn into checklist\",\"id\":\"" + addReviewId + "\"")));
+        String formatReview = review.replace("notes-checklist-draft", "notes-editor").replace("Add item", "Turn into checklist");
+        assertEquals(Map.of("Turn into checklist", addReviewId), ThinNotesObservation.reviewOffer(notes, textFormat, formatReview));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(wrongCarrier, textFormat, formatReview));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(notes, textFormat, review));
+        String formatDetail = "Each nonblank line becomes an unchecked item.\n1. One\n2. " + "週".repeat(500);
+        String formatPreview = """
+            {"status":"prepared","reviewNonce":"%s","reviewTitle":"Turn note into checklist","reviewDetail":"%s"}
+            """.formatted(addReviewId, formatDetail.replace("\n", "\\n"));
+        assertEquals(new ThinNotesObservation.PreparedReview(addReviewId, "Turn note into checklist", formatDetail),
+            ThinNotesObservation.preparedReview(notes, textFormat, formatPreview));
+        assertNull(ThinNotesObservation.preparedReview(notes, full, formatPreview));
+        assertNull(ThinNotesObservation.preparedReview(wrongCarrier, textFormat, formatPreview));
+        assertNull(ThinNotesObservation.preparedReview(notes, textFormat, formatPreview.replace("Turn note into checklist", "Change note")));
+        assertNull(ThinNotesObservation.preparedReview(notes, textFormat, formatPreview.replace("\\n1.", "\\t1.")));
+        assertNull(ThinNotesObservation.preparedReview(notes, textFormat, formatPreview.replace("週", "週".repeat(9))));
         assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted(more + "," + entry)));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(more.replace("button", "field") + "," + entry)));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(more.replace("\"label\":\"More\"", "\"label\":\"More\",\"disabled\":true"))));
@@ -2301,7 +2330,12 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
         assertNull(ThinNotesObservation.offer(otherApp, offered.replace("\"view\":\"notes\"", "\"view\":\"calendar\"")));
         assertNull(ThinNotesObservation.offer(notes, offered.replace("notes-checklist-draft", "notes-editor")));
-        assertNull(ThinNotesObservation.offer(notes, shape.formatted("")));
+        var saving = ThinNotesObservation.offer(notes, shape.formatted(""));
+        assertNotNull(saving);
+        assertEquals("Checklist", saving.publicTitle());
+        assertTrue(saving.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, shape.formatted("")));
+        assertNull(ThinNotesObservation.offer(otherApp, shape.formatted("").replace("\"view\":\"notes\"", "\"view\":\"calendar\"")));
         assertNull(ThinNotesObservation.offer(notes, shape.formatted(entry + ",{\"role\":\"button\",\"label\":\"Add item\"}")));
         assertNull(ThinNotesObservation.offer(notes, offered.replace("\"role\":\"field\"", "\"role\":\"button\"")));
         assertNull(ThinNotesObservation.offer(notes, offered.replace(",\"id\":\"" + id + "\"", "")));

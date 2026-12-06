@@ -570,6 +570,13 @@ ordinary close behavior and confirms the return to that Notes list.
 Turn into text requires approval and confirms the same editor showing the
 converted text. The contents stay out of the screen description and the
 normal writer handles saving the new format.
+Turn into checklist uses the Notes APK’s local review of all resulting items
+and confirms that the same saved note editor draws them. The resident receives
+only the action label. If the complete result cannot be reviewed or the text
+draft changes, Ask Alpha does not convert it.
+The newly converted checklist can still be identified while its writer is
+busy. During that time Notes can withhold the edit controls and show only the
+fixed Checklist label.
 Filling Title on a saved checklist also needs approval for the exact
 replacement. The receipt checks the same Title field while the items stay
 in place. The title value stays out of screen descriptions.

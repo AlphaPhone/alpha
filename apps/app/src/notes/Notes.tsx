@@ -120,6 +120,18 @@ function checklistAsText(items: DraftWords["items"], trailing: string): string {
   return [...items.map(({ t }) => t), ...(trailing === "" ? [] : [trailing])].join("\n");
 }
 
+function checklistLines(body: string): string[] {
+  return body.split("\n").filter((line) => line.trim() !== "").map((line) => line.slice(0, 500));
+}
+
+function reviewChecklistFormat(body: string) {
+  if (body.length > 4_200 || /[^\P{Cc}\n]|[\u2028\u2029]|\p{Bidi_Control}/u.test(body)) return undefined;
+  const rows = checklistLines(body);
+  const summary = "Each nonblank line becomes an unchecked item. Lines over 500 characters are shortened. This can save the note automatically.";
+  const detail = [summary, ...(rows.length === 0 ? ["There are no checklist items."] : rows.map((row, index) => `${index + 1}. ${row}`))].join("\n");
+  return detail.length <= 4_200 && !/\p{Cs}/u.test(detail) ? { rows, detail } : undefined;
+}
+
 function pendingItemAt(editor: Element, pending: PendingValue): HTMLInputElement | null {
   const field = editor.querySelector<HTMLInputElement>('input[aria-label="New item"]');
   return field && field.value === pending.text && field.dataset.alphaDraftRevision === String(pending.revision) ? field : null;
@@ -418,6 +430,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
   };
   const currentChecklist = checklist && heldDraft && editable && !reviewed && !menuOpen
     ? () => exactEditor() && noMenu() : undefined;
+  const visibleChecklist = checklist && openSavedNote(current) && !reviewed && !menuOpen;
   const offerExit = close !== undefined && heldDraft !== undefined && (thinDraft || currentChecklist !== undefined);
   const offerChecklistBack = offerExit && currentChecklist !== undefined;
   const bindEditorExit = (button: HTMLButtonElement | null) => {
@@ -443,7 +456,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
     if (checklist && trailing !== "") pending.set("");
     edit((draft) => draft.kind === "Checklist"
       ? { ...draft, kind: "Text", body: checklistAsText(draft.items, trailing), items: [] }
-      : { ...draft, kind: "Checklist", items: draft.body.split("\n").filter((line) => line.trim() !== "").map((t) => ({ id: fresh(), t: t.slice(0, 500), done: false })), body: "" });
+      : { ...draft, kind: "Checklist", items: checklistLines(draft.body).map((t) => ({ id: fresh(), t, done: false })), body: "" });
   };
   const bindFormat = (button: HTMLButtonElement | null) => {
     if (!button || !currentChecklist || heldDraft?.kind !== "Checklist") return;
@@ -466,6 +479,47 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
           && (trailing === "" ? item === next : item.text === "" && item.revision === next.revision + 1);
       };
     }, heldDraft, "local-draft");
+  };
+  const formatChecklist = thinDraft && editable && heldDraft?.kind === "Text" ? reviewChecklistFormat(heldDraft.body) : undefined;
+  const bindChecklistFormat = (button: HTMLButtonElement | null) => {
+    if (!button || heldDraft?.kind !== "Text" || !formatChecklist) return;
+    return thinScreenReview(button, heldDraft, async () => {
+      const editor = button.closest('[data-alpha-thin-layer="notes-editor"]');
+      const body = editor?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]');
+      const next = pending.snapshot();
+      if (!editor || !body) return undefined;
+      const ready = () => editor.isConnected && editor.contains(button) && editor.contains(body) && body.value === heldDraft.body
+        && pending.snapshot() === next && exactEditor() && noMenu();
+      if (!ready()) return undefined;
+      const converted = (anchor: Element) => {
+        const latest = readEditor();
+        const after = content.snapshot().draft;
+        const fields = editor.querySelectorAll<HTMLInputElement>('input[aria-label="Item"]');
+        const edits = current.draft.edits + 1;
+        const sameFormat = latest.ticket === current.ticket || (latest.ticket === current.ticket + 1 && latest.draft.carried === edits);
+        return anchor === editor && editor.contains(button) && button.getAttribute("aria-label") === "Turn into text" && !body.isConnected
+          && latest.showing && latest.owner === current.owner && latest.note === current.note && sameFormat
+          && latest.kind === "Checklist" && latest.draft.edits === edits
+          && after?.kind === "Checklist" && after.owner === heldDraft.owner && after.id === heldDraft.id
+          && after.creation === heldDraft.creation && after.title === heldDraft.title && after.pinned === heldDraft.pinned && after.body === ""
+          && after.items.length === formatChecklist.rows.length && fields.length === formatChecklist.rows.length
+          && formatChecklist.rows.every((text, index) => {
+            const field = fields.item(index);
+            const item = after.items[index];
+            return item?.id !== undefined && item.t === text && !item.done && field?.value === text
+              && field.parentElement?.querySelector('button[role="checkbox"]')?.getAttribute("aria-checked") === "false";
+          }) && pending.snapshot() === next && pendingItemAt(editor, next) !== null;
+      };
+      return {
+        title: "Turn note into checklist",
+        detail: formatChecklist.detail,
+        perform: async (approved) => {
+          if (!await approved() || !ready()) return "refused";
+          flushSync(() => pressElement(button));
+          return converted;
+        },
+      };
+    });
   };
   const offerMore = heldDraft !== undefined && (thinDraft || currentChecklist !== undefined) && actions.can(sharing, "Owner");
   const describeActions = heldDraft !== undefined && (kind === "Text" || checklist) && menuBound && actionsState.open && !reviewed;
@@ -566,7 +620,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
     <NoteForm
       className="relative inset-auto min-h-0 flex-1"
       data-alpha-subview="notes-editor"
-      data-alpha-thin-layer={thinDraft ? "notes-editor" : checklist && openSavedNote(current) && !reviewed && !menuOpen ? checklistDraftLayer : undefined}
+      data-alpha-thin-layer={thinDraft ? "notes-editor" : visibleChecklist ? checklistDraftLayer : undefined}
+      data-alpha-thin-describe={visibleChecklist ? "" : undefined}
       backLayer={(thinDraft && close) || offerChecklistBack ? "notes-list" : undefined}
       backRef={offerChecklistBack ? bindEditorExit : undefined}
       title={<TitleField drafts={content} edit={edit} locked={!editable} offered={thinDraft} checklist={checklist ? {
@@ -578,7 +633,10 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
       status={status}
       menu={menu}
       onFormat={editable ? changeFormat : undefined}
-      formatButtonProps={currentChecklist ? { ref: bindFormat, "data-alpha-thin-control": "notes-editor" } : undefined}
+      formatButtonProps={currentChecklist ? { ref: bindFormat, "data-alpha-thin-control": "notes-editor" } : !checklist ? {
+        ref: formatChecklist ? bindChecklistFormat : undefined, "data-alpha-thin-control": formatChecklist ? "" : undefined,
+        "data-consequence": "outward", "data-screen-observe-only": "",
+      } : undefined}
       onBack={close}
       onDone={close}
       doneButtonProps={offerExit ? { ref: bindEditorExit, "data-alpha-thin-control": "notes-list" } : undefined}
