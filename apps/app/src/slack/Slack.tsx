@@ -1249,6 +1249,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack, thinLis
         value={query}
         ref={offersSearch ? bindSearch : undefined}
         data-alpha-thin-control={offersSearch ? "" : undefined}
+        data-alpha-draft-revision={offersSearch ? screen.listTicket : undefined}
         data-screen-value-withheld={standalone ? "" : undefined}
         clearButtonProps={offersSearch && searching ? { ref: bindClear, "data-alpha-thin-control": "slack-sections", "data-consequence": "none" } : undefined}
         onValueChange={changeSearch}
