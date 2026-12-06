@@ -205,6 +205,33 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
     edit((draft) => ({ ...draft, items: draft.items.map((old, at) => at === index ? { ...old, t, done: item.done } : old) }));
   }, [edit]);
   const onRemoveItem = useCallback((index: number) => edit((draft) => ({ ...draft, items: draft.items.filter((_, at) => at !== index) })), [edit]);
+  const bindItem = useCallback((field: HTMLInputElement | null, index: number, item: NoteEditorItem) => {
+    if (!field || !currentEditor) return;
+    return bindScreenFill(field, (value) => {
+      const editor = field.closest(`[data-alpha-thin-layer="${checklistDraftLayer}"]`);
+      const before = drafts.snapshot().draft;
+      const row = before?.items[index];
+      const pendingBefore = pending.snapshot();
+      if (!editor || before?.kind !== "Checklist" || !row || !currentEditor() || field.readOnly
+        || editor.querySelectorAll('input[aria-label="Item"]').item(index) !== field
+        || item.key !== (row.id ?? `${creation}:${index}`) || row.t !== item.text || row.done !== item.done
+        || field.value !== row.t || value.length > 500) return undefined;
+      return {
+        retainedField: true,
+        apply: () => onItem(index, { ...item, text: value }),
+        confirmed: () => {
+          const after = drafts.snapshot().draft;
+          const changed = after?.items[index];
+          return editor.isConnected && editor.querySelectorAll('input[aria-label="Item"]').item(index) === field && field.value === value
+            && after?.kind === "Checklist" && after.owner === before.owner && after.id === before.id
+            && after.creation === before.creation && after.title === before.title && after.items.length === before.items.length
+            && changed !== undefined && changed.id === row.id && changed.t === value && changed.done === row.done
+            && before.items.every((other, at) => at === index || after.items[at] === other)
+            && pending.snapshot() === pendingBefore;
+        },
+      };
+    });
+  }, [creation, currentEditor, drafts, onItem, pending]);
   const bindNext = (field: HTMLInputElement | null) => {
     if (!field || !currentEditor) return;
     return bindScreenFill(field, (value) => {
@@ -261,7 +288,8 @@ const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, crea
       };
     });
   };
-  return <NoteChecklist items={shown} next={next.text} locked={locked} onItem={onItem} onRemoveItem={onRemoveItem} onNext={pending.set}
+  return <NoteChecklist items={shown} next={next.text} locked={locked} onItem={onItem} onRemoveItem={onRemoveItem}
+    itemFieldRef={currentEditor ? bindItem : undefined} onNext={pending.set}
     nextInputProps={{ ref: currentEditor ? bindNext : undefined, "data-alpha-thin-control": currentEditor ? "" : undefined,
       "data-screen-value-withheld": "", "data-alpha-draft-revision": next.revision,
     }} onAddItem={onAddItem} addButtonProps={offerAdd ? { ref: bindAdd, "data-alpha-thin-control": "", "data-consequence": "outward" } : undefined} />;

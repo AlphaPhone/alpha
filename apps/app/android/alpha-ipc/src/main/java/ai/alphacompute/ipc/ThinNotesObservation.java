@@ -17,6 +17,7 @@ import org.json.JSONObject;
 
 /** Owned thin screen offers and the original Notes list observation shared by the Activity and elected Assistant. */
 public final class ThinNotesObservation {
+    private static final Pattern CHECKLIST_ROW_FIELD = Pattern.compile("Item(?: \\((?:[2-9]|[1-9][0-9]{1,8})\\))?");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
     public static final String LABELS = "labels";
@@ -231,9 +232,10 @@ public final class ThinNotesObservation {
                 case "notes-trash", "notes-linked-note", "notes-voice-note" -> "Back to notes";
                 default -> null;
             };
-            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist || notesShare || notesVoicePlayback)
+            if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesShare || notesVoicePlayback)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                    || controls.length() > (notesChecklist ? 7 : notesOptions ? 4 : notesVoice ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
+                    || controls.length() > (notesOptions ? 4 : notesVoice ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
+            if (notesChecklist && !notesChecklistView(profile, layer)) return null;
             if (((notesSelection || notesShare || notesVoicePlayback) && controls.length() != 1)
                 || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
@@ -546,6 +548,7 @@ public final class ThinNotesObservation {
                 boolean notesDone = finishesNotesEditor(profile, layer, role, label);
                 boolean notesAdd = addsNotesChecklistItem(profile, layer, role, label);
                 boolean notesTitle = notesChecklistTitle(profile, layer, role, label);
+                boolean notesItemField = editsNotesChecklistItem(profile, layer, role, label);
                 boolean checklistBack = leavesNotesChecklist(profile, layer, role, label);
                 boolean checklistFormat = convertsNotesChecklist(profile, layer, role, label);
                 boolean notesPlay = startsNotesRecording(profile, layer, role, label) && id != null && !disabled && consequence == null;
@@ -558,11 +561,11 @@ public final class ThinNotesObservation {
                         && (!notesShare || id == null || disabled || consequence != null || !"button".equals(role) || !"Close share".equals(label)))
                     || ((notesVoicePlayback || (VIEW.equals(profile.app().id()) && "Stop recording playback".equals(label)))
                         && (id == null || disabled || consequence != null || !stopsNotesRecording(profile, layer, role, label)))
-                    || (((notesChecklist && !notesMore && !notesDone && !notesAdd && !notesTitle && !checklistBack && !checklistFormat)
+                    || (((notesChecklist && !notesMore && !notesDone && !notesAdd && !notesTitle && !notesItemField && !checklistBack && !checklistFormat)
                         || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
                         && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))
                     || ((checklistBack || checklistFormat) && (id == null || disabled || !"destructive".equals(consequence)))
-                    || (notesTitle && (id == null || disabled || !"outward".equals(consequence)))
+                    || ((notesTitle || notesItemField) && (id == null || disabled || !"outward".equals(consequence)))
                     || ((notesAdd || (VIEW.equals(profile.app().id()) && "Add item".equals(label)))
                         && (!notesAdd || id != null || disabled || !"outward".equals(consequence)))
                     || ((notesEditor(profile, layer) || notesChecklist) && "Done".equals(label)
@@ -721,7 +724,7 @@ public final class ThinNotesObservation {
         }
         if (finishesNotesEditor(profile, layer, role, label) || leavesNotesChecklist(profile, layer, role, label)
             || convertsNotesChecklist(profile, layer, role, label)) return "destructive";
-        if (notesChecklistTitle(profile, layer, role, label)) return "outward";
+        if (notesChecklistTitle(profile, layer, role, label) || editsNotesChecklistItem(profile, layer, role, label)) return "outward";
         if (!notesEditor(profile, layer)) return null;
         if ("field".equals(role) && ("Title".equals(label) || "Note".equals(label))) return "outward";
         return "button".equals(role) && "Back to notes".equals(label) ? "destructive" : null;
@@ -760,6 +763,10 @@ public final class ThinNotesObservation {
 
     private static boolean notesChecklistTitle(Profile profile, String layer, String role, String label) {
         return notesChecklistView(profile, layer) && "field".equals(role) && "Title".equals(label);
+    }
+
+    private static boolean editsNotesChecklistItem(Profile profile, String layer, String role, String label) {
+        return notesChecklistView(profile, layer) && "field".equals(role) && CHECKLIST_ROW_FIELD.matcher(label).matches();
     }
 
     private static boolean leavesNotesChecklist(Profile profile, String layer, String role, String label) {
@@ -809,8 +816,9 @@ public final class ThinNotesObservation {
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
         boolean note = VIEW.equals(profile.app().id());
         boolean checklistItem = notesChecklistItem(profile, layer, role, label);
+        boolean checklistRow = editsNotesChecklistItem(profile, layer, role, label);
         if (("notes-checklist-draft".equals(layer) || (note && "New item".equals(label))) && !checklistItem
-            && !notesChecklistTitle(profile, layer, role, label)) return false;
+            && !checklistRow && !notesChecklistTitle(profile, layer, role, label)) return false;
         boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
         boolean albumName = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && photosAlbumNameLayer(layer)
             && "field".equals(role) && "Album name".equals(label);
@@ -821,7 +829,7 @@ public final class ThinNotesObservation {
             && !readsTelegramList(profile, layer, role, label) && !"telegram-new-chat".equals(layer) && !"notes-folder-rename".equals(layer) && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
-        int limit = checklistItem ? 500 : albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300
+        int limit = checklistItem || checklistRow ? 500 : albumName ? 80 : startingPoint || (editor && "Place name".equals(label)) ? 300
             : recipientQuery ? 230 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
         return value.length() <= limit && (!recipientQuery || (value.indexOf(',') < 0 && value.indexOf(';') < 0))
             && (!messageDraftField(profile, layer, role, label) || !value.isBlank())
