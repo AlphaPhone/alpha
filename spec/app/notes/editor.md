@@ -187,6 +187,9 @@ Ask Alpha can press Done in a saved text note or checklist after the owner
 approves that exact press. The saved checklist also offers its Back to notes
 button with the same approval requirement. Both controls keep the editor's
 normal close behavior, including adding a pending nonblank item before closing.
+After approval, Turn into text on a saved checklist shows the item texts in
+order in the same note, followed by its pending nonblank item. The normal
+format change replaces the checklist rows and keeps the new draft for saving.
 
 ```quint
 pure val keepWithin: int = 1000

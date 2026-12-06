@@ -28,6 +28,7 @@ export type NoteEditorProps = Omit<ComponentProps<"section">, "title"> & {
   menu?: ReactNode;
   /** Turns a text note into a checklist, or back. */
   onFormat?: () => void;
+  formatButtonProps?: Pick<ComponentProps<"button">, "ref"> & { "data-alpha-thin-control"?: string };
   /** Leaves the note for the list. */
   onBack?: () => void;
   /** The destination of the mounted Back button when offered to the phone assistant. */
@@ -123,7 +124,7 @@ export function NoteChecklist({ items, next, locked = false, onItem, onRemoveIte
 }
 
 /** Writing a text note or a checklist: its title, then its words or its items, under Back, the format, its actions and Done. */
-export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat, onBack, onDone, doneButtonProps, backLayer, backRef, className, ...props }: NoteEditorProps) {
+export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat, formatButtonProps, onBack, onDone, doneButtonProps, backLayer, backRef, className, ...props }: NoteEditorProps) {
   const titleId = useId();
   return (
     <section aria-labelledby={titleId} aria-label="New note" className={cn("absolute inset-0 z-10 flex flex-col bg-background", className)} {...props}>
@@ -131,7 +132,7 @@ export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat
         <button ref={backRef} type="button" aria-label="Back to notes" data-alpha-thin-control={backLayer} disabled={onBack === undefined} onClick={onBack} className={iconButton}><ChevronLeft aria-hidden className="size-5.5" /></button>
         <div className="grow" />
         {onFormat && (
-          <button type="button" aria-label={kind === "list" ? "Turn into text" : "Turn into checklist"} onClick={onFormat} className={cn(iconButton, kind === "list" && "text-primary")}>
+          <button {...formatButtonProps} type="button" aria-label={kind === "list" ? "Turn into text" : "Turn into checklist"} onClick={onFormat} className={cn(iconButton, kind === "list" && "text-primary")}>
             <ListChecks aria-hidden className="size-5.5" />
           </button>
         )}

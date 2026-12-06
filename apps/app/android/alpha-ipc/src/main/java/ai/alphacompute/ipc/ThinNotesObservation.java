@@ -228,7 +228,7 @@ public final class ThinNotesObservation {
             };
             if ((notesOptions || notesFolderRename || notesBack != null || notesSelection || notesChecklist || notesShare || notesVoicePlayback)
                 && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier())
-                    || controls.length() > (notesChecklist ? 6 : notesOptions ? 4 : notesVoice ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
+                    || controls.length() > (notesChecklist ? 7 : notesOptions ? 4 : notesVoice ? 3 : notesFolderRename || notesDetail ? 2 : 1))) return null;
             if (((notesSelection || notesShare || notesVoicePlayback) && controls.length() != 1)
                 || ((notesChecklist || notesDetail) && controls.length() == 0)) return null;
             if (notesActionsMenu && (!VIEW.equals(profile.app().id()) || !ACTION.equals(profile.carrier()) || controls.length() != 0)) return null;
@@ -511,6 +511,7 @@ public final class ThinNotesObservation {
                 boolean notesAdd = addsNotesChecklistItem(profile, layer, role, label);
                 boolean notesTitle = notesChecklistTitle(profile, layer, role, label);
                 boolean checklistBack = leavesNotesChecklist(profile, layer, role, label);
+                boolean checklistFormat = convertsNotesChecklist(profile, layer, role, label);
                 boolean notesPlay = startsNotesRecording(profile, layer, role, label) && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
@@ -521,10 +522,10 @@ public final class ThinNotesObservation {
                         && (!notesShare || id == null || disabled || consequence != null || !"button".equals(role) || !"Close share".equals(label)))
                     || ((notesVoicePlayback || (VIEW.equals(profile.app().id()) && "Stop recording playback".equals(label)))
                         && (id == null || disabled || consequence != null || !stopsNotesRecording(profile, layer, role, label)))
-                    || (((notesChecklist && !notesMore && !notesDone && !notesAdd && !notesTitle && !checklistBack)
+                    || (((notesChecklist && !notesMore && !notesDone && !notesAdd && !notesTitle && !checklistBack && !checklistFormat)
                         || (VIEW.equals(profile.app().id()) && "New item".equals(label)))
                         && (id == null || disabled || consequence != null || !notesChecklistItem(profile, layer, role, label)))
-                    || (checklistBack && (id == null || disabled || !"destructive".equals(consequence)))
+                    || ((checklistBack || checklistFormat) && (id == null || disabled || !"destructive".equals(consequence)))
                     || (notesTitle && (id == null || disabled || !"outward".equals(consequence)))
                     || ((notesAdd || (VIEW.equals(profile.app().id()) && "Add item".equals(label)))
                         && (!notesAdd || id == null || disabled || !"destructive".equals(consequence)))
@@ -682,7 +683,7 @@ public final class ThinNotesObservation {
             return "field".equals(role) && "Message".equals(label) ? "destructive" : null;
         }
         if (finishesNotesEditor(profile, layer, role, label) || addsNotesChecklistItem(profile, layer, role, label)
-            || leavesNotesChecklist(profile, layer, role, label)) return "destructive";
+            || leavesNotesChecklist(profile, layer, role, label) || convertsNotesChecklist(profile, layer, role, label)) return "destructive";
         if (notesChecklistTitle(profile, layer, role, label)) return "outward";
         if (!notesEditor(profile, layer)) return null;
         if ("field".equals(role) && ("Title".equals(label) || "Note".equals(label))) return "outward";
@@ -726,6 +727,10 @@ public final class ThinNotesObservation {
 
     private static boolean leavesNotesChecklist(Profile profile, String layer, String role, String label) {
         return notesChecklistView(profile, layer) && "button".equals(role) && "Back to notes".equals(label);
+    }
+
+    private static boolean convertsNotesChecklist(Profile profile, String layer, String role, String label) {
+        return notesChecklistView(profile, layer) && "button".equals(role) && "Turn into text".equals(label);
     }
 
     private static boolean messageComposer(Profile profile, String layer) {
