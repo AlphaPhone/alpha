@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeThemeScreen
 import ai.alphacompute.nativeipc.NavPolicyMode
 import ai.alphacompute.nativeipc.ThemesAndNavState
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
@@ -38,11 +39,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,16 +62,17 @@ import androidx.compose.ui.unit.dp
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ThemesScreen(
+internal fun ThemesScreen(
     state: ThemesAndNavState,
     onBack: () -> Unit,
     onSelectTheme: (AlphaThemeMode) -> Unit,
     onSelectNavMode: (NavPolicyMode) -> Unit,
+    choices: VisibleThemeChoices,
 ) {
     val paletteRows = AlphaThemeRegistry.allCuratedPalettes.chunked(2)
 
     AndroidSettingsScaffold(
-        title = "Themes & navigation",
+        title = NativeThemeScreen.TITLE,
         onNavigateBack = onBack,
     ) {
         item(key = "dynamic_header") {
@@ -79,6 +87,7 @@ fun ThemesScreen(
                         summary = AlphaThemeMode.MaterialYou.description,
                         selected = state.activeThemeMode == AlphaThemeMode.MaterialYou,
                         onClick = { onSelectTheme(AlphaThemeMode.MaterialYou) },
+                        titleModifier = choices.track(AlphaThemeMode.MaterialYou.displayName, state.activeThemeMode == AlphaThemeMode.MaterialYou),
                         trailingContent = {
                             QuadrantSwatch(
                                 topLeft = MaterialTheme.colorScheme.primary,
@@ -112,6 +121,7 @@ fun ThemesScreen(
                                 selected = state.activeThemeMode == palette.mode,
                                 onClick = { onSelectTheme(palette.mode) },
                                 modifier = Modifier.weight(1f),
+                                titleModifier = choices.track(palette.mode.displayName, state.activeThemeMode == palette.mode),
                             )
                         }
                         if (rowPalettes.size == 1) {
@@ -193,6 +203,7 @@ fun ThemesScreen(
                             summary = navMode.summary,
                             selected = state.activeNavMode == navMode,
                             onClick = { onSelectNavMode(navMode) },
+                            titleModifier = choices.track(navMode.title, state.activeNavMode == navMode),
                         )
                     }
                 }
@@ -212,12 +223,40 @@ fun ThemesScreen(
     }
 }
 
+internal class VisibleThemeChoices {
+    private data class Placed(val label: String, val coordinates: LayoutCoordinates, val selected: () -> Boolean) {
+        fun bounds(): Rect? {
+            if (!coordinates.isAttached) return null
+            val bounds = coordinates.boundsInWindow()
+            val size = coordinates.size
+            return bounds.takeIf { !it.isEmpty && it.width + 1 >= size.width && it.height + 1 >= size.height }
+        }
+    }
+
+    private val placed = mutableMapOf<String, Placed>()
+
+    @Composable
+    fun track(label: String, selected: Boolean): Modifier {
+        val rendered = rememberUpdatedState(selected)
+        DisposableEffect(label) {
+            onDispose { placed.remove(label) }
+        }
+        return Modifier.onGloballyPositioned { coordinates -> placed[label] = Placed(label, coordinates) { rendered.value } }
+    }
+
+    fun read(): List<NativeThemeScreen.Choice> = placed.values
+        .mapNotNull { row -> row.bounds()?.let { bounds -> bounds to row } }
+        .sortedWith(compareBy({ it.first.top }, { it.first.left }))
+        .map { (_, row) -> NativeThemeScreen.Choice(row.label, row.selected()) }
+}
+
 @Composable
 private fun ThemePackCard(
     palette: AlphaThemePalette,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    titleModifier: Modifier = Modifier,
 ) {
     val cardColor = AlphaTheme.colors.cardSurface
     val border = if (selected) {
@@ -262,6 +301,7 @@ private fun ThemePackCard(
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = palette.mode.displayName,
+                    modifier = titleModifier,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,

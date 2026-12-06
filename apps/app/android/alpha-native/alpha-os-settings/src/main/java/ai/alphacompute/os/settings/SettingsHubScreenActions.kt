@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.ipc.NativeThemeScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 
@@ -8,10 +9,11 @@ internal enum class SettingsHubSection(val route: String, val label: String) {
     PHONE_USE(AlphaSettingsRoute.PHONE_USE, "Phone Use & APK Control"),
     NOTIFICATIONS(AlphaSettingsRoute.NOTIFICATIONS, "Notification summaries"),
     SANDBOXED_PLAY(AlphaSettingsRoute.SANDBOXED_PLAY, "Sandboxed Google Play"),
-    THEMES(AlphaSettingsRoute.THEMES, "Themes & navigation"),
+    THEMES(AlphaSettingsRoute.THEMES, NativeThemeScreen.TITLE),
 }
 
 sealed interface SettingsScreenFrame {
+    val themeChoices: List<NativeThemeScreen.Choice>? get() = null
     fun describe(): ScreenSurface
 }
 
@@ -49,6 +51,7 @@ internal class SettingsHubVisit(
 internal class SettingsDetailVisit(
     private val section: SettingsHubSection,
     private val current: () -> Boolean,
+    private val readThemeChoices: () -> List<NativeThemeScreen.Choice> = { emptyList() },
     private val back: () -> Boolean,
 ) {
     private var presented: SettingsDetailFrame? = null
@@ -56,8 +59,9 @@ internal class SettingsDetailVisit(
     fun frame(): SettingsScreenFrame? {
         if (!current()) {
             presented = null
-        } else if (presented == null) {
-            presented = SettingsDetailFrame(section, back)
+        } else {
+            val choices = if (section == SettingsHubSection.THEMES) readThemeChoices() else null
+            if (presented == null || presented?.themeChoices != choices) presented = SettingsDetailFrame(section, choices, back)
         }
         return presented
     }
@@ -65,6 +69,7 @@ internal class SettingsDetailVisit(
 
 private class SettingsDetailFrame(
     private val section: SettingsHubSection,
+    override val themeChoices: List<NativeThemeScreen.Choice>?,
     private val back: () -> Boolean,
 ) : SettingsScreenFrame {
     override fun describe() = ScreenSurface("settings", "settings-os-${section.route}", listOf(ScreenControl.Button("Back", back)))

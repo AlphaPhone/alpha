@@ -116,10 +116,11 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
     homeAddVisit: view === "home" && layer !== undefined ? homeAddVisitOf(root) : undefined } }
 }
 
-/** Describes the app's admitted native controls without sending Android action handles, leases or field values. */
+/** Describes the app's admitted native controls and public selections without sending Android action handles, leases or field values. */
 export function nativeScreenShown(offer: NativeScreenOffer, view: string, revision: number, sensitive: boolean, told: boolean): CapturedScreen | undefined {
   if (offer.view !== view || !describesScreen(told, sensitive, shownAs(view), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
-  const controls = offer.controls.map(({ value: _value, ...control }) => control)
+  const controls = offer.controls.map(({ value, ...control }) =>
+    offer.layer === "settings-os-themes" && control.role === "option" && value === "selected" ? { ...control, value } : control)
   return {
     description: { view, revision, layer: offer.layer, controls, text: offer.text ?? "", truncated: false },
     place: { kind: "native", offer },

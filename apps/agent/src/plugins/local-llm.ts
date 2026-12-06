@@ -736,6 +736,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-privacy-inbox", "Inbox"],
     ["settings-activity", "Agent activity"],
     ["settings-app-permissions", "App permissions"],
+    ["settings-os-themes", "Themes & navigation"],
   ])],
   ["slack", new Map([["slack-thread", "Thread"]])],
   ["telegram", new Map([
@@ -766,7 +767,11 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
     return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   }
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
-  const labels = screen.controls.map(({ label, disabled }) => disabled ? `${label} (disabled)` : label);
+  const labels = screen.controls.map(({ label, role, value, disabled }) => {
+    if (disabled) return `${label} (disabled)`;
+    return panel === "Themes & navigation" && role === "option"
+      ? `${label} (${value === "selected" ? "selected" : "not selected"})` : label;
+  });
   const scene = album ? "A photo album is open in Photos."
     : fileMenu === undefined ? `The current view is ${view}.` : `I can see the ${fileMenu} menu in ${view}.`;
   const listed = labels.length > 0 ? `I can see ${controlList.format(labels)}.` : undefined;

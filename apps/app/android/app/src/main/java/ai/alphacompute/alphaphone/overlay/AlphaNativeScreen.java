@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.NativeThemeScreen;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
@@ -86,7 +87,7 @@ final class AlphaNativeScreen {
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", "Notification summaries"),
-                    new Control("button", "Sandboxed Google Play"), new Control("button", "Themes & navigation")),
+                    new Control("button", "Sandboxed Google Play"), new Control("button", NativeThemeScreen.TITLE)),
                 "settings-os-phone-use", Set.of(new Control("button", "Back")),
                 "settings-os-notifications", Set.of(new Control("button", "Back")),
                 "settings-os-sandboxed-play", Set.of(new Control("button", "Back")),
@@ -102,7 +103,7 @@ final class AlphaNativeScreen {
         }
     }
 
-    private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled) {
+    private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled, String value) {
         Bundle arguments(String value, boolean reviewed) {
             Bundle result = new Bundle();
             if (controlId != null) result.putString(ThinNotesObservation.ID, controlId);
@@ -123,6 +124,7 @@ final class AlphaNativeScreen {
             Set<String> ids = new HashSet<>();
             long revision = -1;
             String layer = null;
+            List<NativeThemeScreen.Choice> choices = null;
             for (DirectAction action : actions) {
                 if (action == null || !usableId(action.getId()) || !ids.add(action.getId())) return null;
                 Bundle extras = action.getExtras();
@@ -133,11 +135,21 @@ final class AlphaNativeScreen {
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
                 if (!admitted(app, place, control) || byControl.containsKey(control)) return null;
-                byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false));
+                if ("settings-os-themes".equals(place) && extras.containsKey(NativeThemeScreen.CHOICES)) {
+                    choices = NativeThemeScreen.decode(extras.get(NativeThemeScreen.CHOICES));
+                    if (choices == null) return null;
+                }
+                byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
                 revision = version;
                 layer = place;
             }
-            return new Offer(app.view(), layer, revision, byControl, "");
+            if (choices != null) {
+                for (NativeThemeScreen.Choice choice : choices) {
+                    byControl.put(new Control("option", choice.label()), new OfferedAction(null, null, null, null, false,
+                        choice.selected() ? "selected" : null));
+                }
+            }
+            return new Offer(app.view(), layer, revision, byControl, choices == null ? "" : NativeThemeScreen.TITLE);
         }
 
         private static Offer thinWeb(App app, ThinNotesObservation.Profile profile, List<DirectAction> actions, long generation) {
@@ -159,7 +171,7 @@ final class AlphaNativeScreen {
                 String reviewId = "button".equals(control.role()) ? review.get(control.label()) : null;
                 byControl.put(new Control(control.role(), control.label()), new OfferedAction(
                     control.id() == null && reviewId == null ? null : action,
-                    control.id(), reviewId, control.consequence(), control.disabled()));
+                    control.id(), reviewId, control.consequence(), control.disabled(), null));
             }
             return new Offer(app.view(), offer.layer(), offer.revision(), byControl, offer.publicTitle() == null ? text : offer.publicTitle());
         }
@@ -244,7 +256,7 @@ final class AlphaNativeScreen {
             Control control = entry.getKey();
             OfferedAction action = entry.getValue();
             JSONObject description = new JSONObject().put("role", control.role()).put("label", control.label())
-                .put("consequence", action.consequence());
+                .put("consequence", action.consequence()).put("value", action.value());
             if (action.disabled()) description.put("disabled", true);
             controls.put(description);
         }

@@ -640,7 +640,10 @@ The native Alpha OS Settings hub offers its visible Phone Use & APK
 Control, Notification summaries, Sandboxed Google Play, and Themes &
 navigation links as navigation buttons. Each subpage offers Back once it
 is visible. A Phone Use profile review withholds the offer. Settings
-authorization stays at the owner surface.
+authorization stays at the owner surface. In Themes & navigation, Ask
+Alpha describes the fully visible choice labels and their drawn selection.
+Scrolling or a selection change retires the earlier description. The
+owner handles theme and navigation changes and checks system overlay status.
 In packaged Files, Create on an open
 new-folder draft can prepare a review for the elected Alpha assistant. The
 card shows the owner the exact proposed name and parent. Its words and

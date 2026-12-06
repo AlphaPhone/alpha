@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.ipc.NativeThemeScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -9,6 +10,7 @@ import ai.alphacompute.os.settings.screens.NotificationsScreen
 import ai.alphacompute.os.settings.screens.PhoneUseScreen
 import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
+import ai.alphacompute.os.settings.screens.VisibleThemeChoices
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -103,6 +105,10 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     }
 
     override fun currentScreen() = screenVisit?.invoke().also(::screenRendered)
+
+    override fun screenDescription(state: SettingsScreenFrame) = state.themeChoices?.let { choices ->
+        Bundle().apply { putStringArray(NativeThemeScreen.CHOICES, NativeThemeScreen.encode(choices)) }
+    }
 
     override fun describeScreen(state: SettingsScreenFrame) = state.describe()
 
@@ -225,12 +231,14 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.THEMES) { entry ->
-            SettingsDetail(SettingsHubSection.THEMES, entry, navController, onRouteRendered) { back ->
+            val choices = remember(entry) { VisibleThemeChoices() }
+            SettingsDetail(SettingsHubSection.THEMES, entry, navController, onRouteRendered, readThemeChoices = choices::read) { back ->
                 ThemesScreen(
                     state = state.themes,
                     onBack = back,
                     onSelectTheme = viewModel::selectThemeMode,
                     onSelectNavMode = viewModel::selectNavPolicyMode,
+                    choices = choices,
                 )
             }
         }
@@ -244,6 +252,7 @@ private fun SettingsDetail(
     navController: NavController,
     onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
     covered: Boolean = false,
+    readThemeChoices: () -> List<NativeThemeScreen.Choice> = { emptyList() },
     content: @Composable (onBack: () -> Unit) -> Unit,
 ) {
     val isCovered by rememberUpdatedState(covered)
@@ -255,6 +264,7 @@ private fun SettingsDetail(
                 navController.currentBackStackEntry === entry &&
                     entry.lifecycle.currentState == Lifecycle.State.RESUMED && !isCovered
             },
+            readThemeChoices = readThemeChoices,
             back = back,
         )
     }

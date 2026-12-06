@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.ipc.NativeThemeScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import org.junit.Assert.assertEquals
@@ -88,5 +89,31 @@ class AlphaSettingsRouteTest {
             assertEquals(AlphaSettingsRoute.HUB, route)
             assertNull(actions.offer(assistant, visit.frame()))
         }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun themesReadsOnlyTheCurrentRenderedChoicesAndKeepsBackAsTheOnlyAction() {
+        var current = true
+        var choices = listOf(NativeThemeScreen.Choice("Material You", true), NativeThemeScreen.Choice("Ink Dark", false))
+        val visit = SettingsDetailVisit(SettingsHubSection.THEMES, { current }, { choices }) {
+            current = false
+            true
+        }
+        val assistant = Any()
+        val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+        fun describe() = NativeThemeScreen.decode(NativeThemeScreen.encode(requireNotNull(visit.frame()?.themeChoices)))
+            ?.map { it.label() to it.selected() }
+
+        val first = requireNotNull(actions.offer(assistant, visit.frame()))
+        assertEquals(listOf("Material You" to true, "Ink Dark" to false), describe())
+        choices = listOf(NativeThemeScreen.Choice("Focused Home & Back", false), NativeThemeScreen.Choice("Stock Android gestures", true))
+        assertFalse(actions.perform(assistant, visit.frame(), first.targets.single().id, ScreenInput.Press))
+        assertEquals(listOf("Focused Home & Back" to false, "Stock Android gestures" to true), describe())
+        val back = requireNotNull(actions.offer(assistant, visit.frame())).targets.single()
+        assertEquals("Back", back.label)
+        assertTrue(actions.perform(assistant, visit.frame(), back.id, ScreenInput.Press))
+        assertNull(visit.frame())
+        assertNull(NativeThemeScreen.decode(arrayOf("+Material You\nprivate")))
     }
 }

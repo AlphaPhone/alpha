@@ -21,6 +21,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     protected abstract fun currentScreen(): State?
     protected abstract fun describeScreen(state: State): ScreenSurface?
+    protected open fun screenDescription(state: State): Bundle? = null
 
     protected fun screenRendered(state: State?) {
         if (rendered !== state) screenActions.invalidate()
@@ -43,7 +44,8 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         val caller = screenActionCaller(cancellationSignal)
         val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
         val offer = if (caller == null || cancellationSignal.isCanceled) null else screenActions.offer(caller, state)
-        callback.accept(offer?.targets?.map { target -> screenDirectAction(offer, target) }.orEmpty())
+        val description = if (offer == null) null else state?.let(::screenDescription)
+        callback.accept(offer?.targets?.map { target -> screenDirectAction(offer, target, description) }.orEmpty())
     }
 
     final override fun onPerformDirectAction(
@@ -75,8 +77,9 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         return caller
     }
 
-    private fun screenDirectAction(offer: ScreenActions.Offer, target: ScreenActions.Target): DirectAction =
+    private fun screenDirectAction(offer: ScreenActions.Offer, target: ScreenActions.Target, description: Bundle?): DirectAction =
         DirectAction.Builder(target.id).setLocusId(LocusId(offer.layer)).setExtras(Bundle().apply {
+            if (description != null) putAll(description)
             putString("protocol", "ai.alphacompute.screen.v1")
             putString("view", offer.view)
             putString("layer", offer.layer)

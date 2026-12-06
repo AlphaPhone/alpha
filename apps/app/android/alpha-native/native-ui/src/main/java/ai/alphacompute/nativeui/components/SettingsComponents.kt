@@ -436,6 +436,7 @@ fun SettingsRadioRow(
     modifier: Modifier = Modifier,
     summary: String? = null,
     enabled: Boolean = true,
+    titleModifier: Modifier = Modifier,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     Row(
@@ -459,6 +460,7 @@ fun SettingsRadioRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
+                modifier = titleModifier,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,

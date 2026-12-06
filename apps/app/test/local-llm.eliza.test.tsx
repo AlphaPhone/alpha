@@ -841,6 +841,12 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         conversation: Schema.Struct({ id: Schema.NonEmptyString }),
       }))(panelConversation.body);
       const visibleScreens = [
+        { view: "settings", layer: "settings-os-themes", title: "Themes & navigation", button: "Back",
+          options: [{ role: "option" as const, label: "Material You", value: "selected" }, { role: "option" as const, label: "Tokyo Night" }],
+          reply: "Themes & navigation is open in Settings. I can see Back, Material You (selected), and Tokyo Night (not selected)." },
+        { view: "settings", layer: "settings-os-themes", title: "Themes & navigation", button: "Back",
+          options: [{ role: "option" as const, label: "Stock Android gestures", value: "selected" }],
+          reply: "Themes & navigation is open in Settings. I can see Back and Stock Android gestures (selected)." },
         { view: "browser", layer: "browser-menu", title: "Browser menu", button: "Close menu",
           reply: "Browser menu is open in Browser. I can see Close menu." },
         { view: "browser", layer: "browser-menu", title: "Browser menu", button: "Close menu", question: browserMenuQuestion,
@@ -1128,7 +1134,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "photos", layer: "photos-album-grid", title: "Photo album",
           reply: "A photo album is open in Photos." },
       ];
-      for (const [index, { view, layer, title, button, field, toggle, reply, question }] of visibleScreens.entries()) {
+      for (const [index, { view, layer, title, button, field, toggle, reply, question, options }] of visibleScreens.entries()) {
         const revision = index + 3;
         const answer = await agentStream(agent, `/api/conversations/${panels.id}/messages/stream`, {
           text: question ?? visibleQuestion,
@@ -1138,6 +1144,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
               ...(button === undefined ? [] : [{ role: "button" as const, label: button }]),
               ...(field === undefined ? [] : [{ role: "field" as const, label: field }]),
               ...(toggle === undefined ? [] : [{ role: "toggle" as const, label: toggle }]),
+              ...(options ?? []),
             ],
               text: title, truncated: false },
           }, { optionalFields: true }),

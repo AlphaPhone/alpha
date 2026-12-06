@@ -86,6 +86,7 @@
     {"id":"startup.assistant-role","area":"startup","kind":"state","what":"Be called up as the assistant","cases":["help.assistant-app"],"journeys":[]},
     {"id":"settings.open","area":"settings","kind":"open","what":"Open Settings","cases":["screen.open-settings"],"journeys":["settings.test.tsx"]},
     {"id":"settings.see","area":"settings","kind":"see","what":"What is on Settings, as the agent reads it","cases":["screen.see-settings"],"journeys":[]},
+    {"id":"settings.native-themes-choices","area":"settings","kind":"see","what":"Describe the visible choices and selection in native Themes & navigation","cases":[],"journeys":["local-llm.eliza.test.tsx"]},
     {"id":"settings.press-row","area":"settings","kind":"button","what":"Press a Settings row","cases":["screen.press-settings-row"],"journeys":["settings.test.tsx"]},
     {"id":"settings.account-signed-in","area":"settings","kind":"ask","what":"Say which account Alpha is signed in with","cases":["settings-system.account-signed-in"],"journeys":["settings.test.tsx"]},
     {"id":"settings.open-account","area":"settings","kind":"open","what":"Open Account settings","cases":["settings-system.open-account"],"journeys":["settings.test.tsx","account.test.tsx"]},
