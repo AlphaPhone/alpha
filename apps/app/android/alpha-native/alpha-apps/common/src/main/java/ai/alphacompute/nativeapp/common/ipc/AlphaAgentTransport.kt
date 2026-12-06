@@ -29,7 +29,10 @@ object AlphaBinderContract {
     const val ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER"
     const val AGENT_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaAgentBroker"
     const val REQUEST_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaRequestCallback"
+    const val ACTION_ASK_ALPHA = "ai.alphacompute.os.overlay.ASK_ALPHA"
     const val ACTION_TEXT_ASK = "ai.alphacompute.alphaphone.TEXT_ASK"
+    const val EXTRA_PROMPT = "prompt"
+    const val EXTRA_START_VOICE = "start_voice"
     const val ACTION_SETTINGS = "ai.alphacompute.action.SETTINGS"
     const val DEFAULT_LOCAL_MODEL = "Gemma 4 E2B"
 
@@ -860,20 +863,49 @@ object AlphaCrossAppIntents {
         context.packageManager.resolveActivity(intent, 0) != null
     }
 
-    fun launchAskAlpha(context: Context, initialPrompt: String? = null): Boolean {
-        val intent = Intent(AlphaBinderContract.ACTION_TEXT_ASK).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (!initialPrompt.isNullOrBlank()) {
-                putExtra("alpha.prompt", initialPrompt)
+    data class AskAlphaLaunchSpec(
+        val action: String,
+        val initialPrompt: String?,
+        val startVoice: Boolean,
+    )
+
+    fun buildAskAlphaLaunchSpecs(
+        initialPrompt: String? = null,
+        startVoice: Boolean = false,
+    ): List<AskAlphaLaunchSpec> {
+        val cleaned = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+        val voice = cleaned == null && startVoice
+        return listOf(
+            AskAlphaLaunchSpec(AlphaBinderContract.ACTION_ASK_ALPHA, cleaned, voice),
+            AskAlphaLaunchSpec(AlphaBinderContract.ACTION_TEXT_ASK, cleaned, voice),
+        )
+    }
+
+    fun launchAskAlpha(
+        context: Context,
+        initialPrompt: String? = null,
+        startVoice: Boolean = false,
+    ): Boolean {
+        for (spec in buildAskAlphaLaunchSpecs(initialPrompt, startVoice)) {
+            val intent = Intent(spec.action).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (spec.initialPrompt != null) {
+                    putExtra(AlphaBinderContract.EXTRA_PROMPT, spec.initialPrompt)
+                }
+                if (spec.startVoice) {
+                    putExtra(AlphaBinderContract.EXTRA_START_VOICE, true)
+                }
             }
+            val started = runCatching {
+                if (context.packageManager.resolveActivity(intent, 0) != null) {
+                    context.startActivity(intent)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            if (started) return true
         }
-        return runCatching {
-            if (context.packageManager.resolveActivity(intent, 0) != null) {
-                context.startActivity(intent)
-                true
-            } else {
-                false
-            }
-        }.getOrDefault(false)
+        return false
     }
 }

@@ -61,6 +61,10 @@ public final class AlphaLocalInferenceHost {
     public static final long MIN_LOAD_AVAILABLE_RAM_MB = 1_536L;
     /** Minimum live available RAM in MiB required before opening a cold embedding model context. */
     public static final long MIN_EMBEDDING_AVAILABLE_RAM_MB = 256L;
+    /** Compact vision context tokens used when live available RAM is below 2.8 GiB. */
+    public static final int VISION_TIGHT_CONTEXT_TOKENS = 2048;
+    /** Default vision context tokens used when comfortable live RAM headroom is available. */
+    public static final int VISION_DEFAULT_CONTEXT_TOKENS = 4096;
     /** Default inactivity timeout before releasing resident native model weights when no turn is active. */
     public static final long DEFAULT_IDLE_UNLOAD_MS = TimeUnit.MINUTES.toMillis(5);
     private static final int DEFAULT_MAX_TOKENS = 256;
@@ -121,6 +125,10 @@ public final class AlphaLocalInferenceHost {
         void closeContext(long contextHandle);
         /** Tokenizes UTF-8 prompt bytes with special control tokens parsed. */
         int[] tokenize(long contextHandle, byte[] promptUtf8);
+        /** Configures native KV-cache context size in tokens prior to opening a text stream. */
+        default void configureContextTokens(int contextTokens) {}
+        /** Configures native vision context size in tokens prior to running {@link #describeImage}. */
+        default void configureVisionContextTokens(int contextTokens) {}
         /** Opens a generation stream on {@code contextHandle}. */
         long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath);
         /** Prefills prompt tokens into the stream KV cache. */
@@ -212,6 +220,7 @@ public final class AlphaLocalInferenceHost {
     private String activeStreamDrafterPath;
     private int activeStreamMaxTokens;
     private float activeStreamTemperature;
+    private volatile int activeStreamContextTokens;
     private volatile boolean activeStreamMtp;
     private volatile GenerationMetrics lastGenerationMetrics;
     private volatile long embeddingContextHandle;
@@ -386,6 +395,40 @@ public final class AlphaLocalInferenceHost {
         return lastGenerationMetrics;
     }
 
+    /** Returns the KV-cache context token capacity of the currently open text stream, or 0 when closed. */
+    public int activeContextTokens() {
+        return activeStreamContextTokens;
+    }
+
+    /** Resolves target KV-cache context tokens for {@code entry} under current device memory headroom. */
+    public int resolveContextTokens(AlphaLocalLlmCatalog.ModelEntry entry) {
+        if (modelManager.isLowMemory()) {
+            return AlphaLocalLlmCatalog.TIGHT_CONTEXT_TOKENS;
+        }
+        return AlphaLocalLlmCatalog.recommendedContextTokens(
+            entry,
+            modelManager.totalRamMb(),
+            modelManager.availableRamMb(),
+            activeStreamContextTokens
+        );
+    }
+
+    /** Returns true when live memory headroom requires releasing the mmproj vision projector after each turn. */
+    public boolean shouldReleaseVisionProjectorAfterTurn() {
+        if (modelManager.isLowMemory()) return true;
+        long availableMb = modelManager.availableRamMb();
+        return availableMb >= 0L && availableMb < AlphaLocalLlmCatalog.COMFORTABLE_AVAILABLE_RAM_MB;
+    }
+
+    /** Resolves the native vision context cap for a single {@link #describeImage} turn. */
+    public int resolveVisionContextTokens() {
+        long availableMb = modelManager.availableRamMb();
+        if (modelManager.isLowMemory() || (availableMb >= 0L && availableMb < AlphaLocalLlmCatalog.TIGHT_AVAILABLE_RAM_MB)) {
+            return VISION_TIGHT_CONTEXT_TOKENS;
+        }
+        return VISION_DEFAULT_CONTEXT_TOKENS;
+    }
+
     /** Describes {@code imageBytes} with the resident text model and its staged mmproj vision projector. */
     public String describeImage(String requestedModelId, byte[] imageBytes, String prompt) throws IOException {
         if (imageBytes == null || imageBytes.length == 0) {
@@ -402,10 +445,14 @@ public final class AlphaLocalInferenceHost {
         cancelIdleUnload();
         TextTurn visionTurn = new TextTurn(false);
         acquireTextTurn(visionTurn);
+        boolean visionAttempted = false;
         try {
             cancelIdleUnload();
             if (!engine.isVisionAvailable()) {
                 throw new IOException("Native libelizainference vision support is unavailable");
+            }
+            if (shouldReleaseVisionProjectorAfterTurn()) {
+                closeStreamLocked();
             }
             if (textContextHandle == 0L || (entry != null && !entry.id().equals(loadedModelId))) {
                 File bundleDir = modelManager.modelBundleDir(modelId);
@@ -423,6 +470,8 @@ public final class AlphaLocalInferenceHost {
                 loadedModelId = modelId;
                 textContextHandle = opened;
             }
+            engine.configureVisionContextTokens(resolveVisionContextTokens());
+            visionAttempted = true;
             String result = engine.describeImage(
                 textContextHandle,
                 imageBytes,
@@ -434,6 +483,9 @@ public final class AlphaLocalInferenceHost {
             }
             return result;
         } finally {
+            if (visionAttempted && shouldReleaseVisionProjectorAfterTurn()) {
+                closeContextLocked();
+            }
             releaseTextTurn(visionTurn);
             scheduleIdleUnloadIfIdle();
         }
@@ -599,7 +651,7 @@ public final class AlphaLocalInferenceHost {
                 ? candidateDrafterPath
                 : "";
             boolean mtpActive = !effectiveDrafterPath.isEmpty();
-            long stream = acquireOrResetStreamLocked(bundlePath, effectiveDrafterPath, tokenCap, temperature);
+            long stream = acquireOrResetStreamLocked(entry, bundlePath, effectiveDrafterPath, tokenCap, temperature);
             if (activeStreamHandle == stream && !coldLoad && streamOpenedInLastAcquire) {
                 coldLoad = true;
             }
@@ -845,14 +897,22 @@ public final class AlphaLocalInferenceHost {
         return temperature;
     }
 
-    private long acquireOrResetStreamLocked(String bundlePath, String drafterPath, int tokenCap, float temperature)
+    private long acquireOrResetStreamLocked(
+        AlphaLocalLlmCatalog.ModelEntry entry,
+        String bundlePath,
+        String drafterPath,
+        int tokenCap,
+        float temperature
+    )
         throws IOException {
         streamOpenedInLastAcquire = false;
         float normalizedTemp = normalizeStreamTemperature(temperature);
+        int targetContextTokens = resolveContextTokens(entry);
         boolean matches = activeStreamHandle != 0L
             && bundlePath.equals(activeStreamBundleDir)
             && drafterPath.equals(activeStreamDrafterPath)
             && activeStreamMaxTokens >= tokenCap
+            && activeStreamContextTokens == targetContextTokens
             && Math.abs(activeStreamTemperature - normalizedTemp) <= LOW_TEMPERATURE_SNAP_THRESHOLD;
         if (matches) {
             try {
@@ -865,6 +925,7 @@ public final class AlphaLocalInferenceHost {
         } else if (activeStreamHandle != 0L) {
             closeStreamLocked();
         }
+        engine.configureContextTokens(targetContextTokens);
         int streamCapacity = Math.max(DEFAULT_STREAM_MAX_TOKENS, tokenCap);
         long opened = engine.openStream(textContextHandle, streamCapacity, normalizedTemp, DEFAULT_TOP_P, DEFAULT_TOP_K, 0, drafterPath);
         if (opened == 0L) {
@@ -875,6 +936,7 @@ public final class AlphaLocalInferenceHost {
         activeStreamDrafterPath = drafterPath;
         activeStreamMaxTokens = streamCapacity;
         activeStreamTemperature = normalizedTemp;
+        activeStreamContextTokens = targetContextTokens;
         activeStreamMtp = !drafterPath.isEmpty();
         streamOpenedInLastAcquire = true;
         return opened;
@@ -924,6 +986,7 @@ public final class AlphaLocalInferenceHost {
                         .put("llmMode", modelManager.mode())
                         .put("visionAvailable", engine.isVisionAvailable())
                         .put("embedAvailable", engine.isEmbedAvailable())
+                        .put("activeContextTokens", activeStreamContextTokens)
                         .put("mtpActive", activeStreamMtp)
                         .put("generating", isGenerating())
                         .put("loadedModelId", currentLoadedModelId == null ? JSONObject.NULL : currentLoadedModelId)
@@ -1069,6 +1132,7 @@ public final class AlphaLocalInferenceHost {
         activeStreamDrafterPath = null;
         activeStreamMaxTokens = 0;
         activeStreamTemperature = 0f;
+        activeStreamContextTokens = 0;
         activeStreamMtp = false;
     }
 
@@ -1328,6 +1392,22 @@ public final class AlphaLocalInferenceHost {
                 return result instanceof int[] tokens ? tokens : new int[0];
             } catch (ReflectiveOperationException | LinkageError failed) {
                 return new int[0];
+            }
+        }
+
+        @Override public void configureContextTokens(int contextTokens) {
+            setNativeEnvInt("ELIZA_LLM_N_CTX", contextTokens);
+        }
+
+        @Override public void configureVisionContextTokens(int contextTokens) {
+            setNativeEnvInt("ELIZA_VISION_N_CTX", contextTokens);
+        }
+
+        private static void setNativeEnvInt(String key, int value) {
+            if (value <= 0) return;
+            try {
+                Os.setenv(key, Integer.toString(value), true);
+            } catch (ErrnoException | RuntimeException | LinkageError ignored) {
             }
         }
 

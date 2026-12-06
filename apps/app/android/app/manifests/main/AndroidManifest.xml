@@ -78,6 +78,7 @@
   <package android:name="ai.alphacompute.native.notes" />
   <package android:name="ai.alphacompute.os.overlay" />
   <package android:name="ai.alphacompute.os.settings" />
+  <provider android:authorities="ai.alphacompute.os.settings.theme" />
   <package android:name="ai.alphacompute.files" />
   <package android:name="ai.alphacompute.workflows" />
   <package android:name="ai.alphacompute.wallet" />
@@ -216,6 +217,7 @@
   <receiver android:name=".widget.AlphaSearchWidgetProvider" android:label="@string/alpha_search_widget_label" android:exported="true">
    <intent-filter>
     <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+    <action android:name="ai.alphacompute.alphaphone.widget.SEARCH_REFRESH" />
    </intent-filter>
    <meta-data android:name="android.appwidget.provider" android:resource="@xml/alpha_search_widget_info" />
   </receiver>
