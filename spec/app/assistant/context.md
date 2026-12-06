@@ -596,7 +596,12 @@ go Back to inbox. The owner submits a search. The elected Assistant carries thes
 observations from the actual app and can dispatch a named field, button,
 tab, toggle, link or option only when that exact displayed control offers
 an action. An open review or sensitive surface withholds its controls and
-content.
+content. The original native offer and its renderer handle each last at
+most three minutes, within the original Core screen turn's deadline.
+Leaving that visit, changing the control, withdrawing screen access or
+using the offer can end it sooner. A late proposal never takes a new
+handle for the old turn. If its screen or proposal has expired before the
+phone can start the action, Ask Alpha says the action did not start.
 An ordinary, loaded Photos album reports that a photo album is open and
 can offer Back to albums. The button returns through the current album's
 own handler and confirms when the Albums list has loaded. The offer follows

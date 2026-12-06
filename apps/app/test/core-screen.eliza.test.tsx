@@ -15,7 +15,13 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   const mine = resident();
   const { world, enrollment } = enrolledPhone();
   const exchanges: Exchange[] = [];
-  const agent = forward(mine.agent.origin, mine.agent.token, exchanges);
+  const route = forward(mine.agent.origin, mine.agent.token, exchanges);
+  let retireOnProposalRead = false;
+  const agent: typeof route = async (request) => {
+    const response = await route(request);
+    if (retireOnProposalRead && new URL(request.url).pathname === "/api/client-devices/proposals" && response.ok) lease = "";
+    return response;
+  };
   const created = await agent(new Request("http://agent.phone/api/conversations", {
     method: "POST", headers: { "content-type": "application/json" }, body: "{}",
   }));
@@ -249,6 +255,15 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const workflowTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(descriptionRequest));
     expect(workflowTurn?.asked).toContain("workflows-describe-draft");
     expect(workflowTurn?.asked).not.toContain(privatePrompt);
+
+    retireOnProposalRead = true;
+    const completed = actions.length;
+    const late = "A name that must stay out of the draft";
+    await prompt("expired-visit", `Fill ${workflowPromptLabel} with ${late}`, { type: "screen_fill", label: workflowPromptLabel, value: late }, "I’ve prepared that action.");
+    const expired = () => replies.find(({ id, kind }) => id === "expired-visit" && kind !== "preview");
+    await onScreen(() => expect(expired()).toBeDefined(), 60_000);
+    expect(expired()).toMatchObject({ kind: "finished", text: "I couldn’t start that action because the screen changed or expired." });
+    expect([actions.length, workflowPrompt]).toEqual([completed, description]);
   } finally {
     unplug();
   }

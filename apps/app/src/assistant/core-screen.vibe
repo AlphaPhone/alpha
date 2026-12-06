@@ -56,6 +56,7 @@ const preparedReview = Schema.decodeUnknownOption(Schema.Struct({
   detail: Schema.NonEmptyString.check(Schema.isMaxLength(4_200)),
 }))
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
+const screenNoLongerCurrent = { kind: "finished", text: "I couldn’t start that action because the screen changed or expired." } as const
 
 effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof bridge>, setController: (value: TurnController) => void) {
   const { runtime } = try Agent
@@ -104,9 +105,10 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   if (result.kind !== "Replied") return { kind: "failed" } as const
   const finished = { kind: "finished", text: result.reply.text } as const
   const offers = try tryPromise(() => enrolled.offered(result.reply.userMessageId, result.reply.actionResults))
-  if (offers.length !== 1 || !(try tryPromise(current))) return finished
+  if (offers.length !== 1) return finished
   const proposal = offers[0]
-  if (proposal === undefined || proposal.expiresAt <= (try Clock.currentTimeMillis)) return finished
+  if (proposal === undefined) return finished
+  if (!(try tryPromise(current)) || proposal.expiresAt <= (try Clock.currentTimeMillis)) return screenNoLongerCurrent
   const operation = proposal.operation
   const needsPreparation = operation.type === "screen_press" && offer.reviewable?.some((index) => {
     const control = offer.controls[index]
@@ -119,7 +121,8 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const prepared = needsPreparation
     ? preparedReview(try tryPromise(() => port.prepare({ id: input.id, lease: offer.lease, label: operation.label })))
     : Option.none()
-  if (needsPreparation && (Option.isNone(prepared) || !(try tryPromise(current)))) return finished
+  if (needsPreparation && !(try tryPromise(current))) return screenNoLongerCurrent
+  if (needsPreparation && Option.isNone(prepared)) return finished
   const words = Option.isSome(prepared) ? { title: prepared.value.title, detail: prepared.value.detail } : screenWords(operation, visit)
   const checked = readOperation(operation)
   const direct = !needsPreparation && proposal.direct && checked !== undefined && mayRunDirectly(checked, "NoBinding", true)
@@ -131,7 +134,8 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const approved = direct || (try tryPromise(() => port.review({
     id: input.id, ...words, ...(reviewedDraft ? { action: nativeAction(operation) } : {}),
   }))).approved === true
-  if (!(try tryPromise(current)) || !(try tryPromise(enrolled.sameOwner))) return finished
+  if (!(try tryPromise(current))) return screenNoLongerCurrent
+  if (!(try tryPromise(enrolled.sameOwner))) return finished
   if (!approved) {
     try ignore(tryPromise(() => enrolled.decide(proposal.id, { digest: proposal.digest, approved: false })))
     return { kind: "finished", text: "Declined." } as const

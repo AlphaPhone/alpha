@@ -405,7 +405,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         AlphaCoreScreenTurn.Result answer;
         try {
             access.run().accept(turn);
-            answer = turn.result.get(CHAT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            answer = turn.result.get(turn.remainingMillis(), TimeUnit.MILLISECONDS);
         } finally {
             activeCoreTurn.compareAndSet(turn, null);
             turn.end(AlphaCoreScreenTurn.End.FAILED, "");

@@ -31,6 +31,7 @@ public final class ThinNotesObservation {
     public static final String REVIEWED = "reviewed";
     public static final String STATUS = "status";
     public static final int MAX_OFFER_BYTES = 8_192;
+    public static final long ACTION_TURN_LIMIT_MS = 180_000L;
     public static final String VIEW = "notes";
     public static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");

@@ -1,5 +1,5 @@
 import { NOT_DISPATCHED } from "@elizaos/agent";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
@@ -528,8 +528,21 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-albums-tools", controls: [{ label: "New album", role: "button" }] });
   await pressOffered("New album");
   await expect.element(albumName).toBeVisible();
-  const nameHandle = id("Album name");
-  expect(bridge?.perform(nameHandle, "Weekend walks & tea")).toBe("applied");
+  const now = performance.now.bind(performance);
+  let elapsed = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + elapsed);
+  try {
+    const expired = id("Album name");
+    elapsed = 180_000;
+    expect(bridge?.perform(expired, "Expired collection")).toBe("refused");
+    expect(albumName.element()).toHaveProperty("value", "");
+    const original = id("Album name");
+    elapsed += 127_600;
+    expect(bridge?.perform(original, "Weekend walks & tea")).toBe("applied");
+    expect(bridge?.perform(original, "Replay name")).toBe("refused");
+  } finally {
+    clock.mockRestore();
+  }
   await expect.element(albumName).toHaveValue("Weekend walks & tea");
   const filled = offer();
   expect(filled).toMatchObject({ view: "photos", layer: "photos-new-album" });

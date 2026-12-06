@@ -41,7 +41,6 @@ import org.json.JSONObject;
 final class AlphaNativeScreen {
     private static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final long CALL_TIMEOUT_MS = 5_000;
-    private static final long LEASE_DURATION_MS = 120_000;
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
     private static final int MAX_FIELD_LENGTH = 4_000;
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
@@ -406,7 +405,7 @@ final class AlphaNativeScreen {
         clearLease();
         requestOffer(target, offer -> {
             if (offer != null && !offer.actions().isEmpty()) {
-                lease = newLease(target, offer, SystemClock.elapsedRealtime() + LEASE_DURATION_MS);
+                lease = newLease(target, offer, SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS);
             }
             reply.accept(lease == null ? new JSONObject() : lease.reply());
         });
@@ -427,7 +426,7 @@ final class AlphaNativeScreen {
                 return;
             }
             try {
-                long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : LEASE_DURATION_MS);
+                long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : ThinNotesObservation.ACTION_TURN_LIMIT_MS);
                 if (!offer.actions().isEmpty()) {
                     lease = newLease(target, offer, expires);
                     prefetched = lease;

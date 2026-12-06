@@ -25,6 +25,7 @@ import java.io.SequenceInputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
@@ -46,6 +47,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowSystemClock;
 
 /**
  * Verifies native floating overlay voice capture, collapse cancellation, recordingId resolution,
@@ -122,6 +124,29 @@ public final class AlphaOverlayChatClientVoiceTest {
                 "I’ve finished that step. Next I’ll work in Notes.", "Ready.", ""), listener.assistantUpdates);
             assertEquals("", reply.words.toString());
         }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void aCoreScreenTurnDoesNotReopenItsDeadlineWhilePreparingAnAction() throws JSONException {
+        var visible = new AtomicBoolean(true);
+        var shown = new AtomicBoolean(false);
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill Album name with a synthetic title", visible::get,
+            ignored -> {}, (title, detail, callback) -> shown.set(true), () -> () -> {});
+        ShadowSystemClock.advanceBy(Duration.ofMillis(127_600));
+        assertTrue(turn.current());
+        visible.set(false);
+        assertFalse(turn.current());
+        visible.set(true);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(52_399));
+        assertTrue(turn.current());
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1));
+        assertFalse(turn.current());
+        assertNull(turn.yieldFocus());
+        var approval = new ArrayList<Boolean>();
+        turn.review("Fill Album name", "A synthetic title", null, approval::add);
+        assertFalse(shown.get());
+        assertEquals(List.of(false), approval);
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

@@ -38,6 +38,7 @@ const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
 const descriptionMarker = "data-alpha-thin-describe";
 const readinessMarker = "data-alpha-thin-ready";
+const actionTurnLimitMillis = 180_000;
 const maxOfferBytes = 8_192;
 const maxControls = 60;
 const reviews = new WeakMap<Element, ReviewBinding>();
@@ -261,7 +262,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled && control.consequence === "outward"));
       const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
       const draft = Array.from(handles.values()).some(({ ownerReview }) => ownerReview) ? draftValues(displayed) : undefined;
-      if (offer) offered = { displayed, expires: host.performance.now() + 120_000, handles, review: reviewOffer ? review : new Map(),
+      if (offer) offered = { displayed, expires: host.performance.now() + actionTurnLimitMillis, handles, review: reviewOffer ? review : new Map(),
         ...(draft === undefined ? {} : { draft }) };
       return { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }), ...(reviewOffer === undefined ? {} : { reviewOffer }) };
     },

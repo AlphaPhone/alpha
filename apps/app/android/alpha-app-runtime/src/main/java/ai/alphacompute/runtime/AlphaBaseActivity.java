@@ -57,7 +57,6 @@ import org.json.JSONObject;
 public abstract class AlphaBaseActivity extends BridgeActivity {
     private static final String TAG = "AlphaThinApp";
     private static final String BACK_EVENT = "window.dispatchEvent(new Event('alpha-back'))";
-    private static final long SCREEN_OFFER_DURATION_MS = 120_000;
     private static final long SCREEN_READBACK_DURATION_MS = 1_200;
     private static final long SCREEN_FOCUSED_READBACK_DURATION_MS = 4_000;
     private static final long SCREEN_READBACK_INTERVAL_MS = 40;
@@ -220,7 +219,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 var reviews = ThinNotesObservation.reviewOffer(profile, offered, review == null ? null : review.toString());
                 if (!reviews.isEmpty()) extras.putString(ThinNotesObservation.REVIEW_OFFER, review.toString());
                 thinScreenOffer = new ThinScreenOffer(profile, assistant, page, visit,
-                    SystemClock.elapsedRealtime() + SCREEN_OFFER_DURATION_MS, offered, reviews);
+                    SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS, offered, reviews);
             }
             if (extras.isEmpty()) {
                 complete.accept(List.of());
