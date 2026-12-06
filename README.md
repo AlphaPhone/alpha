@@ -203,6 +203,14 @@ The elected Assistant read the draft controls, Core confirmed the action,
 and the same draft drew **10 min** selected. The local Calendar provider
 still contained zero events.
 
+On signed Core from `e5a7f928f0`, tapping the floating **Ask Alpha** pill in
+that Calendar draft opened the elected Assistant over the active app.
+**Press 1 hour** selected that option in the same draft, and Core confirmed
+the result. With **See screen** turned off, **Press At start** prompted the
+owner to turn it on. **1 hour** stayed selected and the local Calendar
+provider still held zero events.
+[Android Assistant session entry](https://developer.android.com/reference/android/service/voice/VoiceInteractionService#showSession(android.os.Bundle,%20int))
+
 With signed Core from `a606ac81de` and Browser from `fc99d6c0d2`, Ask Alpha
 opened Edit address on an existing blank tab, filled the Address field, and
 cleared it through the visible controls. It named the open panel and its
