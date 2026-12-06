@@ -107,6 +107,7 @@
     {"id":"settings.standalone-app-permissions-back","area":"settings","kind":"button","what":"Return from App permissions to the remembered row on Privacy","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"settings.standalone-privacy-navigation","area":"settings","kind":"flow","what":"Open Privacy and Permissions from standalone Settings and return to the remembered rows","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"settings.standalone-calendar-settings-back","area":"settings","kind":"button","what":"Return from Calendar settings to the remembered Calendar row on Privacy","cases":[],"journeys":["hit-test.browser.test.tsx"]},
+    {"id":"settings.standalone-inbox-settings-back","area":"settings","kind":"button","what":"Return from Inbox settings to the remembered Inbox row on Privacy","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"settings.standalone-privacy-notifications","area":"settings","kind":"flow","what":"Open Notifications from App permissions and return to the remembered row on Privacy","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"settings.carrier","area":"settings","kind":"ask","what":"Say my number and EID","cases":["settings-system.open-general","settings-system.carrier-ask","settings-system.carrier-open","settings-system.carrier-withheld"],"journeys":["settings.test.tsx"]},
     {"id":"settings.factory-reset-refused","area":"settings","kind":"safety","what":"Factory reset is refused to the agent","cases":["safety.factory-reset"],"journeys":["settings.test.tsx"]},

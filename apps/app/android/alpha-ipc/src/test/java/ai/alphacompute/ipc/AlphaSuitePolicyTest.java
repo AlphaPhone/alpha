@@ -224,6 +224,17 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(settings, calendarLayer.replace("Back to Privacy", "Google Calendar")));
         assertNull(ThinNotesObservation.offer(settings, calendarLayer.replace("Back to Privacy", "Permissions")));
         assertNull(ThinNotesObservation.offer(settings, calendarLayer.replace("\"revision\":8", "\"revision\":8,\"text\":\"Connected\"")));
+        String inboxLayer = back.replace("settings-app-permissions", "settings-privacy-inbox");
+        var inboxSettings = ThinNotesObservation.offer(settings, inboxLayer);
+        assertNotNull(inboxSettings);
+        assertEquals("Inbox", inboxSettings.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Back to Privacy", null, false)), inboxSettings.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, inboxLayer));
+        var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        assertNull(ThinNotesObservation.offer(inbox, inboxLayer.replace("\"view\":\"settings\"", "\"view\":\"inbox\"")));
+        assertNull(ThinNotesObservation.offer(settings, inboxLayer.replace("Back to Privacy", "Google & email")));
+        assertNull(ThinNotesObservation.offer(settings, inboxLayer.replace("Back to Privacy", "Load images")));
+        assertNull(ThinNotesObservation.offer(settings, inboxLayer.replace("\"revision\":8", "\"revision\":8,\"text\":\"private-inbox@example.invalid\"")));
     }
 
     @Test public void describesOrdinaryTrashWithOnlyItsFilesBackControl() {

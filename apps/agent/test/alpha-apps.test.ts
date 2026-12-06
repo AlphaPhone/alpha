@@ -1825,6 +1825,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Back to Privacy", settingsCalendar)).toMatchObject(proposal({
           type: "screen_press", label: "Back to Privacy",
         }));
+        const settingsInbox = { ...nestedNotifications, reading: { layer: "settings-privacy-inbox", text: "Inbox" } };
+        expect(await ask("Press Back to Privacy", settingsInbox)).toMatchObject(proposal({
+          type: "screen_press", label: "Back to Privacy",
+        }));
         const privacy = { view: "settings", displayed: [
           { role: "button", label: "Back to Settings" }, { role: "button", label: "Permissions" },
         ], reading: { layer: "settings-privacy", text: "Privacy" } } as const;

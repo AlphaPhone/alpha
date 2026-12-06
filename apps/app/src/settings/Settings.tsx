@@ -147,6 +147,7 @@ const privacyPanels: Readonly<Partial<Record<Page, { readonly layer: string; rea
   Top: { layer: "settings-top", title: "Settings" },
   Permissions: { layer: "settings-app-permissions", title: "App permissions" },
   PrivacyNotifications: { layer: privacyNotificationsLayer, title: "Notifications" },
+  InboxApp: { layer: "settings-privacy-inbox", title: "Inbox" },
   CalendarApp: { layer: "settings-privacy-calendar", title: "Calendar" },
   Privacy: { layer: privacyLayer, title: "Privacy" },
 };

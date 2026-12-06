@@ -2722,6 +2722,8 @@ describe("Browser hit-test", () => {
     const { cloud } = services(settings);
     let settingsConnection: Promise<void> | undefined;
     let settingsConnectionReads = 0;
+    let settingsCloudWrites = 0;
+    let settingsPreferenceWrites = 0;
     const androidOpened = Promise.withResolvers<void>();
     const permissionsOpened = Promise.withResolvers<void>();
     const ElizaSystem: Faked = (emit, onUnplug) => ({
@@ -2732,7 +2734,9 @@ describe("Browser hit-test", () => {
         return { status: "opened", page: target, specific: true };
       },
     });
-    const preferences = new Map<string, string>();
+    const preferences = new Map<string, string>([
+      ["alpha.preferences", JSON.stringify({ askFirst: true, images: true, shares: [] })],
+    ]);
     const refusal = Promise.withResolvers<boolean>();
     let refuseAppearance = false;
     const AlphaPreferences = () => ({
@@ -2741,12 +2745,14 @@ describe("Browser hit-test", () => {
         return { found: preferences.has(key), value: preferences.get(key) ?? null, launcherValueSettled: true };
       },
       set: async ({ key, value }: { key: string; value: string }) => {
+        settingsPreferenceWrites += 1;
         const ok = key === "alpha.appearance" && refuseAppearance ? await refusal.promise : true;
         if (ok) preferences.set(key, value);
         return { ok };
       },
     });
     await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences, ElizaSystem }, cloud: async (request) => {
+      if (request.method !== "GET") settingsCloudWrites += 1;
       if (request.method === "GET" && new URL(request.url).pathname === "/api/v1/eliza/google/accounts") {
         settingsConnectionReads += 1;
         await settingsConnection;
@@ -2999,6 +3005,34 @@ describe("Browser hit-test", () => {
     await expect.element(calendarRow).toHaveFocus();
     expect([settingsConnectionReads, settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions])
       .toEqual([previousReads + 2, ["privacy"], grantsBefore]);
+
+    const inboxRow = page.getByRole("button", { name: "Inbox", exact: true });
+    const inboxBack = page.getByRole("button", { name: "Back to Privacy", exact: true });
+    const inboxHeading = page.getByRole("heading", { name: "Inbox", exact: true });
+    const inboxOffer = {
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-privacy-inbox", revision: expect.any(Number),
+      controls: [{ role: "button", label: "Back to Privacy", id: expect.any(String) }],
+    };
+    await inboxRow.click();
+    await expect.element(inboxHeading).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Google & email", exact: true })).toBeEnabled();
+    const images = page.getByRole("switch", { name: "Load images", exact: true });
+    await expect.element(images).toBeEnabled();
+    await expect.element(images).toHaveAttribute("aria-checked", "true");
+    await expect.poll(thinOffer).toEqual(inboxOffer);
+    const oldInboxBack = thinOffer()?.controls[0]?.id ?? "";
+    await inboxBack.click();
+    await expect.element(inboxRow).toHaveFocus();
+    await inboxRow.click();
+    await expect.element(inboxHeading).toBeVisible();
+    expect(thinBridge()?.perform(oldInboxBack)).toBe("refused");
+    await expect.poll(thinOffer).toEqual(inboxOffer);
+    const inboxWrites = () => [settingsCloudWrites, settingsPreferenceWrites, settings.settings.opened.length, settings.settings.consents.length];
+    const beforeInboxBack = inboxWrites();
+    await actThin("Back to Privacy");
+    await expect.element(privacyScreen).toBeVisible();
+    await expect.element(inboxRow).toHaveFocus();
+    expect(inboxWrites()).toEqual(beforeInboxBack);
   }, 30_000);
 
   // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
