@@ -21247,7 +21247,7 @@ SOFTWARE.
 
 ==============================================================================
 elizaOS (@elizaos/agent, @elizaos/os, @elizaos/cloud)
-Version: 4879e64e59bab42e450451cc2acb649370cb1b1e
+Version: d697f55270056ac7660c938306e8b1022f317caf
 License: MIT
 Source: https://github.com/elizaOS/eliza.git (develop)
 
