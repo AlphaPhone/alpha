@@ -1,7 +1,6 @@
 package ai.alphacompute.alphaphone.widget;
 
 import ai.alphacompute.alphaphone.R;
-import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
@@ -9,7 +8,6 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.os.Bundle;
 import android.widget.RemoteViews;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -37,9 +35,10 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
         if (ACTION_REFRESH.equals(action)) {
             refreshAll(context);
         } else if (ACTION_OPEN_DAY.equals(action)) {
-            Bundle args = new Bundle();
-            args.putString(AlphaVoiceInteractionService.EXTRA_ENTRY_SOURCE, "day-widget");
-            AlphaVoiceInteractionService.showOverlay(context, args);
+            AlphaWidgetTheme.LaunchTarget target = AlphaWidgetTheme.resolveDayTarget(
+                pkg -> AlphaWidgetTheme.isTrustedCompanionInstalled(context, pkg)
+            );
+            AlphaWidgetTheme.launchOrFallbackOverlay(context, target, "day-widget", false);
         }
     }
 
@@ -57,6 +56,7 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
 
     /** Re-renders all placed instances of {@link AlphaDayWidgetProvider}. */
     public static void refreshAll(Context context) {
+        if (context == null) return;
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         if (manager == null) return;
         int[] ids = manager.getAppWidgetIds(new ComponentName(context, AlphaDayWidgetProvider.class));
@@ -69,6 +69,14 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
 
     private static RemoteViews buildViews(Context context) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.alpha_day_widget);
+        AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
+        views.setInt(R.id.alpha_day_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
+        views.setInt(R.id.alpha_day_widget_dot, "setColorFilter", palette.accentColor());
+        views.setTextColor(R.id.alpha_day_weekday, palette.mutedColor());
+        views.setTextColor(R.id.alpha_day_date, palette.foregroundColor());
+        views.setTextColor(R.id.alpha_day_summary, palette.foregroundColor());
+        views.setTextColor(R.id.alpha_day_meta, palette.mutedColor());
+
         Date now = new Date();
         String weekday = new SimpleDateFormat("EEEE", Locale.getDefault()).format(now);
         String dateText = new SimpleDateFormat("MMM d", Locale.getDefault()).format(now);
@@ -91,13 +99,11 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
                 : context.getString(R.string.alpha_day_widget_default_meta)
         );
 
-        Intent openIntent = new Intent(context, AlphaDayWidgetProvider.class).setAction(ACTION_OPEN_DAY);
-        PendingIntent pendingOpen = PendingIntent.getBroadcast(
-            context,
-            101,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        AlphaWidgetTheme.LaunchTarget nativeTarget = AlphaWidgetTheme.resolveDayTarget(
+            pkg -> AlphaWidgetTheme.isTrustedCompanionInstalled(context, pkg)
         );
+        Intent fallbackBroadcast = new Intent(context, AlphaDayWidgetProvider.class).setAction(ACTION_OPEN_DAY);
+        PendingIntent pendingOpen = AlphaWidgetTheme.buildPendingIntent(context, 101, nativeTarget, fallbackBroadcast);
         views.setOnClickPendingIntent(R.id.alpha_day_widget_root, pendingOpen);
         return views;
     }

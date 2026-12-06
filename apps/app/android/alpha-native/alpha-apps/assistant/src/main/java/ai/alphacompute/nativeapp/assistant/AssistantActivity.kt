@@ -152,16 +152,24 @@ class AssistantActivity : ComponentActivity() {
             AssistantAgentOpenHandler.apply(store, verified)
             return
         }
+        val explicitPrompt = intent.getStringExtra(EXTRA_PROMPT)
+            ?: intent.getStringExtra(EXTRA_LEGACY_INITIAL_QUERY)
         val draft = AssistantShareIntentParser.extractDraft(
             action = intent.action,
             mimeType = intent.type,
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
             text = intent.getStringExtra(Intent.EXTRA_TEXT),
             streamUris = extractStreamUris(intent),
-            explicitPrompt = intent.getStringExtra(EXTRA_PROMPT),
+            explicitPrompt = explicitPrompt,
         )
         if (!draft.isNullOrBlank()) {
             store.applySharedDraft(draft)
+            return
+        }
+        val startVoice = intent.getBooleanExtra(EXTRA_START_VOICE, false)
+            || intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false)
+        if (startVoice) {
+            handleVoiceFabTap()
         }
     }
 
@@ -190,5 +198,8 @@ class AssistantActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_PROMPT: String = "prompt"
+        const val EXTRA_LEGACY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"
+        const val EXTRA_START_VOICE: String = "start_voice"
+        const val EXTRA_LEGACY_START_VOICE: String = "alpha.overlay.startVoice"
     }
 }

@@ -248,4 +248,33 @@ class AlphaAgentTransportTest {
         assertEquals("TierAccessibility", transport.connectionState.value.controlBridgeStatus)
         assertEquals("Local privacy filter active", transport.connectionState.value.notificationsStatus)
     }
+
+    @Test
+    fun crossAppAskAlphaLaunchSpecsPreferAlwaysEnabledOverlayActionAndVoiceRouting() {
+        val promptSpecs = AlphaCrossAppIntents.buildAskAlphaLaunchSpecs(
+            initialPrompt = "  Summarize inbox  ",
+            startVoice = true,
+        )
+        assertEquals(2, promptSpecs.size)
+        assertEquals(AlphaBinderContract.ACTION_ASK_ALPHA, promptSpecs[0].action)
+        assertEquals(AlphaBinderContract.ACTION_TEXT_ASK, promptSpecs[1].action)
+        assertEquals("Summarize inbox", promptSpecs[0].initialPrompt)
+        assertEquals("Summarize inbox", promptSpecs[1].initialPrompt)
+        assertFalse(promptSpecs[0].startVoice)
+        assertFalse(promptSpecs[1].startVoice)
+
+        val voiceSpecs = AlphaCrossAppIntents.buildAskAlphaLaunchSpecs(
+            initialPrompt = "   ",
+            startVoice = true,
+        )
+        assertEquals(AlphaBinderContract.ACTION_ASK_ALPHA, voiceSpecs[0].action)
+        assertEquals(null, voiceSpecs[0].initialPrompt)
+        assertTrue(voiceSpecs[0].startVoice)
+        assertTrue(voiceSpecs[1].startVoice)
+
+        val plainSpecs = AlphaCrossAppIntents.buildAskAlphaLaunchSpecs()
+        assertEquals(AlphaBinderContract.ACTION_ASK_ALPHA, plainSpecs[0].action)
+        assertEquals(null, plainSpecs[0].initialPrompt)
+        assertFalse(plainSpecs[0].startVoice)
+    }
 }

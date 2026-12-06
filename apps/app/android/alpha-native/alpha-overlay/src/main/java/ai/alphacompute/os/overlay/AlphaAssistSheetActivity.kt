@@ -254,13 +254,22 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             sheetState = AssistSheetReducer.withForegroundContext(sheetState, extracted)
         }
 
-        val initialQuery = intent.getStringExtra(EXTRA_INITIAL_PROMPT)?.trim()
+        val launchRequest = parseLaunchRequest(
+            promptExtra = intent.getStringExtra(EXTRA_INITIAL_PROMPT),
+            legacyPromptExtra = intent.getStringExtra(EXTRA_LEGACY_PROMPT),
+            legacyQueryExtra = intent.getStringExtra(EXTRA_LEGACY_INITIAL_QUERY),
+            startVoiceExtra = intent.getBooleanExtra(EXTRA_START_VOICE, false),
+            legacyStartVoiceExtra = intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false),
+        )
+        val initialQuery = launchRequest.initialPrompt
         if (!initialQuery.isNullOrEmpty()) {
             if (agentClient.connected.value) {
                 submitAndPersist(initialQuery)
             } else {
                 pendingInitialPrompt = initialQuery
             }
+        } else if (launchRequest.startVoice && !sheetState.isVoiceListening) {
+            handleVoiceToggle()
         }
     }
 
@@ -287,11 +296,36 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
     }
 
+    data class AssistLaunchRequest(
+        val initialPrompt: String?,
+        val startVoice: Boolean,
+    )
+
     companion object {
+        const val ACTION_ASK_ALPHA: String = "ai.alphacompute.os.overlay.ASK_ALPHA"
         const val ACTION_TEXT_ASK: String = "ai.alphacompute.alphaphone.TEXT_ASK"
         const val EXTRA_INITIAL_PROMPT: String = "prompt"
+        const val EXTRA_LEGACY_PROMPT: String = "alpha.prompt"
+        const val EXTRA_LEGACY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"
         const val EXTRA_LAUNCH_SOURCE: String = "launch_source"
+        const val EXTRA_START_VOICE: String = "start_voice"
+        const val EXTRA_LEGACY_START_VOICE: String = "alpha.overlay.startVoice"
         const val EXTRA_ASSIST_WEB_URI: String = "assist_web_uri"
         const val EXTRA_ASSIST_PACKAGE: String = "assist_package"
+
+        fun parseLaunchRequest(
+            promptExtra: String?,
+            legacyPromptExtra: String?,
+            legacyQueryExtra: String?,
+            startVoiceExtra: Boolean,
+            legacyStartVoiceExtra: Boolean,
+        ): AssistLaunchRequest {
+            val resolvedPrompt = listOf(promptExtra, legacyPromptExtra, legacyQueryExtra)
+                .firstNotNullOfOrNull { it?.trim()?.takeIf { text -> text.isNotEmpty() } }
+            return AssistLaunchRequest(
+                initialPrompt = resolvedPrompt,
+                startVoice = resolvedPrompt == null && (startVoiceExtra || legacyStartVoiceExtra),
+            )
+        }
     }
 }
