@@ -1060,8 +1060,14 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, deleteReview.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
 
         String document = offered.replace("files-preview-options", "files-scan-document");
-        assertEquals("Scan document", ThinNotesObservation.offer(files, document).publicTitle());
-        assertEquals("Scan text", ThinNotesObservation.offer(files, document.replace("files-scan-document", "files-scan-text")).publicTitle());
+        var scanner = ThinNotesObservation.offer(files, document);
+        assertNotNull(scanner);
+        assertEquals("Scan document", scanner.publicTitle());
+        assertTrue(scanner.controls().isEmpty());
+        var scanText = ThinNotesObservation.offer(files, document.replace("files-scan-document", "files-scan-text"));
+        assertNotNull(scanText);
+        assertEquals("Scan text", scanText.publicTitle());
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), document));
         String searchable = details.replace("files-preview-details", "files-scan-searchable-review").replace("Close details", "Cancel searchable PDF");
         var review = ThinNotesObservation.offer(files, searchable);
         assertNotNull(review);
