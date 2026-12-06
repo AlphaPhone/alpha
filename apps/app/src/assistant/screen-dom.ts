@@ -21,6 +21,7 @@ export interface SeenScreen {
 
 export const walletSectionsLayer = "wallet-sections";
 export const walletPassDraftLayer = "wallet-add-pass";
+const contactsCardLayer = "contacts-detail";
 const walletTabLabels = ["Crypto", "Passes & Cards"] as const;
 const withheldViews: ReadonlySet<string> = new Set(["passwords", "wallet", "approvals"]);
 const withheldView = "[data-screen-withheld-view],[data-alpha-sensitive='true']";
@@ -417,6 +418,15 @@ function walletScreen(page: Element, front: Element | undefined): SeenScreen {
   return { root: scope, tab: selected.control.label, layer: walletSectionsLayer, controls, text: "Wallet sections" };
 }
 
+function contactsCardScreen(card: Element): SeenScreen {
+  if (!card.matches('[data-state="open"]') || card.closest(`${away},${withheld}`) !== null) return { controls: [], text: "" };
+  const [button, second] = card.querySelectorAll('button[aria-label="Back to contacts"][data-screen-press-receipt]');
+  const back = button === undefined || second !== undefined ? undefined : controlOf(button, visibleSurface(card));
+  const controls = back?.near && back.control.role === "button" && back.control.label === "Back to contacts"
+    && back.control.value === undefined && back.control.consequence === undefined && !back.control.disabled && !isScreenTargetProtected(back.element) ? [back] : [];
+  return { root: card, layer: contactsCardLayer, controls, text: "Contact details" };
+}
+
 /** What the view in front of `doc` draws now, or nothing while no page is mounted or the view is withheld: no control and no text while a withheld layer, such as a review, stands in front or the page lies covered with no layer over it. @throws {never} */
 export function seeScreen(doc: Document): SeenScreen | undefined {
   const page = frontShellPage(doc);
@@ -426,6 +436,8 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
       && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
   if (page.querySelector("[data-alpha-wallet-root]") !== null) return walletScreen(page, front);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
+  const contact = front === undefined ? page.querySelector("[data-alpha-contacts-card-screen]") : null;
+  if (contact !== null) return contactsCardScreen(contact);
   const root = front ?? page;
   const rawControls: SeenControl[] = [];
   const reading: Reading = { controls: rawControls, lines: [], line: "", left: elementsMost };

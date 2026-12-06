@@ -4273,6 +4273,66 @@ describe("Browser hit-test", () => {
     expect([unreadable.telephony.sms, unreadable.telephony.contacts, unreadable.telephony.sent]).toEqual(["denied", false, []]);
   }, 30_000);
 
+  // spec/app/contacts/index.md, "Closing the contact returns to the list"
+  it('Returns from a Launcher Contacts card through Ask Alpha (spec/app/contacts/index.md, "Story: Look at one contact")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    world.telephony.contacts = true;
+    const person = world.telephony.people.find(({ id }) => id === "7");
+    if (!person || !person.notes || !person.phoneNumbers[0]) throw new Error("The fixture needs a contact with private details");
+    const email = "owner-only-contact@example.test";
+    person.emailAddresses.push({ address: email, type: "work" });
+    const people = structuredClone(world.telephony.people);
+    const review = textReview(world.notes.owner, "launcher-contact-back", { type: "screen_press", label: "Back to contacts" });
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Contacts"));
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Contacts" })));
+    const row = page.getByRole("button", { name: person.displayName, exact: true });
+    await expect.element(row).toBeVisible();
+    expect(await alpha.runtime.runPromise(showReviewedContact({ type: "contact_show", query: person.givenName }, () => Promise.resolve(true))))
+      .toEqual({ kind: "applied", result: { kind: "contact-show", status: "shown" } });
+    const filter = page.getByRole("button", { name: `Clear filter ${person.givenName}`, exact: true });
+    await expect.element(filter).toBeVisible();
+    const keptRow = row.element();
+    const keptFilter = filter.element();
+    const reads: string[] = [];
+    world.telephony.readContacts = async (query) => { reads.push(query); };
+    await row.click();
+    const back = page.getByRole("button", { name: "Back to contacts", exact: true });
+    await expect.element(back).toBeEnabled();
+    await expect.element(page.getByText(email, { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Delete contact", exact: true }).click();
+    const deletion = page.getByRole("group", { name: "Delete contact", exact: true });
+    await expect.element(deletion).toBeVisible();
+    expect(seeScreen(document)?.controls).toEqual([]);
+    await deletion.getByRole("button", { name: "Keep", exact: true }).click();
+    await expect.element(deletion).not.toBeInTheDocument();
+    const card = back.element().closest("[data-alpha-contact-detail]");
+    await page.getByRole("button", { name: "Open Alpha", exact: true }).click();
+    const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    await ask.getByRole("textbox", { name: "Ask Alpha", exact: true }).fill("Press Back to contacts");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Returning to Contacts."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await ask.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "contacts", layer: "contacts-detail", text: "Contact details", controls: [
+      { role: "button", label: "Back to contacts" },
+    ] } });
+    const screen = JSON.stringify(world.ask.metadata.at(-1));
+    for (const value of [person.displayName, person.notes, person.phoneNumbers[0].number, email, "Edit contact", "Delete contact"]) expect(screen).not.toContain(value);
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "launcher-contact-back" })]);
+    expect(card?.isConnected).toBe(false);
+    await expect.element(filter).toBeVisible();
+    await expect.element(row).toBeVisible();
+    expect([row.element(), filter.element()]).toEqual([keptRow, keptFilter]);
+    await expect.element(page.getByRole("button", { name: "Ben Ortiz", exact: true })).not.toBeInTheDocument();
+    expect({ reads, people: world.telephony.people, placed: world.telephony.placed, dialed: world.telephony.dialed, sent: world.telephony.sent, editors: world.telephony.editors })
+      .toEqual({ reads: [], people, placed: [], dialed: [], sent: [], editors: [] });
+  }, 30_000);
+
   // spec/app/contacts/index.md, "A refresh reads the list again and keeps the rows shown until it answers"
   it('Retries a failed standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts")', async () => {
     await page.viewport(390, 844);
