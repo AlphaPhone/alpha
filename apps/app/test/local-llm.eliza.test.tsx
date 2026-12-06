@@ -232,6 +232,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const localLlmSocket = path.join(stateDir, "local-llm.sock");
     const observedOps: string[] = [];
     const phone = "+1 415 555 0102";
+    const compactPhone = "4155550139";
     const email = "ada@example.com";
     const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
     const exactScreenRequests = [
@@ -314,6 +315,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         text: `Fill To with ${phone}`, view: "messages", layer: "messages-new",
         controls: [{ role: "button", label: "Back" }, { role: "field", label: "To" }],
         operation: { type: "screen_fill", label: "To", value: phone },
+      },
+      {
+        text: `Fill To with ${compactPhone}`, view: "messages", layer: "messages-new",
+        controls: [{ role: "button", label: "Back" }, { role: "field", label: "To" }],
+        operation: { type: "screen_fill", label: "To", value: compactPhone },
       },
       {
         text: "Press Back", view: "messages", layer: "messages-new",
