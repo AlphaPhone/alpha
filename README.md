@@ -245,6 +245,9 @@ rebuilt. Local verification matched the package IDs, versions, file
 sizes and digests to the build outputs and verified the debug
 signatures. Core and Launcher included the native Notifications screen
 support.
+All 18 companion APKs built again from `2aa97118d0` with the current
+Eliza pin. The downloaded APKs matched the catalog and build manifest
+for package ID, version, byte length, SHA-256 and v2 signing certificate.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
@@ -371,6 +374,11 @@ With signed Notes and Core from `2959e53009` using resident Eliza
 and offered **Turn into checklist** for approval in the same conversation.
 The card showed both proposed rows, one approval returned **Done.**, and
 reopening the note after restarting showed the same title and both rows.
+
+The same signed `2959e53009` Notes build exposed **Share note** in the
+current Note actions menu. Ask Alpha opened the Share preview and later
+confirmed **Close share**, returning to that same menu. The test left
+the share and copy destinations untouched.
 
 With signed Core and Notes from `74562a8360`, Ask Alpha read the open
 checklist and named the four checkmark controls by row. **Press Check item 4**
