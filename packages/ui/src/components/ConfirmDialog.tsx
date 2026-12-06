@@ -10,6 +10,7 @@ type ScreenReview = {
   readonly title: string;
   readonly ref: Ref<HTMLDivElement>;
   readonly cancel: { readonly layer: string; readonly ref: Ref<HTMLButtonElement> };
+  readonly confirm?: Ref<HTMLButtonElement>;
 };
 
 export type ConfirmDialogProps = {
@@ -39,7 +40,7 @@ export type ConfirmDialogProps = {
   screenReview?: never;
 } | {
   withheld?: never;
-  /** Makes only the public title and the actual cancel control available to the agent. */
+  /** Makes a public title, cancel control and optional owner-approved confirmation available to the agent. */
   screenReview: ScreenReview;
 });
 
@@ -51,6 +52,7 @@ export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel
   const defaultContainer = usePortalContainer();
   const layerRef = useLayerRef("DialogLayer", screenReview?.ref);
   const privateReview = screenReview ? "" : undefined;
+  const reviewedConfirm = screenReview?.confirm;
   return (
     <AlertDialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next && !loading) onCancel(); }}>
       <AlertDialogPrimitive.Portal container={container ?? defaultContainer}>
@@ -63,7 +65,9 @@ export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel
             <AlertDialogPrimitive.Cancel asChild>
               <Button variant="secondary" disabled={loading} data-alpha-thin-control={screenReview?.cancel.layer} ref={screenReview?.cancel.ref}>{cancelLabel}</Button>
             </AlertDialogPrimitive.Cancel>
-            <Button data-screen-withheld={privateReview} className={destructive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : undefined}
+            <Button data-screen-withheld={reviewedConfirm ? undefined : privateReview} data-screen-observe-only={reviewedConfirm ? "" : undefined}
+              data-alpha-thin-control={reviewedConfirm ? "" : undefined} ref={reviewedConfirm}
+              className={destructive ? "bg-foreground text-background hover:bg-foreground/90 active:bg-foreground/80" : undefined}
               consequence={destructive ? "destructive" : "outward"} loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
           </div>
         </AlertDialogPrimitive.Content>
