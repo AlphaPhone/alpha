@@ -298,6 +298,14 @@ refreshed the unchanged list. Reminders from `2e6df57971` confirmed that
 write after approval. The reviewed name replaced the original in My Lists
 and remained after restarting the app.
 
+With signed Core from `51f30188e0` and Reminders from `2e6df57971`, Ask Alpha
+opened **New list**. A **Fill Name** request in the same conversation reached
+the turn deadline before dispatch. A fresh conversation confirmed the fill in
+the same open draft. In a fresh conversation, **Press Create list** displayed
+the proposed name, color and icon for approval. Core confirmed the approved
+creation. The synthetic list appeared once in My Lists and remained after
+restarting Reminders.
+
 With signed Core from `2e37b73c1e` and Calendar from `c752c22ef8`, Ask Alpha
 pressed **10 min** in an open Phone-calendar draft in the Android 35 lab.
 The elected Assistant read the draft controls, Core confirmed the action,
