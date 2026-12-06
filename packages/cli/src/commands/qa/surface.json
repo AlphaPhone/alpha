@@ -401,6 +401,7 @@
     {"id":"clock.clear-city-search","area":"clock","kind":"button","what":"Clear the city search and restore the full list in the same Clock sheet","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"clock.close-add-city","area":"clock","kind":"button","what":"Close the current Add city sheet and return to World Clock without changing pinned cities","cases":[],"journeys":["hit-test.browser.test.tsx"]},
     {"id":"clock.help","area":"clock","kind":"help","what":"Explain alarms, timers and the world clock, and whether Alpha sets alarms","cases":["help.set-alarm","help.set-timer","help.world-clock","help.can-you-set-alarms","help.snooze-dismiss-alarm"],"journeys":[]},
+    {"id":"reminders.close-list-editor","area":"reminders","kind":"button","what":"Close the current standalone list editor and return to the same Reminders view without saving","cases":[],"journeys":["reminders.browser.test.tsx"]},
     {"id":"reminders.open","area":"reminders","kind":"open","what":"Open Reminders","cases":["clock-reminders.open-reminders","screen.open-reminders"],"journeys":["reminders.test.tsx"]},
     {"id":"reminders.see","area":"reminders","kind":"see","what":"What is on Reminders, as the agent reads it","cases":["screen.see-reminders"],"journeys":[]},
     {"id":"reminders.standalone-overview-search","area":"reminders","kind":"flow","what":"Fill Search reminders and press Clear on the same mounted standalone overview","cases":[],"journeys":["hit-test.browser.test.tsx"]},

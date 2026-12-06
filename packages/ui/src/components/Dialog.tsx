@@ -13,6 +13,8 @@ export type DialogOverlayProps = ComponentProps<typeof DialogPrimitive.Overlay>;
 export type DialogContentProps = ComponentProps<typeof DialogPrimitive.Content> & {
   /** Names a close button in the corner; leave out where the dialog's own actions close it. */
   closeLabel?: string;
+  /** Attaches a reference or an action marker to the existing close button. */
+  closeButtonProps?: Pick<ComponentProps<typeof Button>, "ref"> & { "data-alpha-thin-control"?: string };
   /** An enclosing screen when the dialog covers that screen instead of the viewport. */
   container?: HTMLElement;
   /** Offers Ask Alpha inside this ordinary dialog when the shell makes it available. */
@@ -40,7 +42,7 @@ export function DialogOverlay({ className, ...props }: DialogOverlayProps) {
 }
 
 /** The panel in the middle of a dimmed page. Needs a `DialogTitle`; without a `DialogDescription`, pass `aria-describedby={undefined}`. Escape and a press outside dismiss it. */
-export function DialogContent({ closeLabel, container, overlayClassName, className, children, ref, onPointerDownOutside, onInteractOutside, onEscapeKeyDown, withAskAlpha = false, ...props }: DialogContentProps) {
+export function DialogContent({ closeLabel, closeButtonProps, container, overlayClassName, className, children, ref, onPointerDownOutside, onInteractOutside, onEscapeKeyDown, withAskAlpha = false, ...props }: DialogContentProps) {
   const placed = /(?:^|\s)(?:inset-0|inset-y-|bottom-|top-)/.test(className ?? "");
   const surface = useLayerSurface("DialogLayer", { container, ref, onPointerDownOutside, onInteractOutside });
   const availableCompanion = use(LayerCompanionContext);
@@ -61,7 +63,7 @@ export function DialogContent({ closeLabel, container, overlayClassName, classNa
         {children}
         {closeLabel ? (
           <DialogPrimitive.Close asChild>
-            <Button variant="ghost" size="icon" aria-label={closeLabel} className="absolute top-1.5 right-1.5 text-muted-foreground">
+            <Button variant="ghost" size="icon" aria-label={closeLabel} className="absolute top-1.5 right-1.5 text-muted-foreground" {...closeButtonProps}>
               <X aria-hidden />
             </Button>
           </DialogPrimitive.Close>

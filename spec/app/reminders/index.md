@@ -272,6 +272,11 @@ Deleting a custom list either reassigns its items to the default Reminders list
 or cascades and deletes its items; it is refused while an Undo window is held so
 a held item is never orphaned.
 
+In the standalone Reminders app, Ask Alpha can press the current list
+editor's close button while no save is underway. This dismisses the
+unsubmitted draft and returns to the same lists or list view without
+writing. A close request from an earlier editor cannot close its replacement.
+
 ```quint
 pure def canCreateList(s: Reminders): bool = not(writing(s)) and s.lists.length() < 32
 

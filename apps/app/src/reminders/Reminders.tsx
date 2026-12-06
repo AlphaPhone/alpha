@@ -49,7 +49,7 @@ import { useStore, useTimed } from "../runtime/ui.tsx";
 import { AppBack, launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { beginEditReminder, beginNewReminder } from "./editor.vibe";
-import { DeleteListDialog, ListEditorDialog } from "./ListEditorDialog.tsx";
+import { DeleteListDialog, ListEditorDialog, type ListEditorReturn } from "./ListEditorDialog.tsx";
 import { advanceDueDate, civilDayFromString, civilDayNumber, formatRelativeDue, quickDatePresets } from "./recurrence.ts";
 import { ReminderEditorPage, reminderDraftLayer } from "./ReminderEditorPage.tsx";
 import {
@@ -763,6 +763,7 @@ function RemindersModals({
   completedCount,
   listDialog,
   canSubmitList,
+  listEditorReturn,
   deletingList,
   confirmClear,
   onCloseListDialog,
@@ -777,6 +778,7 @@ function RemindersModals({
   readonly completedCount: number;
   readonly listDialog: { readonly open: boolean; readonly editing: ReminderListRecord | null };
   readonly canSubmitList: boolean;
+  readonly listEditorReturn?: ListEditorReturn;
   readonly deletingList: ReminderListRecord | null;
   readonly confirmClear: boolean;
   readonly onCloseListDialog: () => void;
@@ -789,7 +791,7 @@ function RemindersModals({
   return (
     <>
       {listDialog.open ? (
-        <ListEditorDialog key={listDialog.editing?.id ?? "new"} open initial={listDialog.editing} canSubmit={canSubmitList} onClose={onCloseListDialog} onSubmit={onSubmitList} />
+        <ListEditorDialog key={listDialog.editing?.id ?? "new"} open initial={listDialog.editing} canSubmit={canSubmitList} returnTo={listEditorReturn} onClose={onCloseListDialog} onSubmit={onSubmitList} />
       ) : null}
       <DeleteListDialog
         list={deletingList}
@@ -906,8 +908,18 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const changePriority = (priority: Priority) => ({ type: "setFilter", criteria: { ...state.filter, priority } } as const);
   const shownCustomList = activeView.tag === "CustomList" && activeList !== undefined && store.specIdForList(activeList.id) === activeView.listId;
   const sortableList = shownCustomList || (activeView.tag === "Smart" && activeView.view === "AllView");
-  const ordinaryList = state.front && !state.searchOpen && !searching && !searchingShown && !listDialog.open && deletingList === null && !confirmClear;
-  const readiness = ordinaryList ? listMark(state) : undefined;
+  const ordinaryList = state.front && !state.searchOpen && !searching && !searchingShown && deletingList === null && !confirmClear;
+  const marker = listMark(state);
+  const readiness = ordinaryList && !listDialog.open ? marker : undefined;
+  const listEditorReturn: ListEditorReturn | undefined = standalone && listDialog.open && ordinaryList ? {
+    layer: listLayer,
+    marker,
+    current: () => {
+      const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
+      return live.front && !live.searchOpen && live.selectedId === 0 && live.sync.ticket === state.sync.ticket
+        && live.sync.status === state.sync.status && listMark(live) === marker && store.snapshot() === storeView;
+    },
+  } : undefined;
   const searchScoped = standalone && !drilledIn && state.front && state.sync.status === "Loaded" && state.selectedId === 0
     && !listDialog.open && deletingList === null && !confirmClear;
   const thinSearch = searchScoped && shownSearch === searchDraft && searching === state.searchOpen
@@ -1127,6 +1139,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
         completedCount={counts.CompletedView}
         listDialog={listDialog}
         canSubmitList={listDialog.editing ? canRenameListRecord(listDialog.editing) : canCreateList}
+        listEditorReturn={listEditorReturn}
         deletingList={deletingList}
         confirmClear={confirmClear}
         onCloseListDialog={() => setListDialog({ open: false, editing: null })}

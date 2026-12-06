@@ -5,9 +5,11 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
-import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
+import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
+import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import { holdHomeRole, scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, reviewProposal, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
@@ -86,6 +88,45 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect.element(confirmation).not.toBeInTheDocument();
   expect(world.reminders.lists.map(({ name }) => name)).toEqual(original);
+});
+
+it('Closes a packaged Reminders list draft (spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  const kept = structuredClone(world.reminders.lists);
+  await openOver(fakeWorld(world), only("view:Reminders", "notice"), { world, surface: { mode: "app", view: "Reminders" } });
+  const view = () => document.querySelector('[data-alpha-thin-layer="reminders-lists"]');
+  const lists = page.getByRole("region", { name: "Reminders", exact: true });
+  const openList = lists.getByRole("button", { name: "New list", exact: true });
+  const editor = page.getByRole("dialog", { name: "New list", exact: true });
+  const name = editor.getByRole("textbox", { name: "Name", exact: true });
+  const close = editor.getByRole("button", { name: "Close list editor", exact: true });
+  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+  const bridge = () => host.alphaThinScreen;
+  const closeId = () => bridge()?.read()?.offer?.controls.find(({ label }) => label === "Close list editor")?.id;
+  await expect.element(openList).toBeEnabled();
+  const originalView = view();
+  await openList.click();
+  await expect.element(close).toBeEnabled();
+  await name.fill("An unsaved old list");
+  await expect.poll(closeId, { timeout: 3_000 }).toBeDefined();
+  const stale = closeId() ?? "";
+  await close.click();
+  await expect.element(editor).not.toBeInTheDocument();
+  await openList.click();
+  await expect.element(name).toHaveValue("");
+  await name.fill("An unsaved current list");
+  await expect.poll(closeId).toBeDefined();
+  const current = closeId() ?? "";
+  expect(current).not.toBe(stale);
+  expect(bridge()?.perform(stale)).toBe("refused");
+  await expect.element(name).toHaveValue("An unsaved current list");
+  const outcome = bridge()?.perform(current);
+  await expect.poll(() => outcome === "pending" ? bridge()?.status(current) : outcome).toBe("applied");
+  await expect.element(editor).not.toBeInTheDocument();
+  expect(view()).toBe(originalView);
+  expect(world.reminders.lists).toEqual(kept);
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

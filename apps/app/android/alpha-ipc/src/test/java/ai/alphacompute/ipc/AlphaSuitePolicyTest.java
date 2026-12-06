@@ -1556,6 +1556,22 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(reminders, displayed.replace("\"label\":\"Search reminders\"", "\"label\":\"Search reminders\",\"value\":\"private query\"")));
     }
 
+    @Test public void admitsOnlyTheSignedRemindersListEditorClose() {
+        var policy = AlphaSuitePolicy.defaults();
+        var reminders = new ThinNotesObservation.Profile(policy.ruleForView("Reminders"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(reminders.app(), ThinNotesObservation.ACTION);
+        String editor = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"reminders","layer":"reminders-list-draft","revision":4,
+             "controls":[{"role":"button","label":"Close list editor","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
+            """;
+        var offered = ThinNotesObservation.offer(reminders, editor);
+        assertNotNull(offered);
+        assertEquals(List.of("Close list editor"), offered.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, editor));
+        assertNull(ThinNotesObservation.offer(reminders, editor.replace("reminders-list-draft", "reminders-lists")));
+        assertNull(ThinNotesObservation.offer(reminders, editor.replace("\"button\"", "\"field\"")));
+    }
+
     @Test public void admitsOnlyTheSignedMapsSearchControlsWithoutQueryOrPlaces() {
         var policy = AlphaSuitePolicy.defaults();
         var maps = new ThinNotesObservation.Profile(policy.ruleForView("Maps"), ThinNotesObservation.APP_ACTION);

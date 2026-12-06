@@ -1,21 +1,31 @@
 // spec/app/reminders/index.md, "Creating, renaming and deleting custom lists protects the default Reminders list and keeps every item in a valid list"
 import type { ReminderListColor, ReminderListIcon, ReminderListRecord } from "@repo/launcher-records";
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Input, Label, cn, focusRing } from "@repo/ui";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { DeleteMode } from "../../gen/app__reminders.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { LIST_COLORS, LIST_ICONS, ListIcon, listColorBadgeClass, listColorLabel, listIconLabel } from "./visuals.tsx";
+
+/** The signed overview behind an ordinary list editor, bound to its current read. */
+export interface ListEditorReturn {
+  readonly layer: "reminders-lists" | "reminders-items";
+  readonly marker: string;
+  readonly current: () => boolean;
+}
 
 /** Dialog for creating or renaming a custom reminder list with color and icon choices. */
 export function ListEditorDialog({
   open,
   initial,
   canSubmit,
+  returnTo,
   onClose,
   onSubmit,
 }: {
   readonly open: boolean;
   readonly initial: ReminderListRecord | null;
   readonly canSubmit: boolean;
+  readonly returnTo?: ListEditorReturn;
   readonly onClose: () => void;
   readonly onSubmit: (name: string, color: ReminderListColor, icon: ReminderListIcon) => Promise<boolean>;
 }) {
@@ -24,7 +34,21 @@ export function ListEditorDialog({
   const [icon, setIcon] = useState<ReminderListIcon>(initial?.icon ?? "list");
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeDraft = useMemo(() => ({}), [name, color, icon, submitting, returnTo?.layer, returnTo?.marker]);
   const trimmed = name.trim();
+
+  const bindClose = (button: HTMLButtonElement | null) => {
+    if (button === null || returnTo === undefined) return;
+    return thinScreenDestination(button, () => {
+      const dialog = dialogRef.current;
+      const app = button.closest('main[data-alpha-view="Reminders"]');
+      const list = app?.querySelector(`[data-alpha-thin-layer="${returnTo.layer}"]`);
+      if (submittingRef.current || !returnTo.current() || !dialog?.contains(button) || dialog.dataset.state !== "open" || !list) return;
+      return (anchor) => anchor === list && !dialog.isConnected && returnTo.current()
+        && list.getAttribute("data-alpha-thin-ready") === returnTo.marker;
+    }, closeDraft);
+  };
 
   async function handleSave() {
     if (submittingRef.current || !canSubmit || trimmed === "") return;
@@ -40,7 +64,8 @@ export function ListEditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent closeLabel="Close list editor" aria-describedby={undefined} withAskAlpha data-alpha-thin-layer="reminders-list-draft">
+      <DialogContent ref={dialogRef} closeLabel="Close list editor" aria-describedby={undefined} withAskAlpha data-alpha-thin-layer="reminders-list-draft"
+        closeButtonProps={returnTo === undefined || submitting ? undefined : { ref: bindClose, "data-alpha-thin-control": returnTo.layer }}>
         <DialogTitle>{initial ? "Edit list" : "New list"}</DialogTitle>
         <div className="flex flex-col gap-4">
           <div className="flex justify-center">
