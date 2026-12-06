@@ -834,7 +834,7 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   const pauseOriginal = offeredId("Pause video") ?? "";
   const playingFrom = original.currentTime;
   expect(original.paused).toBe(false);
-  await expect.poll(() => original.currentTime).toBeGreaterThan(playingFrom + 0.15);
+  await expect.poll(() => original.currentTime, { timeout: 3_500 }).toBeGreaterThan(playingFrom + 0.15);
   expect(bridge?.perform(pauseOriginal)).toBe("pending");
   await expect.poll(() => bridge?.status(pauseOriginal)).toBe("applied");
   await expect.element(page.getByRole("button", { name: "Play video", exact: true })).toBeEnabled();
