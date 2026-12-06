@@ -308,6 +308,10 @@ pure def sometimesSettingsNeeded(s: Contacts): bool = s.front and P::needsSettin
 The open contact is named by the phone's ID for it, which stays the same
 however often it is read again.
 
+When the current signed standalone Contacts app offers its open screen,
+Core describes it as Contacts, Contact details, New contact or Edit contact.
+These titles disclose no contact names, saved values or draft values.
+
 ```quint
 pure def canOpenContact(s: Contacts, contact: str): bool = readable(s) and s.rows > 0 and not(s.opened) and s.form == Shut and contact != ""
 

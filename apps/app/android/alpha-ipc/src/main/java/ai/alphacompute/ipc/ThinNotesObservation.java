@@ -40,6 +40,9 @@ public final class ThinNotesObservation {
     private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
     private static final Map<String, String> SETTINGS_GENERAL_CHILD_TITLES = Map.of(
         "settings-sound", "Sound", "settings-battery", "Battery", "settings-notifications", "Notifications");
+    private static final Map<String, String> CONTACTS_TITLES = Map.of(
+        "contacts-list", "Contacts", "contacts-detail", "Contact details",
+        "contacts-new", "New contact", "contacts-edit", "Edit contact");
 
     public record Control(String id, String role, String label, String consequence, boolean disabled) {}
     public record Offer(long revision, String layer, List<Control> controls, String publicTitle) {}
@@ -113,6 +116,7 @@ public final class ThinNotesObservation {
             boolean appPermissions = "settings-app-permissions".equals(layer);
             String settingsTitle = appPermissions ? "App permissions" : activity ? "Agent activity" : SETTINGS_GENERAL_CHILD_TITLES.get(layer);
             String settingsBack = activity ? "Back to About" : "Back to General";
+            String contactsTitle = CONTACTS_TITLES.get(layer);
             boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
@@ -130,6 +134,7 @@ public final class ThinNotesObservation {
             if (savedAlarm && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() != (appPermissions ? 0 : 1))) return null;
+            if (contactsTitle != null && (!"contacts".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if (controls.length() == 0 && !fileActions && !photoAlbum && !inboxList && !directions && !runHistory && !runDetails && !appPermissions) return null;
@@ -140,7 +145,7 @@ public final class ThinNotesObservation {
             };
             if (mediaInfoTitle != null && (!photos || controls.length() != 1)) return null;
             String closeMediaInfo = mediaInfoTitle == null ? null : "Close " + mediaInfoTitle.toLowerCase(Locale.ROOT);
-            String publicTitle = switch (layer) {
+            String publicTitle = contactsTitle != null ? contactsTitle : switch (layer) {
                 case "files-preview-options" -> fileActions ? "File actions" : null;
                 case "files-preview-details" -> fileDetails ? "File details" : null;
                 case "files-filter" -> "Filter files";

@@ -560,6 +560,34 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-draft", "field", "Folder name", "a".repeat(41)));
     }
 
+    @Test public void describesSignedContactsLayersWithPublicTitles() {
+        var policy = AlphaSuitePolicy.defaults();
+        var contacts = new ThinNotesObservation.Profile(policy.ruleForView("Contacts"), ThinNotesObservation.APP_ACTION);
+        var legacy = new ThinNotesObservation.Profile(contacts.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        record ContactScreen(String layer, String title, String role, String control) {}
+        var screens = List.of(
+            new ContactScreen("contacts-list", "Contacts", "button", "Clear filter"),
+            new ContactScreen("contacts-detail", "Contact details", "button", "Back to contacts"),
+            new ContactScreen("contacts-new", "New contact", "button", "Add phone"),
+            new ContactScreen("contacts-edit", "Edit contact", "field", "Notes"));
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        for (var screen : screens) {
+            String encoded = """
+                {"protocol":"ai.alphacompute.screen.v1","view":"contacts","layer":"%s","revision":5,
+                 "controls":[{"role":"%s","label":"%s","id":"%s"}]}
+                """.formatted(screen.layer(), screen.role(), screen.control(), handle);
+            var accepted = ThinNotesObservation.offer(contacts, encoded);
+            assertNotNull(accepted);
+            assertEquals(screen.title(), accepted.publicTitle());
+            assertEquals(List.of(new ThinNotesObservation.Control(handle, screen.role(), screen.control(), null, false)), accepted.controls());
+            assertNull(ThinNotesObservation.offer(legacy, encoded));
+            assertNull(ThinNotesObservation.offer(files, encoded.replace("\"view\":\"contacts\"", "\"view\":\"files\"")));
+            assertNull(ThinNotesObservation.offer(contacts, encoded.replace("\"revision\":5", "\"revision\":5,\"title\":\"Private contact\"")));
+            assertNull(ThinNotesObservation.offer(contacts, encoded.replace("\"id\":", "\"value\":\"Private value\",\"id\":")));
+        }
+    }
+
     @Test public void reviewedSaveMatchesOnlyTheNewContactsForm() {
         var contacts = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Contacts"), ThinNotesObservation.APP_ACTION);
         String offerJson = """
