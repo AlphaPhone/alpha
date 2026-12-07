@@ -136,12 +136,12 @@ type Photos = {
 
 type Done = { state: Photos, out: List[Effect] }
 
-pure def sameImageScanRoute(before: Photos, current: Photos): bool =
-  current.visible and not(current.secure) and not(current.locked)
-    and sameImageScanScope(before, current.access.grant, current.videos)
-    and current.tab == before.tab and current.album == before.album
-    and current.filter == before.filter and current.query == before.query and current.memory == before.memory
-    and not(current.selecting) and not(current.choosingImage) and current.shelf.dialog == AL::NoDialog and current.cameraAlbum == 0
+pure def sameImageScanRoute(before: Photos, after: Photos): bool =
+  after.visible and not(after.secure) and not(after.locked)
+    and sameImageScanScope(before, after.access.grant, after.videos)
+    and after.tab == before.tab and after.album == before.album
+    and after.filter == before.filter and after.query == before.query and after.memory == before.memory
+    and not(after.selecting) and not(after.choosingImage) and after.shelf.dialog == AL::NoDialog and after.cameraAlbum == 0
 
 pure def sameImageScanScope(before: Photos, grant: P::Grant, videos: bool): bool =
   (grant == before.access.grant or (before.access.grant == P::Unasked and grant == P::Denied))
