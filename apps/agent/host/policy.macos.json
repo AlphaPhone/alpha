@@ -21,7 +21,6 @@
       "PTY_SESSION"
     ],
     "refused": {
-      "MAPS_SAVED_REMOVE": "Removal from saved places stays with the owner's Maps controls.",
       "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action."
     }
   },
