@@ -4,9 +4,13 @@ on:
   push:
     branches: [develop, main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [develop, main]
     paths:
       - 'apps/app/**'
+      - '!apps/app/test/**'
+      - '!apps/app/spec/**'
+      - '!apps/app/**/*.md'
       - 'apps/agent/**'
       - 'packages/**'
       - 'scripts/ci/**'
@@ -25,13 +29,67 @@ permissions:
 
 concurrency:
   group: android-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
 
 env:
   TURBO_TELEMETRY_DISABLED: "1"
 
 jobs:
+  changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.scope.outputs.build }}
+      native-suite: ${{ steps.scope.outputs.native-suite }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            .github/workflows/android.yml
+          persist-credentials: false
+      - id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          run_build=true
+          run_native_suite=true
+          can_diff=false
+          if [[ $EVENT_NAME == pull_request ]]; then
+            can_diff=true
+          elif [[ $EVENT_NAME == push && $IS_DEFAULT_BRANCH == true && -n $BEFORE_SHA && $BEFORE_SHA != 0000000000000000000000000000000000000000 ]]; then
+            parent=$(git rev-parse --verify HEAD^1 2>/dev/null || true)
+            if [[ $parent == "$BEFORE_SHA" ]]; then
+              can_diff=true
+            fi
+          fi
+          if [[ $can_diff == true ]] && changed=$(git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD) && [[ -n $changed ]]; then
+            if ! awk '
+              /^"/ { found = 1; next }
+              /^apps\/app\/(test|spec)\// { next }
+              /^apps\/app\/.*\.md$/ { next }
+              /^(apps\/(app|agent)|packages|scripts\/ci|\.github\/actions\/setup)\// ||
+              /^(\.nvmrc|eliza\.lock\.json|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.github\/workflows\/android\.yml)$/ { found = 1 }
+              END { exit !found }' <<< "$changed"; then
+              run_build=false
+            fi
+            if ! awk '
+              /^"/ || /^apps\/app\/(android\/alpha-native|aosp\/native-suite)\// ||
+              /^\.github\/(workflows\/android\.yml|actions\/setup\/)/ { found = 1 }
+              END { exit !found }' <<< "$changed"; then
+              run_native_suite=false
+            fi
+          fi
+          echo "build=$run_build" >> "$GITHUB_OUTPUT"
+          echo "native-suite=$run_native_suite" >> "$GITHUB_OUTPUT"
+          echo "Android scope: build=$run_build native-suite=$run_native_suite"
+
   native-suite:
+    needs: changes
+    if: needs.changes.outputs.native-suite == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -45,7 +103,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.event_name != 'push' }}
-          cache-cleanup: on-success
+          cache-cleanup: ${{ github.event_name == 'push' && 'on-success' || 'never' }}
           gradle-home-cache-excludes: |
             caches/transforms-3
             caches/transforms-4
@@ -81,6 +139,8 @@ jobs:
           retention-days: 3
 
   build:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     environment: ${{ github.event_name == 'push' && 'turbo-cache-publish' || 'turbo-cache-read' }}
@@ -103,7 +163,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.event_name != 'push' }}
-          cache-cleanup: on-success
+          cache-cleanup: ${{ github.event_name == 'push' && 'on-success' || 'never' }}
           gradle-home-cache-excludes: |
             caches/transforms-3
             caches/transforms-4
@@ -148,6 +208,7 @@ jobs:
             apps/app/android/.cache/voice-models
           key: ${{ steps.voice-key.outputs.key }}
       - uses: actions/setup-python@v5
+        if: steps.restore-voice.outputs.cache-hit != 'true'
         with:
           python-version: "3.12"
       - name: Restore speech model converter Python wheels
@@ -223,6 +284,7 @@ jobs:
           process.stdout.write(`${JSON.stringify({ testMocks: manifest.testMocks, version: manifest.version, abis: manifest.results.map((r) => ({ mode: r.mode, abis: r.abis })) }, null, 2)}\n`);
           NODE
       - uses: actions/upload-artifact@v5
+        if: github.event_name != 'pull_request'
         with:
           name: android-distribution-apks-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
