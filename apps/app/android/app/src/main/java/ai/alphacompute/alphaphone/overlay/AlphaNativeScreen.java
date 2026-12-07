@@ -48,6 +48,8 @@ final class AlphaNativeScreen {
     private static final int MAX_FIELD_LENGTH = 4_000;
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
     private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
+    private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
+    private static final String NATIVE_NEW_CONVERSATION = "messages-new-conversation";
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
 
@@ -56,6 +58,7 @@ final class AlphaNativeScreen {
     }
 
     private static final Control PHONE_RECENTS = new Control("button", "Recents");
+    private static final Control NEW_MESSAGE_DRAFT = new Control("field", "Message (optional)");
     private static final Control PHONE_CONTACTS = new Control("button", "Contacts");
     private static final Control PHONE_KEYPAD = new Control("button", "Keypad");
     private static final Control PHONE_SEARCH = new Control("field", "Search contacts & places");
@@ -82,11 +85,11 @@ final class AlphaNativeScreen {
                 "phone-new-contact", Set.of(new Control("field", "Name"), new Control("field", "Phone"),
                     new Control("field", "Label (optional)"), new Control("button", "Cancel")),
                 "phone-contact-details", Set.of(new Control("button", "Close contact details")))),
-        new App(new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
+        new App(new ComponentName(NATIVE_MESSAGES, "ai.alphacompute.nativeapp.messages.MessagesActivity"),
             "Messages", Map.of(
                 "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),
-                "messages-new-conversation", Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
-                    new Control("button", "Cancel")),
+                NATIVE_NEW_CONVERSATION, Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
+                    NEW_MESSAGE_DRAFT, new Control("button", "Cancel")),
                 "messages-thread", Set.of(new Control("button", "Back"), new Control("button", "Attach"),
                     new Control("field", "Text message"), new Control("field", "RCS message")),
                 "messages-attachments", Set.of(new Control("button", "Close attachments")))),
@@ -109,6 +112,11 @@ final class AlphaNativeScreen {
             return ("field".equals(kind) || "button".equals(kind)) && !name.isBlank() && name.length() <= 120
                 ? new Control(kind, name) : null;
         }
+    }
+
+    private static boolean reviewsNativeNewMessage(App app, String layer, Control control) {
+        return NATIVE_MESSAGES.equals(app.activity().getPackageName())
+            && NATIVE_NEW_CONVERSATION.equals(layer) && NEW_MESSAGE_DRAFT.equals(control);
     }
 
     private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled, String value) {
@@ -176,6 +184,7 @@ final class AlphaNativeScreen {
             var preview = NativeSettingsScreen.ProfilePreview.at(layer);
             String title = panel != null ? panel.title : preview != null ? preview.title : switch (layer) {
                 case "messages-attachments" -> "Attachments";
+                case NATIVE_NEW_CONVERSATION -> "New conversation";
                 case "phone-contact-details" -> "Contact details";
                 default -> "";
             };
@@ -218,7 +227,8 @@ final class AlphaNativeScreen {
 
         private static String consequence(App app, String layer, Control control) {
             String owner = app.activity().getPackageName();
-            if ("ai.alphacompute.native.messages".equals(owner) && "messages-thread".equals(layer) && !"Attach".equals(control.label())) return "destructive";
+            if (reviewsNativeNewMessage(app, layer, control) || (NATIVE_MESSAGES.equals(owner)
+                && "messages-thread".equals(layer) && !"Attach".equals(control.label()))) return "destructive";
             if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
                 if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
@@ -238,7 +248,8 @@ final class AlphaNativeScreen {
                 JSONArray actionable = new JSONArray();
                 JSONArray reviewable = new JSONArray();
                 JSONArray requiresOwnerReview = new JSONArray();
-                var profile = ThinNotesObservation.profileFor(target.app().activity());
+                App app = target.app();
+                var profile = ThinNotesObservation.profileFor(app.activity());
                 int index = 0;
                 for (var entry : offer.actions().entrySet()) {
                     var target = entry.getKey();
@@ -246,7 +257,8 @@ final class AlphaNativeScreen {
                     if (control.reviewId() != null) reviewable.put(index);
                     else if (control.action() != null) {
                         actionable.put(index);
-                        if (ThinNotesObservation.ownerReviewConsequence(profile, offer.layer(), target.role(), target.label()) != null) {
+                        if (reviewsNativeNewMessage(app, offer.layer(), target)
+                            || ThinNotesObservation.ownerReviewConsequence(profile, offer.layer(), target.role(), target.label()) != null) {
                             requiresOwnerReview.put(index);
                         }
                     }
@@ -343,8 +355,11 @@ final class AlphaNativeScreen {
             String text = value.isEmpty() ? "Clear the field." : value;
             if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";
             if ("maps".equals(app)) return text + "\n\nMaps\n\nThis replaces the place name draft on the open card.";
-            if ("messages".equals(app)) return text + "\n\nMessages\n\n" + ("messages-new".equals(layer)
-                ? "This saves an unaddressed New message draft." : "This saves an unsent draft in the current conversation.");
+            if ("messages".equals(app)) return text + "\n\nMessages\n\n" + switch (layer) {
+                case "messages-new" -> "This saves an unaddressed New message draft.";
+                case NATIVE_NEW_CONVERSATION -> "This updates the unsent draft in New conversation.";
+                default -> "This saves an unsent draft in the current conversation.";
+            };
             String label = "slack".equals(app) ? "Slack" : "Telegram";
             return text + "\n\n" + label + "\n\nThis replaces the unsent draft in the current conversation.";
         }
@@ -600,6 +615,9 @@ final class AlphaNativeScreen {
         if (selected == null) return null;
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
         Control control = selected.getKey();
+        if (reviewsNativeNewMessage(offered.target().app(), offered.offer().layer(), control)) {
+            return selected.getValue().disabled() ? null : operation.draftReviewDetail(offered.offer().view(), offered.offer().layer());
+        }
         if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
             return null;
         }
@@ -628,8 +646,9 @@ final class AlphaNativeScreen {
         Control control = selected.getKey();
         OfferedAction action = selected.getValue();
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
-        boolean needsReview = ThinNotesObservation.ownerReviewConsequence(
+        boolean thinReview = ThinNotesObservation.ownerReviewConsequence(
             profile, offered.offer().layer(), control.role(), control.label()) != null;
+        boolean needsReview = thinReview || reviewsNativeNewMessage(offered.target().app(), offered.offer().layer(), control);
         if (needsReview && !consumeReview.test(operation)) {
             reply.accept(false);
             return;
@@ -642,7 +661,7 @@ final class AlphaNativeScreen {
         }
         long timeout = ThinNotesObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
             ? MEDIA_START_CALL_TIMEOUT_MS : CALL_TIMEOUT_MS;
-        dispatch(action.action(), action.arguments(operation.value(), needsReview), timeout, result -> {
+        dispatch(action.action(), action.arguments(operation.value(), thinReview), timeout, result -> {
             restoreFocus.run();
             completeAction(result, reply, unconfirmed);
         }, () -> {

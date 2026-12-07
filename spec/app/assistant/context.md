@@ -556,6 +556,9 @@ tap. The number readout, T9 matches, search values, contact records, and
 live-call and review surfaces stay on the phone. Native Messages offers
 its list search and the button that opens the new conversation. The new
 conversation offers the recipient and phone number draft fields and Cancel.
+While its Message (optional) field is drawn, Ask Alpha can fill that field
+after review. The receipt follows the requested text appearing in the same
+draft without changing the recipient or number. Start stays with the owner.
 A conversation offers Back and its Text message or RCS message field.
 Both require review because leaving or replacing the draft can discard
 unsent text. The review shows what the owner asked to fill. The phone fills

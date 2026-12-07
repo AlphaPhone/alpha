@@ -12,6 +12,7 @@ internal const val MESSAGES_SEARCH_LABEL = "Search messages"
 internal const val MESSAGES_START_CHAT_LABEL = "Start chat"
 internal const val MESSAGES_RECIPIENT_LABEL = "Recipient"
 internal const val MESSAGES_PHONE_NUMBER_LABEL = "Phone number"
+internal const val MESSAGES_OPTIONAL_MESSAGE_LABEL = "Message (optional)"
 internal const val MESSAGES_CANCEL_NEW_CHAT_LABEL = "Cancel"
 internal const val MESSAGES_BACK_LABEL = "Back"
 internal const val MESSAGES_ATTACH_LABEL = "Attach"
@@ -21,6 +22,7 @@ internal const val MESSAGES_CLOSE_ATTACHMENTS_LABEL = "Close attachments"
 internal data class MessageScreenAnchors(
     val composer: String? = null,
     val attachment: MessageAttachmentVisit? = null,
+    val newChat: NewChatDraft? = null,
 )
 
 internal class MessagesScreenMounts {
@@ -41,6 +43,10 @@ internal class MessagesScreenMounts {
     fun attachment(visit: MessageAttachmentVisit, visible: Boolean) {
         drawn.update { it.copy(attachment = if (visible) visit else it.attachment.takeUnless { previous -> previous === visit }) }
     }
+
+    fun newChat(draft: NewChatDraft, visible: Boolean) {
+        drawn.update { it.copy(newChat = if (visible) draft else it.newChat.takeUnless { previous -> previous?.visit === draft.visit }) }
+    }
 }
 
 class MessagesScreenFrame internal constructor(internal val state: MessagesUiState, internal val anchors: MessageScreenAnchors)
@@ -48,6 +54,7 @@ class MessagesScreenFrame internal constructor(internal val state: MessagesUiSta
 internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mounts: MessagesScreenMounts): ScreenSurface? {
     val state = frame.state
     val anchors = frame.anchors
+    if (anchors.newChat != null && anchors.newChat.visit !== state.newChatDraft?.visit) return null
     if (state.activeThreadId != null) {
         val thread = state.activeThread ?: return null
         if (state.newChatDraft != null || MessagesOrganizer.looksLikeSensitiveOtp(thread)) return null
@@ -74,20 +81,27 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
             }
         })
     }
-    if (state.newChatDraft != null) return ScreenSurface("messages", "messages-new-conversation", listOf(
-        ScreenControl.Field(MESSAGES_RECIPIENT_LABEL) { value ->
-            updateNewChatDraft(NewChatField.RECIPIENT, value)
-            uiState.value.newChatDraft?.recipient == value
-        },
-        ScreenControl.Field(MESSAGES_PHONE_NUMBER_LABEL) { value ->
-            updateNewChatDraft(NewChatField.PHONE_NUMBER, value)
-            uiState.value.newChatDraft?.phoneNumber == value
-        },
-        ScreenControl.Button(MESSAGES_CANCEL_NEW_CHAT_LABEL) {
-            setNewChatDialogOpen(false)
-            uiState.value.newChatDraft == null
-        },
-    ))
+    state.newChatDraft?.let { draft ->
+        return ScreenSurface("messages", "messages-new-conversation", buildList {
+            add(ScreenControl.Field(MESSAGES_RECIPIENT_LABEL) { value ->
+                updateNewChatDraft(NewChatField.RECIPIENT, value)
+                uiState.value.newChatDraft?.recipient == value
+            })
+            add(ScreenControl.Field(MESSAGES_PHONE_NUMBER_LABEL) { value ->
+                updateNewChatDraft(NewChatField.PHONE_NUMBER, value)
+                uiState.value.newChatDraft?.phoneNumber == value
+            })
+            if (anchors.newChat == draft) {
+                add(ScreenControl.Field(MESSAGES_OPTIONAL_MESSAGE_LABEL, multiline = true) { value ->
+                    fillDrawnNewChatMessage(draft, value, mounts)
+                })
+            }
+            add(ScreenControl.Button(MESSAGES_CANCEL_NEW_CHAT_LABEL) {
+                setNewChatDialogOpen(false)
+                uiState.value.newChatDraft == null
+            })
+        })
+    }
     return ScreenSurface("messages", "messages-list", listOf(
         ScreenControl.Field(MESSAGES_SEARCH_LABEL) { value ->
             updateSearch(value)
@@ -98,6 +112,20 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
             uiState.value.newChatDraft != null
         },
     ))
+}
+
+private suspend fun MessagesStore.fillDrawnNewChatMessage(
+    before: NewChatDraft,
+    value: String,
+    mounts: MessagesScreenMounts,
+): Boolean? {
+    if (mounts.drawn.value.newChat != before || !updateNewChatDraft(NewChatField.MESSAGE, value, before)) return false
+    val written = before.copy(message = value)
+    return combine(uiState, mounts.drawn) { state, mounted ->
+        if (state.activeThreadId != null || state.newChatDraft != written || mounted.newChat?.visit !== before.visit) false
+        else if (mounted.newChat == state.newChatDraft) true
+        else null
+    }.first { it != null }?.takeIf { it }
 }
 
 private suspend fun MessagesStore.changeAttachmentView(

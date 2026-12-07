@@ -68,7 +68,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -134,6 +138,7 @@ internal fun MessagesScreen(
     uiState.newChatDraft?.let { draft ->
         NewChatDialog(
             draft = draft,
+            mounts = mounts,
             onDraftChange = onNewChatDraftChange,
             onDismiss = { onNewChatDialogChange(false) },
             onCreate = onStartChat,
@@ -865,10 +870,15 @@ private fun MessageComposerBar(
 @Composable
 private fun NewChatDialog(
     draft: NewChatDraft,
+    mounts: MessagesScreenMounts,
     onDraftChange: (NewChatField, String) -> Unit,
     onDismiss: () -> Unit,
     onCreate: (name: String, phone: String, initialMessage: String) -> Unit,
 ) {
+    var messageVisible by remember(draft.visit) { mutableStateOf(false) }
+    DisposableEffect(draft.visit) {
+        onDispose { mounts.newChat(draft, false) }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New conversation") },
@@ -889,9 +899,14 @@ private fun NewChatDialog(
                 OutlinedTextField(
                     value = draft.message,
                     onValueChange = { onDraftChange(NewChatField.MESSAGE, it) },
-                    label = { Text("Message (optional)") },
+                    label = { Text(MESSAGES_OPTIONAL_MESSAGE_LABEL) },
+                    modifier = Modifier.onGloballyPositioned {
+                        messageVisible = it.fullyVisible()
+                        if (!messageVisible) mounts.newChat(draft, false)
+                    },
                     maxLines = 3,
                 )
+                SideEffect { mounts.newChat(draft, messageVisible) }
             }
         },
         confirmButton = {

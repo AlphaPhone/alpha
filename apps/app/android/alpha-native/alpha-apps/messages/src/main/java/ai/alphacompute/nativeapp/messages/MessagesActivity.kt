@@ -71,7 +71,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     onDismissSendError = store::dismissSendError,
                     onDismissDigest = store::dismissDigest,
                     onNewChatDialogChange = store::setNewChatDialogOpen,
-                    onNewChatDraftChange = store::updateNewChatDraft,
+                    onNewChatDraftChange = { field, value -> store.updateNewChatDraft(field, value) },
                     onAttachSheetChange = store::setAttachSheetOpen,
                     onStartChat = { name, phone, firstMsg ->
                         store.startOrOpenChat(

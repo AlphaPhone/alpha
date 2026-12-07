@@ -10,6 +10,7 @@ import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
 enum class MessageTransportKind(val label: String, val composerLabel: String) {
@@ -52,7 +53,10 @@ data class NewChatDraft(
     val recipient: String = "",
     val phoneNumber: String = "",
     val message: String = "",
+    val visit: NewChatVisit = NewChatVisit(),
 )
+
+class NewChatVisit internal constructor()
 
 enum class NewChatField { RECIPIENT, PHONE_NUMBER, MESSAGE }
 
@@ -387,16 +391,19 @@ class MessagesStore(
         }
     }
 
-    fun updateNewChatDraft(field: NewChatField, value: String) {
-        _uiState.update { state ->
-            val draft = state.newChatDraft ?: return@update state
+    fun updateNewChatDraft(field: NewChatField, value: String, expected: NewChatDraft? = null): Boolean =
+        _uiState.getAndUpdate { state ->
+            val draft = state.newChatDraft ?: return@getAndUpdate state
+            if (expected != null && (draft !== expected || state.activeThreadId != null)) return@getAndUpdate state
             state.copy(newChatDraft = when (field) {
                 NewChatField.RECIPIENT -> draft.copy(recipient = value)
                 NewChatField.PHONE_NUMBER -> draft.copy(phoneNumber = value)
                 NewChatField.MESSAGE -> draft.copy(message = value)
             })
+        }.let { previous ->
+            previous.newChatDraft != null &&
+                (expected == null || (previous.newChatDraft === expected && previous.activeThreadId == null))
         }
-    }
 
     fun setAttachSheetOpen(open: Boolean) {
         _uiState.update { state ->

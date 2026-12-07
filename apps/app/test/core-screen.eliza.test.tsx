@@ -21,7 +21,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let lease = "";
   let layout = "Grid view";
   let search = "";
-  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" = "notes";
+  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" = "notes";
   let notesEditor = false;
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
@@ -29,8 +29,9 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     slack: { label: "Message", layer: "slack-composer", noun: "message" },
     telegram: { label: "Message", layer: "telegram-composer", noun: "message" },
     maps: { label: "Place name", layer: "maps-place-name", noun: "place name" },
+    messages: { label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
   } as const;
-  const currentDraft = () => view === "slack" || view === "telegram" || view === "maps" ? draftThrough[view] : undefined;
+  const currentDraft = () => view === "slack" || view === "telegram" || view === "maps" || view === "messages" ? draftThrough[view] : undefined;
   let draft: string;
   let prompts = false;
   const workflowPromptLabel = "What should it do?";
@@ -214,13 +215,13 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(noteTurn?.asked).toContain("notes-editor");
     expect(noteTurn?.asked).not.toContain(existingTitle);
 
-    for (const app of ["slack", "telegram", "maps"] as const) {
+    for (const app of ["slack", "telegram", "maps", "messages"] as const) {
       view = app;
       card = undefined;
       const previous = `Private ${app} draft`;
       draft = previous;
       const { label, layer, noun } = draftThrough[app];
-      const value = `Reviewed ${app} draft`;
+      const value = app === "messages" ? "Bring a jacket.\nSee you soon." : `Reviewed ${app} draft`;
       const request = `Fill the ${label} with ${value}`;
       const count = actions.length;
       await prompt(app, request, { type: "screen_fill", label, value });
