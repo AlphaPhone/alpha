@@ -95,7 +95,7 @@ function git(cwd: string, args: string[]) {
   });
 }
 
-describe("merge-spec-lock", () => {
+describe('merge-spec-lock (spec/kit/merge.md, "Story: Keep one copy of what both sides change")', () => {
   it("merges disjoint adds across specs, contracts, and unproved deterministically and commutatively", () => {
     const base = emptyReviewLock();
     const ours: ReviewLock = {
