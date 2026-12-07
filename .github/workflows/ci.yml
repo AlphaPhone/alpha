@@ -574,12 +574,34 @@ jobs:
       - name: Run @repo/app browser test shard ${{ matrix.shard }}/4
         run: pnpm --filter @repo/app exec vitest run --project browser --shard=${{ matrix.shard }}/4
 
+  verify-docs:
+    name: verify-docs
+    needs: changes
+    if: >-
+      !cancelled() &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.code == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          job: verify-docs
+          verification: "false"
+          eliza: "false"
+          skip-prepare: "true"
+      - name: Verify zero Bun and repository document invariants
+        run: |
+          pnpm no-bun
+          node vibestack/spec.ts tasks //#selftest:docs --log-order=stream
+
   verify:
     name: ${{ matrix.name }}
     needs: [changes, vibestack-precompute-simulations, build-and-unit, app-test, app-test-browser]
     if: >-
       !cancelled() &&
       needs.changes.result == 'success' &&
+      needs.changes.outputs.code == 'true' &&
       contains(fromJSON('["success","skipped"]'), needs.vibestack-precompute-simulations.result) &&
       contains(fromJSON('["success","skipped"]'), needs.build-and-unit.result) &&
       contains(fromJSON('["success","skipped"]'), needs.app-test.result) &&
@@ -602,10 +624,8 @@ jobs:
         uses: ./.github/actions/setup
         with:
           job: ${{ matrix.name }}
-          verification: ${{ (matrix.name != 'verify' || needs.changes.outputs.code == 'true') && 'true' || 'false' }}
           eliza: ${{ matrix.name == 'verify' && 'true' || 'false' }}
-          chromium-mode: ${{ matrix.name == 'verify' && needs.changes.outputs.code == 'true' && 'both' || 'auto' }}
-          skip-prepare: ${{ matrix.name == 'verify' && needs.changes.outputs.code == 'false' && 'true' || 'false' }}
+          chromium-mode: ${{ matrix.name == 'verify' && 'both' || 'auto' }}
       - if: matrix.name == 'verify'
         run: pnpm eliza
       - id: tool-selftest-cache
@@ -704,20 +724,14 @@ jobs:
         env:
           JOB: ${{ matrix.name }}
           TASKS: ${{ matrix.tasks }}
-          CODE: ${{ needs.changes.outputs.code != 'false' }}
           INCLUDE_VIBESTACK: ${{ needs.changes.outputs.vibestack != 'false' }}
         run: |
           if [[ $JOB == verify ]]; then
-            if [[ $CODE != true ]]; then
-              pnpm no-bun
-              node vibestack/spec.ts tasks //#selftest:docs --log-order=stream
-            else
-              check_tasks=(//#check)
-              if [[ $INCLUDE_VIBESTACK == true ]]; then
-                check_tasks+=(vibestack-studio#check)
-              fi
-              node vibestack/spec.ts tasks "${check_tasks[@]}" --only --continue=dependencies-successful --summarize --log-order=stream --concurrency=4
+            check_tasks=(//#check)
+            if [[ $INCLUDE_VIBESTACK == true ]]; then
+              check_tasks+=(vibestack-studio#check)
             fi
+            node vibestack/spec.ts tasks "${check_tasks[@]}" --only --continue=dependencies-successful --summarize --log-order=stream --concurrency=4
           else
             read -ra tasks <<< "$TASKS"
             options=()

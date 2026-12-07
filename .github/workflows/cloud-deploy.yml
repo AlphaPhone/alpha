@@ -64,7 +64,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'bundle' && format('alpha-cloud-bundle-{0}', inputs.environment) || ((github.ref == 'refs/heads/main' || inputs.environment == 'production') && 'alpha-cloud-deploy-production' || 'alpha-cloud-deploy-staging') }}
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'bundle' && format('alpha-cloud-bundle-{0}', inputs.environment) || 'alpha-cloud-deploy' }}
   cancel-in-progress: false
 jobs:
   build:

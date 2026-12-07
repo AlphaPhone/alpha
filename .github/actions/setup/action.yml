@@ -466,7 +466,7 @@ runs:
     - id: playwright-version
       if: >-
         inputs.playwright == 'true' ||
-        (inputs.verification == 'true' && inputs.job != 'selftest-b' && inputs.job != 'selftest-c' && inputs.job != 'selftest-rest' && !startsWith(inputs.job, 'simulate-') && !(inputs.job == 'selftest-a' && inputs.cache-verification == 'true'))
+        (inputs.verification == 'true' && inputs.job != 'selftest-b' && inputs.job != 'selftest-c' && inputs.job != 'selftest-rest' && inputs.job != 'examples-assistant' && inputs.job != 'examples-dashboard' && inputs.job != 'examples-order' && !startsWith(inputs.job, 'simulate-') && !(inputs.job == 'selftest-a' && inputs.cache-verification == 'true'))
       shell: bash
       run: |
         ver=$(node --input-type=module <<'JS'
@@ -494,7 +494,7 @@ runs:
     - name: Install Chromium
       if: >-
         inputs.playwright == 'true' ||
-        (inputs.verification == 'true' && inputs.job != 'selftest-b' && inputs.job != 'selftest-c' && inputs.job != 'selftest-rest' && !startsWith(inputs.job, 'simulate-'))
+        (inputs.verification == 'true' && inputs.job != 'selftest-b' && inputs.job != 'selftest-c' && inputs.job != 'selftest-rest' && inputs.job != 'examples-assistant' && inputs.job != 'examples-dashboard' && inputs.job != 'examples-order' && !startsWith(inputs.job, 'simulate-'))
       run: |
         node --input-type=module - "${{ inputs.job == 'selftest-a' }}" "${{ inputs.job == 'verify' }}" "${{ inputs.cache-verification == 'true' }}" "${{ inputs.chromium-mode }}" <<'JS'
         import { installChromium, prepareChromiumShell } from "./vibestack/chromium.ts";
