@@ -19,18 +19,18 @@ import {
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const SCRIPT_PATH = path.join(REPO_ROOT, "scripts/merge-spec-lock.mjs");
 
-const tempDirs: string[] = [];
+const createdDirs = new Set<string>();
 
-function makeTempDir(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
+const makeTempDir = (prefix: string): string => {
+  const created = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  createdDirs.add(created);
+  return created;
+};
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  for (const created of [...createdDirs]) {
+    createdDirs.delete(created);
+    fs.rmSync(created, { recursive: true, force: true });
   }
 });
 

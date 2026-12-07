@@ -398,13 +398,14 @@ describe("the eliza harness", () => {
       for (const answer of ["first", "second"]) {
         const dist = path.join(root, "builds", answer);
         fs.mkdirSync(dist, { recursive: true });
-        await workflowWorkers(dist, "same reviewed SDK").publish(async (output) => {
+        await workflowWorkers(dist, "same reviewed SDK").publish((output) => {
           fs.mkdirSync(output);
           const files: Record<string, string> = { "main.cjs": program, answer, "workflow-worker.json": JSON.stringify({ executable: "main.cjs", sha256: sha256(program) }) };
           if (answer === "second") files["second-only"] = "owned by the second generation";
           for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(output, name), text);
           fs.writeFileSync(path.join(output, "manifest.json"), JSON.stringify({ files: Object.fromEntries(Object.entries(files).map(([name, text]) => [name, sha256(text)])) }));
-        }, async () => { throw new Error("The fresh fixture already held this worker"); });
+          return Promise.resolve();
+        }, () => Promise.reject(new Error("The fresh fixture already held this worker")));
       }
       const { packageManager } = JSON.parse(fs.readFileSync(path.join(repository, "package.json"), "utf8")) as { packageManager: string };
       const build = "node -e \"const chosen=fs.readFileSync('selected','utf8');fs.rmSync('dist',{force:true,recursive:true});fs.cpSync('builds/'+chosen,'dist',{recursive:true});fs.appendFileSync('executed',chosen+' ')\"";

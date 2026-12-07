@@ -287,7 +287,9 @@ export function workflowWorkers(dist: string, sourceCommit: string) {
           fs.renameSync(output, target);
         } catch (cause) {
           if (!(cause instanceof Error && "code" in cause && (cause.code === "EEXIST" || cause.code === "ENOTEMPTY"))) throw cause;
-          if (!fs.readFileSync(path.join(target, "manifest.json")).equals(bytes)) throw new Error("The existing workflow worker manifest differs from its generation");
+          if (!fs.readFileSync(path.join(target, "manifest.json")).equals(bytes)) {
+            throw new Error("The existing workflow worker manifest differs from its generation", { cause });
+          }
           await verifyExisting(target);
         }
         const next = path.join(staging, "manifest.json");
@@ -306,7 +308,9 @@ export function workflowWorkers(dist: string, sourceCommit: string) {
   };
 }
 
-export const { publish: publishWorkflowWorker } = workflowWorkers(packDist, checkout().commit);
+const defaultWorkflowWorkers = workflowWorkers(packDist, checkout().commit);
+export const publishWorkflowWorker: typeof defaultWorkflowWorkers.publish = (build, verifyExisting) =>
+  defaultWorkflowWorkers.publish(build, verifyExisting);
 
 /** The current source's SDK verifies the full selected worker before a Node launch or Android staging. */
 export async function packagedWorkflowWorker(dist = packDist) {
