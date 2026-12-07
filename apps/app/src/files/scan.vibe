@@ -132,24 +132,19 @@ const assets = Layer.effect(ScanAssets, effect {
   }
 })
 
-/** Begin Files' scan, from its own menu. */
-export effect function startScan(): void!!ScanEntry {
-  try (try ScanEntry).ask()
+/** Starts the actual owner's scan while Files is in front. */
+export effect function startScan(current?: (state: Scan.Scan) => boolean): boolean!!(Shell | Scan.Machine) {
+  const shell = try Shell
+  if (!showing(try shell.get(), "Files")) return false
+  return try contained((try Scan.Machine).send({ type: "start" }, From.owner, current), "opening the scanner")
 }
 
 const visible = started(effect {
   const shell = try Shell
-  const entry = try ScanEntry
   const scan = try Scan.Machine
-  try Stream.runForEach(Stream.zipLatest(shell.changes, entry.requests), effect ([front, asked]) => {
-    const state = try scan.get()
-    if (!showing(front, "Files")) {
-      if (state.open) try contained(scan.send({ type: "hidden", picking: false }, From.phone), "leaving the scan")
-      return
-    }
-    if (asked) {
-      const taken = try entry.take()
-      if (taken && Scan.canStart(state, "Owner")) try contained(scan.send({ type: "start" }, From.owner), "opening the scanner")
+  try Stream.runForEach(shell.changes, effect (front) => {
+    if (!showing(front, "Files") && (try scan.get()).open) {
+      try contained(scan.send({ type: "hidden", picking: false }, From.phone), "leaving the scan")
     }
   })
 }, "Files scanner foreground")

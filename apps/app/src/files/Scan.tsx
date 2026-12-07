@@ -2,7 +2,7 @@
 import { Alert, Button, Input, Dialog, DialogContent, DialogTitle, DialogTrigger, DialogClose, cn, focusRing } from "@repo/ui";
 import { Effect, Exit, type Layer } from "effect";
 import { ArrowDown, ArrowUp, Camera, Crop, ImagePlus, Trash2 } from "lucide-react";
-import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useMachine as useCorrection } from "../../gen/app__files__correction.react.ts";
 import { useMachine } from "../../gen/app__files__scan.react.ts";
 import { pageLimit } from "../../gen/app__files__scanDraft.ts";
@@ -16,11 +16,19 @@ import { scanNoteLimit } from "./entries.vibe";
 import { ScanCorrection } from "./ScanCorrection.tsx";
 import { ScanSearchable, searchableReviewLayer } from "./ScanSearchable.tsx";
 import { ScanAssets, addScanImage, editScanLine, noteContent, reviewCalendarEvent, type scan } from "./scan.vibe";
-import { scanActions, scanButton, scanPageVersions, scanPanel, scanPrimary, scanQuiet, scanText, scanTitle } from "./scan-dialog.ts";
+import { scanActions, scanButton, scanDocumentLayer, scanPageVersions, scanPanel, scanPrimary, scanQuiet, scanText, scanTitle, type ScanLibraryReturn } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
 
 type Runtime = Layer.Success<typeof scan> | Resident;
 const pageAction = "rounded-sm [&_svg]:size-5";
+const closeScanner = { type: "close" } as const;
+
+function showsEmptyDocument(state: Scanner): boolean {
+  return state.open && state.origin === "Document" && state.pages.length === 0
+    && state.keeping.loading.status === "Loaded" && !state.keeping.broken && state.keeping.saved.length === 0
+    && state.keeping.draft.sync === "Kept" && !state.keeping.overwrite.showing && state.keeping.discard.outcome !== "Sent"
+    && state.pdf.outcome !== "Recorded" && state.pdf.outcome !== "Sent" && state.search.stage === "SearchClosed";
+}
 
 function PickPage({ capture, children, replacing, selected, label, iconOnly = false }: {
   capture: boolean;
@@ -93,7 +101,7 @@ function NoteReview({ runtime, pages, save }: { runtime: Shown<Runtime>["runtime
 }
 
 /** Arrange the images of a scanned document before saving the draft, the PDF or a photo. @model spec/app/files/scan.md */
-export function Scan({ runtime }: Shown<Runtime>) {
+export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly returnToFiles?: RefObject<ScanLibraryReturn | undefined> }) {
   const { state, can, send } = useMachine(runtime);
   const correction = useCorrection(runtime);
   const assetsShelf = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.version()));
@@ -103,6 +111,8 @@ export function Scan({ runtime }: Shown<Runtime>) {
   const searchVisit = useMemo(() => ({ pageVersions, ticket: state?.search.ticket, origin: state?.origin, images: state?.images,
     attempt: state?.pdf.id, outcome: state?.pdf.outcome }),
   [pageVersions, state?.search.ticket, state?.origin, state?.images, state?.pdf.id, state?.pdf.outcome]);
+  const closeVisit = useMemo(() => ({ ticket: state?.keeping.loading.ticket, images: state?.images, edits: state?.keeping.draft.edits }),
+    [state?.keeping.loading.ticket, state?.images, state?.keeping.draft.edits]);
   if (!state?.open) return null;
   const allowed = (event: Event) => can(event, "Owner");
   const fire = (event: Event) => { if (allowed(event)) void send(event, From.owner); };
@@ -110,7 +120,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
     void runtime.runPromiseExit(addScanImage(image, replacing, camera));
   };
   const selectedImage = state.origin === "SelectedImage";
-  const scannerLayer = selectedImage ? "files-scan-text" : "files-scan-document";
+  const scannerLayer = selectedImage ? "files-scan-text" : scanDocumentLayer;
   const review = state.keeping.overwrite.showing;
   const ready = can({ type: "add", frame: state.images + 1, replacing: 0, camera: false }, "Phone");
   const canExport = allowed({ type: "exportPdf" });
@@ -118,6 +128,42 @@ export function Scan({ runtime }: Shown<Runtime>) {
   const canLoadDraft = allowed({ type: "askToResume" });
   const canDeleteDraft = allowed({ type: "discardDraft" });
   const searchable = allowed({ type: "startSearch" });
+  const libraryReturn = showsEmptyDocument(state) && allowed(closeScanner) && returnToFiles?.current?.ticket === state.keeping.loading.ticket
+    ? returnToFiles.current : undefined;
+  const captureClose = (button: HTMLButtonElement) => {
+    const parent = scannerRef.current;
+    if (!parent || !libraryReturn) return undefined;
+    const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+    const current = (latest: Scanner) => scannerRef.current === parent && returnToFiles?.current === libraryReturn
+      && libraryReturn.current() && parent.contains(button) && seeScreen(button.ownerDocument)?.root === parent
+      && showsEmptyDocument(latest) && latest.keeping.loading.ticket === libraryReturn.ticket
+      && latest.images === state.images && latest.keeping.draft.edits === state.keeping.draft.edits;
+    if (!current(read())) return undefined;
+    const arrived = (anchor: Element) => {
+      const latest = read();
+      return !parent.isConnected && !latest.open && latest.keeping.loading.ticket === libraryReturn.ticket && libraryReturn.arrived(anchor);
+    };
+    return { current, arrived, library: libraryReturn.library };
+  };
+  const bindClose = (button: HTMLButtonElement | null) => {
+    if (button === null || libraryReturn === undefined) return;
+    const disposeVisit = bindScreenControlVisit(button, closeVisit);
+    const disposeDestination = thinScreenDestination(button, () => captureClose(button)?.arrived, closeVisit, "read");
+    return () => { disposeVisit(); disposeDestination(); };
+  };
+  const closeDocument = (button: HTMLButtonElement, trusted: boolean) => {
+    const source = captureClose(button);
+    if (!source) {
+      if (trusted) fire(closeScanner);
+      else reportScreenPress(button, Promise.resolve(false));
+      return;
+    }
+    const result = runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(closeScanner, From.owner, source.current)));
+    reportScreenPress(button, result.then((exit) => Exit.isSuccess(exit) ? () => {
+      const shown = seeScreen(button.ownerDocument);
+      return shown?.layer === undefined && shown?.root?.contains(source.library) === true && source.arrived(source.library);
+    } : false));
+  };
   const captureSearch = (button: HTMLButtonElement) => {
     const parent = scannerRef.current;
     if (parent === null) return undefined;
@@ -163,9 +209,13 @@ export function Scan({ runtime }: Shown<Runtime>) {
   const unconfirmed = state.pdf.outcome === "Unknown" || (state.pdf.outcome === "Sent" && state.search.stage === "SearchClosed" && state.search.tried);
   return (
     <>
-    <Dialog open onOpenChange={(open) => { if (!open) fire({ type: "close" }); }}>
-      <DialogContent ref={scannerRef} data-alpha-thin-layer={scannerLayer} data-alpha-thin-describe="" aria-describedby={undefined} withAskAlpha={searchable}
-        closeLabel={selectedImage ? "Cancel scan" : "Close document"} closeButtonProps={{ "data-screen-withheld": "" }}
+    <Dialog open onOpenChange={(open) => { if (!open) fire(closeScanner); }}>
+      <DialogContent ref={scannerRef} data-alpha-thin-layer={scannerLayer} data-alpha-scan-ticket={state.keeping.loading.ticket}
+        data-alpha-thin-describe="" aria-describedby={undefined} withAskAlpha={searchable || libraryReturn !== undefined}
+        closeLabel={selectedImage ? "Cancel scan" : "Close document"} closeButtonProps={libraryReturn === undefined ? { "data-screen-withheld": "" } : {
+          ref: bindClose, "data-alpha-thin-control": "files-library", "data-screen-press-receipt": "",
+          onClick: (event) => { event.preventDefault(); closeDocument(event.currentTarget, event.isTrusted); },
+        }}
         className={cn(scanPanel, "shrink-0 overflow-hidden bg-background text-foreground")}>
         <DialogTitle className={cn("shrink-0", scanTitle)}>{selectedImage ? "Scan text" : "Scan document"}</DialogTitle>
         <div role="region" aria-label="Review details" data-screen-withheld="" className="min-h-0 space-y-4 overflow-y-auto overscroll-contain">

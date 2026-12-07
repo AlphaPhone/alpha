@@ -505,6 +505,109 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
   }
 });
 
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/scan.md, "Story: Leave the scan and come back"
+it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files tools in %s (spec/app/files/scan.md, "Story: Arrange the pages")', async (surface) => {
+  await page.viewport(390, 844);
+  const standalone = surface === "standalone Files";
+  const prior = await Effect.runPromise(readDraft());
+  if (prior === "damaged") throw new Error("The scanner fixture cannot read its initial draft");
+  if (prior?.pages.length) expect((await changeDraft(prior.revision, undefined)).landed).toBe(true);
+  const emptyDraft = await Effect.runPromise(readDraft());
+  const world = { ...scene(), phone: true, image: true };
+  if (!standalone) holdHomeRole(world);
+  world.camera.permission = "denied";
+  const start = textReview(world.notes.owner, "open-files-scanner", { type: "screen_press", label: "Scan document" });
+  const close = textReview(world.notes.owner, "close-files-scanner", { type: "screen_press", label: "Close document" });
+  world.telephony.textReview = start;
+  const { alpha } = standalone
+    ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
+    : await open(world, only("home", "assistant", "notice", "view:Files"));
+  try {
+    if (!standalone) {
+      await coverLifted(alpha);
+      await setAskFirst(alpha, false);
+      await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
+    }
+    const tools = page.getByRole("button", { name: "Files tools", exact: true });
+    await expect.element(tools).toBeVisible();
+    const originalTools = tools.element();
+    const storage = [...world.files.stored];
+    const since = world.files.calls.length;
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const offer = () => bridge?.read()?.offer;
+    const press = async (label: string) => {
+      const id = offer()?.controls.find((control) => control.label === label)?.id ?? "";
+      expect(id).not.toBe("");
+      const result = bridge?.perform(id);
+      await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
+      return id;
+    };
+    const metadata: unknown[] = [];
+    const ask = async (scope: ReturnType<typeof page.getByRole>, proposal: typeof start, label: string) => {
+      world.telephony.textReview = proposal;
+      const dock = scope.getByRole("region", { name: "Ask Alpha", exact: true });
+      await expect.element(dock).toBeVisible();
+      const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+      if (open.query() !== null) await open.click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      metadata.length = 0;
+      world.ask.metadata = metadata;
+      world.ask.nextReplyChunks = ["Ready."];
+      world.ask.nextActions = () => bindDirect(world, proposal);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    if (standalone) {
+      await press("Files tools");
+      expect(offer()).toMatchObject({ layer: "files-options", controls: expect.arrayContaining([
+        expect.objectContaining({ label: "Scan document", role: "button" }),
+      ]) });
+      await press("Scan document");
+    } else {
+      await tools.click();
+      await ask(page.getByRole("dialog", { name: "Files tools", exact: true }), start, "Scan document");
+      await deviceReceipts(alpha, start).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-files-scanner" })]);
+      expect(metadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Files tools", controls: expect.arrayContaining([
+        expect.objectContaining({ label: "Scan document", role: "button" }),
+      ]) } });
+    }
+    const scanner = page.getByRole("dialog", { name: "Scan document", exact: true });
+    await expect.element(scanner).toBeVisible();
+    await expect.element(scanner.getByText("No pages", { exact: true })).toBeVisible();
+    await until(alpha, filesArea.runtime(alpha), Scan, (state) => state.keeping.loading.status === "Loaded");
+    let pastClose: string | undefined;
+    if (standalone) {
+      expect(offer()).toMatchObject({ layer: "files-scan-document", controls: [
+        { label: "Close document", role: "button", id: expect.any(String) },
+      ] });
+      pastClose = await press("Close document");
+    } else {
+      await ask(scanner, close, "Close document");
+      await deviceReceipts(alpha, close).toEqual([expect.objectContaining({ outcome: "applied", operationId: "close-files-scanner" })]);
+      expect(metadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: [
+        expect.objectContaining({ label: "Close document", role: "button" }),
+      ] } });
+      expect(JSON.stringify(metadata.at(-1))).not.toMatch(/No pages|Capture page|Add image|Save PDF|Message Alpha/u);
+    }
+    await expect.element(scanner).not.toBeInTheDocument();
+    await expect.element(tools).toBeVisible();
+    expect(tools.element()).toBe(originalTools);
+    if (pastClose !== undefined) {
+      await tools.click();
+      await page.getByRole("menuitem", { name: "Scan document", exact: true }).click();
+      await expect.element(scanner).toBeVisible();
+      expect(bridge?.perform(pastClose)).toBe("refused");
+      await scanner.getByRole("button", { name: "Close document", exact: true }).click();
+    }
+    expect(await Effect.runPromise(readDraft())).toEqual(emptyDraft);
+    expect([world.files.stored, world.camera.photos, world.camera.preview]).toEqual([storage, [], undefined]);
+    expect(world.files.calls.slice(since)).not.toEqual(expect.arrayContaining([expect.stringMatching(/picker|write|capture|openExternal/i)]));
+  } finally {
+    await closeAll();
+    const held = await Effect.runPromise(readDraft());
+    if (held !== "damaged" && prior?.pages.length) await changeDraft(held?.revision ?? 0, prior.pages);
+  }
+}, 75_000);
+
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a searchable PDF review in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
   await page.viewport(390, 844);

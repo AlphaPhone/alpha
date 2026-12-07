@@ -2,6 +2,15 @@
 import { cn } from "@repo/ui";
 import type { Scan } from "../../gen/app__files__scan.ts";
 
+export const scanDocumentLayer = "files-scan-document";
+
+export type ScanLibraryReturn = {
+  readonly ticket: number;
+  readonly library: HTMLElement;
+  readonly current: () => boolean;
+  readonly arrived: (anchor: Element) => boolean;
+};
+
 /** The captured scanner pages, independent of generated snapshot object identity. */
 export function scanPageVersions(pages: Scan["pages"]): string {
   return pages.map(({ image, camera, text, blank, edits, links }) => [image, camera, text, blank, edits, links].join(":")).join("/");

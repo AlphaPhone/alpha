@@ -136,6 +136,12 @@ pure def edited(pages: List[K::Page], s: Scan): Scan =
 
 ### Opening a scan reads the saved draft, and keeps the pages still to save from before
 
+From the Files tools menu over the top level, Ask Alpha can press Scan
+document through the same action as the owner's tap. It confirms the
+press when the scanner opened for that exact Files visit is visible.
+Opening reads the saved draft locally. The camera, image picker and
+document picker have their own controls.
+
 ```quint
 pure def canStart(s: Scan, by: Actor): bool = by == Owner and s.origin == Document and not(s.open) and not(exporting(s))
 
@@ -728,6 +734,10 @@ pure def sometimesTwoPhotosAreKept(s: Scan): bool = s.kept.length() == 2
 
 Closing while the PDF is still being drawn sends nothing, so it can be
 exported again; once the phone was asked, its answer still counts.
+
+Ask Alpha can press Close document in the same empty scanner after its
+draft read settles. It confirms when that scanner is gone and the same
+top-level Files view returns. Page and draft details stay with the owner.
 
 ```quint
 pure def closed(by: Actor, s: Scan): Scan =

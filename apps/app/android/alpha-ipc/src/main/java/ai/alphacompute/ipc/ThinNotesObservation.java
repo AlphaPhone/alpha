@@ -175,7 +175,8 @@ public final class ThinNotesObservation {
     }
 
     public static boolean handlesFilesScan(Profile profile, String layer, String role, String label) {
-        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+        return navigatesFilesScanner(profile, layer, role, label)
+            || profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && (scannerLine(layer, role, label) || "button".equals(role) && ("Searchable PDF".equals(label)
                 && ("files-scan-document".equals(layer) || "files-scan-text".equals(layer))
                 || SEARCHABLE_PDF.equals(layer) && "Cancel searchable PDF".equals(label)));
@@ -183,6 +184,11 @@ public final class ThinNotesObservation {
 
     private static boolean scannerLine(String layer, String role, String label) {
         return SEARCHABLE_PDF.equals(layer) && "field".equals(role) && label != null && SCAN_LINE_LABEL.matcher(label).matches();
+    }
+
+    public static boolean navigatesFilesScanner(Profile profile, String layer, String role, String label) {
+        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "button".equals(role)
+            && ("files-options".equals(layer) && "Scan document".equals(label) || "files-scan-document".equals(layer) && "Close document".equals(label));
     }
 
     public static boolean retriesCalendarDay(Profile profile, String layer, String role, String label) {
@@ -704,7 +710,8 @@ public final class ThinNotesObservation {
                     || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role)
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
-                    || (scannerTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Searchable PDF".equals(label)))
+                    || (scannerTitle != null && (id == null || disabled || consequence != null || !"button".equals(role)
+                        || !("Searchable PDF".equals(label) || navigatesFilesScanner(profile, layer, role, label))))
                     || (fileSearchableReview && (id == null || disabled || consequence != null
                         || !(index == 0 ? "button".equals(role) && "Cancel searchable PDF".equals(label) : scannerLine(layer, role, label))))
                     || (fileDestinationFolderDraft && (id == null || disabled || consequence != null
@@ -714,6 +721,8 @@ public final class ThinNotesObservation {
                         || !stepsBrowserFind(profile, layer, role, label)))
                     || (files && ("Refresh".equals(label) || "Retry".equals(label))
                         && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
+                    || (files && ("Scan document".equals(label) || "Close document".equals(label))
+                        && (id == null || disabled || consequence != null || !navigatesFilesScanner(profile, layer, role, label)))
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsCredits)

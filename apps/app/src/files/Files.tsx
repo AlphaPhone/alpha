@@ -21,9 +21,11 @@ import { changedOn, folderLocation, itemCount, parentPath, sized, validFileName 
 import { CategoryGroups } from "./category.vibe";
 import type { Machine as PreviewMachine } from "../../gen/app__files__preview.effect.vibe";
 import type { Machine as RecentMachine } from "../../gen/app__files__recent.effect.vibe";
-import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
+import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useRecent } from "../../gen/app__files__recent.react.ts";
+import { Machine as ScannerMachine } from "../../gen/app__files__scan.effect.vibe";
 import { useMachine as useScan } from "../../gen/app__files__scan.react.ts";
+import { canStart as canStartScanner, type Scan as Scanner } from "../../gen/app__files__scan.ts";
 import { useMachine as usePreview } from "../../gen/app__files__preview.react.ts";
 import { showing as showingPreview, type Preview as PreviewState } from "../../gen/app__files__preview.ts";
 import type { Opened } from "./preview.vibe";
@@ -33,6 +35,7 @@ import type { TrashFacts } from "./trashFacts.vibe";
 import { Scan } from "./Scan.tsx";
 import { fileRowHeld, selectListedFile } from "./files.vibe";
 import { type scan, startScan } from "./scan.vibe";
+import { scanDocumentLayer, type ScanLibraryReturn } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
 import { bindScreenFill, fillElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
@@ -233,7 +236,7 @@ function canBrowseStorage(state: FilesState): boolean {
 }
 
 function filesOptionsMenu(item: HTMLElement, library: HTMLElement, trigger: HTMLButtonElement | null): Element | undefined {
-  const menu = item.closest("[role='menu'][data-alpha-thin-layer='files-options']");
+  const menu = item.closest(":is([role='menu'],[role='dialog'][data-alpha-menu-dialog])[data-alpha-thin-layer='files-options']");
   return menu?.id && trigger && library.contains(trigger) && trigger.getAttribute("aria-expanded") === "true"
     && trigger.getAttribute("aria-controls") === menu.id ? menu : undefined;
 }
@@ -721,7 +724,7 @@ function FilesSearchResults({ runtime, state, looked, day, clearFilter, clearBut
 
 function FilesToolsMenu({
   atTop, toolsRef, state, grid, sorted, listingRows, canScan, canPick, makeFolder, canChoose, showFilter, refresh, showStorage,
-  changeLayout, layoutVisit, sortVisit, chooseVisit, refreshVisit, browseStorageVisit,
+  changeLayout, layoutVisit, sortVisit, chooseVisit, refreshVisit, browseStorageVisit, scanOffered, bindScanEntry,
   owner, tell, sortTo, onScan, onPickFile, onNewFolder, onStartChoosing, onOpenFilter,
   bindDisplayDestination, bindStartSelection, filterDestination, bindRefreshMenu, browseStorageRef,
 }: {
@@ -732,6 +735,8 @@ function FilesToolsMenu({
   readonly sorted: ReadonlyArray<Item>;
   readonly listingRows: number;
   readonly canScan: boolean;
+  readonly scanOffered: boolean;
+  readonly bindScanEntry: RefCallback<HTMLDivElement>;
   readonly canPick: boolean;
   readonly makeFolder: boolean;
   readonly canChoose: boolean;
@@ -747,7 +752,7 @@ function FilesToolsMenu({
   readonly owner: (event: FilesEvent) => boolean;
   readonly tell: (event: FilesEvent) => void;
   readonly sortTo: (order: Order, reversed: boolean) => void;
-  readonly onScan: () => void;
+  readonly onScan: (target: EventTarget | null) => void;
   readonly onPickFile: () => void;
   readonly onNewFolder: () => void;
   readonly onStartChoosing: () => void;
@@ -762,7 +767,10 @@ function FilesToolsMenu({
     <Menu>
       <MenuTrigger asChild><Button ref={toolsRef} variant="ghost" size="icon" aria-label={atTop ? "Files tools" : "Files options"} data-alpha-thin-control="files-options" className={atTop ? "size-11! min-w-11!" : undefined}><Ellipsis /></Button></MenuTrigger>
       <MenuContent data-alpha-thin-layer="files-options" {...(atTop ? { className: "w-max min-w-0" } : { sideOffset: 44, alignOffset: 4, className: optionsPanel })}>
-        {canScan && <MenuItem className={topRow} onSelect={onScan}>Scan document</MenuItem>}
+        {canScan && <MenuItem className={topRow} ref={scanOffered ? bindScanEntry : undefined}
+          data-alpha-thin-control={scanOffered ? scanDocumentLayer : undefined}
+          data-screen-press-receipt={scanOffered ? "" : undefined}
+          onSelect={(event) => onScan(event.currentTarget)}>Scan document</MenuItem>}
         {canPick && <MenuItem className={topRow} onSelect={onPickFile}>Open and remember a file</MenuItem>}
         {makeFolder && <MenuItem className={atTop ? topRow : optionRow} data-alpha-thin-control="files-new-folder" onSelect={onNewFolder}>{!atTop && <Plus />}New folder</MenuItem>}
         {!atTop && owner(changeLayout) && (
@@ -812,8 +820,9 @@ export function Files({ runtime, alpha }: FilesProps) {
   const scan = useScan(runtime);
   const previewing = usePreview(runtime, previewCovers).state;
   const [filtering, setFiltering] = useState(false);
+  const scanReturn = useRef<ScanLibraryReturn | undefined>(undefined);
   const firstBack = <AppBack alpha={alpha} firstPage />;
-  const scanner = <Scan runtime={runtime} alpha={alpha} />;
+  const scanner = <Scan runtime={runtime} alpha={alpha} returnToFiles={scanReturn} />;
   const frame = cn("relative flex min-h-0 flex-1 flex-col", launcherTop);
   const header = (title: string) => <AppHeader title={title} className={launcherFirstHeader} leading={firstBack} />;
   if (cause) return <div className={frame}>{header("Files")}<Alert variant="destructive" className="m-4">Couldn't open Files</Alert></div>;
@@ -836,7 +845,7 @@ export function Files({ runtime, alpha }: FilesProps) {
       bindBack={backVisit === undefined ? undefined : (ticket) => bindTrash(backVisit, { kind: "return", ticket })} />{scanner}</>;
   }
   return <FilesBrowser runtime={runtime} alpha={alpha} state={state} shown={shown} scan={scan} previewing={previewing}
-    filtering={filtering} setFiltering={setFiltering} firstBack={firstBack} scanner={scanner} frame={frame}
+    filtering={filtering} setFiltering={setFiltering} firstBack={firstBack} scanner={scanner} scanReturn={scanReturn} frame={frame}
     can={can} send={send} owner={owner} tell={tell} bindTrash={bindTrash} />;
 }
 
@@ -878,7 +887,7 @@ function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGrou
   );
 }
 
-function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filtering, setFiltering, firstBack, scanner, frame, can, send, owner, tell, bindTrash }: {
+function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filtering, setFiltering, firstBack, scanner, scanReturn, frame, can, send, owner, tell, bindTrash }: {
   readonly runtime: FilesProps["runtime"];
   readonly alpha: FilesProps["alpha"];
   readonly state: FilesState;
@@ -889,6 +898,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   readonly setFiltering: (value: boolean) => void;
   readonly firstBack: ReactNode;
   readonly scanner: ReactNode;
+  readonly scanReturn: RefObject<ScanLibraryReturn | undefined>;
   readonly frame: string;
   readonly can: ReturnType<typeof useMachine>["can"];
   readonly send: ReturnType<typeof useMachine>["send"];
@@ -981,6 +991,8 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const pickFile = { type: "openPicker", replacing: 0 } as const;
   const canPick = atTop && recent.can(pickFile, "Owner");
   const canScan = atTop && scan.can({ type: "start" }, "Owner");
+  const scanSourceVisit = canScan ? navigationVisit : undefined;
+  const scanReadTicket = scan.state?.keeping.loading.ticket;
   const showStorage = backLayer(state) !== "TopLayer" && owner(openTopEvent);
   const browseStorageVisit = showStorage && canBrowseStorage(state) ? navigationVisit : undefined;
   const browseStorageRef: RefCallback<HTMLDivElement> = (element) => element === null || browseStorageVisit === undefined ? undefined
@@ -1013,6 +1025,50 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const allSelectedLayer = state.items.length === 1 ? singleSelectionLayer : "files-selection";
   const destinationLayer = destinationLayers[destination];
   const returnVisit = ordinaryFolder ? destinationReturnVisit(state) : undefined;
+  const readScanner = () => runtime.runSync(Effect.flatMap(ScannerMachine, (model) => model.get()));
+  const atFilesTop = (latest: FilesState) => browse(latest) === "AtTop"
+    && showing(runtime.runSync(Effect.flatMap(Shell, (shell) => shell.get())), "Files");
+  const captureScanEntry = (item: HTMLElement) => {
+    const library = libraryRef.current;
+    if (!library || scanSourceVisit === undefined || scanReadTicket === undefined) return undefined;
+    const menu = filesOptionsMenu(item, library, toolsRef.current);
+    if (!menu || library.dataset.alphaFilesNavigation !== scanSourceVisit) return undefined;
+    const storageTicket = state.storage.ticket;
+    const current = () => {
+      const latest = readFilesState(runtime);
+      return libraryRef.current === library && library.isConnected && atFilesTop(latest)
+        && settledLibrary(latest) && libraryVisit(latest) === scanSourceVisit && latest.storage.ticket === storageTicket;
+    };
+    const accepts = (latest: Scanner) => current() && canStartScanner(latest, "Owner") && latest.keeping.loading.ticket === scanReadTicket;
+    if (!accepts(readScanner())) return undefined;
+    const ticket = scanReadTicket + 1;
+    const back: ScanLibraryReturn = {
+      ticket, library, current,
+      arrived: (anchor) => anchor === library && current() && library.dataset.alphaFilesNavigation === scanSourceVisit,
+    };
+    const arrived = (anchor: Element) => {
+      const latest = readScanner();
+      return current() && !menu.isConnected && latest.open && latest.origin === "Document" && latest.keeping.loading.ticket === ticket
+        && anchor.matches(`[role="dialog"][data-alpha-thin-layer="${scanDocumentLayer}"][data-alpha-scan-ticket="${ticket}"]`);
+    };
+    return { accepts, arrived, back };
+  };
+  const bindScanEntry: RefCallback<HTMLDivElement> = (element) => element === null ? undefined
+    : thinScreenDestination(element, () => captureScanEntry(element)?.arrived, `${scanSourceVisit}:${scanReadTicket}`, "read");
+  const openScanner = (target: EventTarget | null) => {
+    const item = target instanceof HTMLElement ? target : undefined;
+    const source = item === undefined ? undefined : captureScanEntry(item);
+    if (scanSourceVisit !== undefined && source === undefined) {
+      if (item !== undefined) reportScreenPress(item, Promise.resolve(false));
+      return;
+    }
+    scanReturn.current = source?.back;
+    const answer = runtime.runPromise(startScan(source?.accepts ?? (() => atFilesTop(readFilesState(runtime)))));
+    if (item !== undefined && source !== undefined) reportScreenPress(item, answer.then((accepted) => accepted ? () => {
+      const shown = seeScreen(item.ownerDocument);
+      return shown?.root !== undefined && source.arrived(shown.root);
+    } : false));
+  };
   const bindStartSelection: RefCallback<HTMLDivElement> = (item) => bindFilesStartSelection({ item, libraryRef, toolsRef, runtime, state, navigationVisit, chooseVisit, firstListed });
   const bindCancelSelection: RefCallback<HTMLButtonElement> = (element) => bindFilesCancelSelection({ element, libraryRef, runtime, state, cancelSelectionVisit, emptySelectionVisit, selectionLayer, filterVisit });
   const bindSelectAll: RefCallback<HTMLButtonElement> = (button) => bindFilesSelectAll({ button, libraryRef, runtime, state, selectAllVisit, emptySelectionVisit, selectionLayer });
@@ -1076,7 +1132,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
           {selecting && owner(selectAllEvent) && <Button variant="ghost" className="h-11 px-3" onClick={() => tell(selectAllEvent)}
             ref={selectAllVisit === undefined ? undefined : bindSelectAll}
             data-alpha-thin-control={selectAllVisit === undefined ? undefined : allSelectedLayer}>Select all</Button>}
-          {!selecting && showTools && <FilesToolsMenu atTop={atTop} toolsRef={toolsRef} state={state} grid={grid} sorted={sorted} listingRows={listingRows} canScan={canScan} canPick={canPick} makeFolder={makeFolder} canChoose={canChoose} showFilter={showFilter} refresh={refresh} showStorage={showStorage} changeLayout={changeLayout} layoutVisit={layoutVisit} sortVisit={sortVisit} chooseVisit={chooseVisit} refreshVisit={refreshVisit} browseStorageVisit={browseStorageVisit} owner={owner} tell={tell} sortTo={sortTo} onScan={() => void runtime.runPromise(startScan())} onPickFile={() => void recent.send(pickFile, From.owner)} onNewFolder={newFolder} onStartChoosing={() => setChoosingAt(here)} onOpenFilter={() => { setDraft((was) => ({ text: state.search.filter.text, kind: state.search.filter.anyKind ? undefined : state.search.filter.kind, from: was.from + 1, visit: filterVisit })); setFiltering(true); }} bindDisplayDestination={bindDisplayDestination} bindStartSelection={bindStartSelection} filterDestination={filterDestination} bindRefreshMenu={(element) => refreshVisit === undefined ? undefined : bindFilesRefresh({ element, kind: "menu", visit: refreshVisit, libraryRef, toolsRef, runtime })} browseStorageRef={browseStorageRef} />}
+          {!selecting && showTools && <FilesToolsMenu atTop={atTop} toolsRef={toolsRef} state={state} grid={grid} sorted={sorted} listingRows={listingRows} canScan={canScan} canPick={canPick} makeFolder={makeFolder} canChoose={canChoose} showFilter={showFilter} refresh={refresh} showStorage={showStorage} changeLayout={changeLayout} layoutVisit={layoutVisit} sortVisit={sortVisit} chooseVisit={chooseVisit} refreshVisit={refreshVisit} browseStorageVisit={browseStorageVisit} owner={owner} tell={tell} sortTo={sortTo} scanOffered={scanSourceVisit !== undefined} bindScanEntry={bindScanEntry} onScan={openScanner} onPickFile={() => void recent.send(pickFile, From.owner)} onNewFolder={newFolder} onStartChoosing={() => setChoosingAt(here)} onOpenFilter={() => { setDraft((was) => ({ text: state.search.filter.text, kind: state.search.filter.anyKind ? undefined : state.search.filter.kind, from: was.from + 1, visit: filterVisit })); setFiltering(true); }} bindDisplayDestination={bindDisplayDestination} bindStartSelection={bindStartSelection} filterDestination={filterDestination} bindRefreshMenu={(element) => refreshVisit === undefined ? undefined : bindFilesRefresh({ element, kind: "menu", visit: refreshVisit, libraryRef, toolsRef, runtime })} browseStorageRef={browseStorageRef} />}
         </AppHeader>
         {!atTop && !state.inCategory && (
           <nav aria-label="Folder path" className="flex shrink-0 items-center gap-0.5 overflow-x-auto px-4.5 pb-1.5 text-meta whitespace-nowrap text-muted-foreground">

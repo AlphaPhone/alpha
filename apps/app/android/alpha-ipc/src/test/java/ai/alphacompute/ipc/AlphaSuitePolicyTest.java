@@ -1081,6 +1081,16 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(scanText);
         assertEquals("Scan text", scanText.publicTitle());
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), document));
+        String openScanner = details.replace("files-preview-details", "files-options").replace("Close details", "Scan document");
+        assertEquals(handle, ThinNotesObservation.offer(files, openScanner).controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, openScanner.replace("files-options", "files-library")));
+        assertNull(ThinNotesObservation.offer(files, openScanner.replace("\"button\"", "\"field\"")));
+        String closeScanner = details.replace("files-preview-details", "files-scan-document").replace("Close details", "Close document");
+        assertEquals(handle, ThinNotesObservation.offer(files, closeScanner).controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, closeScanner.replace("files-scan-document", "files-scan-text")));
+        assertNull(ThinNotesObservation.offer(files, closeScanner.replace("Close document", "Capture page")));
+        assertTrue(ThinNotesObservation.navigatesFilesScanner(files, "files-scan-document", "button", "Close document"));
+        assertFalse(ThinNotesObservation.navigatesFilesScanner(notes, "files-scan-document", "button", "Close document"));
         String scannerAction = details.replace("files-preview-details", "files-scan-document").replace("Close details", "Searchable PDF");
         assertEquals(handle, ThinNotesObservation.offer(files, scannerAction).controls().getFirst().id());
         assertNull(ThinNotesObservation.offer(files, scannerAction.replace("Searchable PDF", "Save PDF")));
