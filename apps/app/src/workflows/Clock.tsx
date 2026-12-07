@@ -2,19 +2,24 @@
 import { Effect, Exit } from "effect";
 import { Button, Dialog, DialogContent, DialogTitle, EmptyState, Input, Spinner, cn } from "@repo/ui";
 import { ChevronLeft, Clock as ClockIcon, Share2 } from "lucide-react";
-import { type RefCallback, use, useState, useSyncExternalStore } from "react";
+import { type RefCallback, use, useMemo, useState, useSyncExternalStore } from "react";
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__clock.react.ts";
-import { type Event, type Handoff, type Receipt, busy, maxLabel, maxSnooze } from "../../gen/app__workflows__clock.ts";
-import type { Machine } from "../../gen/app__workflows__clock.effect.vibe";
+import { type Clock, type Event, type Handoff, type Receipt, busy, canSetLabel, canSetTime, maxLabel, maxSnooze } from "../../gen/app__workflows__clock.ts";
+import { Machine } from "../../gen/app__workflows__clock.effect.vibe";
+import { bindScreenControlVisit, bindScreenFill, seeScreen } from "../assistant/screen-dom.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { AlarmLabel, reviewAlarm, setAlarmLabel } from "./clock.vibe";
+import { workflowTimeEdit } from "./when.ts";
 
 type ClockProps = Pick<Shown<Resident | Machine | AlarmLabel>, "runtime"> & {
   restoreFocus: () => void;
-  thinClose?: { readonly destination: string; readonly bind: RefCallback<HTMLButtonElement> } | undefined;
+  thinClose?: { readonly destination: string; readonly bind: RefCallback<HTMLButtonElement>; readonly current: () => boolean } | undefined;
 };
+
+export const workflowsClockLayer = "workflows-clock-alarms";
+type DraftField = "Alarm label" | "Alarm time";
 
 const actions = [
   ["SetAlarm", "Set alarm"], ["ShowAlarms", "Show alarms"], ["Snooze", "Snooze"], ["Dismiss", "Dismiss"],
@@ -49,6 +54,53 @@ function reviewText(kind: Handoff, time: string, label: string, snooze: number, 
   return "";
 }
 
+function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thinClose">, state: Clock | undefined, label: string) {
+  const ticket = state?.history.ticket;
+  const handoff = state?.handoff.id;
+  const outcome = state?.handoff.outcome;
+  const revision = state?.review.revision;
+  const hour = state?.hour;
+  const minute = state?.minute;
+  const visit = useMemo(() => ({ ticket, handoff, outcome, revision, hour, minute, label }),
+    [ticket, handoff, outcome, revision, hour, minute, label]);
+  const canFill = thinClose !== undefined && state?.kind === "SetAlarm";
+  const bind = (input: HTMLInputElement | null, field: DraftField) => {
+    if (input === null || !canFill || revision === undefined) return;
+    const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+    const localLabel = runtime.runSync(AlarmLabel);
+    const releaseVisit = bindScreenControlVisit(input, visit);
+    const releaseFill = bindScreenFill(input, (value) => {
+      const edit = field === "Alarm time" ? workflowTimeEdit(value) : undefined;
+      const rendered = input.value;
+      const panel = input.closest(`[data-alpha-thin-layer='${workflowsClockLayer}'][data-state='open']`);
+      const sameVisit = (latest: Clock) => panel !== null && panel.contains(input) && thinClose.current()
+        && seeScreen(input.ownerDocument)?.root === panel && input.ownerDocument.visibilityState === "visible"
+        && latest.open && latest.clock && latest.kind === "SetAlarm" && !latest.review.showing && !busy(latest)
+        && latest.history.status === "Loaded" && latest.history.ticket === ticket
+        && latest.handoff.id === handoff && latest.handoff.outcome === outcome;
+      const current = (latest: Clock) => sameVisit(latest) && latest.review.revision === revision
+        && !input.disabled && input.value === rendered && localLabel.snapshot() === label
+        && (edit ? canSetTime(latest, edit.hour, edit.minute) : field === "Alarm label"
+          && value.isWellFormed() && !/[\p{Cc}\u2028\u2029]/u.test(value) && canSetLabel(latest, value.length));
+      if (!current(read())) return undefined;
+      return {
+        apply: () => {
+          if (edit) void runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(edit, current)));
+          else void runtime.runPromiseExit(setAlarmLabel(value, current));
+        },
+        confirmed: () => {
+          const after = read();
+          return sameVisit(after) && after.review.revision === revision + 1 && input.value === value
+            && (edit ? after.hour === edit.hour && after.minute === edit.minute && localLabel.snapshot() === label
+              : after.hour === hour && after.minute === minute && after.label === value.length && localLabel.snapshot() === value);
+        },
+      };
+    });
+    return () => { releaseVisit(); releaseFill(); };
+  };
+  return { canFill, bind };
+}
+
 /** Review a Clock handoff inside Workflows. Clock reports only whether it opened. */
 export function ClockPage({ runtime, restoreFocus, thinClose }: ClockProps) {
   const machine = useMachine(runtime);
@@ -57,6 +109,7 @@ export function ClockPage({ runtime, restoreFocus, thinClose }: ClockProps) {
   const label = useSyncExternalStore(labelService.subscribe, labelService.snapshot, labelService.snapshot);
   const [snoozeInput, setSnoozeInput] = useState<string | null>(null);
   const state = machine.state;
+  const { canFill, bind } = useClockDraft({ runtime, thinClose }, state, label);
   if (!state?.open) return null;
   const tell = (event: Event) => { if (machine.can(event)) void machine.send(event); };
   const time = `${String(state.hour).padStart(2, "0")}:${String(state.minute).padStart(2, "0")}`;
@@ -67,10 +120,11 @@ export function ClockPage({ runtime, restoreFocus, thinClose }: ClockProps) {
   const canSetTime = machine.can({ type: "setTime", hour: state.hour, minute: state.minute });
   const canSetLabel = machine.can({ type: "setLabel", chars: label.length });
   const canSetSnooze = machine.can({ type: "setSnooze", minutes: state.snooze });
+  const ownerOnly = standalone ? "" : undefined;
   return <Dialog open modal={false} onOpenChange={(open) => { if (!open) tell(close); }}>
     <DialogContent withAskAlpha
       aria-label="Clock alarms" aria-labelledby={undefined} aria-describedby={undefined}
-      data-alpha-thin-layer={thinClose === undefined ? undefined : "workflows-clock-alarms"}
+      data-alpha-thin-layer={thinClose === undefined ? undefined : workflowsClockLayer}
       className="absolute inset-0 mx-0 max-h-none max-w-none translate-y-0 gap-0 overflow-hidden rounded-none bg-background px-6 pt-[max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] text-foreground shadow-none"
       onInteractOutside={(event) => event.preventDefault()}
       onCloseAutoFocus={(event) => {
@@ -87,8 +141,8 @@ export function ClockPage({ runtime, restoreFocus, thinClose }: ClockProps) {
           </Button>
           <DialogTitle className="font-display text-home-display leading-normal font-light">Alarms</DialogTitle>
         </header>
-        <div className="contents" data-screen-withheld={standalone ? "" : undefined}>{!state.clock ? <EmptyState icon={<ClockIcon />} title="Clock unavailable" /> : <>
-          <div className="mb-6 grid grid-cols-2 gap-2">
+        <div className="contents" data-screen-withheld={canFill ? undefined : ownerOnly}>{!state.clock ? <EmptyState icon={<ClockIcon />} title="Clock unavailable" /> : <>
+          <div className="mb-6 grid grid-cols-2 gap-2" data-screen-withheld={ownerOnly}>
             {actions.map(([kind, title]) => {
               const pick = { type: "pick", wanted: kind } as const;
               return <Button key={kind} variant="secondary" aria-pressed={kind === state.kind}
@@ -98,16 +152,20 @@ export function ClockPage({ runtime, restoreFocus, thinClose }: ClockProps) {
           </div>
           {state.kind === "SetAlarm" && <>
             <label className="mb-4.5 grid gap-2 text-sm leading-normal">Alarm time
-              <Input type="time" aria-label="Alarm time" value={time} className={cn(field, "text-title")} disabled={!canSetTime} onChange={(event) => {
-                const [hour, minute] = event.currentTarget.value.split(":").map(Number);
-                if (hour !== undefined && minute !== undefined) tell({ type: "setTime", hour, minute });
+              <Input type="time" aria-label="Alarm time" value={time} className={cn(field, "text-title")} disabled={!canSetTime}
+                data-alpha-thin-control={canFill ? "" : undefined} data-screen-value-withheld={ownerOnly}
+                ref={canFill ? (input) => bind(input, "Alarm time") : undefined} onChange={(event) => {
+                  const edit = workflowTimeEdit(event.currentTarget.value);
+                  if (edit) tell(edit);
               }} />
             </label>
             <label className="mb-3.5 grid gap-2 text-sm leading-normal">Label
               <Input aria-label="Alarm label" value={label} className={field} maxLength={maxLabel} disabled={!canSetLabel}
+                data-alpha-thin-control={canFill ? "" : undefined} data-screen-value-withheld={ownerOnly}
+                ref={canFill ? (input) => bind(input, "Alarm label") : undefined}
                 onChange={(event) => void runtime.runPromiseExit(setAlarmLabel(event.currentTarget.value))} />
             </label>
-            {state.repeats && <fieldset className="mb-4.5">
+            {state.repeats && <fieldset className="mb-4.5" data-screen-withheld={ownerOnly}>
               <legend className="mb-2 px-0.5 text-sm leading-normal">Repeat</legend>
               <div className="flex flex-wrap gap-1.5">
                 {week.map(([day, name]) => {
@@ -121,6 +179,7 @@ export function ClockPage({ runtime, restoreFocus, thinClose }: ClockProps) {
               <p className="mt-2 text-sm leading-normal text-muted-foreground">{repeating ? `Repeats ${repeating}` : "One time"}</p>
             </fieldset>}
           </>}
+          <div className="contents" data-screen-withheld={ownerOnly}>
           {state.kind === "Snooze" && <label className="mb-4.5 grid gap-2 text-sm leading-normal">Snooze
             <Input aria-label="Snooze minutes" type="number" className={field} min={1} max={maxSnooze}
               value={snoozeInput ?? String(state.snooze)} disabled={!canSetSnooze}
@@ -153,6 +212,7 @@ export function ClockPage({ runtime, restoreFocus, thinClose }: ClockProps) {
           </section>}
           {disabled && <Spinner aria-label="Opening Clock" />}
           {receipt !== "NoReceipt" && <p role="status" className="mt-4.5 text-sm leading-relaxed">{receipts[receipt]}</p>}
+          </div>
         </>}</div>
       </div>
     </DialogContent>

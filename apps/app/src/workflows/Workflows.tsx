@@ -32,7 +32,7 @@ import type { Machine as RecapMachine } from "../../gen/app__workflows__recap.ef
 import { useMachine as useClock } from "../../gen/app__workflows__clock.react.ts";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
 import { AlarmLabel, clockAvailable } from "./clock.vibe";
-import { ClockPage } from "./Clock.tsx";
+import { ClockPage, workflowsClockLayer } from "./Clock.tsx";
 import { newPhoneReminder } from "./handoffs.vibe";
 import { Machine as DigestMachine } from "../../gen/app__digests__schedules.effect.vibe";
 import { useMachine as useDigestSchedules } from "../../gen/app__digests__schedules.react.ts";
@@ -287,13 +287,21 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const mayCloseClock = standalone && place?.tag === "ListingAdd" && !editingAutomation && !editingWorkflow
     && clockState?.open === true && clockState.clock && clockState.history.status === "Loaded"
     && !clockState.review.showing && !clockBusy(clockState);
+  const clockAddCurrent = () => {
+    const frame = screenRef.current;
+    const add = addRef.current;
+    const opener = clockOpenerRef.current;
+    const listing = readListing();
+    return frame !== null && add !== null && opener !== null && frame.isConnected && frame.contains(add) && add.contains(opener)
+      && listing.owner === owner && listing.place.tag === "ListingAdd" && listing.list.ticket === state?.list.ticket;
+  };
   const bindClockClose = (button: HTMLButtonElement | null) => {
     if (!button || !mayCloseClock) return undefined;
     return thinScreenDestination(button, () => {
       const frame = screenRef.current;
       const add = addRef.current;
       const opener = clockOpenerRef.current;
-      const panel = button.closest("[data-alpha-thin-layer='workflows-clock-alarms'][data-state='open']");
+      const panel = button.closest(`[data-alpha-thin-layer='${workflowsClockLayer}'][data-state='open']`);
       const readClock = () => runtime.runSync(Effect.flatMap(ClockMachine, (machine) => machine.get()));
       const listing = readListing();
       const before = readClock();
@@ -450,7 +458,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     <div className="relative flex min-h-0 flex-1 flex-col">
       {screen}
       {clock.state?.open && <ClockPage runtime={runtime} restoreFocus={() => clockOpenerRef.current?.focus()}
-        thinClose={mayCloseClock ? { destination: addLayer, bind: bindClockClose } : undefined} />}
+        thinClose={mayCloseClock ? { destination: addLayer, bind: bindClockClose, current: clockAddCurrent } : undefined} />}
     </div>
   );
 }

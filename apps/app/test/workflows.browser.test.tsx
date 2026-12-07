@@ -6,6 +6,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
+import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, only, open, openOver, until } from "./alpha.tsx";
 import { holdHomeRole, scene, services } from "./fakes/scene.ts";
@@ -257,4 +258,63 @@ it('Ask Alpha drafts a Workflows Clock alarm (spec/app/workflows/clock.md, "Stor
   await alpha.back();
   await expect.element(clock).not.toBeInTheDocument();
   await expect.element(opener).toHaveFocus();
+});
+
+it('Fill the current standalone Clock alarm draft (spec/app/workflows/clock.md, "Story: Describe an alarm for Clock")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  const { alpha } = await openOver(fakeWorld(world), only("notice", "view:Workflows"), { world, surface: { mode: "app", view: "Workflows" } });
+  const workflow = workflows.runtime(alpha);
+  const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+  await page.getByRole("button", { name: "Add to Workflows", exact: true }).click();
+  const openClock = page.getByRole("button", { name: "Clock alarms", exact: true });
+  await openClock.click();
+  const clock = page.getByRole("dialog", { name: "Clock alarms", exact: true });
+  const label = clock.getByRole("textbox", { name: "Alarm label", exact: true });
+  const time = clock.getByLabelText("Alarm time", { exact: true });
+  await until(alpha, workflow, Clock, (state) => state.history.status === "Loaded");
+  await expect.element(label).toBeVisible();
+  const fields = () => bridge?.read()?.offer;
+  const handle = (name: string) => {
+    const id = fields()?.controls.find(({ label }) => label === name)?.id;
+    if (id === undefined) throw new Error(`No offered ${name} control`);
+    return id;
+  };
+  const perform = async (name: string, value?: string) => {
+    const id = handle(name);
+    const result = bridge?.perform(id, value);
+    await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
+  };
+  expect(fields()).toMatchObject({ layer: "workflows-clock-alarms", controls: [
+    { role: "button", label: "Close Clock" },
+    { role: "field", label: "Alarm time" },
+    { role: "field", label: "Alarm label" },
+  ] });
+  expect(bridge?.perform(handle("Alarm time"), "24:00")).toBe("refused");
+  const oldLabel = handle("Alarm label");
+  await label.fill("Private owner words");
+  await expect.element(label).toHaveValue("Private owner words");
+  expect(bridge?.perform(oldLabel, "Stale words")).toBe("refused");
+
+  await perform("Alarm time", "06:35");
+  await perform("Alarm label", "Private new words");
+  await expect.element(time).toHaveValue("06:35");
+  await expect.element(label).toHaveValue("Private new words");
+  expect(JSON.stringify(fields())).not.toMatch(/06:35|Private|Review|Confirm|Repeat/u);
+  const staleReview = handle("Alarm label");
+  await clock.getByRole("button", { name: "Review Clock request", exact: true }).click();
+  await expect.element(clock.getByRole("button", { name: "Confirm Clock request", exact: true })).toBeVisible();
+  expect(fields()?.layer).not.toBe("workflows-clock-alarms");
+  expect(bridge?.perform(staleReview, "Covered")).toBe("refused");
+  await clock.getByRole("button", { name: "Cancel Clock review", exact: true }).click();
+  const staleVisit = handle("Alarm time");
+  await perform("Close Clock");
+  await expect.element(openClock).toBeVisible();
+  await openClock.click();
+  await until(alpha, workflow, Clock, (state) => state.history.status === "Loaded");
+  await expect.element(time).toHaveValue("06:35");
+  await expect.element(label).toHaveValue("Private new words");
+  expect(bridge?.perform(staleVisit, "09:00")).toBe("refused");
+  expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
 });

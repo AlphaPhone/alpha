@@ -20,6 +20,11 @@ is the shell's: it sends `suspend` when Alpha is hidden.
 
 Ask Alpha is available inside Clock alarms. It can fill the alarm draft
 and open the handoff review. Confirming the review belongs to the owner.
+In standalone Workflows, Ask Alpha can fill the visible Alarm time and
+Alarm label fields of the current Set alarm draft. The offer names the
+fields and withholds their current values. A draft edit is confirmed once
+the same field shows the requested value. A changed draft or a new visit
+retires prior actions.
 
 ### The page holds whether Clock is there, the last handoff read, what to ask of Clock, the review of it, the handoff and its receipt
 
@@ -216,7 +221,9 @@ Clock alarms keeps that draft open.
 In standalone Workflows, an ordinary Clock alarms page with its history read
 can offer Close Clock to Ask Alpha while no review or handoff is in progress.
 Closing returns to the same Add to Workflows page and preserves the Clock
-draft. The screen offer keeps the draft and all handoff controls private.
+draft. Standalone screen actions only edit the draft. Preparing the
+review and confirming the handoff are owner actions. While the review
+or handoff is in progress, the draft controls are withheld.
 
 ```quint
 pure def withdrawn(c: Clock): A::Attempt = if (c.handoff.outcome == A::Recorded) A::plan(c.handoff.id) else c.handoff

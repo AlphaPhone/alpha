@@ -517,7 +517,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(telegram, offered.replace("Close file", "Retry")));
     }
 
-    @Test public void admitsOnlyTheSignedWorkflowsClockClose() {
+    @Test public void admitsOnlyTheSignedWorkflowsClockDraftAndClose() {
         var workflows = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
         String offered = """
@@ -532,7 +532,26 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("workflows-clock-alarms", "workflows-add")));
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("Close Clock", "Confirm Clock request")));
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
-
+        String draft = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-clock-alarms","revision":13,"controls":[
+            {"role":"button","label":"Close Clock","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+            {"role":"field","label":"Alarm time","id":"bdeca617-7afb-4242-905f-ca38754fbceb"},
+            {"role":"field","label":"Alarm label","id":"08b34ed9-4c53-41d5-b268-f860677f0bb8"}]}
+            """;
+        var draftOffer = ThinNotesObservation.offer(workflows, draft);
+        assertNotNull(draftOffer);
+        assertEquals(List.of("Close Clock", "Alarm time", "Alarm label"), draftOffer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(draftOffer.controls().stream().allMatch((control) -> control.value() == null));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, draft));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("workflows-clock-alarms", "workflows-add")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("Alarm label", "Review Clock request")));
+        assertNull(ThinNotesObservation.offer(workflows, draft.replace("\"label\":\"Alarm label\"", "\"label\":\"Alarm label\",\"value\":\"Private draft\"")));
+        assertTrue(ThinNotesObservation.acceptsInput(workflows, offer.layer(), "field", "Alarm time", "06:35"));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, offer.layer(), "field", "Alarm time", "24:00"));
+        assertTrue(ThinNotesObservation.acceptsInput(workflows, offer.layer(), "field", "Alarm label", "Morning focus"));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, offer.layer(), "field", "Alarm label", "two\nlines"));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, offer.layer(), "field", "Alarm label", "x".repeat(201)));
+        assertFalse(ThinNotesObservation.acceptsInput(wrongCarrier, offer.layer(), "field", "Alarm label", "Morning focus"));
     }
 
     @Test public void admitsOnlyTheSignedWorkflowStepSourceField() {
