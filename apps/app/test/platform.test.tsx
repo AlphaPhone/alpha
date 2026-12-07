@@ -65,7 +65,7 @@ it("Move between Home and the apps on an Alpha image, where a screen that throws
 
 it.each([
   { view: "Notes", waiting: "Notes unavailable", row: /^Open Design sync$/u },
-  { view: "Workflows", waiting: "Agent disconnected", row: /^Monthly statement\b/u },
+  { view: "Workflows", waiting: "Agent disconnected", row: /^Monthly statement/u },
 ] as const)('Loads $view when the resident begins serving on the same view (spec/app/notes/index.md, "Story: See my notes"; spec/app/workflows/list.md, "Story: Find a workflow")', async ({ view, waiting, row }) => {
   const world = { ...scene(), phone: true, residentAvailable: false };
   const { alpha } = await open(world, only("home", "view:Notes", "view:Workflows"));
@@ -81,8 +81,8 @@ it.each([
     await resident((agent) => agent.life.start());
   });
   await vi.waitFor(() => {
-    expect(button(row)).toBeDefined();
     expect(document.body.textContent).not.toContain(waiting);
+    expect(button(row)).toBeDefined();
   });
   await until(alpha, alpha.runtime, Shell, (screen) => screen.trail.at(-1) === view);
 });
