@@ -358,14 +358,14 @@ class PhoneStore(
 
     fun startAddContactFromNumber(phoneNumber: String): Boolean {
         val formatted = T9DialMatcher.formatDialNumber(phoneNumber.trim())
-        val draft = NewContactDraft(visit = ++nextContactDraft, phone = formatted)
+        val draft = NewContactDraft(visit = ++nextContactVisit, phone = formatted)
         _uiState.update { state ->
             if (state.activeCall != null || state.newContactDraft != null) {
                 state
             } else {
                 state.copy(
                     selectedTab = PhoneTab.CONTACTS,
-                    selectedContact = null,
+                    contactDetail = null,
                     expandedRecentId = null,
                     newContactDraft = draft,
                 )
@@ -550,7 +550,7 @@ object PhoneContextBuilder {
                 ),
             )
         }
-        val selectedContact = state.selectedContact
+        val selectedContact = state.contactDetail?.contact
         if (selectedContact != null) {
             val safeContactName = selectedContact.name
                 .trim()

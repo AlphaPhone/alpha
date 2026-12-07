@@ -60,11 +60,10 @@ async function show([{ App }, { boot }, { native }, { browserPlatform, phonePlat
   return previous?.dispose();
 }
 
-const hot = import.meta.hot;
-hot?.accept(["./App.tsx", "./boot.tsx", "./platform/device.vibe", "./platform/platform.vibe"], (saved) => {
+import.meta.hot?.accept(["./App.tsx", "./boot.tsx", "./platform/device.vibe", "./platform/platform.vibe"], (saved) => {
   if (code === undefined) return;
   const next = code.map((module, at) => saved[at] ?? module) as Code;
-  if (typeof next[0].App !== "function" || typeof next[1].boot !== "function") return hot.invalidate("App.tsx or boot.tsx no longer exports App or boot");
+  if (typeof next[0].App !== "function" || typeof next[1].boot !== "function") return import.meta.hot?.invalidate("App.tsx or boot.tsx no longer exports App or boot");
   code = next;
   void show(next);
 });

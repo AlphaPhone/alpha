@@ -102,9 +102,16 @@ function shownAs(view: string, layer?: string): ScreenView {
   return screenWithheld(view) ? "WithheldView" : "OrdinaryView"
 }
 
+function screenLayer(view: string, nativeScreen?: NativeScreenOffer): string | undefined {
+  if (view !== "wallet") return undefined
+  if (nativeScreen !== undefined) return nativeScreen.view === view ? nativeScreen.layer : undefined
+  const page = frontDocument()
+  return page === undefined ? undefined : seeScreen(page)?.layer
+}
+
 /** Whether a turn from `view` states its screen sensitive: a `sensitive` screen, and every view Alpha withholds, so the agent is told the view is private. */
-export function screenSensitive(view: string, sensitive: boolean): boolean {
-  return statesSensitive(sensitive, shownAs(view))
+export function screenSensitive(view: string, sensitive: boolean, nativeScreen?: NativeScreenOffer): boolean {
+  return statesSensitive(sensitive, shownAs(view, sensitive ? undefined : screenLayer(view, nativeScreen)))
 }
 
 function homeAddVisitOf(root: Element): string | undefined {

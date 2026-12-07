@@ -1,7 +1,7 @@
 lemma ScaleKeepsOrder(hi: int, lo: int, scale: int)
   requires hi >= lo >= 0 && scale >= 0
   ensures hi * scale >= lo * scale >= 0
-  ensures JSFloorDiv(hi * scale, 100) >= JSFloorDiv(lo * scale, 100)
+  ensures quotient_app__notices__toasts(hi * scale, 100) >= quotient_app__notices__toasts(lo * scale, 100)
 {
   assert (hi - lo) * scale >= 0;
   assert hi * scale - lo * scale == (hi - lo) * scale;
@@ -20,7 +20,7 @@ lemma lawUndoStaysLonger_ensures(chars: int, scale: int)
     ScaleKeepsOrder(scale, 100, 10000);
     assert duration(chars, true, scale) == quotient_app__notices__toasts(hi * scale, 100);
     assert duration(chars, false, scale) == quotient_app__notices__toasts(lo * scale, 100);
-    assert JSFloorDiv(1000000, 100) == 10000;
+    assert quotient_app__notices__toasts(1000000, 100) == 10000;
   }
 }
 
@@ -101,6 +101,24 @@ lemma lawExtendedTimeoutsStayLonger_ensures(chars: int, undo: bool, scale: int)
     assert longest * scale == scale * longest;
     assert duration(chars, undo, scale) == quotient_app__notices__toasts(longest * scale, 100);
     assert duration(chars, undo, 100) == quotient_app__notices__toasts(longest * 100, 100);
-    assert JSFloorDiv(100 * longest, 100) == longest;
+    assert quotient_app__notices__toasts(100 * longest, 100) == longest;
+  }
+}
+
+lemma raise_ensures(s: Toasts, chars: int, undo: bool, area: string, about: int)
+  ensures (inv(s) ==> canRaise(s, chars, undo, area, about) ==> alwaysTheScaleNeverShortens(raise(s, chars, undo, area, about)))
+  ensures (inv(s) ==> canRaise(s, chars, undo, area, about) ==> alwaysAToastStaysItsTime(raise(s, chars, undo, area, about)))
+  ensures (inv(s) ==> canRaise(s, chars, undo, area, about) ==> alwaysOnlyBehindAnUndoToastsWait(raise(s, chars, undo, area, about)))
+  ensures (inv(s) ==> canRaise(s, chars, undo, area, about) ==> alwaysToastsAreNumbered(raise(s, chars, undo, area, about)))
+  ensures (inv(s) ==> canRaise(s, chars, undo, area, about) ==> alwaysAToastIsShownOnTop(raise(s, chars, undo, area, about)))
+  ensures (inv(s) ==> canRaise(s, chars, undo, area, about) ==> alwaysFewNoticesAreKept(raise(s, chars, undo, area, about)))
+  ensures (inv(s) ==> canRaise(s, chars, undo, area, about) ==> stepAToastGoesOnlyInItsTime(s, "raise", raise(s, chars, undo, area, about)))
+  ensures (inv(s) ==> canRaise(s, chars, undo, area, about) ==> stepNoToastIsRefused(s, "raise", raise(s, chars, undo, area, about)))
+  ensures (inv(s) ==> canRaise(s, chars, undo, area, about) ==> stepAnUndoIsNeverPushedAside(s, "raise", raise(s, chars, undo, area, about)))
+  ensures (inv(s) ==> canRaise(s, chars, undo, area, about) ==> stepUndoIsPassedOnOnce(s, "raise", raise(s, chars, undo, area, about), []))
+  ensures (inv(s) ==> canRaise(s, chars, undo, area, about) ==> stepAKeptNoticeLeavesOnlyWhenDismissedOrPushedOut(s, "raise", raise(s, chars, undo, area, about)))
+{
+  if inv(s) && canRaise(s, chars, undo, area, about) && !undo {
+    lawExtendedTimeoutsStayLonger_ensures(chars, false, s.scale);
   }
 }
