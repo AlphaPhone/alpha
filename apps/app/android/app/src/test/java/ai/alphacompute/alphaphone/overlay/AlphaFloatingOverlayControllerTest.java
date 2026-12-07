@@ -4,6 +4,7 @@ package ai.alphacompute.alphaphone.overlay;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
 import static org.robolectric.util.ReflectionHelpers.callConstructor;
 import static org.robolectric.util.ReflectionHelpers.callInstanceMethod;
@@ -12,6 +13,7 @@ import static org.robolectric.util.ReflectionHelpers.setField;
 
 import android.app.Activity;
 import android.content.Context;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
@@ -103,7 +105,12 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(protectedCommand, composer.getText().toString());
             assertEquals(3, messages.getChildCount());
 
-            composer.setText("Press See screen");
+            overlay.onVoiceTranscript("Press See screen");
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("Press See screen", composer.getText().toString());
+            assertEquals("Screen off", sharing.getText());
+            assertEquals(3, messages.getChildCount());
+
             assertTrue(send.performClick());
             assertEquals("See screen", sharing.getText());
             assertEquals("See screen is on.", ((TextView) messages.getChildAt(3)).getText());

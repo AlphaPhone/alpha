@@ -1355,7 +1355,7 @@ public final class AlphaFloatingOverlayController implements
         if (!speakReply && handleLocalComposerFill(request)) return;
         String text = request.trim();
         if (text.isEmpty()) return;
-        if (handleLocalSheetRequest(text)) return;
+        if (handleLocalSheetRequest(text, !speakReply)) return;
         turnInFlight = true;
         inputField.setText("");
         appendMessageBubble(true, text);
@@ -1418,7 +1418,7 @@ public final class AlphaFloatingOverlayController implements
             && sheet.getWindowToken() != null && sheet.getWindowToken() == composer.getWindowToken();
     }
 
-    private boolean handleLocalSheetRequest(String request) {
+    private boolean handleLocalSheetRequest(String request, boolean typed) {
         boolean hide = "Hide Ask Alpha".equalsIgnoreCase(request) || "Press Hide Ask Alpha".equalsIgnoreCase(request);
         boolean read = "What controls are on the Ask Alpha sheet?".equalsIgnoreCase(request)
             || "What controls are on the Ask Alpha sheet".equalsIgnoreCase(request);
@@ -1434,6 +1434,7 @@ public final class AlphaFloatingOverlayController implements
             return true;
         }
         if (pressSharing) {
+            if (!typed) return true;
             var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
             TextView chip = seeScreenChip;
             if (!currentComposer(visit) || !shownOnSheet(chip) || !chip.isEnabled()

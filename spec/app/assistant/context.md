@@ -821,8 +821,9 @@ visible Hide control of the current floating sheet when it is idle and
 unlocked. It closes that sheet through the same handler as tapping Hide.
 **What controls are on the Ask Alpha sheet?** uses the current sheet's
 drawn header and composer to name their visible controls and the screen
-sharing setting. **Press See screen** uses that sheet's visible sharing
-toggle and confirms the changed setting when the control can be used. When the
+sharing setting. Typing and submitting **Press See screen** uses that sheet's
+visible sharing toggle and confirms the changed setting when the control can
+be used. When the
 owner types **Fill Message Alpha with** and a value into the eligible Core
 sheet and submits it, the phone replaces that exact command in the same
 composer with the literal value. It confirms only after reading that value
