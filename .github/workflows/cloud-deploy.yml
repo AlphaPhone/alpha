@@ -1,9 +1,10 @@
 name: Cloud deploy
-run-name: Alpha Cloud ${{ github.event_name == 'push' && 'staging then production' || format('{0} ({1})', inputs.action, inputs.environment) }} on ${{ github.sha }}
+run-name: Alpha Cloud ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' && 'staging then production' || 'staging') || format('{0} ({1})', inputs.action, inputs.environment) }} on ${{ github.sha }}
 # Deploys Alpha Cloud (spec/cloud/rollout.md): the API Worker (apps/cloud/src/worker.vibe)
-# and the web host Worker (apps/cloud/src/edge.vibe), through `pnpm cloud`. Pushes to main promote the same
-# commit after staging passes. Manual runs follow the selected environment's deployment branch policy. Deploying the Cloud
-# leaves the hosts bundled in each installed app in place.
+# and the web host Worker (apps/cloud/src/edge.vibe), through `pnpm cloud`. Pushes to the default
+# branch deploy alpha-cloud-staging; pushes to main promote the same commit to production after
+# staging passes. Manual runs follow the selected environment's deployment branch policy. Deploying
+# the Cloud leaves the hosts bundled in each installed app in place.
 #
 # Each GitHub environment (alpha-cloud-staging, alpha-cloud-production) holds:
 #   secret CLOUDFLARE_API_TOKEN   Workers Scripts and Routes, Hyperdrive edit, and Zone DNS edit
@@ -20,7 +21,7 @@ run-name: Alpha Cloud ${{ github.event_name == 'push' && 'staging then productio
 # Account and resource ids come from the committed apps/cloud/resources.json.
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
     paths:
       - apps/cloud/**
       - apps/app/**
@@ -63,7 +64,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'bundle' && format('alpha-cloud-bundle-{0}', inputs.environment) || 'alpha-cloud-deploy' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'bundle' && format('alpha-cloud-bundle-{0}', inputs.environment) || ((github.ref == 'refs/heads/main' || inputs.environment == 'production') && 'alpha-cloud-deploy-production' || 'alpha-cloud-deploy-staging') }}
   cancel-in-progress: false
 jobs:
   build:

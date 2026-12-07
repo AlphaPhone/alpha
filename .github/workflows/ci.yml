@@ -1,14 +1,17 @@
 name: ci
 
-# Parallel CI pipeline for Alpha:
-# - Precomputes root Quint simulations across 4 LPT-balanced shards at t=0.
-# - Probes the trimmed pinned Eliza checkout cache (`eliza-checkout-v4`); warms
-#   and saves it once on branch pushes (`prepare-eliza`), skipping on warm PRs.
-# - Fans out build/typecheck/lint/analyze/non-app unit tests, 3x sharded
-#   @repo/app unit tests, and 2x sharded @repo/app browser tests (<=8 runners/PR).
+# Parallel, scope-aware CI pipeline for Alpha:
+# - `changes` computes exact scope flags on PRs and default-branch pushes (always full
+#   on `main`), probes the trimmed pinned Eliza checkout cache, and runs the offline
+#   Pixel host input drift check.
+# - Precomputes root Quint simulations across 4 LPT-balanced shards only when spec or
+#   toolchain inputs changed (otherwise `verify` restores cached `.spec-cache` receipts).
+# - Fans out build/typecheck/parallel+cached lint/analyze/non-app tests, 6x sharded
+#   Node-only `@repo/app` unit tests (no Playwright), and 4x sharded `@repo/app` browser
+#   tests only when relevant code paths changed.
+# - Docs/infra/non-CI-workflow-only changes run a fast <1m `verify` policy gate.
 # - Consumes sharded simulation and test receipts in `verify` (`check --only`).
-# - Gates embedded vibestack tool/example selftests via in-workflow `changes` job
-#   (never top-level pull_request.paths, keeping required checks safe).
+# - Cancels superseded PR and default-branch push runs while keeping `main` intact.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -18,7 +21,7 @@ on:
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_attempt == '1' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
 
 env:
   TURBO_TELEMETRY_DISABLED: "1"
@@ -31,8 +34,12 @@ jobs:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     outputs:
-      selftests: ${{ steps.selftests.outputs.run }}
-      vibestack: ${{ steps.selftests.outputs.vibestack }}
+      selftests: ${{ steps.scope.outputs.selftests }}
+      vibestack: ${{ steps.scope.outputs.vibestack }}
+      simulations: ${{ steps.scope.outputs.simulations }}
+      code: ${{ steps.scope.outputs.code }}
+      app-tests: ${{ steps.scope.outputs.app-tests }}
+      app-browser-tests: ${{ steps.scope.outputs.app-browser-tests }}
       eliza-cached: ${{ steps.eliza-probe.outputs.cached }}
     steps:
       - uses: actions/checkout@v7
@@ -43,8 +50,17 @@ jobs:
             .github
             .nvmrc
             eliza.lock.json
+            package.json
+            apps/app/aosp/pixel10a-release.json
+            infra/pixel-release/image/inputs.json
+            infra/pixel-release/image/provision.sh
             packages/eliza-harness/src/checkout.ts
+            scripts/ci
           persist-credentials: false
+      - name: Verify Pixel host inputs and drift-check unit tests
+        run: |
+          python3 scripts/ci/check_pixel_inputs.py
+          python3 -m unittest scripts/ci/test_check_pixel_inputs.py -v
       - id: eliza-key
         shell: bash
         env:
@@ -67,27 +83,90 @@ jobs:
           else
             echo "cached=false" >> "$GITHUB_OUTPUT"
           fi
-      - id: selftests
+      - id: scope
         env:
-          DIFF: ${{ github.event_name == 'pull_request' && github.repository != 'lalalune/vibestack' }}
+          EVENT_NAME: ${{ github.event_name }}
+          IS_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          IS_UPSTREAM_VIBESTACK: ${{ github.repository == 'lalalune/vibestack' }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
-          run=true
+          selftests=true
           vibestack=true
-          if [[ $DIFF == true ]] && changed=$(git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD); then
+          simulations=true
+          code=true
+          app_tests=true
+          app_browser_tests=true
+          can_diff=false
+          if [[ $IS_UPSTREAM_VIBESTACK != true ]]; then
+            if [[ $EVENT_NAME == pull_request ]]; then
+              can_diff=true
+            elif [[ $EVENT_NAME == push && $IS_DEFAULT_BRANCH == true && -n $BEFORE_SHA && $BEFORE_SHA != 0000000000000000000000000000000000000000 ]]; then
+              parent=$(git rev-parse --verify HEAD^1 2>/dev/null || true)
+              if [[ $parent == "$BEFORE_SHA" ]]; then
+                can_diff=true
+              fi
+            fi
+          fi
+          if [[ $can_diff == true ]] && changed=$(git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD) && [[ -n $changed ]]; then
             if ! awk '
               /^"/ || /^(vibestack|\.agents|patches)\// ||
               /^\.github\/(workflows\/ci\.yml|actions\/setup\/)/ ||
               /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|turbo\.json|tsconfig.*\.json|\.nvmrc)$/ { found = 1 }
               END { exit !found }' <<< "$changed"; then
-              run=false
+              selftests=false
               vibestack=false
             fi
+            if ! awk '
+              /^"/ || /^(spec|vibestack)\// || /^(apps|packages)\/[^/]+\/spec\// ||
+              /^\.github\/(workflows\/ci\.yml|actions\/setup\/)/ ||
+              /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|turbo\.json|\.nvmrc)$/ { found = 1 }
+              END { exit !found }' <<< "$changed"; then
+              simulations=false
+            fi
+            if ! awk '
+              /^"/ { found = 1; next }
+              /^(docs|prototype)\// { next }
+              /^[^/]+\.md$/ { next }
+              /^\.github\/workflows\/(ci|release|release-os-ota-publish|retire-merged-pr|fuzz)\.yml$/ { found = 1; next }
+              /^\.github\/workflows\// { next }
+              { found = 1 }
+              END { exit !found }' <<< "$changed"; then
+              code=false
+            fi
+            if [[ $code == false ]] || ! awk '
+              /^"/ || /^(apps\/(app|agent|cloud)|packages\/(ui|design-system|deployment|eliza-harness|launcher-records)|spec|vibestack|emulators|infra\/pixel-release)\// ||
+              /^\.github\/(workflows\/(ci|release|release-os-ota-publish)\.yml|actions\/setup\/)/ ||
+              /^(eliza\.lock\.json|eslint\.config\..*|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|turbo\.json|tsconfig.*\.json|\.nvmrc)$/ { found = 1 }
+              END { exit !found }' <<< "$changed"; then
+              app_tests=false
+            fi
+            if [[ $code == false ]] || ! awk '
+              /^"/ { found = 1; next }
+              /^apps\/app\/(android|aosp|ios)\// { next }
+              /^(apps\/(app|agent|cloud)|packages\/(ui|design-system|deployment|eliza-harness|launcher-records)|spec|vibestack|emulators)\// ||
+              /^\.github\/(workflows\/ci\.yml|actions\/setup\/)/ ||
+              /^(eliza\.lock\.json|eslint\.config\..*|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|turbo\.json|tsconfig.*\.json|\.nvmrc)$/ { found = 1 }
+              END { exit !found }' <<< "$changed"; then
+              app_browser_tests=false
+            fi
           fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "vibestack=$vibestack" >> "$GITHUB_OUTPUT"
+          {
+            echo "selftests=$selftests"
+            echo "vibestack=$vibestack"
+            echo "simulations=$simulations"
+            echo "code=$code"
+            echo "app-tests=$app_tests"
+            echo "app-browser-tests=$app_browser_tests"
+          } >> "$GITHUB_OUTPUT"
+          echo "Scope: code=$code simulations=$simulations vibestack=$vibestack app-tests=$app_tests app-browser-tests=$app_browser_tests"
 
   vibestack-precompute-simulations:
-    if: github.repository != 'lalalune/vibestack' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: changes
+    if: >-
+      github.repository != 'lalalune/vibestack' &&
+      !cancelled() &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.simulations == 'true'
     name: simulate-${{ matrix.shard }}
     permissions:
       actions: read
@@ -314,6 +393,7 @@ jobs:
     needs: changes
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      needs.changes.outputs.code == 'true' &&
       needs.changes.outputs.eliza-cached != 'true' &&
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
@@ -370,13 +450,15 @@ jobs:
     if: >-
       !cancelled() &&
       needs.changes.result == 'success' &&
+      needs.changes.outputs.code == 'true' &&
       contains(fromJSON('["success","skipped"]'), needs.prepare-eliza.result)
     runs-on: ubuntu-latest
     environment: *cache-environment
     env: *cache-env
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
+      - id: setup
+        uses: ./.github/actions/setup
         with:
           job: build-and-unit
           verification: ${{ needs.changes.outputs.vibestack != 'false' && 'true' || 'false' }}
@@ -384,6 +466,7 @@ jobs:
           eliza: "true"
           playwright: "true"
           chromium-mode: shell
+          eslint-cache: "true"
       - run: pnpm eliza
       - name: Build, typecheck, lint, analyze, and run non-app unit tests
         env:
@@ -394,6 +477,17 @@ jobs:
             tasks+=(vibestack-studio#test vibestack-studio#test:browser)
           fi
           node vibestack/spec.ts tasks "${tasks[@]}" --continue=dependencies-successful --summarize --log-order=stream --concurrency=4
+      - name: Save incremental ESLint cache
+        if: >-
+          success() &&
+          steps.setup.outputs.eslint-cache-key != '' &&
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/eslint
+          key: ${{ steps.setup.outputs.eslint-cache-key }}
       - name: Upload unit test receipts and built workspace outputs for check
         if: always()
         uses: actions/upload-artifact@v7
@@ -418,12 +512,13 @@ jobs:
     if: >-
       !cancelled() &&
       needs.changes.result == 'success' &&
+      needs.changes.outputs.app-tests == 'true' &&
       contains(fromJSON('["success","skipped"]'), needs.prepare-eliza.result)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     environment: *cache-environment
     env: *cache-env
     steps:
@@ -434,19 +529,17 @@ jobs:
           verification: "false"
           test-receipts: "true"
           eliza: "true"
-          playwright: "true"
-          chromium-mode: shell
       - run: pnpm eliza
       - name: Materialize app test dependencies
         run: node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
-      - name: Run @repo/app node test shard ${{ matrix.shard }}/3
-        run: pnpm --filter @repo/app exec vitest run --project node --shard=${{ matrix.shard }}/3
+      - name: Run @repo/app node test shard ${{ matrix.shard }}/6
+        run: pnpm --filter @repo/app exec vitest run --project node --shard=${{ matrix.shard }}/6
       - name: Upload shard test receipt
         if: success()
         uses: actions/upload-artifact@v7
         with:
           name: test-receipts-app-${{ matrix.shard }}
-          path: apps/app/.cache/test-result-normal-shard-${{ matrix.shard }}-of-3.json
+          path: apps/app/.cache/test-result-normal-shard-${{ matrix.shard }}-of-6.json
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 1
@@ -457,12 +550,13 @@ jobs:
     if: >-
       !cancelled() &&
       needs.changes.result == 'success' &&
+      needs.changes.outputs.app-browser-tests == 'true' &&
       contains(fromJSON('["success","skipped"]'), needs.prepare-eliza.result)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     environment: *cache-environment
     env: *cache-env
     steps:
@@ -477,17 +571,19 @@ jobs:
       - run: pnpm eliza
       - name: Materialize app browser test dependencies
         run: node vibestack/spec.ts tasks //#gen @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/ui#gen --concurrency=4 --log-order=stream
-      - name: Run @repo/app browser test shard ${{ matrix.shard }}/2
-        run: pnpm --filter @repo/app exec vitest run --project browser --shard=${{ matrix.shard }}/2
+      - name: Run @repo/app browser test shard ${{ matrix.shard }}/4
+        run: pnpm --filter @repo/app exec vitest run --project browser --shard=${{ matrix.shard }}/4
 
   verify:
     name: ${{ matrix.name }}
     needs: [changes, vibestack-precompute-simulations, build-and-unit, app-test, app-test-browser]
     if: >-
       !cancelled() &&
-      needs.build-and-unit.result == 'success' &&
-      needs.app-test.result == 'success' &&
-      needs.app-test-browser.result == 'success'
+      needs.changes.result == 'success' &&
+      contains(fromJSON('["success","skipped"]'), needs.vibestack-precompute-simulations.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.build-and-unit.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.app-test.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.app-test-browser.result)
     permissions:
       actions: read
       contents: read
@@ -506,8 +602,10 @@ jobs:
         uses: ./.github/actions/setup
         with:
           job: ${{ matrix.name }}
+          verification: ${{ (matrix.name != 'verify' || needs.changes.outputs.code == 'true') && 'true' || 'false' }}
           eliza: ${{ matrix.name == 'verify' && 'true' || 'false' }}
-          chromium-mode: ${{ matrix.name == 'verify' && 'both' || 'auto' }}
+          chromium-mode: ${{ matrix.name == 'verify' && needs.changes.outputs.code == 'true' && 'both' || 'auto' }}
+          skip-prepare: ${{ matrix.name == 'verify' && needs.changes.outputs.code == 'false' && 'true' || 'false' }}
       - if: matrix.name == 'verify'
         run: pnpm eliza
       - id: tool-selftest-cache
@@ -556,7 +654,7 @@ jobs:
           rm -f ".turbo/cache/$HASH-manifest.json"
           mv "$archive" "$meta" .turbo/cache/
       - id: simulations
-        if: matrix.name == 'verify' && github.repository != 'lalalune/vibestack'
+        if: matrix.name == 'verify' && needs.changes.outputs.simulations == 'true' && github.repository != 'lalalune/vibestack'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -571,32 +669,55 @@ jobs:
       - if: steps.simulations.outcome == 'failure' || steps.import-simulations.outcome == 'failure'
         run: echo "::warning::The shard receipts were not fully imported; the ordinary check will compute missing results."
       - id: unit-receipts
-        if: matrix.name == 'verify'
+        if: matrix.name == 'verify' && needs.changes.outputs.code == 'true'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: test-receipts-unit
           path: .
       - id: app-shard-receipts
-        if: matrix.name == 'verify'
+        if: matrix.name == 'verify' && needs.changes.outputs.app-tests == 'true'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           pattern: test-receipts-app-*
           path: apps/app/.cache
           merge-multiple: true
+      - id: app-receipts-cache-key
+        if: matrix.name == 'verify' && needs.changes.outputs.code == 'true'
+        shell: bash
+        env:
+          LOCK_HASH: ${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'eliza.lock.json') }}
+        run: |
+          prefix="app-test-receipts-v1-${RUNNER_OS}-${RUNNER_ARCH}-${LOCK_HASH}-"
+          printf 'prefix=%s\nkey=%s%s-%s\n' "$prefix" "$prefix" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - id: restore-app-receipts-cache
+        if: matrix.name == 'verify' && needs.changes.outputs.code == 'true' && needs.changes.outputs.app-tests != 'true' && steps.app-receipts-cache-key.outputs.prefix != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: apps/app/.cache/test-result-normal-shard-*.json
+          key: ${{ steps.app-receipts-cache-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.app-receipts-cache-key.outputs.prefix }}
       - id: verify-tasks
         env:
           JOB: ${{ matrix.name }}
           TASKS: ${{ matrix.tasks }}
+          CODE: ${{ needs.changes.outputs.code != 'false' }}
           INCLUDE_VIBESTACK: ${{ needs.changes.outputs.vibestack != 'false' }}
         run: |
           if [[ $JOB == verify ]]; then
-            check_tasks=(//#check)
-            if [[ $INCLUDE_VIBESTACK == true ]]; then
-              check_tasks+=(vibestack-studio#check)
+            if [[ $CODE != true ]]; then
+              pnpm no-bun
+              node vibestack/spec.ts tasks //#selftest:docs --log-order=stream
+            else
+              check_tasks=(//#check)
+              if [[ $INCLUDE_VIBESTACK == true ]]; then
+                check_tasks+=(vibestack-studio#check)
+              fi
+              node vibestack/spec.ts tasks "${check_tasks[@]}" --only --continue=dependencies-successful --summarize --log-order=stream --concurrency=4
             fi
-            node vibestack/spec.ts tasks "${check_tasks[@]}" --only --continue=dependencies-successful --summarize --log-order=stream --concurrency=4
           else
             read -ra tasks <<< "$TASKS"
             options=()
@@ -605,6 +726,17 @@ jobs:
             fi
             node vibestack/spec.ts tasks "${tasks[@]}" --continue=dependencies-successful --summarize "${options[@]}"
           fi
+      - name: Save verified @repo/app shard receipts cache
+        if: >-
+          success() && matrix.name == 'verify' && needs.changes.outputs.app-tests == 'true' &&
+          steps.app-receipts-cache-key.outputs.key != '' &&
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: apps/app/.cache/test-result-normal-shard-*.json
+          key: ${{ steps.app-receipts-cache-key.outputs.key }}
       - id: publish-tool-selftest
         if: >-
           github.event_name == 'push' && steps.tool-selftest-cache.outputs.key != '' &&

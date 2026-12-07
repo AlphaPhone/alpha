@@ -37,7 +37,7 @@
     "test:models": "node vibestack/spec.ts tasks check",
     "typecheck": "vibelang --noEmit -p tsconfig.json",
     "lint": "node vibestack/spec.ts tasks //#lint:js //#lint:css",
-    "lint:js": "export NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=8192\" && eslint --max-warnings 0 --cache --cache-location .cache/eslint/root --ignore-pattern \"apps/**\" --ignore-pattern \"packages/**\" . && eslint --max-warnings 0 --cache --cache-location .cache/eslint/packages packages && eslint --max-warnings 0 --cache --cache-location .cache/eslint/apps --ignore-pattern \"apps/app/**\" apps && eslint --max-warnings 0 --cache --cache-location .cache/eslint/app --ignore-pattern \"apps/app/test/**\" apps/app && eslint --max-warnings 0 --cache --cache-location .cache/eslint/app-test apps/app/test",
+    "lint:js": "bash scripts/ci/lint-js.sh",
     "lint:css": "stylelint \"**/*.css\" --allow-empty-input",
     "analyze": "knip & knip=$!; madge --circular vibestack packages apps & madge=$!; jscpd . & jscpd=$!; wait $knip && wait $madge && wait $jscpd",
     "quick": "node vibestack/spec.ts tasks typecheck test //#lint:js //#lint:css",

@@ -470,7 +470,12 @@
         "$TURBO_ROOT$/eliza.lock.json",
         "!android/**",
         "!aosp/**",
-        "!ios/**"
+        "!ios/**",
+        "!test/**/*.test.*",
+        "!test/capture/**",
+        "!test/drivers/**",
+        "!test/counterexamples/**",
+        "!test/__traces__/**"
       ],
       "env": [
         "ELIZA_DEV_ALLOW_TEST_MOCKS",
@@ -509,7 +514,18 @@
     },
     "@repo/app#build:slack-web": {
       "dependsOn": ["//#gen", "@repo/deployment#build", "@repo/design-system#build", "@repo/eliza-harness#build", "@repo/ui#gen"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json", "!android/**", "!aosp/**", "!ios/**"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/eliza.lock.json",
+        "!android/**",
+        "!aosp/**",
+        "!ios/**",
+        "!test/**/*.test.*",
+        "!test/capture/**",
+        "!test/drivers/**",
+        "!test/counterexamples/**",
+        "!test/__traces__/**"
+      ],
       "outputs": [".cache/hosted-slack/**"]
     },
     "@repo/app#typecheck": {
@@ -626,7 +642,8 @@
         "pnpm-workspace.yaml",
         "tsconfig.json",
         "*.config.js",
-        "*.config.ts"
+        "*.config.ts",
+        "scripts/ci/lint-js.sh"
       ],
       "outputs": []
     },

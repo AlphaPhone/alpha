@@ -25,6 +25,9 @@ inputs:
   skip-prepare:
     description: Set VIBESTACK_SKIP_PREPARE=1 during pnpm install so esbuild postinstall still runs while skipping root prepare (//#build and //#gen).
     default: "false"
+  eslint-cache:
+    description: Restore .cache/eslint for content-hashed incremental ESLint runs.
+    default: "false"
 outputs:
   spec-cache-path:
     description: What the spec cache holds, for the step that saves it at the end of a job.
@@ -50,6 +53,9 @@ outputs:
   eliza-cache-key:
     description: The primary trimmed Eliza checkout cache key.
     value: ${{ steps.eliza-cache-key.outputs.key }}
+  eslint-cache-key:
+    description: The cache key to save .cache/eslint under after a successful lint run on a branch push.
+    value: ${{ steps.eslint-cache-key.outputs.key }}
 runs:
   using: composite
   steps:
@@ -57,7 +63,7 @@ runs:
       if: runner.os == 'Linux' && (inputs.job == 'verify' || inputs.job == 'promotion' || inputs.job == 'build-and-unit' || inputs.job == 'build-and-unit-fresh' || (startsWith(inputs.job, 'app-test-') && !startsWith(inputs.job, 'app-test-browser')))
       shell: bash
       run: |
-        if [[ "${{ inputs.job }}" != app-test-* ]]; then
+        if [[ "${{ inputs.job }}" == build-and-unit || "${{ inputs.job }}" == build-and-unit-fresh || "${{ inputs.job }}" == promotion ]]; then
           if ! command -v ffmpeg >/dev/null || ! command -v woff2_decompress >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends ffmpeg woff2
@@ -169,6 +175,23 @@ runs:
         key: ${{ steps.pnpm-store.outputs.key }}
         restore-keys: |
           ${{ steps.pnpm-store.outputs.prefix }}
+    - id: eslint-cache-key
+      if: inputs.eslint-cache == 'true'
+      shell: bash
+      env:
+        HASH: ${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'eslint.config.js', 'tsconfig.base.json') }}
+      run: |
+        prefix="eslint-v1-${RUNNER_OS}-${RUNNER_ARCH}-${HASH}-"
+        printf 'prefix=%s\nkey=%s%s-%s\n' "$prefix" "$prefix" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+    - id: restore-eslint-cache
+      if: steps.eslint-cache-key.outputs.key != ''
+      continue-on-error: true
+      uses: actions/cache/restore@v6
+      with:
+        path: .cache/eslint
+        key: ${{ steps.eslint-cache-key.outputs.key }}
+        restore-keys: |
+          ${{ steps.eslint-cache-key.outputs.prefix }}
     - id: spec-cache
       if: inputs.verification == 'true' && inputs.cache-verification == 'true'
       shell: bash
