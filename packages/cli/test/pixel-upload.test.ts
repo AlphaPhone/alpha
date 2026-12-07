@@ -149,7 +149,9 @@ describe('Chunked GCS resumable upload for Pixel release artifacts (spec/app/ima
       expect(stored.sha256).toBe(createHash("sha256").update(payload).digest("hex"));
 
       redirect = true;
-      await expect(uploadResumableFile(options)).rejects.toThrow();
+      const beforeRedirect = ranges.length;
+      await expect(uploadResumableFile(options)).rejects.toThrow(/refused redirect \(308\)/);
+      expect(ranges).toHaveLength(beforeRedirect + 1);
       expect(destinationRequests).toBe(0);
     });
   });
