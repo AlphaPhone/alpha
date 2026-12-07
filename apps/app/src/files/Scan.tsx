@@ -102,7 +102,7 @@ function NoteReview({ runtime, pages, save }: { runtime: Shown<Runtime>["runtime
   const content = runtime.runSync(noteContent(pages));
   const allowed = content !== undefined && content.trim() !== "" && content.length <= scanNoteLimit;
   return (
-    <DialogContent aria-describedby={undefined} closeLabel="Close note review" className="max-h-[min(86dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_2rem))] overflow-y-auto">
+    <DialogContent data-screen-withheld="" aria-describedby={undefined} closeLabel="Close note review" className="max-h-[min(86dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_2rem))] overflow-y-auto">
       <DialogTitle>Make note from scanned text</DialogTitle>
       {content !== undefined && content !== "" && <pre className="max-h-[55dvh] overflow-y-auto whitespace-pre-wrap break-words font-sans">{content}</pre>}
       {!allowed && <Alert variant="destructive">Text too long</Alert>}
