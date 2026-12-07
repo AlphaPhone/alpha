@@ -831,7 +831,7 @@ export const files: AreaFlows = {
         await line.fill("Dinner at Nopa with Sam");
         await line.press("Tab");
         await shot("a line of the text corrected");
-        await tap(page, "Review links");
+        await tap(page, "Review links on page 2");
         await shot("the links found on the page");
         await page.keyboard.press("Escape");
         await tap(page, "Suggest event");
@@ -1636,7 +1636,7 @@ export const files: AreaFlows = {
         await page.locator('input[aria-label="Add page"]').setInputFiles(first);
         await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
         await scanner.getByRole("button", { name: "Read text" }).first().click();
-        await tap(page, "Review links");
+        await tap(page, "Review links on page 1");
         await page.getByRole("dialog", { name: "Scanned links" }).getByRole("button", { name: /club\.example/ }).click();
         await page.waitForTimeout(2000);
         await shot("after choosing a scanned link: the scanner stays");
@@ -2764,7 +2764,7 @@ export const files: AreaFlows = {
         await scanner.getByRole("button", { name: "Review in Calendar" }).waitFor({ timeout: 20_000 });
         await scanner.getByRole("button", { name: "Review in Calendar" }).scrollIntoViewIfNeeded();
         await shot("an event the poster suggests, to review in Calendar");
-        await press("Review links");
+        await press("Review links on page 1");
         await page.getByRole("dialog", { name: "Scanned links" }).waitFor();
         await shot("the links found on the poster");
         const popup = page.waitForEvent("popup", { timeout: 10_000 }).catch(() => undefined);
@@ -2774,7 +2774,7 @@ export const files: AreaFlows = {
         await page.bringToFront();
         await shot("a link chosen: it left for a window outside Alpha, and the scanner says nothing");
         await page.evaluate(() => { window.open = () => null; });
-        await press("Review links");
+        await press("Review links on page 1");
         await page.getByRole("dialog", { name: "Scanned links" }).getByRole("button", { name: /tables\.example/ }).click();
         await page.waitForTimeout(1200);
         await shot("a link the phone would not open: the scanner says nothing");
@@ -2820,7 +2820,7 @@ export const files: AreaFlows = {
         await page.waitForTimeout(1500);
         await press("Read text");
         await scanner.getByRole("button", { name: "Copy text" }).last().waitFor({ timeout: 70_000 });
-        await press("Review links");
+        await press("Review links on page 1");
         await page.getByText("No links found").waitFor();
         await shot("a page with no links");
         await tap(page, "Close links");

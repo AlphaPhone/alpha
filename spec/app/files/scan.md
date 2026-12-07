@@ -347,6 +347,11 @@ pure def copyText(s: Scan, image: int, by: Actor): Moved =
 
 ### The owner reviews a page's links and opens one, has a poster suggest an event, and makes a note of the text, each of the text as it is shown
 
+Ask Alpha can open Review links on page N for the exact visible Files
+scan page and can close its Scanned links dialog to return to that scanner.
+The link destinations remain in the owner’s dialog. The assistant receives
+the fixed dialog title and Close links control.
+
 ```quint
 pure def canReviewLinks(s: Scan, image: int, by: Actor): bool = by == Owner and s.open and has(s, image) and T::canReviewLinks(s.text, pageOf(s, image))
 

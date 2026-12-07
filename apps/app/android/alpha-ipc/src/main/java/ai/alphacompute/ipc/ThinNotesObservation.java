@@ -21,7 +21,9 @@ public final class ThinNotesObservation {
     private static final Pattern CHECKLIST_ROW_TICK = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
     private static final String SEARCHABLE_PDF = "files-scan-searchable-review";
     private static final String SCAN_CORRECTION = "files-scan-correction";
+    private static final String SCANNED_LINKS = "files-scan-links";
     private static final Pattern CORRECT_SCANNER_PAGE = Pattern.compile("Correct page (?:[1-9]|1[0-9]|20)");
+    private static final Pattern REVIEW_SCANNER_LINKS = Pattern.compile("Review links on page (?:[1-9]|1[0-9]|20)");
     private static final Pattern ROTATE_SCANNER_PAGE = Pattern.compile("Rotate (?:0|90|180|270)°");
     private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
@@ -181,6 +183,7 @@ public final class ThinNotesObservation {
         return navigatesFilesScanner(profile, layer, role, label)
             || profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && (scannerLine(layer, role, label) || "button".equals(role) && (correctsScannerPage(layer, label)
+                || reviewsScannerLinks(layer, label) || SCANNED_LINKS.equals(layer) && "Close links".equals(label)
                 || SCAN_CORRECTION.equals(layer) && scannerCorrectionButton(label)
                 || "Searchable PDF".equals(label)
                 && ("files-scan-document".equals(layer) || "files-scan-text".equals(layer))
@@ -189,6 +192,10 @@ public final class ThinNotesObservation {
 
     private static boolean correctsScannerPage(String layer, String label) {
         return "files-scan-document".equals(layer) && label != null && CORRECT_SCANNER_PAGE.matcher(label).matches();
+    }
+
+    private static boolean reviewsScannerLinks(String layer, String label) {
+        return "files-scan-document".equals(layer) && label != null && REVIEW_SCANNER_LINKS.matcher(label).matches();
     }
 
     private static boolean rotatesScannerPage(String label) {
@@ -344,6 +351,7 @@ public final class ThinNotesObservation {
             };
             boolean fileSearchableReview = SEARCHABLE_PDF.equals(layer);
             boolean fileScanCorrection = SCAN_CORRECTION.equals(layer);
+            boolean fileScannedLinks = SCANNED_LINKS.equals(layer);
             boolean browser = "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean browserAddress = "browser-address".equals(layer) || "browser-loaded-address".equals(layer);
             boolean browserSwitcher = "browser-switcher".equals(layer);
@@ -436,7 +444,8 @@ public final class ThinNotesObservation {
             if (fileDestinationFolderDraft && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 2)) return null;
             if ((scannerTitle != null || fileSearchableReview || fileScanCorrection) && (!files || !APP_ACTION.equals(profile.carrier())
                 || (fileSearchableReview ? controls.length() < 1 : fileScanCorrection ? controls.length() < 1 || controls.length() > 3
-                    : controls.length() > ("files-scan-document".equals(layer) ? 21 : 1)))) return null;
+                    : controls.length() > ("files-scan-document".equals(layer) ? 41 : 1)))) return null;
+            if (fileScannedLinks && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if (browserSwitcher && (!browser || controls.length() > 2)) return null;
             if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
@@ -518,6 +527,7 @@ public final class ThinNotesObservation {
                 case "files-copy-to", "files-move-to" -> fileDestinationTitle;
                 case "files-scan-document", "files-scan-text" -> scannerTitle;
                 case SCAN_CORRECTION -> "Correct page edges";
+                case SCANNED_LINKS -> "Scanned links";
                 case "files-scan-searchable-review" -> "Review text";
                 case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
@@ -731,10 +741,11 @@ public final class ThinNotesObservation {
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
                     || (scannerTitle != null && (id == null || disabled || consequence != null || !"button".equals(role)
-                        || !("Searchable PDF".equals(label) || correctsScannerPage(layer, label)
+                        || !("Searchable PDF".equals(label) || correctsScannerPage(layer, label) || reviewsScannerLinks(layer, label)
                             || controls.length() == 1 && navigatesFilesScanner(profile, layer, role, label))))
                     || (fileScanCorrection && (id == null || disabled || consequence != null
                         || !"button".equals(role) || !scannerCorrectionButton(label)))
+                    || (fileScannedLinks && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close links".equals(label)))
                     || (fileSearchableReview && (id == null || disabled || consequence != null
                         || !(index == 0 ? "button".equals(role) && "Cancel searchable PDF".equals(label) : scannerLine(layer, role, label))))
                     || (fileDestinationFolderDraft && (id == null || disabled || consequence != null
@@ -747,6 +758,8 @@ public final class ThinNotesObservation {
                     || (files && ("Scan document".equals(label) || "Close document".equals(label))
                         && (id == null || disabled || consequence != null || !navigatesFilesScanner(profile, layer, role, label)))
                     || (files && label != null && CORRECT_SCANNER_PAGE.matcher(label).matches() && !correctsScannerPage(layer, label))
+                    || (files && label != null && REVIEW_SCANNER_LINKS.matcher(label).matches() && !reviewsScannerLinks(layer, label))
+                    || (files && "Close links".equals(label) && !fileScannedLinks)
                     || (files && scannerCorrectionButton(label) && !fileScanCorrection)
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
