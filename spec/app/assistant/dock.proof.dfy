@@ -7,9 +7,7 @@ lemma NonNegQuotient(a: int, b: int)
   ensures quotient_app__assistant__dock(a, b) >= 0
 {
   hide *;
-  reveal quotient_app__assistant__dock, JSFloorDiv, MathAbs;
-  assert MathAbs(a) == a && MathAbs(b) == b;
-  assert JSFloorDiv(a, b) == a / b;
+  reveal quotient_app__assistant__dock;
   assert quotient_app__assistant__dock(a, b) == a / b;
   var q := a / b;
   var r := a % b;
