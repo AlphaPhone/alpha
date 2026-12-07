@@ -11,7 +11,9 @@ import { isIOS, PhotosPort } from "../platform/index.vibe"
 import { say } from "../notices/index.vibe"
 import { reacting, run, started, together, type Job, type SentBy } from "../runtime/index.vibe"
 import { Catalog, type Row } from "./catalog.vibe"
-import { sectionAvailable } from "./tabs.vibe"
+import { sectionAvailable, showTab } from "./tabs.vibe"
+import * as Shell from "../../gen/app__shell.effect.vibe"
+import { contained } from "../runtime/index.vibe"
 import { From } from "../runtime/index.vibe"
 import { type Sender, fileReceipt } from "../../gen/_machine.ts"
 
@@ -123,7 +125,39 @@ effect function gridInFront() {
 }
 
 /** Execute a phone proposal the shared coordinator has authorized; destructive/share proposals only show a Photos review. */
-export effect function photoAction(input: DeviceOperation): (Receipt | undefined)!!(PhotosPort | Catalog | Library.Machine | Viewer.Machine | Assistant.Machine | Effect.Services<ReturnType<typeof gridInFront>>) {
+/** Open the Library row `number` in the viewer for the agent, and report it opened once the viewer has read it. */
+effect function openRow(number: number) {
+  const viewer = try Viewer.Machine
+  const reviewing = (try (try Assistant.Machine).get()).stage === "Shown"
+  const sent = try exit(viewer.send({ type: "openItem", photo: number, listed: true, secure: false, only: [], reviewing, origin: "LibraryItem" }, From.agent))
+  if (!Exit.isSuccess(sent)) return undefined
+  const ticket = sent.value.state.read.ticket
+  const waited = try Effect.timeoutOption(
+    Stream.runHead(Stream.filter(viewer.changes, (state) => state.read.ticket !== ticket || state.read.status !== "Loading" || state.open !== number)),
+    "10 seconds",
+  )
+  const response = Option.flatten(waited)
+  const opened: Receipt | undefined = Option.isSome(response) && response.value.read.ticket === ticket && response.value.read.status === "Loaded" && response.value.open === number
+    ? { kind: "photos_open", opened: true } : undefined
+  return opened
+}
+
+const kindOf = (row: Row | undefined) => row?.kind === "phone" ? row.item.kind : "image"
+
+// spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"
+/** Bring Photos in front on its Library and open the newest item the grid lists, of `kind` where the owner asked for a photo or a video. */
+effect function openNewest(kind: "image" | "video" | undefined) {
+  const shell = try Shell.Machine
+  if (!Shell.showing(try shell.get(), "Photos") && !(try contained(shell.send({ type: "openView", view: "Photos" }), "opening Photos"))) return undefined
+  if (!(try showTab("Library"))) return undefined
+  const now = try (try Library.Machine).get()
+  const { rows } = try (try Catalog).displayed()
+  const number = now.rows.find((one) => kind === undefined || kindOf(rows.get(one)) === kind)
+  return number === undefined ? undefined : try openRow(number)
+}
+
+export effect function photoAction(input: DeviceOperation): (Receipt | undefined)!!(PhotosPort | Catalog | Library.Machine | Viewer.Machine | Assistant.Machine | Shell.Machine | Effect.Services<ReturnType<typeof gridInFront>> | Effect.Services<ReturnType<typeof showTab>>) {
+  if (input.type === "photos_open" && "newest" in input) return try openNewest(input.kind)
   const library = try Library.Machine
   const viewer = try Viewer.Machine
   const now = try library.get()
@@ -134,30 +168,8 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
     case "photo_library_inspect":
       return try read(input, now)
     case "photos_open": {
-      const grid = "id" in input ? now : try gridInFront()
-      if (grid === undefined || grid.library.ticket !== now.library.ticket || grid.revision !== now.revision) return undefined
-      const number = "id" in input ? handle(input.id, grid.rows, rows) : Viewer.newestListed(grid.rows.filter((number) => {
-        const row = rows.get(number)
-        if (row === undefined) return false
-        const video = row.kind === "phone" ? row.item.kind === "video" : row.item.mimeType.startsWith("video/")
-        return input.kind === undefined || input.kind === (video ? "video" : "image")
-      }))
-      if (number === undefined || number === 0) return undefined
-      const reviewing = (try (try Assistant.Machine).get()).stage === "Shown"
-      const sent = try exit(viewer.send({ type: "openItem", photo: number, listed: true, secure: false, only: [], reviewing, origin: "LibraryItem" }, From.agent))
-      if (!Exit.isSuccess(sent)) return undefined
-      const ticket = sent.value.state.read.ticket
-      const waited = try Effect.timeoutOption(
-        Stream.runHead(Stream.filter(viewer.changes, (state) => state.read.ticket !== ticket || state.read.status !== "Loading" || state.open !== number)),
-        "10 seconds",
-      )
-      const response = Option.flatten(waited)
-      if ("newest" in input) {
-        const current = try library.get()
-        if (!Library.unlocked(current) || current.library.ticket !== grid.library.ticket || current.revision !== grid.revision) return undefined
-      }
-      return Option.isSome(response) && response.value.read.ticket === ticket && response.value.read.status === "Loaded" && response.value.open === number
-        ? { kind: "photos_open", opened: true } : undefined
+      const number = handle(input.id, now.rows, rows)
+      return number === undefined ? undefined : try openRow(number)
     }
     case "photo_library_select": {
       const grid = try gridInFront()

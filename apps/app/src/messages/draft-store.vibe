@@ -71,8 +71,7 @@ export effect function settleDraftRecord(held: HeldDraft, sent: SentDraft): { re
 }
 
 module legacy {
-  import { plugin } from "../platform/capacitor.ts"
-  import { allowsTestOrigin, type InjectedPort, type PortMessage, registered, replyTo } from "../platform/index.vibe"
+  import { allowsTestOrigin, type InjectedPort, plugin, type PortMessage, registered, replyTo } from "../platform/index.vibe"
 
   type Request = { kind: "read"; threadId: string | null }
     | { kind: "retire"; threadId: string | null; expected: string }

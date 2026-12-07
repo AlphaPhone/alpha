@@ -38,8 +38,8 @@ export function ListEditorDialog({
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const draft = useMemo(() => ({}), [name, color, icon, initial, returnTo?.layer, returnTo?.marker]);
-  const mountedDraft = useRef<object | null>(null);
+  const draft = useMemo(() => ({ name, color, icon, initial, layer: returnTo?.layer, marker: returnTo?.marker }), [name, color, icon, initial, returnTo?.layer, returnTo?.marker]);
+  const mountedDraftRef = useRef<object | null>(null);
   const trimmed = name.trim();
   const saveLabel = initial ? "Save list" : "Create list";
 
@@ -58,13 +58,13 @@ export function ListEditorDialog({
   const bindSave = (button: HTMLButtonElement | null) => {
     if (button === null || returnTo?.save === undefined || trimmed === "") return;
     const { save, layer, current } = returnTo;
-    mountedDraft.current = draft;
+    mountedDraftRef.current = draft;
     const retire = thinScreenReview(button, draft, () => {
       const dialog = dialogRef.current;
       const app = button.closest('main[data-alpha-view="Reminders"]');
       const list = app?.querySelector(`[data-alpha-thin-layer="${layer}"]`);
       if (submittingRef.current || !current() || !dialog?.contains(button) || !list) return Promise.resolve(undefined);
-      const sameDraft = () => mountedDraft.current === draft && dialog.isConnected && dialog.contains(button);
+      const sameDraft = () => mountedDraftRef.current === draft && dialog.isConnected && dialog.contains(button);
       const action = initial ? `Save “${initial.name}” as “${trimmed}”.` : `Create “${trimmed}”.`;
       return Promise.resolve({
         title: saveLabel,
@@ -93,7 +93,7 @@ export function ListEditorDialog({
     });
     return () => {
       retire();
-      if (mountedDraft.current === draft) mountedDraft.current = null;
+      if (mountedDraftRef.current === draft) mountedDraftRef.current = null;
     };
   };
 
@@ -203,7 +203,7 @@ export function DeleteListDialog({
   if (list === null) return null;
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent closeLabel="Cancel delete list" data-screen-withheld="" {...(itemCount === 0 ? { "aria-describedby": undefined } : {})}>
+      <DialogContent closeLabel="Cancel delete list" data-screen-asks="" {...(itemCount === 0 ? { "aria-describedby": undefined } : {})}>
         <DialogTitle>Delete “{list.name}”?</DialogTitle>
         {itemCount > 0 ? (
           <DialogDescription>
@@ -215,6 +215,7 @@ export function DeleteListDialog({
             <Button
               type="button"
               variant="secondary"
+              consequence="destructive"
               onClick={() => {
                 onDelete(list.id, "ReassignToDefault");
                 onClose();

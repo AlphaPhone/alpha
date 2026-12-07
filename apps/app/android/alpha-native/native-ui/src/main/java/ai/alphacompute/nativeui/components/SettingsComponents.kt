@@ -2,6 +2,8 @@ package ai.alphacompute.nativeui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,10 +12,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -133,17 +136,17 @@ fun AndroidSettingsScaffold(
             )
         },
     ) { innerPadding ->
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
+                .padding(innerPadding),
             contentPadding = PaddingValues(
                 start = SettingsCardTokens.HorizontalScreenPadding,
                 end = SettingsCardTokens.HorizontalScreenPadding,
                 top = 8.dp,
-                bottom = 32.dp,
+                bottom = 32.dp + navBarBottom,
             ),
             content = content,
         )
@@ -372,10 +375,11 @@ fun SettingsSwitchRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
+            .toggleable(
+                value = checked,
                 enabled = enabled,
                 role = Role.Switch,
-                onClick = { onCheckedChange(!checked) },
+                onValueChange = onCheckedChange,
             )
             .alpha(if (enabled) 1f else 0.48f)
             .padding(horizontal = 20.dp, vertical = 14.dp),
@@ -416,7 +420,7 @@ fun SettingsSwitchRow(
 
         Switch(
             checked = checked,
-            onCheckedChange = if (enabled) onCheckedChange else null,
+            onCheckedChange = null,
             enabled = enabled,
             thumbContent = if (checked) {
                 {
@@ -448,7 +452,8 @@ fun SettingsRadioRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(
+            .selectable(
+                selected = selected,
                 enabled = enabled,
                 role = Role.RadioButton,
                 onClick = onClick,

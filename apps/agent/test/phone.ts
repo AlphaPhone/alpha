@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { DateTime, Effect } from "effect";
 import type { RuntimeJsonBridge, RuntimeStatus, RuntimeStreamFrame } from "@elizaos/agent";
@@ -53,8 +54,25 @@ export const manifest = () => JSON.parse(fs.readFileSync(path.join(pack, "bundle
  * The workflow worker artifact the bundle pinned, as the phone stages it beside the bundle and names it in the launch
  * (`spec/agent/index.md`, "The launch names the pack's pinned workflow worker").
  */
-export async function pinnedWorker() {
+export function pinnedWorker() {
   return packagedWorkflowWorker();
+}
+
+/** Read a separate restored pack, then read it again with an undeclared dependency in the selected worker. */
+export async function readWorkerWithExtra(runtimeDir: string) {
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-worker-extra-"));
+  try {
+    const relative = path.relative(pack, runtimeDir);
+    const generation = path.join(copy, relative);
+    fs.mkdirSync(path.dirname(generation), { recursive: true });
+    fs.copyFileSync(path.join(path.dirname(runtimeDir), "manifest.json"), path.join(path.dirname(generation), "manifest.json"));
+    fs.cpSync(runtimeDir, generation, { recursive: true });
+    const verified = await packagedWorkflowWorker(copy);
+    fs.writeFileSync(path.join(verified.runtimeDir, "unlisted-dependency.js"), "export default 0");
+    return await packagedWorkflowWorker(copy);
+  } finally {
+    fs.rmSync(copy, { force: true, recursive: true });
+  }
 }
 
 /**
@@ -135,35 +153,6 @@ export async function startInboxBroker(zone: string) {
     environment: { ELIZA_MANAGED_GMAIL_READ_BROKER: `http://127.0.0.1:${address.port}/__owner-gmail`, ELIZA_MANAGED_GMAIL_READ_BROKER_TOKEN: token },
     stop: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
   };
-}
-
-/** Route the production Slack client's requests to the run's local emulated provider. */
-export function slackNetwork(origin: string): string {
-  const preload = `
-    const upstream = globalThis.fetch;
-    globalThis.fetch = (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input);
-      const slack = url.origin === "https://slack.com" && url.pathname.startsWith("/api/");
-      const broker = url.origin === "https://api.alphaphone.dev" && ["/.well-known/alpha-slack", "/api/slack/oauth", "/api/slack/events/read"].includes(url.pathname);
-      return upstream(slack || broker ? new URL(url.pathname + url.search, ${JSON.stringify(origin)}) : input, init);
-    };
-  `;
-  return `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`;
-}
-
-/** The synthetic workspace owner's browser approves the agent's own OAuth request. */
-export async function consentToSlack(origin: string, authorizeUrl: string, team?: string) {
-  const url = new URL(authorizeUrl);
-  const consent = new URL(url.pathname + url.search, origin);
-  if (team !== undefined) consent.searchParams.set("team", team);
-  const answer = await fetch(consent, { method: "POST", redirect: "manual" });
-  const location = answer.headers.get("location");
-  if (location === null) throw new Error(`Slack consent did not return: ${answer.status}`);
-  const returned = new URL(location);
-  const code = returned.searchParams.get("code");
-  const state = returned.searchParams.get("state");
-  if (!code || !state) throw new Error("Slack consent did not return a code and state");
-  return { code, state };
 }
 
 /** One agent process of the pack, as the phone runs it: the launch token it was given, and how it ended. */

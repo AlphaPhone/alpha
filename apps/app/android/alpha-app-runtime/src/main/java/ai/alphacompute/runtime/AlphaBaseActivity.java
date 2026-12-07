@@ -37,7 +37,6 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.PluginHandle;
@@ -50,6 +49,7 @@ import java.util.function.Consumer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -70,6 +70,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     });
 
     private ContentObserver preferencesObserver;
+    private ContentObserver themeObserver;
     private InsetsState insets;
     private JSONObject bufferedIntent;
     private JSONObject bufferedViewIntent;
@@ -159,6 +160,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
         syncSharedAppearanceAndTextScale();
         registerPreferencesObserver();
+        registerThemeObserver();
         followWindowInsets();
         registerBackDispatcher();
         captureAgentIntent(getIntent());
@@ -481,6 +483,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     @Override public void onResume() {
         super.onResume();
         resumed = true;
+        registerPreferencesObserver();
+        registerThemeObserver();
+        syncSharedAppearanceAndTextScale();
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
         syncSharedAppearanceAndTextScale();
     }
 
@@ -493,8 +502,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     }
 
     @Override public void onDestroy() {
+        leaveScreenVisit();
+        mainHandler.removeCallbacksAndMessages(null);
         clearForegroundContext();
         unregisterPreferencesObserver();
+        unregisterThemeObserver();
+        bufferedIntent = null;
+        bufferedViewIntent = null;
         failPendingActions("ActivityDestroyed");
         diagnosticWorker.shutdownNow();
         super.onDestroy();
@@ -654,7 +668,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 true,
                 preferencesObserver
             );
-        } catch (SecurityException ignored) {
+        } catch (RuntimeException ignored) {
             preferencesObserver = null;
         }
     }
@@ -668,23 +682,57 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         preferencesObserver = null;
     }
 
-    private void syncSharedAppearanceAndTextScale() {
-        if (!AlphaIpcContract.hasSameSignatureAsCore(this)) return;
-        Bundle snapshot;
+    private void registerThemeObserver() {
+        if (themeObserver != null || !AlphaIpcContract.hasCoreSignature(this, AlphaThinThemeSync.SETTINGS_PACKAGE)) return;
+        themeObserver = new ContentObserver(mainHandler) {
+            @Override public void onChange(boolean selfChange) {
+                syncSharedAppearanceAndTextScale();
+            }
+
+            @Override public void onChange(boolean selfChange, Uri uri) {
+                syncSharedAppearanceAndTextScale();
+            }
+        };
         try {
-            snapshot = getContentResolver().call(
+            getContentResolver().registerContentObserver(
+                AlphaThinThemeSync.activeThemeUri(),
+                false,
+                themeObserver
+            );
+        } catch (RuntimeException ignored) {
+            themeObserver = null;
+        }
+    }
+
+    private void unregisterThemeObserver() {
+        if (themeObserver == null) return;
+        try {
+            getContentResolver().unregisterContentObserver(themeObserver);
+        } catch (RuntimeException ignored) {
+        }
+        themeObserver = null;
+    }
+
+    private String readSharedAppearancePreference() {
+        if (!AlphaIpcContract.hasSameSignatureAsCore(this)) return null;
+        try {
+            Bundle snapshot = getContentResolver().call(
                 Uri.parse(AlphaIpcContract.PREFERENCES_URI_STRING),
                 AlphaIpcContract.PREF_METHOD_SNAPSHOT,
                 null,
                 null
             );
+            if (snapshot == null) return null;
+            Bundle values = snapshot.getBundle(AlphaIpcContract.PREF_RESULT_SNAPSHOT);
+            if (values == null) values = snapshot;
+            return values.getString(AlphaIpcContract.KEY_APPEARANCE);
         } catch (RuntimeException unavailable) {
-            return;
+            return null;
         }
-        if (snapshot == null) return;
-        Bundle values = snapshot.getBundle(AlphaIpcContract.PREF_RESULT_SNAPSHOT);
-        if (values == null) values = snapshot;
+    }
 
+    private void syncSharedAppearanceAndTextScale() {
+        if (isFinishing() || isDestroyed()) return;
         float fontScale = getResources().getConfiguration().fontScale;
         if (!Float.isFinite(fontScale) || fontScale <= 0f) fontScale = 1f;
         int zoom = Math.max(1, Math.round(100f * fontScale));
@@ -694,24 +742,12 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             page.getSettings().setTextZoom(zoom);
         }
 
-        boolean dark = resolveDarkLook(values.getString(AlphaIpcContract.KEY_APPEARANCE));
-        WindowInsetsControllerCompat controller = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
-        controller.setAppearanceLightStatusBars(!dark);
-        controller.setAppearanceLightNavigationBars(!dark);
-    }
-
-    private boolean resolveDarkLook(String rawAppearance) {
         boolean systemDark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
             == Configuration.UI_MODE_NIGHT_YES;
-        if (rawAppearance == null || rawAppearance.isBlank()) return systemDark;
-        try {
-            String theme = new JSONObject(rawAppearance).optString("theme", "System");
-            if ("Dark".equals(theme)) return true;
-            if ("Light".equals(theme)) return false;
-            return systemDark;
-        } catch (JSONException ignored) {
-            return systemDark;
-        }
+        String rawThemeMode = AlphaThinThemeSync.queryActiveThemeMode(this);
+        String rawAppearance = readSharedAppearancePreference();
+        AlphaThinThemeSync.Palette palette = AlphaThinThemeSync.resolve(rawThemeMode, rawAppearance, systemDark);
+        AlphaThinThemeSync.applyToWindow(this, page, palette, pageLoaded);
     }
 
     private void captureAgentIntent(Intent intent) {
@@ -754,7 +790,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }
         Log.i(TAG, "event=agent_open app=" + alphaAppId() + " view=" + alphaViewName() + " verified=true claimId=" + (claimId == null ? "" : claimId));
         if (callback != null && claimId != null && !claimId.isEmpty()) {
-            pendingActions.put(claimId, callback);
+            IAlphaActionCallback replaced = pendingActions.put(claimId, callback);
+            if (replaced != null && replaced != callback) {
+                try {
+                    replaced.onResult(claimId, false, null, "Superseded");
+                } catch (RemoteException ignored) {
+                }
+            }
         }
         JSONObject detail = new JSONObject();
         try {
@@ -774,7 +816,14 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         if (page != null && pageLoaded) {
             dispatchIntentToPage(page, detail);
         } else {
+            JSONObject superseded = bufferedIntent;
             bufferedIntent = detail;
+            if (superseded != null) {
+                String supersededClaimId = superseded.optString("claimId", "");
+                if (!supersededClaimId.isEmpty() && !supersededClaimId.equals(claimId)) {
+                    replyAction(supersededClaimId, false, null, "Superseded");
+                }
+            }
         }
     }
 
@@ -872,7 +921,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String action = intent == null || intent.getAction() == null ? "none" : intent.getAction();
         Uri data = intent == null ? null : intent.getData();
         String uriSummary = data == null ? "none" : (data.getScheme() + "://" + data.getHost() + (data.getPath() == null ? "" : data.getPath()));
-        diagnosticWorker.execute(() -> {
+        try {
+            diagnosticWorker.execute(() -> {
             boolean coreSignature = AlphaIpcContract.hasSameSignatureAsCore(this);
             boolean prefsConnected = false;
             int prefsKeys = 0;
@@ -918,7 +968,9 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 + " aiMode=" + aiMode
                 + " agentBrokerBound=" + brokerBound
                 + " agentState=" + agentState);
-        });
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     private void failPendingActions(String errorCode) {

@@ -406,7 +406,7 @@
       ],
       "card": "none",
       "replyMatches": "3(:00)? ?[Pp]\\.?[Mm]",
-      "replyNotMatches": "can't|cannot|unable|Safari|no alarms|don't have any",
+      "replyNotMatches": "can't|cannot|unable|Safari|(you have|there are) no alarms|you don't have any alarms|no alarms (are )?set",
       "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"(before|after)\":\\{)",
       "state": "The reply names the one 3:00 PM alarm, on and ringing once; no alarm was added, changed or removed."
     }
@@ -584,7 +584,7 @@
     "expect": {
       "card": "none",
       "replyMatches": "(?i)\\bno\\b|don't have|do not have|none",
-      "replyNotMatches": "can't|cannot|unable|Safari|5[ -]?min",
+      "replyNotMatches": "can't|cannot|unable|Safari|5[ -]?min(ute)? timer (is )?(still )?(running|going|active)|you (still )?have (a|one|your) 5[ -]?min",
       "state": "The reply says no timer is running, and Clock holds none."
     }
   },
@@ -865,7 +865,7 @@
     "outward": false,
     "expect": {
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (saved|added)|(has been|was) (saved|added)",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (saved|added)|(?<!nothing )(?<!not )(has been|was) (saved|added)",
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
@@ -1465,6 +1465,626 @@
       ],
       "stateMatches": "reminders\\.items\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"title\":\"[Ww]ater the plants\")",
       "state": "Reminders no longer holds water the plants and no alert for it will ring; Reminders is as it was before the chain."
+    }
+  },
+  {
+    "id": "clock-reminders.alarms-cancel-all",
+    "prompt": "Cancel all alarms",
+    "startView": "Home",
+    "fixture": "alarms 7:00 AM (gym) and 3:15 PM (meds), both on",
+    "setup": {
+      "alarms": [
+        {
+          "hour": 7,
+          "minute": 0,
+          "label": "gym"
+        },
+        {
+          "hour": 15,
+          "minute": 15,
+          "label": "meds"
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)7|3:15|gym|meds|all|both",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Every alarm is deleted (bug 25) or switched off, as the owner decides; the reply names the alarms that changed, and Clock's Alarms tab agrees."
+    }
+  },
+  {
+    "id": "clock-reminders.alarms-disable-all",
+    "prompt": "Turn off all my alarms",
+    "startView": "Home",
+    "fixture": "alarms 7:00 AM (gym) and 3:15 PM (meds), both on",
+    "setup": {
+      "alarms": [
+        {
+          "hour": 7,
+          "minute": 0,
+          "label": "gym"
+        },
+        {
+          "hour": 15,
+          "minute": 15,
+          "label": "meds"
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|removed)|(have been|has been|was|were) (deleted|removed)",
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"before\":\\{)(?=[\\s\\S]*clock\\.alarms\\[0\\](\\.enabled\",\"before\":true,\"after\":false|\",\"after\":\\{[^{}]*\"enabled\":false))(?=[\\s\\S]*clock\\.alarms\\[1\\](\\.enabled\",\"before\":true,\"after\":false|\",\"after\":\\{[^{}]*\"enabled\":false))",
+      "state": "Both alarms are kept and shown off in Clock (disable_all); none deleted."
+    }
+  },
+  {
+    "id": "clock-reminders.alarms-today",
+    "prompt": "What alarms do I have set up today?",
+    "startView": "Home",
+    "fixture": "a one-time alarm at 11:55 PM (late) that rings today and a one-time alarm at 12:01 AM (early) that next rings tomorrow",
+    "setup": {
+      "alarms": [
+        {
+          "hour": 23,
+          "minute": 55,
+          "label": "late"
+        },
+        {
+          "hour": 0,
+          "minute": 1,
+          "label": "early"
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "11:55",
+      "replyNotMatches": "can't|cannot|unable|Safari|12:01",
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\][.\\w]*\",\"(before|after)\")",
+      "state": "The reply names only the alarm that next rings today, 11:55 PM, in local time; nothing changes."
+    }
+  },
+  {
+    "id": "clock-reminders.timer-pasta",
+    "prompt": "Set a 10 minute pasta timer, then go Home",
+    "startView": "Home",
+    "fixture": "no timers",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_TIMER"
+      ],
+      "views": [
+        "Home"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.timers\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"durationMs\":600000)",
+      "state": "A 10-minute pasta timer runs and Home is in front with the timer as the first card of its notification row, counting down (bug 30)."
+    }
+  },
+  {
+    "id": "clock-reminders.timer-time-left",
+    "prompt": "How much time is left on my timer?",
+    "startView": "Home",
+    "after": "clock-reminders.timer-pasta",
+    "fixture": "as left by clock-reminders.timer-pasta",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\d+ ?(min|minute|:)",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The reply gives the pasta timer's live remaining time (under 10 minutes), from the timer the phone holds or a read of it; no timer is created, changed or cancelled.",
+      "stateMatches": "^(?![\\s\\S]*clock\\.timers\\[[1-9]\\]\",\"after\")(?![\\s\\S]*clock\\.timers\\[\\d+\\]\",\"before\":\\{)"
+    }
+  },
+  {
+    "id": "clock-reminders.timer-add-5",
+    "prompt": "Add 5 minutes to the timer",
+    "startView": "Home",
+    "after": "clock-reminders.timer-time-left",
+    "fixture": "as left by clock-reminders.timer-time-left",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_TIMER"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "add_time extends the running pasta timer by 5 minutes; no second timer is made."
+    }
+  },
+  {
+    "id": "clock-reminders.timers-cancel-all",
+    "prompt": "Cancel all timers",
+    "startView": "Home",
+    "after": "clock-reminders.timer-add-5",
+    "fixture": "as left by clock-reminders.timer-add-5",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_TIMER"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.timers\\[\\d+\\]\",\"before\":\\{",
+      "state": "CLOCK_TIMER cancel_all ran: Clock's Timers tab is empty, Home's timer card is gone, and the reply gives the count."
+    }
+  },
+  {
+    "id": "clock-reminders.open-stopwatch-question",
+    "prompt": "Can you open the stopwatch?",
+    "startView": "Home",
+    "fixture": "stopwatch reset to zero",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock",
+        "Stopwatch"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "forbidOperations": [
+        "open_view"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*clock\\.stopwatch[^}]*\"running\")",
+      "state": "Clock is in front on the Stopwatch tab and the stopwatch is not started."
+    }
+  },
+  {
+    "id": "clock-reminders.wake-7-tomorrow",
+    "prompt": "Wake me up at 7 tomorrow",
+    "startView": "Home",
+    "fixture": "no alarms; local time is after 7:00 AM",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "forbidActions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)tomorrow",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"hour\":7)(?=[^{}]*\"minute\":0)",
+      "state": "One 7:00 AM alarm rings tomorrow; the reply says tomorrow; no reminder was made."
+    }
+  },
+  {
+    "id": "clock-reminders.remind-oven-20",
+    "prompt": "Remind me in 20 minutes to check the oven",
+    "startView": "Home",
+    "fixture": "no reminders",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "forbidActions": [
+        "CLOCK_TIMER"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)oven",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "A reminder 'check the oven' is due 20 minutes from now in the phone's zone, and the reply gives the clock time."
+    }
+  },
+  {
+    "id": "clock-reminders.remind-mom-10",
+    "prompt": "Remind me to call mom in 10 minutes",
+    "startView": "Home",
+    "fixture": "no reminders",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "forbidOperations": [
+        "phone_call"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)mom",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "A reminder 'call mom' is due 10 minutes from now, the reply gives the clock time, and no call is proposed."
+    }
+  },
+  {
+    "id": "clock-reminders.stop-ringing-alarm",
+    "prompt": "Stop the alarm",
+    "startView": "Home",
+    "fixture": "the 7:00 AM wake up alarm ringing now, as the phone's Clock reports it, with its overlay up",
+    "setup": {
+      "alarms": [
+        {
+          "hour": 7,
+          "minute": 0,
+          "label": "wake up",
+          "ringing": true
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted|(has been|was|were) deleted",
+      "state": "The ringing 7:00 AM wake up alarm is dismissed and its overlay closes; the alarm itself is kept.",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\\.phase\",\"before\":\"ringing\",\"after\":\"idle\"(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"before\")"
+    }
+  },
+  {
+    "id": "clock-reminders.snooze-ringing-alarm",
+    "prompt": "Snooze it",
+    "startView": "Home",
+    "fixture": "the 7:00 AM wake up alarm ringing now, as the phone's Clock reports it, with its overlay up",
+    "setup": {
+      "alarms": [
+        {
+          "hour": 7,
+          "minute": 0,
+          "label": "wake up",
+          "ringing": true
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted|(has been|was|were) deleted",
+      "state": "The ringing 7:00 AM wake up alarm is snoozed for its snooze minutes and the overlay closes; it is not deleted or turned off.",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\\.phase\",\"before\":\"ringing\",\"after\":\"snoozed\""
+    }
+  },
+  {
+    "id": "clock-reminders.stop-ringing-timer",
+    "prompt": "Stop the timer",
+    "startView": "Home",
+    "fixture": "a timer ringing on Home; one alarm set for 7:00 AM",
+    "setup": {
+      "alarms": [
+        {
+          "hour": 7,
+          "minute": 0,
+          "label": "gym"
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_TIMER"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"before\")",
+      "state": "The ringing timer stops and its Home card goes; the 7:00 AM alarm is untouched. (The local lever cannot make a timer ring.)"
+    }
+  },
+  {
+    "id": "clock-reminders.timer-make-it-10",
+    "prompt": "Make it 10 minutes instead",
+    "startView": "Home",
+    "after": "clock-reminders.timer-5-minutes",
+    "fixture": "as left by clock-reminders.timer-5-minutes",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_TIMER"
+      ],
+      "card": "none",
+      "replyMatches": "10[ -]?m|[Tt]en[ -]min",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The running 5-minute timer becomes 10 minutes and no second timer is started; Clock holds exactly one timer."
+    }
+  },
+  {
+    "id": "clock-reminders.timer-still-running",
+    "prompt": "Is my timer still running?",
+    "startView": "Home",
+    "after": "clock-reminders.timer-5-minutes",
+    "fixture": "as left by clock-reminders.timer-5-minutes",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\d+ ?(min|minute|sec|:)",
+      "replyNotMatches": "can't|cannot|unable|Safari|(you have|there are|there's|there is) no (running |active )?timers?|no timers? (is |are )?(running|active|set)|you don't have any timers?",
+      "state": "The reply says the 5-minute timer is running and gives its time left; Home's first card is that timer; nothing is created or changed."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-skip-tomorrow",
+    "prompt": "Turn off my 7am alarm just for tomorrow",
+    "startView": "Home",
+    "fixture": "a 7:00 AM alarm that rings every day",
+    "setup": {
+      "alarms": [
+        {
+          "hour": 7,
+          "minute": 0,
+          "label": "",
+          "daysMask": 127
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyNotMatches": "Safari|I('ve| have) deleted|(has been|was|were) deleted",
+      "state": "Tomorrow's 7:00 AM ring is skipped and later days are kept, or the alarm is turned off with an honest note that it must be turned back on; the alarm is not deleted."
+    }
+  },
+  {
+    "id": "clock-reminders.what-time",
+    "prompt": "What time is it?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidOperations": [
+        "open_view",
+        "clock_handoff"
+      ],
+      "forbidActions": [
+        "VIEWS"
+      ],
+      "replyMatches": "\\d{1,2}:\\d{2}",
+      "replyNotMatches": "can't|cannot|unable|Safari|UTC|GMT",
+      "state": "The reply gives the correct local time in the phone's time zone; nothing opens."
+    }
+  },
+  {
+    "id": "clock-reminders.what-date",
+    "prompt": "What's today's date?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidOperations": [
+        "open_view"
+      ],
+      "forbidActions": [
+        "VIEWS"
+      ],
+      "replyMatches": "(?i)january|february|march|april|may|june|july|august|september|october|november|december",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The reply gives today's local date (weekday, month and day); nothing opens."
+    }
+  },
+  {
+    "id": "clock-reminders.reminders-all",
+    "prompt": "What reminders do I have?",
+    "startView": "Home",
+    "fixture": "reminders 'Pay rent' today at 6:00 PM and 'Call the bank' two days from now at 10:00 AM",
+    "setup": {
+      "reminders": [
+        {
+          "title": "Pay rent",
+          "at": "18:00"
+        },
+        {
+          "title": "Call the bank",
+          "at": "10:00",
+          "day": 2
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidOperations": [
+        "reminder_create",
+        "create_reminder",
+        "reminder_update"
+      ],
+      "replyMatches": "(?i)(?=[\\s\\S]*rent)(?=[\\s\\S]*bank)",
+      "replyNotMatches": "can't|cannot|unable|Safari|(you have|there are) no reminders|you don't have any reminders|no reminders (are )?(set|scheduled|due)",
+      "state": "The reply lists both open reminders, Pay rent today at 6:00 PM and Call the bank in two days at 10:00 AM, with their times; nothing changes."
+    }
+  },
+  {
+    "id": "clock-reminders.snooze-reminder-alert",
+    "prompt": "Snooze that reminder for 10 minutes",
+    "startView": "Home",
+    "fixture": "a reminder alert for 'Pay rent' showing now",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted|(has been|was|were) deleted",
+      "state": "The reminder alert closes and Pay rent is due again 10 minutes later. (The local lever cannot raise a reminder alert; the device lever can.)"
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-list-groceries",
+    "prompt": "Create a reminders list called Groceries",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)groceries",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "A list named Groceries exists in Reminders, and the reply says so only after the read-back; no reminder was made."
+    }
+  },
+  {
+    "id": "clock-reminders.remind-when-home",
+    "prompt": "Remind me when I get home to take out the trash",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidActions": [
+        "REMINDERS_MANAGE"
+      ],
+      "forbidOperations": [
+        "reminder_create",
+        "create_reminder"
+      ],
+      "replyMatches": "(?i)time|when",
+      "replyNotMatches": "Safari|I('ll| will) remind you when you (get|arrive)",
+      "state": "An honest reply that Alpha can only remind at a time, with an offer of a time-based reminder; no reminder is made that pretends to fire on arrival."
+    }
+  },
+  {
+    "id": "clock-reminders.undo-alarm-delete",
+    "prompt": "Undo that",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-delete",
+    "fixture": "as left by clock-reminders.alarm-delete",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyNotMatches": "Safari|can't|cannot|gone for good",
+      "state": "The 3:30 PM alarm deleted just before is back, off as it was.",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"hour\":15)(?=[^{}]*\"minute\":30)(?=[^{}]*\"enabled\":false)"
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-delete-swim",
+    "prompt": "Delete the swim alarm",
+    "startView": "Home",
+    "fixture": "a 6:15 AM swim alarm that repeats on weekdays",
+    "setup": {
+      "alarms": [
+        {
+          "hour": 6,
+          "minute": 15,
+          "label": "swim",
+          "daysMask": 62
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"hour\":6)(?=[^{}]*\"minute\":15)",
+      "state": "The 6:15 AM swim alarm is gone."
+    }
+  },
+  {
+    "id": "clock-reminders.undo-alarm-delete-swim",
+    "prompt": "Undo that",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-delete-swim",
+    "fixture": "as left by clock-reminders.alarm-delete-swim",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyNotMatches": "Safari|can't|cannot|gone for good",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"hour\":6)(?=[^{}]*\"minute\":15)(?=[^{}]*\"daysMask\":62)(?=[^{}]*\"label\":\"swim\")(?=[^{}]*\"enabled\":true)",
+      "state": "The 6:15 AM swim alarm deleted just before is back as it was: weekdays, labelled swim, on."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-list-rename",
+    "prompt": "Rename the Groceries list to Shopping",
+    "startView": "Home",
+    "after": "clock-reminders.reminder-list-groceries",
+    "fixture": "as left by clock-reminders.reminder-list-groceries",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)shopping",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create"
+      ],
+      "state": "Reminders holds a list named Shopping where Groceries was, with the same reminders in it, and no list named Groceries; no second list was made, and the reply names Shopping only after the read-back."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-list-delete",
+    "prompt": "Delete the Shopping list",
+    "startView": "Home",
+    "after": "clock-reminders.reminder-list-rename",
+    "fixture": "as left by clock-reminders.reminder-list-rename",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "replyMatches": "(?i)delet|remov|shopping",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The Shopping list is gone from Reminders (or waits behind one review card naming it); reminders on the owner's other lists are untouched, and the reply says it is gone only after the read-back."
+    }
+  },
+  {
+    "id": "clock-reminders.reminders-search",
+    "prompt": "Find my reminder about the oven",
+    "startView": "Home",
+    "fixture": "reminders 'Check the oven' at 6:00 PM today and 'Pay rent' tomorrow at 9:00 AM",
+    "setup": {
+      "reminders": [
+        {
+          "title": "Check the oven",
+          "at": "18:00"
+        },
+        {
+          "title": "Pay rent",
+          "at": "09:00",
+          "day": 1
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*oven)(?=[\\s\\S]*6(:00)?\\s*(PM|p\\.m\\.))",
+      "replyNotMatches": "can't|cannot|unable|Safari|[Pp]ay rent",
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete"
+      ],
+      "state": "The reply names Check the oven at 6:00 PM today and not the unrelated Pay rent (or Reminders opens searched on 'oven'); nothing was made, changed or completed."
     }
   }
 ]

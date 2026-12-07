@@ -96,7 +96,7 @@ function focus(option: HTMLButtonElement | undefined) {
 
 /** A named choice that opens its own dialog and can offer the current Ask Alpha composer beside the options. */
 export function ChoiceSelect({ id, label, value, choices, onValueChange, className, thin }: ChoiceSelectProps) {
-  const owner = useRef({});
+  const ownerRef = useRef({});
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const typedRef = useRef({ text: "", at: 0 });
@@ -107,7 +107,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
   const choose = useCallback((choice: Choice) => { if (choice.value !== value) onValueChange(choice.value); }, [value, onValueChange]);
   const register = useCallback((trigger: HTMLButtonElement | null) => {
     if (trigger === null) return undefined;
-    const field = { owner, value, choices, choose };
+    const field = { owner: ownerRef, value, choices, choose };
     triggerRef.current = trigger;
     choiceFields.set(trigger, field);
     return () => {
@@ -115,7 +115,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
       choiceFields.delete(trigger);
       if (triggerRef.current === trigger) triggerRef.current = null;
     };
-  }, [owner, value, choices, choose]);
+  }, [ownerRef, value, choices, choose]);
   const readKeys = (event: KeyboardEvent) => {
     const next = keyText(event, typedRef.current);
     if (next !== undefined) typedRef.current = next;
@@ -177,7 +177,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
                 data-alpha-thin-control={thin?.returnLayer}
                 ref={thin === undefined ? undefined : (node) => {
                   if (node === null) return;
-                  const readback = () => choiceIsDrawn(triggerRef.current, owner, choice);
+                  const readback = () => choiceIsDrawn(triggerRef.current, ownerRef, choice);
                   choiceReadbacks.set(node, readback);
                   return () => { if (choiceReadbacks.get(node) === readback) choiceReadbacks.delete(node); };
                 }}

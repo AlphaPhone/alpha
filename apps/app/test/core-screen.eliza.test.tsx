@@ -1,11 +1,9 @@
 // @vitest-environment happy-dom
-import { ConversationRecord } from "@elizaos/agent";
-import { Schema } from "effect";
 import { expect, it } from "vitest";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
 import { fresh } from "../src/platform/preferenceDocuments.vibe";
-import { elizaOwner, enrolledPhone, onScreen } from "./eliza/conversation.ts";
-import { type Exchange, forward } from "./eliza/forward.ts";
+import { createResidentConversation, elizaOwner, onScreen } from "./eliza/conversation.ts";
+import { forward } from "./eliza/forward.ts";
 import { plugIn } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
 
@@ -13,17 +11,11 @@ const resident = elizaOwner("core-screen");
 
 it('Sends Core screen proposals to current Android controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const mine = resident();
-  const { world, enrollment } = enrolledPhone();
-  const exchanges: Exchange[] = [];
-  const connected = forward(mine.agent.origin, mine.agent.token, exchanges);
+  const { world, enrollment, exchanges, agent: connected, conversation } = await createResidentConversation(mine);
   let statusAvailable = true;
   const agent = (request: Request) => !statusAvailable && new URL(request.url).pathname === "/api/status"
     ? Promise.resolve(new Response("{}", { status: 503 }))
     : connected(request);
-  const created = await agent(new Request("http://agent.phone/api/conversations", {
-    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-  }));
-  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
   let sendEvent: ((name: string, value: unknown) => void) | undefined;
   let approve: ((value: { approved: boolean }) => void) | undefined;
   let lease = "";
@@ -39,7 +31,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     maps: { label: "Place name", layer: "maps-place-name", noun: "place name" },
   } as const;
   const currentDraft = () => view === "slack" || view === "telegram" || view === "maps" ? draftThrough[view] : undefined;
-  let draft = "";
+  let draft: string;
   let prompts = false;
   const workflowPromptLabel = "What should it do?";
   let workflowPrompt: string | undefined;
@@ -52,36 +44,36 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   const replies: { id: string; kind: string; text?: string }[] = [];
   const unplug = plugIn({
     ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
-    AlphaPreferences: () => ({ get: async () => ({ found: true, value: JSON.stringify({ ...fresh, askFirst }) }) }),
+    AlphaPreferences: () => ({ get: () => Promise.resolve({ found: true, value: JSON.stringify({ ...fresh, askFirst }) }) }),
     AlphaCoreScreen: (emit) => {
       sendEvent = emit;
       return {
-        ready: async () => undefined,
-        stopped: async ({ id }: { id: string }) => { stopped.push(id); },
-        current: async (asked: { lease: string }) => ({ current: asked.lease === lease }),
-        prepare: async (asked: { lease: string; label: string }) => {
-          if (asked.lease !== lease || asked.label !== "Create") return {};
+        ready: () => Promise.resolve(undefined),
+        stopped: ({ id }: { id: string }) => { stopped.push(id); return Promise.resolve(); },
+        current: (asked: { lease: string }) => Promise.resolve({ current: asked.lease === lease }),
+        prepare: (asked: { lease: string; label: string }) => {
+          if (asked.lease !== lease || asked.label !== "Create") return Promise.resolve({});
           const nonce = crypto.randomUUID();
           prepared.push(nonce);
-          return { nonce, title: "Create folder", detail: `${draftName} in Documents` };
+          return Promise.resolve({ nonce, title: "Create folder", detail: `${draftName} in Documents` });
         },
-        commit: async (asked: { lease: string; nonce: string }) => {
-          if (asked.lease !== lease || asked.nonce !== prepared.at(-1)) return { applied: false };
+        commit: (asked: { lease: string; nonce: string }) => {
+          if (asked.lease !== lease || asked.nonce !== prepared.at(-1)) return Promise.resolve({ applied: false });
           createdFolders.push(draftName);
           lease = "";
-          return { applied: true };
+          return Promise.resolve({ applied: true });
         },
         review: (review: { id: string; title: string; detail: string; action?: unknown }) => new Promise((resolve) => {
           card = review;
           approve = resolve;
         }),
-        reply: async (reply: { id: string; kind: string; text?: string }) => { replies.push(reply); },
+        reply: (reply: { id: string; kind: string; text?: string }) => { replies.push(reply); return Promise.resolve(); },
       };
     },
     AlphaOverlayHost: () => ({
-      getNativeScreen: async () => {
+      getNativeScreen: () => {
         const activeDraft = currentDraft();
-        return { screen: view === "files" ? {
+        return Promise.resolve({ screen: view === "files" ? {
           view: "files", layer: "files-new-folder", revision: actions.length + 1, lease, actionable: [], reviewable: [0],
           controls: [{ role: "button", label: "Create", consequence: "outward" }],
         } : view === "workflows" ? {
@@ -100,10 +92,10 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         } : {
           view: "notes", layer: "notes-list", revision: actions.length + 1, lease,
           controls: [{ role: "button", label: layout }, { role: "field", label: "Search your notes" }],
-        } };
+        } });
       },
-      performNativeScreenAction: async (asked: { lease: string; role: string; label: string; value?: string }) => {
-        if (asked.lease !== lease) return { applied: false };
+      performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) => {
+        if (asked.lease !== lease) return Promise.resolve({ applied: false });
         actions.push(asked);
         lease = "";
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
@@ -112,8 +104,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
-        else return { applied: false };
-        return { applied: true };
+        else return Promise.resolve({ applied: false });
+        return Promise.resolve({ applied: true });
       },
     }),
   });

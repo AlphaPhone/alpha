@@ -1,26 +1,28 @@
 # The agent's Calendar actions on the phone
 
-The agent can ask to create an event in the phone's own calendar, read the
-next event, and read, change or delete the event the owner has open in
-[Calendar](./index.md). None of these runs directly: each goes first to the
+The agent can ask to create an event in the phone's own calendar, and read,
+change or delete the event the owner has open in [Calendar](./index.md). None of these runs directly: each goes first to the
 owner's card in the conversation, which the approvals area shows, then to
 Android's own review, which the owner may cancel. A new event the agent only
 proposes, or a change to an event the owner pointed at, is not one of these
 actions: it opens Calendar's own form, which the owner saves
-([editor](./editor.md)), and opening that draft needs no approval card. What
-the phone offers the agent and what it tells it back are the
-[sharing](./sharing.md) rules; this is Calendar's part of each action.
+([editor](./editor.md)), and opening that draft needs no approval card.
+The [sharing rules](./sharing.md) cover reads the owner's message asks for
+directly. A day read includes the connected calendars Calendar shows beside
+the phone's own calendar. A next-event read searches the phone's own calendar.
+The sharing rules also describe what Calendar offers the agent and what it
+tells the agent back.
 
 ## Story: Let the agent change my phone's calendar only through my reviews
 
-> As the owner, I want every Calendar action the agent takes on my phone to
-> wait for my card and the phone's own review, and to act only on the event
-> I have open.
+> As the owner, I want the agent to wait for my card and the phone's own review
+> before creating an event on my phone or reading, changing or deleting the
+> event I have open.
 
 ### One action at a time, with the screen it is bound to and what the phone's review answered
 
-An action creates an event on the phone, reads the next event, or reads,
-changes or deletes the open event. It holds the screen it is bound to,
+An action creates an event on the phone, or reads, changes or deletes the
+open event. It holds the screen it is bound to,
 whether that screen is sensitive or hidden, the event open there by its
 number (0 for none) and whether it is still as it was read, Android's
 access, the owner's card, the phone's review and how the action ended. A
@@ -28,7 +30,7 @@ deletion the phone holds for its Undo window is counted until it is sent
 or undone.
 
 ```quint
-type Action = CreateOnPhone | ReadNext | ReadOpen | ChangeOpen | DeleteOpen
+type Action = CreateOnPhone | ReadOpen | ChangeOpen | DeleteOpen
 type Screen = OnHome | OnCalendar | Elsewhere
 type Review = NotAsked | Reviewing | Cancelled | Refused | Applied | Waits | Unanswered
 type Ending = Running | Done | Failed | Unknown
@@ -47,7 +49,7 @@ pure val initial: Actions = {
 
 pure val openValues = Set(0, 1)
 
-pure def unbound(act: Action): bool = act == CreateOnPhone or act == ReadNext
+pure def unbound(act: Action): bool = act == CreateOnPhone
 
 pure def idle(s: Actions): bool = not(s.approved)
 
@@ -96,11 +98,26 @@ pure def alwaysAnActionStartsCleanAndBound(s: Actions): bool =
     and (running(s) implies not(s.holding))
 ```
 
-### Creating on the phone and reading next ask Android for access first; a refusal fails before the phone's review
+### The next event the owner shared answers the message that asked for it
 
-A refused access, or a screen that changed while access was asked, ends the
-action before the phone's calendar is called: it failed, and needs no
-review.
+Whether the phone reads the next event at once, as the owner's own message
+asked, or after the owner approves its card, the phone's answer completes
+the owner's message, as every read the owner asks for or approves does:
+the agent's answer, naming the event or saying there is none in the next
+thirty days, stands under the owner's message. A read the phone could not
+make shares nothing, and a card says so.
+
+```quint
+pure def nextAnswered(shared: bool): bool = shared
+pure def lawOnlyASharedNextEventIsAnswered(shared: bool): bool = nextAnswered(shared) iff shared
+```
+
+### Creating on the phone asks Android for access first; a refusal fails before the phone's review
+
+Android's answer to the access request belongs to the visit where the owner
+approved the card. If access is refused or the owner leaves that visit while
+the prompt is open, the action fails before the phone opens its Calendar
+review. Returning to the same screen starts a new visit.
 
 ```quint
 pure def canAccessRefused(s: Actions): bool =
@@ -111,6 +128,9 @@ pure def accessRefused(s: Actions): Actions = { ...s, ending: Failed }
 pure def canAskReview(s: Actions): bool = running(s) and s.review == NotAsked and bound(s) and (unbound(s.act) implies s.access)
 
 pure def askReview(s: Actions): Actions = { ...s, review: Reviewing }
+
+pure def lawLeavingTheApprovedScreenPreventsThePhoneReview(s: Actions): bool =
+  not(canAskReview(goAway(s)))
 
 pure def sometimesFailedBeforeTheReview(s: Actions): bool = s.ending == Failed and s.review == NotAsked
 ```

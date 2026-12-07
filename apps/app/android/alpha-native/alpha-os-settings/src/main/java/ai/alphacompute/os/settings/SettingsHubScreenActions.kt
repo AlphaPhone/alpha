@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal enum class SettingsHubSection(val route: String, val label: String, val panel: NativeSettingsScreen.Panel? = null) {
+    LOCAL_AI(AlphaSettingsRoute.LOCAL_AI, "Local AI"),
     PHONE_USE(AlphaSettingsRoute.PHONE_USE, "Phone Use & APK Control", NativeSettingsScreen.Panel.PHONE_USE),
     NOTIFICATIONS(AlphaSettingsRoute.NOTIFICATIONS, NativeSettingsScreen.NOTIFICATION_SUMMARIES, NativeSettingsScreen.Panel.NOTIFICATIONS),
     SANDBOXED_PLAY(AlphaSettingsRoute.SANDBOXED_PLAY, "Sandboxed Google Play", NativeSettingsScreen.Panel.SANDBOXED_PLAY),

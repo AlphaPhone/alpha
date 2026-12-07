@@ -111,7 +111,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const [relative, setRelative] = useState(false);
   const [days, setDays] = useState("1");
   const [revision, setRevision] = useState(0);
-  const stepForm = useRef<HTMLFormElement>(null);
+  const stepFormRef = useRef<HTMLFormElement>(null);
   const sourceTrigger = useRef<HTMLButtonElement>(null);
   const operationTrigger = useRef<HTMLButtonElement>(null);
   const revised = () => setRevision((current) => current + 1);
@@ -166,13 +166,13 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
     if (!button || !screen || !offersStep) return;
     operationTrigger.current = button;
     const release = bindScreenFill(button, (value) => {
-      const form = stepForm.current;
+      const form = stepFormRef.current;
       const chosen = options.find((item) => defaultOperations.has(item) && titles[item] === value);
       if (chosen === undefined || !form?.contains(button) || form.dataset.alphaDraftRevision !== String(revision)
         || button.getAttribute("aria-expanded") !== "false" || !screen.current()) return undefined;
       return {
         apply: () => chooseStep(chosen),
-        confirmed: () => stepForm.current === form && form.contains(button) && screen.current()
+        confirmed: () => stepFormRef.current === form && form.contains(button) && screen.current()
           && button.getAttribute("aria-expanded") === "false" && button.textContent?.trim() === value,
       };
     });
@@ -182,14 +182,14 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
     };
   };
   const choiceShown = (picker: StepPicker, form: HTMLFormElement, button: HTMLButtonElement, label: string, edit: number, open: boolean) =>
-    stepForm.current === form && picker.trigger.current === button && form.contains(button)
+    stepFormRef.current === form && picker.trigger.current === button && form.contains(button)
     && form.dataset.alphaDraftRevision === String(edit) && screen?.current() === true
     && button.getAttribute("aria-expanded") === String(open) && button.textContent?.trim() === label;
   const bindSource = (button: HTMLButtonElement | null) => {
     if (!button || !offersInput) return;
     sourceTrigger.current = button;
     const release = offersSource ? bindScreenFill(button, (value) => {
-      const form = stepForm.current;
+      const form = stepFormRef.current;
       const chosen = sourceChoices.find((choice) => choice.label === value);
       if (!form || !heldSource || !chosen || chosen === heldSource || !choiceShown(sourcePicker, form, button, heldSource.label, revision, false)) return undefined;
       return {
@@ -208,7 +208,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
     const keeping = choice === held;
     const visit = JSON.stringify([screen.draft, revision, held.value, choice.value, ...picker.choices.map(({ value }) => value)]);
     return thinScreenDestination(element, () => {
-      const form = stepForm.current;
+      const form = stepFormRef.current;
       const trigger = picker.trigger.current;
       const listbox = element.closest(`[role='listbox'][data-alpha-thin-layer='${picker.layer}']`);
       if (!form || !trigger || !listbox?.id || trigger.getAttribute("aria-controls") !== listbox.id
@@ -219,7 +219,7 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
     }, visit, "local-draft");
   };
   return (
-    <form ref={stepForm} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
+    <form ref={stepFormRef} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
       event.preventDefault();
       void submit();
     }}>
@@ -659,7 +659,7 @@ export function Authoring({ runtime, owner, offered = true, standalone }: Author
       <ConfirmDialog {...(pendingReview ? {
         screenReview: { layer: saveReviewLayer, title: "Review workflow", ref: reviewRef,
           cancel: { layer: builderLayer, ref: bindCancelReview }, confirm: mayPrepareSave ? bindSaveReview : undefined },
-      } : { withheld: true })}
+      } : { screen: "withheld" as const })}
         open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
         confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)} onCancel={() => tell(cancelReview)}>
         {state.when.preset === "Manual" ? "Runs only when you start it." : `${clock} · ${draft.zone}.`} It starts turned off.

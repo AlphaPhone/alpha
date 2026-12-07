@@ -37,7 +37,7 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     (slot) => world.platform.secureExchange?.(slot)),
     ElizaCalendar: elizaCalendar(world.calendar),
     ElizaReminders: elizaReminders(world.reminders, () => world.now),
-    ElizaCamera: elizaCamera(world.camera),
+    ElizaCamera: elizaCamera(world.camera, world.photos),
     ElizaFiles: elizaFiles(world.files),
     AlphaPhotos: alphaPhotos(world.photos),
     AlphaPhotoLibrary: alphaPhotoLibrary(world.photos),

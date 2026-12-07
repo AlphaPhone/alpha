@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
-import { ConversationRecord, type DeviceOperation } from "@elizaos/agent";
-import { Effect, Schema } from "effect";
+import type { DeviceOperation } from "@elizaos/agent";
+import { Effect } from "effect";
 import { expect, it } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
 import { fresh } from "../src/platform/preferenceDocuments.vibe";
-import { button, hardware, press, until } from "./alpha.tsx";
-import { askOnPhone, elizaOwner, enrolledPhone, finishTurn, onScreen, raiseConversation } from "./eliza/conversation.ts";
-import { type Exchange, forward } from "./eliza/forward.ts";
+import { button, press } from "./alpha.tsx";
+import { askOnPhone, bareHome, createResidentConversation, elizaOwner, finishTurn, onScreen, raiseConversation } from "./eliza/conversation.ts";
+import { forward } from "./eliza/forward.ts";
 import { plugIn } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
 
@@ -15,13 +15,7 @@ const owner = elizaOwner("phone");
 
 it('Fills the current native contact draft through Core (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const mine = owner();
-  const { world } = enrolledPhone();
-  const exchanges: Exchange[] = [];
-  const agent = forward(mine.agent.origin, mine.agent.token, exchanges);
-  const created = await agent(new Request("http://agent.phone/api/conversations", {
-    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-  }));
-  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
+  const { world, exchanges, agent, conversation } = await createResidentConversation(mine);
   const lease = crypto.randomUUID();
   const label = "Label (optional)";
   const previousLabel = "Existing contact label kept on the phone";
@@ -34,26 +28,26 @@ it('Fills the current native contact draft through Core (spec/app/assistant/cont
   const replies: { id: string; kind: string; text?: string }[] = [];
   const unplug = plugIn({
     ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
-    AlphaPreferences: () => ({ get: async () => ({ found: true, value: JSON.stringify({ ...fresh, askFirst: false }) }) }),
+    AlphaPreferences: () => ({ get: () => Promise.resolve({ found: true, value: JSON.stringify({ ...fresh, askFirst: false }) }) }),
     AlphaCoreScreen: (emit) => {
       sendEvent = emit;
       return {
-        ready: async () => undefined,
-        current: async (asked: { lease: string }) => ({ current: asked.lease === lease }),
-        review: async () => ({ approved: false }),
-        reply: async (reply: { id: string; kind: string; text?: string }) => { replies.push(reply); },
+        ready: () => Promise.resolve(undefined),
+        current: ({ lease: asked }: { lease: string }) => Promise.resolve({ current: asked === lease }),
+        review: () => Promise.resolve({ approved: false }),
+        reply: (entry: { id: string; kind: string; text?: string }) => Promise.resolve(void replies.push(entry)),
       };
     },
     AlphaOverlayHost: () => ({
-      getNativeScreen: async () => ({ screen: {
+      getNativeScreen: () => Promise.resolve({ screen: {
         view: "phone", layer: "phone-new-contact", revision: 1, lease, actionable: [0],
         controls: [{ role: "field", label }],
       } }),
-      performNativeScreenAction: async (asked: { lease: string; role: string; label: string; value?: string }) => {
+      performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) => {
         actions.push(asked);
-        if (asked.lease !== lease || asked.role !== "field" || asked.label !== label || asked.value === undefined) return { applied: false };
+        if (asked.lease !== lease || asked.role !== "field" || asked.label !== label || asked.value === undefined) return Promise.resolve({ applied: false });
         draftLabel = asked.value;
-        return { applied: true };
+        return Promise.resolve({ applied: true });
       },
     }),
   });
@@ -89,8 +83,7 @@ it('Open Phone, Contacts and the empty dial pad through Ask Alpha (spec/app/assi
       expect(document.querySelector(`section[aria-label="${view}"]`)).not.toBeNull();
     });
     await finishTurn(alpha, runtime, turn);
-    await hardware("home");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
+    await bareHome(alpha);
   }
 
   await raiseConversation(alpha, runtime);

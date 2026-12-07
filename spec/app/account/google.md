@@ -103,14 +103,21 @@ An account that a confirmed disconnect removed is said to be
 disconnected; one still listed after a disconnect is said to be still
 connected and its calendar sync resumes; a readback that failed, or that
 lists an account that is not one, leaves a disconnect unconfirmed and the
-accounts as they were. Inbox takes `shrank` as the fact that a grant was
-narrowed.
+accounts as they were. A readback that lists a new account, or an account
+allowing more than before, shows that a connection went through after all,
+so a connection said to be denied, failed or cut by a restart is no longer
+said. Inbox takes `shrank` as the fact that a grant was narrowed.
 
 ```quint
 pure def covers(a: Link, b: Link): bool = (b.read implies a.read) and (b.modify implies a.modify) and (b.send implies a.send)
 
 pure def shrank(before: List[Link], after: List[Link], except: int): bool =
   before.some(b => b.id != except and not(after.some(a => a.id == b.id and covers(a, b))))
+
+pure def grew(before: List[Link], after: List[Link]): bool =
+  after.some(a => not(before.some(b => b.id == a.id and covers(b, a))))
+
+pure def attempt(note: Note): bool = note == Denied or note == Failed or note == CutByRestart
 
 pure def unreadable(before: List[Link], after: List[Link]): List[Link] =
   before.select(b => not(holds(after, b.id)) or (b.read and not(readable(after, b.id))))
@@ -133,7 +140,8 @@ pure def listed(g: Google, ticket: int, ok: bool, links: List[Link]): Moved =
     { state: { ...g, list: R::answer(g.list, true), links: fresh, work: Resting, leaving: if (confirming) 0 else g.leaving,
         review: if (fresh != g.links) V::revise(g.review) else g.review, paused: 0,
         gone: if (dropped) g.leaving else if (holds(fresh, g.gone)) 0 else g.gone,
-        note: if (shrank(g.links, fresh, except)) Narrowed else if (dropped) Disconnected else if (confirming) StillConnected else g.note },
+        note: if (shrank(g.links, fresh, except)) Narrowed else if (dropped) Disconnected else if (confirming) StillConnected
+          else if (attempt(g.note) and grew(g.links, fresh)) Quiet else g.note },
       out: forgotten(g.links, fresh).concat(if (resumes) List(ResumeSync({ account: g.paused })) else List()) }
 ```
 
@@ -424,14 +432,16 @@ pure def sometimesANewSignInsAccounts(g: Google): bool = g.links.length() > 0 an
 ### A restart keeps the accounts last read back for the sign-in still saved, orphans an open visit, leaves a disconnect in flight unconfirmed, and reads the accounts again; with no sign-in it keeps nothing
 
 A sign-in the phone reports as changed after the restart resets the
-accounts too ([Session](./session.md)).
+accounts too ([Session](./session.md)). What became of a connection before
+the restart is not said again: a connection denied, failed or cut short
+belongs to the visit that ended with it.
 
 ```quint
 pure def canRestart(g: Google, signIn: int): bool = signIn >= 0
 
 pure def restart(g: Google, signIn: int): Moved =
   val r = { ...g, tab: O::orphaned(g.tab), work: Resting, leaving: 0, review: V::dismiss(V::revise(g.review)), list: O::retire(g.list),
-    note: if (g.work == Resting) g.note else Unconfirmed }
+    note: if (g.work != Resting) Unconfirmed else if (attempt(g.note)) Quiet else g.note }
   if (signIn > 0) reading(Resting, r)
   else { state: { ...cleared(Quiet, g), tab: O::orphaned(g.tab) }, out: forgotten(g.links, List()) }
 

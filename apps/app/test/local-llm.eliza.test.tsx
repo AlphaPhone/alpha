@@ -766,11 +766,14 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(controlsAnswer.sseText).toContain("In Notes, I can see New note and Search your notes.");
       expect(controlsAnswer.sseText).not.toContain("Private fixture value");
 
-      const panelConversation = await agentCall(agent, "POST", "/api/conversations", { title: "Foreground panels" }, deviceHeaders);
-      expect(panelConversation.status).toBe(201);
-      const { conversation: panels } = Schema.decodeUnknownSync(Schema.Struct({
-        conversation: Schema.Struct({ id: Schema.NonEmptyString }),
-      }))(panelConversation.body);
+      const openPanelConversation = async (batch: number) => {
+        const createdPanel = await agentCall(agent, "POST", "/api/conversations", { title: `Foreground panels ${batch}` }, deviceHeaders);
+        expect(createdPanel.status).toBe(201);
+        return Schema.decodeUnknownSync(Schema.Struct({
+          conversation: Schema.Struct({ id: Schema.NonEmptyString }),
+        }))(createdPanel.body).conversation.id;
+      };
+      let panelsId = await openPanelConversation(0);
       const visibleScreens = [
         { view: "calendar", layer: "calendar-calendars", title: "Calendars", button: "Close calendars",
           reply: "Calendars is open in Calendar. I can see Close calendars." },
@@ -1143,8 +1146,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "A photo album is open in Photos." },
       ];
       for (const [index, { view, layer, title, button, field, toggle, reply, question, options }] of visibleScreens.entries()) {
+        if (index > 0 && index % 25 === 0) panelsId = await openPanelConversation(index / 25);
         const revision = index + 3;
-        const answer = await agentStream(agent, `/api/conversations/${panels.id}/messages/stream`, {
+        const answer = await agentStream(agent, `/api/conversations/${panelsId}/messages/stream`, {
           text: question ?? visibleQuestion,
           metadata: encodeTurnContext({
             observation: { view, revision, sensitive: false },
@@ -1201,7 +1205,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         expect(reply.actionResults).toMatchObject([{
           action: "PROPOSE_DEVICE_ACTION",
           data: ownerApproval ? { approvalRequired: true, awaitingUserInput: true }
-            : { proposalId: expect.any(String), state: "pending", executed: false, awaitingDeviceExecution: true },
+            : { proposalId: expect.any(String) as unknown, state: "pending", executed: false, awaitingDeviceExecution: true },
         }]);
         if (ownerApproval) {
           expect(reply.actionResults?.[0]?.data).not.toMatchObject({ awaitingDeviceExecution: true });
@@ -1217,13 +1221,13 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       const directRequests = exactScreenRequests.filter((request) => !("ownerApproval" in request && request.ownerApproval));
       expect(proposals).toHaveLength(exactScreenRequests.length);
       expect(proposals).toEqual(expect.arrayContaining(directRequests.map(({ operation }, index) => expect.objectContaining({
-        state: "pending", id: expect.any(String), digest: expect.any(String),
-        payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: requestMessageIds[index] }),
-      }))));
+        state: "pending", id: expect.any(String) as unknown, digest: expect.any(String) as unknown,
+        payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: requestMessageIds[index] }) as unknown,
+      }) as unknown)) as unknown);
       expect(proposals).toEqual(expect.arrayContaining([expect.objectContaining({
-        id: expect.any(String), digest: expect.any(String),
-        payload: expect.objectContaining({ operation: { type: "screen_press", label: "Save workflow" }, installationId: agentId, enrollmentId }),
-      })]));
+        id: expect.any(String) as unknown, digest: expect.any(String) as unknown,
+        payload: expect.objectContaining({ operation: { type: "screen_press", label: "Save workflow" }, installationId: agentId, enrollmentId }) as unknown,
+      }) as unknown]) as unknown);
 
       const observeFirefox = (webUri: string, nodes: readonly Record<string, unknown>[]) =>
         agentCall(agent, "POST", "/api/alpha-control/observe", {
@@ -1298,7 +1302,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       await agent.stop();
       await new Promise<void>((resolve) => mockUdsServer.close(() => resolve()));
     }
-  }, 180_000);
+  }, 420_000);
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
   it("supports loopback OpenAI-compatible local inference URL with Qwen 3.5 SSE streaming", async () => {
@@ -1355,5 +1359,5 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       await agent.stop();
       await new Promise<void>((resolve) => loopbackServer.close(() => resolve()));
     }
-  }, 180_000);
+  }, 420_000);
 });

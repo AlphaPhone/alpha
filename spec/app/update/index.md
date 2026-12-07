@@ -146,7 +146,8 @@ sign-in card by the account. The page reads no audio mode: audio counts as
 normal while no call is up, and Alpha's updater itself reads Android's
 audio mode, the window's focus (which the notification shade takes) and the
 lock before it commits. `asked` says the running
-check came from Settings; `note` is what Settings says after such a check.
+check is Check for updates', from Settings or Ask Alpha, started by it or
+taken over; `note` is what Settings says after such a check.
 `misses` counts the checks that failed in a row, `deferrals` the automatic
 updates Android put off in a row, and `retryAt` is when the next may start.
 `others` is the highest launcher version the last understood manifest
@@ -355,18 +356,23 @@ pure def poll(s: Updates, now: int): Acted =
   { state: { ...s, check: c, asked: false }, out: List(CheckFeed({ ticket: c.ticket })) }
 ```
 
-### Check for updates checks at once, unless a check or an install is under way
+### Check for updates checks at once, takes over a check Alpha started on its own, and waits during an install or its own check
 
 Ask Alpha showing the Alpha updates view starts the same check, with
-Settings on General, where its answer shows as the press's would.
+Settings on General at the update rows, where its answer shows as the
+press's would. A check Alpha started on its own may already be under way:
+Check for updates, from Settings or from Ask Alpha, then takes that check
+as its own instead of being refused, so its answer says what it found.
 
 ```quint
-pure def canCheckNow(s: Updates): bool = free(s)
+pure def canCheckNow(s: Updates): bool = not(s.installing) and not(s.check.status == R::Loading and s.asked)
 
 pure def checkNow(s: Updates): Acted =
   val c = R::ask(s.check)
-  { state: { ...s, check: c, asked: true, note: Silent }, out: List(CheckFeed({ ticket: c.ticket })) }
+  if (s.check.status == R::Loading) { state: { ...s, asked: true, note: Silent }, out: List() }
+  else { state: { ...s, check: c, asked: true, note: Silent }, out: List(CheckFeed({ ticket: c.ticket })) }
 ```
+
 
 ### Only one check is ever under way, and never during an install
 
@@ -865,6 +871,41 @@ pure def signedForAnotherBuild(s: Updates): bool = not(applies(s)) and s.others 
 pure def noteIsTrouble(s: Updates): bool =
   s.note == CouldNotCheck or s.note == NeedsPermission or s.note == CouldNotStart
     or (s.note == NothingNew and signedForAnotherBuild(s))
+```
+
+## Story: Ask Alpha about my version and updates
+
+> As the owner, I want Alpha to tell me which version I am on and what its
+> update channel last offered this phone, as Settings would show it.
+
+### Each turn tells the agent the installed build and what the last check found: an update that installs here, nothing newer, a newer build signed with another key, a check that failed, or an install under way
+
+What Alpha holds is told beside every turn
+([Assistant context](../assistant/context.md), "A turn carries what the
+phone reads of itself as it is sent: the battery, the volumes, the
+appearance, the text size, the account signed in and Alpha's version and
+update"), so the agent answers "Am I up to date?", "How do I install it?"
+and "What version am I on?" from it, and an update signed with another key
+is said to be one Android cannot install on this phone. When the latest check
+failed, Alpha says so even if Settings still shows an offer saved earlier.
+Before the first check nothing is said of an update.
+
+```quint
+type Finding = Unchecked | Installable | NothingNewer | OtherKey | CheckFailed | InstallingIt
+
+pure def finding(s: Updates): Finding =
+  if (s.installing) InstallingIt
+  else if (s.checked == Missed) CheckFailed
+  else if (applies(s)) Installable
+  else if (signedForAnotherBuild(s)) OtherKey
+  else if (s.checked == Fine) NothingNewer
+  else Unchecked
+
+pure def lawAnUpdateIsToldInstallableOnlyWhenItApplies(s: Updates): bool =
+  finding(s) == Installable implies (applies(s) and installRowShown(s))
+
+pure def lawAFailedLatestCheckIsTold(s: Updates): bool =
+  (s.checked == Missed and not(s.installing)) implies finding(s) == CheckFailed
 ```
 
 ### What the simulator tries

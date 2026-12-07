@@ -352,22 +352,25 @@ pure def showAppInfo(h: Home, app: str, shell: S::Shell, drawer: D::Drawer, now:
 > As the owner, I want a tap to open the app once, and to be told why when
 > Android would not open it.
 
-### A tap on one of Alpha's own tiles on bare Home asks the shell to open that app, never while Home is being edited
+### A tap on one of Alpha's own tiles on Home, bare or under Ask Alpha's sheet, asks the shell to open that app, never while Home is being edited
 
 A request to open the app belongs to the Shell route that admitted the tap.
+While Talk keeps the sheet up, the tiles above it stay in reach, and the
+app opens under the sheet with the conversation still going.
 
 ```quint
 pure def tilesShown(h: Home, shell: S::Shell): List[T::Tile] =
   if (h.host == AssistantOnly) List() else h.tiles.favourites.select(t => T::there(h.installed.apps, shell, t))
 
 pure def canOpenTile(h: Home, view: S::View, shell: S::Shell, by: Actor): bool =
-  by == Owner and not(h.editing) and S::layers(shell) == 0 and tilesShown(h, shell).some(t => T::shows(t, view))
+  by == Owner and not(h.editing) and S::homeShowing(shell) and (shell.assistant == S::Bar or shell.assistant == S::Sheet)
+    and tilesShown(h, shell).some(t => T::shows(t, view))
 
 pure def openTile(h: Home, view: S::View, shell: S::Shell, by: Actor): Moved =
   { state: h, out: List(Go({ view: view, route: shell.route, beside: false })) }
 ```
 
-### An Alpha tile beside the landscape Ask sheet opens its app and lowers Ask Alpha to rest
+### An Alpha tile beside the landscape Ask sheet opens its app beside that sheet
 
 The uncovered Home pane on a landscape phone can open one of Alpha's own
 apps. The same Shell route and layout must
@@ -734,12 +737,12 @@ pure def lawWhatTheShellLeavesBehindCloses(home: Home, shell: S::Shell): bool =
     (shellMoved(home, shell).state.editing == (home.editing and not(leavesEdit(shell))))
 ```
 
-### The bare Home controls stay off under a layer of the shell
+### Editing and the pull stay off under a layer of the shell, and a tile opens under nothing but Ask Alpha's sheet
 
 ```quint
 pure def lawNothingStartsUnderALayer(home: Home, shell: S::Shell, view: S::View): bool =
   S::layers(shell) > 0 implies (not(canBeginEditing(home, shell, false, Owner)) and not(canPullDown(home, shell, false, Owner))
-    and not(canOpenTile(home, view, shell, Owner)))
+    and (canOpenTile(home, view, shell, Owner) implies (shell.assistant == S::Sheet and S::homeShowing(shell))))
 ```
 
 ### Home is edited only once its tiles are read, with Add to Home inside editing

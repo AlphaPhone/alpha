@@ -357,6 +357,30 @@ public final class VirtualDisplaySessionManager {
         return updated;
     }
 
+    /** Resume foreground execution after the owner completes human takeover. */
+    public SessionSnapshot resumeAfterTakeover() {
+        SessionSnapshot updated;
+        synchronized (lock) {
+            if (current.state != SessionState.PAUSED_FOR_TAKEOVER) {
+                return current;
+            }
+            updated = new SessionSnapshot(
+                current.sessionId,
+                current.packageName,
+                ExecutionMode.FOREGROUND,
+                Display.DEFAULT_DISPLAY,
+                SessionState.RUNNING,
+                TakeoverReason.NONE,
+                "takeover_resumed",
+                current.fellBackToForeground,
+                current.surfacedToForeground
+            );
+            current = updated;
+        }
+        notifyListener(updated);
+        return updated;
+    }
+
     /** Capture the active session's display (DEFAULT_DISPLAY or managed VirtualDisplay). */
     public byte[] captureActiveDisplay(int maxWidth, int jpegQuality) {
         SessionSnapshot snap = currentSnapshot();

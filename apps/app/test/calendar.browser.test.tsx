@@ -13,9 +13,27 @@ import { createReminderItem } from "../src/reminders/reminders.vibe";
 import { DEFAULT_LIST_ID } from "../src/reminders/store.ts";
 import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
 import { holdHomeRole, scene } from "./fakes/scene.ts";
-import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, proposeDirect, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
+
+async function openCalendarAssistant(
+  prepare: (world: ReturnType<typeof scene>) => ReturnType<typeof textReview>,
+) {
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
+  holdHomeRole(world);
+  world.calendar.granted = true;
+  const review = prepare(world);
+  world.telephony.textReview = review;
+  world.ask.metadata = [];
+  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar"));
+  const assistantRuntime = assistant.runtime(alpha);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Calendar" })));
+  return { alpha, world, review, assistantRuntime };
+}
 
 afterEach(async () => {
   await closeAll();
@@ -26,20 +44,12 @@ afterEach(async () => {
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 // spec/app/calendar/index.md, "Story: Look at an event"
 it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
-  holdHomeRole(world);
-  world.calendar.granted = true;
   const title = "Design review";
-  const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
-  world.calendar.phoneEvents.push({ id: "1", calendarId: "local", title, begin, end: begin + 3_600_000, allDay: false, recurring: false });
-  const review = textReview(world.notes.owner, "edit-calendar-event", { type: "screen_press", label: "Edit event" });
-  world.telephony.textReview = review;
-  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar"));
-  const assistantRuntime = assistant.runtime(alpha);
-  await coverLifted(alpha);
-  await setAskFirst(alpha, false);
-  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Calendar" })));
+  const { alpha, world, review, assistantRuntime } = await openCalendarAssistant((sceneWorld) => {
+    const begin = dayStart(civilDay(sceneWorld.now)) + 9 * 3_600_000;
+    sceneWorld.calendar.phoneEvents.push({ id: "1", calendarId: "local", title, begin, end: begin + 3_600_000, allDay: false, recurring: false });
+    return textReview(sceneWorld.notes.owner, "edit-calendar-event", { type: "screen_press", label: "Edit event" });
+  });
 
   await page.getByRole("button", { name: /^Design review,/ }).click();
   await page.getByRole("button", { name: "Event actions", exact: true }).click();
@@ -72,10 +82,7 @@ it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Wr
     await until(alpha, assistantRuntime, Conversation, (state) => state.turn.reply === "Complete");
     if (openFormConversation.query() !== null) await openFormConversation.click();
     world.ask.nextReplyChunks = ["Continuing in the calendar editor."];
-    world.ask.nextActions = () => {
-      alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
-      return [directProposal(id)];
-    };
+    world.ask.nextActions = proposeDirect(world, review, id, operation);
     await formComposer.fill(prompt);
     await formSend.click();
   };
@@ -103,24 +110,16 @@ it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Wr
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move through the days")', async () => {
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
-  holdHomeRole(world);
-  world.calendar.granted = true;
   const date = new Date(2026, 11, 8);
   const dayLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(date).replace(",", "");
   const monthName = new Intl.DateTimeFormat(undefined, { month: "long" });
-  const review = textReview(world.notes.owner, "fill-calendar-month", { type: "screen_fill", label: "Calendar month", value: monthName.format(date) });
-  alsoPending(review, "stale-calendar-next", { type: "screen_press", label: "Next month" });
-  alsoPending(review, "pick-calendar-day", { type: "screen_press", label: dayLabel });
-  world.telephony.textReview = review;
-  world.ask.metadata = [];
-  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar"));
+  const { alpha, world, review, assistantRuntime } = await openCalendarAssistant((sceneWorld) => {
+    const picked = textReview(sceneWorld.notes.owner, "fill-calendar-month", { type: "screen_fill", label: "Calendar month", value: monthName.format(date) });
+    alsoPending(picked, "stale-calendar-next", { type: "screen_press", label: "Next month" });
+    alsoPending(picked, "pick-calendar-day", { type: "screen_press", label: dayLabel });
+    return picked;
+  });
   const calendarRuntime = calendar.runtime(alpha);
-  const assistantRuntime = assistant.runtime(alpha);
-  await coverLifted(alpha);
-  await setAskFirst(alpha, false);
-  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Calendar" })));
   await until(alpha, assistantRuntime, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Calendar");
 
   const chooseDate = page.getByRole("button", { name: /^Choose date:/ });
@@ -146,7 +145,7 @@ it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move th
   await ask(`Fill Calendar month with ${monthName.format(date)}`);
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-calendar-month" })]);
   await expect.element(month).toHaveValue("11");
-  const described = world.ask.metadata.at(-1);
+  const described = world.ask.metadata?.at(-1);
   expect(described).toMatchObject({ screen: { view: "calendar", layer: "Choose calendar date" } });
   expect(described).toHaveProperty("screen.controls", expect.arrayContaining([
     expect.objectContaining({ role: "field", label: "Calendar month", value: monthName.format(world.now) }),
@@ -250,7 +249,7 @@ it('Opens timed and all-day events in another column when the selected day is em
   const { alpha } = await open(world, only("view:Calendar"));
   const view = calendar.runtime(alpha);
   const current = () => view.runPromise(Effect.flatMap(View, (machine) => machine.get()));
-  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Calendar" })));
+  await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Calendar" })));
   await until(alpha, view, View, (state) => state.wide && state.phone.status === "Loaded" && state.phoneRows === 0);
   const before = await current();
   const main = document.querySelector("main");
@@ -328,7 +327,7 @@ it('Shows the selected day across a wide canvas and at large text (spec/app/cale
   await page.viewport(1280, 800);
   const { alpha } = await open(world, only("view:Calendar"));
   const view = calendar.runtime(alpha);
-  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Calendar" })));
+  await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Calendar" })));
   await until(alpha, view, View, (state) => state.wide && state.phoneRows === 3);
   await until(alpha, alpha.runtime, Reminders, (state) => state.sync.status === "Loaded");
   await alpha.runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Agenda reminder", notes: "", dueDate: "2026-11-25", dueMinute: 570, alertMinutes: null }));
@@ -384,7 +383,7 @@ it("Keeps Calendar new-event and Clock add-alarm controls clear of Ask Alpha wit
   const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar", "view:Clock"));
   await coverLifted(alpha);
 
-  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Calendar" })));
+  await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Calendar" })));
   await expect.element(page.getByRole("button", { name: "New event", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "New event", exact: true }).click();
   const eventRegion = page.getByRole("region", { name: "Event details" });

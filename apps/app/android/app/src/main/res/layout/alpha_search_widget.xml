@@ -12,6 +12,7 @@
     android:paddingBottom="12dp">
 
     <ImageView
+        android:id="@+id/alpha_search_widget_dot"
         android:layout_width="12dp"
         android:layout_height="12dp"
         android:contentDescription="@null"

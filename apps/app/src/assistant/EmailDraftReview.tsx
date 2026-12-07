@@ -51,7 +51,7 @@ function Recipients({ addresses }: { addresses: readonly string[] }) {
 /**
  * Inline email draft review card in Ask Alpha, styled after `SmsReviewCard`: one grey rounded tile with two rows.
  * A draft Inbox could take opens at once and its card arrives settled; the pending card is what the owner sees when it
- * could not (signed out, Gmail not connected, another draft open).
+ * could not (signed out, Gmail not connected, or a draft open that cannot be set aside).
  * Shows From (when connected), every recipient in full, optional Subject, the body in a clean white box, and an honest
  * status note with Alpha blue `Open draft` (or `Open Inbox` when Gmail is unavailable) plus `Decline`.
  * Settled cards stay with their conversation showing the drafted content and honest status (`Opened in Inbox.` or `Not sent.`).

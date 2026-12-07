@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { elizaCloudRoutes, tableProblems } from "@repo/cloud";
 import { afterAll, describe, expect, it } from "vitest";
 import capacitorConfig from "../capacitor.config.ts";
 import { type BackgroundEnv, backgroundAdmitted, backgroundQuarantined, maxBackgroundFailures } from "../gen/app__update.ts";
+import { keepGzipAssets } from "../scripts/apk-tools.ts";
 
 const androidApp = join(import.meta.dirname, "../android/app");
 const host = join(androidApp, "src/main/java/ai/alphacompute/alphaphone");
@@ -611,5 +613,27 @@ describe("Native launcher OTA policy, staging, quarantine, barrier and durable p
 
     const endpoint = readFileSync(join(host, "LauncherUpdateEndpoint.java"), "utf8");
     expect(endpoint).toContain("if (!BuildConfig.DEBUG) return BuildConfig.ALPHA_UPDATE_MANIFEST_URL;");
+  });
+});
+
+// spec/app/files/scan.md, "Story: Read and correct the text on a page"
+describe("Read and correct the text on a page", () => {
+  it("wraps the packaged .gz text recognition data once more so the Android asset merge keeps its bytes and name", () => {
+    const dir = mkdtempSync(join(tmpdir(), "alpha-keep-gzip-"));
+    try {
+      const ocrDir = join(dir, "ocr");
+      mkdirSync(ocrDir, { recursive: true });
+      writeFileSync(join(ocrDir, "eng.traineddata.gz"), "raw-gzip-bytes");
+      writeFileSync(join(ocrDir, "plain.txt"), "unchanged");
+
+      keepGzipAssets(dir);
+      keepGzipAssets(dir);
+
+      expect(readdirSync(ocrDir).sort()).toEqual(["eng.traineddata.gz.gz", "plain.txt"]);
+      expect(gunzipSync(readFileSync(join(ocrDir, "eng.traineddata.gz.gz"))).toString("utf8")).toBe("raw-gzip-bytes");
+      expect(readFileSync(join(ocrDir, "plain.txt"), "utf8")).toBe("unchanged");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

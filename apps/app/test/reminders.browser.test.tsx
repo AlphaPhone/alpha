@@ -8,9 +8,9 @@ import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import { holdHomeRole, scene, services } from "./fakes/scene.ts";
-import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
-import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, reviewProposal, setAskFirst } from "./review-support.tsx";
+import { bindDirect, deviceReceipts, directProposal, proposeDirect, reviewProposal, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
@@ -49,10 +49,10 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   await expect.poll(async () => {
     await later(alpha, 150);
     return review.receipts;
-  }, { timeout: 10_000 }).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-list-name" })]);
+  }, { timeout: 10_000 }).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-list-name" }) as unknown]);
   const draft = world.ask.metadata.at(-1);
   expect(draft).toMatchObject({ screen: { view: "reminders", layer: "New list" } });
-  expect(draft).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Name", role: "field" })]));
+  expect(draft).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Name", role: "field" }) as unknown]) as unknown);
   await expect.element(name).toHaveValue("Weekend errands");
   expect(world.reminders.lists.map(({ name }) => name)).toEqual(original);
 
@@ -67,7 +67,7 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   await expect.element(dock.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
   const create = world.ask.metadata.at(-1);
   expect(create).toHaveProperty("screen.layer", "New list");
-  expect(create).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Create list", consequence: "outward" })]));
+  expect(create).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Create list", consequence: "outward" }) as unknown]) as unknown);
   expect(review.receipts).toHaveLength(1);
   expect(world.reminders.lists.map(({ name }) => name)).toEqual(original);
   await dock.getByRole("button", { name: "Decline", exact: true }).click();
@@ -84,7 +84,13 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   const confirmation = page.getByRole("dialog", { name: /^Delete .*Archived errands/ });
   await expect.element(confirmation.getByRole("button", { name: "Delete list", exact: true })).toBeVisible();
   await expect.element(confirmation.getByRole("region", { name: "Ask Alpha", exact: true })).not.toBeInTheDocument();
-  expect(seeScreen(document)).toEqual({ controls: [], text: "" });
+  const described = seeScreen(document);
+  expect(described?.layer).toBe("Delete “Archived errands”?");
+  expect(described?.controls.map(({ control }) => control)).toEqual([
+    { role: "button", label: "Delete list", consequence: "destructive", answers: true },
+    { role: "button", label: "Cancel" },
+    { role: "button", label: "Cancel delete list" },
+  ]);
   await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect.element(confirmation).not.toBeInTheDocument();
   expect(world.reminders.lists.map(({ name }) => name)).toEqual(original);
@@ -159,7 +165,7 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
     expect(currentBridge.perform(id)).toBe("refused");
     expect(currentBridge.prepare(id)).toBe("pending");
     await expect.poll(() => currentBridge.reviewStatus(id)).toMatchObject({ status: "prepared", reviewTitle: "Save list",
-      reviewDetail: expect.stringContaining(`Save “${previousName}” as “${nextName}”.`) });
+      reviewDetail: expect.stringContaining(`Save “${previousName}” as “${nextName}”.`) as unknown });
     const review = currentBridge.reviewStatus(id);
     if (typeof review === "string") throw new Error("The exact list review was not prepared");
     return { currentBridge, nonce: review.reviewNonce };
@@ -217,7 +223,7 @@ it('Works a packaged Reminders list draft (spec/app/reminders/index.md, "Story: 
   expect(createBridge.perform(createId)).toBe("refused");
   expect(createBridge.prepare(createId)).toBe("pending");
   await expect.poll(() => createBridge.reviewStatus(createId)).toMatchObject({ status: "prepared", reviewTitle: "Create list",
-    reviewDetail: expect.stringContaining('Create “Review fixture errands”.') });
+    reviewDetail: expect.stringContaining('Create “Review fixture errands”.') as unknown });
   const createReview = createBridge.reviewStatus(createId);
   if (typeof createReview === "string") throw new Error("The exact new list review was not prepared");
   expect(world.reminders.lists).toHaveLength(2);
@@ -257,48 +263,44 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   const send = async (prompt: string, next: () => readonly unknown[]) => {
     const openConversation = dock.getByRole("button", { name: "Open conversation", exact: true });
     if (openConversation.query() !== null) await openConversation.click();
+    Object.assign(world.ask, { nextReplyChunks: ["Working on the open reminder."], nextActions: next });
     await composer.fill(prompt);
-    world.ask.nextReplyChunks = ["Working on the open reminder."];
-    world.ask.nextActions = next;
     await dock.getByRole("button", { name: "Send", exact: true }).click();
-    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+    await until(alpha, asking, Conversation, ({ turn }) => turn.reply === "Complete");
   };
-  const propose = (id: string, operation: Parameters<typeof alsoPending>[2]) => () => {
-    alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
-    return [directProposal(id)];
-  };
+  const propose = (id: string, operation: Parameters<typeof proposeDirect>[3]) => proposeDirect(world, review, id, operation);
 
   await send(`Fill Title with ${title}`, () => bindDirect(world, review));
-  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "fill-reminder-title", outcome: "applied" })]);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "fill-reminder-title", outcome: "applied" }) as unknown]);
   await expect.element(name).toHaveValue(title);
 
   await send("Press Time", propose("open-reminder-time", { type: "screen_press", label: "Time" }));
   expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
-    expect.objectContaining({ label: "Time", role: "toggle", value: "off" }),
-  ]));
-  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "open-reminder-time", outcome: "applied" })]));
+    expect.objectContaining({ label: "Time", role: "toggle", value: "off" }) as unknown,
+  ]) as unknown);
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "open-reminder-time", outcome: "applied" }) as unknown]) as unknown);
   const dueTime = form.getByLabelText("Due time", { exact: true });
   await expect.element(dueTime).toHaveValue("09:00");
   await send("Fill Due time with 14:30", propose("fill-reminder-time", { type: "screen_fill", label: "Due time", value: "14:30" }));
-  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-reminder-time", outcome: "applied" })]));
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "fill-reminder-time", outcome: "applied" }) as unknown]) as unknown);
   await expect.element(dueTime).toHaveValue("14:30");
 
   await send("Press Repeat", propose("open-reminder-repeat", { type: "screen_press", label: "Repeat" }));
-  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "reminders", text: expect.stringContaining("New reminder"), controls: expect.arrayContaining([
-    expect.objectContaining({ label: "Repeat", role: "button", value: "Never" }),
-    expect.objectContaining({ label: "Alert", role: "button", value: "At due time" }),
-    expect.objectContaining({ label: "List", role: "button", value: "Reminders" }),
-    expect.objectContaining({ label: "Priority", role: "button", value: "None" }),
-    expect.objectContaining({ label: "Save", role: "button", consequence: "outward" }),
-  ]) } });
-  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "open-reminder-repeat", outcome: "applied" })]));
+  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "reminders", text: expect.stringContaining("New reminder") as unknown, controls: expect.arrayContaining([
+    expect.objectContaining({ label: "Repeat", role: "button", value: "Never" }) as unknown,
+    expect.objectContaining({ label: "Alert", role: "button", value: "At due time" }) as unknown,
+    expect.objectContaining({ label: "List", role: "button", value: "Reminders" }) as unknown,
+    expect.objectContaining({ label: "Priority", role: "button", value: "None" }) as unknown,
+    expect.objectContaining({ label: "Save", role: "button", consequence: "outward" }) as unknown,
+  ]) as unknown } });
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "open-reminder-repeat", outcome: "applied" }) as unknown]) as unknown);
   await expect.element(repeat.getByRole("button", { name: "Weekends", exact: true })).toBeVisible();
 
   await send("Press Weekends", propose("choose-reminder-weekends", { type: "screen_press", label: "Weekends" }));
-  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "reminders", text: expect.stringContaining("Repeat"), controls: expect.arrayContaining([
-    expect.objectContaining({ label: "Weekends", role: "toggle" }),
-  ]) } });
-  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "choose-reminder-weekends", outcome: "applied" })]));
+  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "reminders", text: expect.stringContaining("Repeat") as unknown, controls: expect.arrayContaining([
+    expect.objectContaining({ label: "Weekends", role: "toggle" }) as unknown,
+  ]) as unknown } });
+  await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({ operationId: "choose-reminder-weekends", outcome: "applied" }) as unknown]) as unknown);
   await expect.element(form.getByRole("button", { name: /^Repeat.*Weekends/ })).toBeVisible();
   expect(world.reminders.items).toEqual([]);
 
@@ -311,7 +313,7 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   await approve.click();
   await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({
     operationId: "stale-reminder-save", outcome: "failed", code: NOT_DISPATCHED,
-  })]));
+  }) as unknown]) as unknown);
   expect(world.reminders.items).toEqual([]);
 
   await send("Press Save", propose("review-reminder-save", { type: "screen_press", label: "Save" }));

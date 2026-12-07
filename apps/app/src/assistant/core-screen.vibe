@@ -1,14 +1,13 @@
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+// eslint-disable-next-line @typescript-eslint/consistent-type-imports -- ConversationRecord is the schema `schema CoreTurn` decodes with, a value the projection ESLint reads does not show
 import { ConversationRecord, NOT_DISPATCHED, TurnController, encodeTurnContext, learnPeer, mayRunDirectly, notLearned, readOperation, sendsOptionalFields, statusRead, type ExecutorCall } from "@elizaos/agent"
-import { Agent, relayedAgent } from "../platform/agent.vibe"
-import { getNativeScreen, performNativeScreenAction, type NativeScreenAction } from "../platform/contextBridge.vibe"
-import { choicesDocument, preferenceKeys } from "../platform/preferenceDocuments.vibe"
+import { Agent, choicesDocument, getNativeScreen, performNativeScreenAction, preferenceKeys, relayedAgent, type NativeScreenAction } from "../platform/index.vibe"
 import { coreScreenEnrollment, proposedReview } from "./media-review.vibe"
 import { nativeScreenShown, screenRunNow, screenVisit, screenWords, type ScreenOperation } from "./screen-control.vibe"
 
 module native {
   import { registerPlugin } from "@capacitor/core"
-  import type { NativeScreenAction } from "../platform/contextBridge.vibe"
+  import type { NativeScreenAction } from "../platform/index.vibe"
 
   interface CoreScreenBridge {
     addListener(event: "turn" | "stop", heard: (value: unknown) => void): Promise<{ remove(): Promise<void> }>

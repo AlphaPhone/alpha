@@ -73,6 +73,11 @@ public final class SandboxedPlayPolicy {
         boolean hasMultipleSigners,
         List<String> signerSha256s
     ) {
+        public PackageInspection {
+            signerSha256s = signerSha256s == null
+                ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(signerSha256s));
+        }
         /** Returns a clean absent package snapshot. */
         public static PackageInspection absent(String packageName) {
             return new PackageInspection(
@@ -157,11 +162,29 @@ public final class SandboxedPlayPolicy {
         }
     }
 
+    /** Returns true only when {@code apkFileName} is a safe bare APK filename without traversal. */
+    public static boolean isSafeApkFileName(String apkFileName) {
+        return apkFileName != null
+            && !apkFileName.contains("..")
+            && SAFE_APK_FILENAME.matcher(apkFileName).matches();
+    }
+
     /** Returns true only when {@code sourceDir} points into the unprivileged {@code /data/app/} partition. */
     public static boolean isSandboxedLocation(String sourceDir) {
-        return sourceDir != null
-            && sourceDir.startsWith("/data/app/")
-            && !sourceDir.contains("..");
+        if (sourceDir == null
+            || !sourceDir.startsWith("/data/app/")
+            || sourceDir.length() <= "/data/app/".length()
+            || sourceDir.contains("..")
+            || sourceDir.contains("\\")) {
+            return false;
+        }
+        for (int i = 0; i < sourceDir.length(); i++) {
+            char ch = sourceDir.charAt(i);
+            if (ch < 0x20 || ch == 0x7f) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Computes a fail-closed sandbox audit across GmsCompat, installer, and all three Google packages. */
@@ -354,18 +377,25 @@ public final class SandboxedPlayPolicy {
 
     /** Computes lowercase hexadecimal SHA-256 digest of raw bytes. */
     public static String sha256Hex(byte[] bytes) {
+        if (bytes == null) {
+            throw new IllegalArgumentException("bytes must not be null");
+        }
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hashed = digest.digest(bytes);
-            StringBuilder out = new StringBuilder(hashed.length * 2);
-            for (byte value : hashed) {
-                out.append(Character.forDigit((value >> 4) & 0xf, 16));
-                out.append(Character.forDigit(value & 0xf, 16));
-            }
-            return out.toString();
+            return bytesToHex(hashed);
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException("SHA-256 unavailable", impossible);
         }
+    }
+
+    static String bytesToHex(byte[] hashed) {
+        StringBuilder out = new StringBuilder(hashed.length * 2);
+        for (byte value : hashed) {
+            out.append(Character.forDigit((value >> 4) & 0xf, 16));
+            out.append(Character.forDigit(value & 0xf, 16));
+        }
+        return out.toString();
     }
 
     /** Constant-time equality comparison for lowercase/uppercase hex SHA-256 strings. */
@@ -385,9 +415,7 @@ public final class SandboxedPlayPolicy {
         if (entry.versionCode() <= 0L) {
             return ValidationOutcome.fail("INVALID_VERSION", "versionCode must be positive");
         }
-        if (entry.apkFileName() == null
-            || entry.apkFileName().contains("..")
-            || !SAFE_APK_FILENAME.matcher(entry.apkFileName()).matches()) {
+        if (!isSafeApkFileName(entry.apkFileName())) {
             return ValidationOutcome.fail("UNSAFE_FILENAME", "Unsafe APK filename: " + entry.apkFileName());
         }
         if (entry.sizeBytes() <= 0L || entry.sizeBytes() > MAX_SINGLE_APK_BYTES) {

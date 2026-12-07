@@ -214,6 +214,13 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const names = useStore(texts, namesOf);
   const pendingSearchRef = useRef<Promise<unknown>>(Promise.resolve());
   const searchGenRef = useRef(0);
+  const [searchGeneration, setSearchGeneration] = useState(0);
+  const bumpSearchGen = () => {
+    const next = searchGenRef.current + 1;
+    searchGenRef.current = next;
+    setSearchGeneration(next);
+    return next;
+  };
   const trackSearch = (sent: Promise<unknown>) => {
     const prev = pendingSearchRef.current;
     pendingSearchRef.current = Promise.all([prev, sent.catch(() => undefined)]).then(() => undefined);
@@ -232,19 +239,19 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
     const nonEmpty = typed.trim() !== "";
     const event = { type: "search", typed: nonEmpty, now: untimed } as const;
     if (can(event)) {
-      searchGenRef.current += 1;
+      bumpSearchGen();
       runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: typed })));
       return trackSearch(send(event));
     }
     if (nonEmpty || !can({ type: "search", typed: true, now: untimed })) return;
-    const token = ++searchGenRef.current;
+    const token = bumpSearchGen();
     const wait = pendingSearchRef.current;
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
     return trackSearch(clearAfterPending(wait, token, false));
   };
   const [query, typeQuery, clearQuery] = useTyped(state?.sought ? sought : "", search);
   const dropSearch = () => {
-    const token = ++searchGenRef.current;
+    const token = bumpSearchGen();
     const wait = pendingSearchRef.current;
     clearQuery();
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
@@ -262,7 +269,6 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const { searching } = state;
   const thinSearch = !smsNeeded(state);
   const thinClearSearch = standalone && readySearch(state) && state.sought && query !== "";
-  const searchGeneration = searchGenRef.current;
   const searchRevision = `${state.list.ticket}:${searchGeneration}`;
   const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   const openSearch = { type: "openSearch" } as const;
@@ -417,8 +423,8 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
       {!smsNeeded(state) && (
         <>
           <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-2 empty:hidden" role="group" aria-label="Filter conversations">
-            {state.chip === "UnreadThreads" && <Chip onClear={can(all) ? () => void send(all) : undefined} clearLabel="Show all conversations" className="min-h-11 [&>button_svg]:size-3.5">Unread</Chip>}
-            {!searching && state.sought && <Chip onClear={() => void search("")} clearLabel="Clear the search" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
+            {state.chip === "UnreadThreads" && <Chip onClear={can(all) ? () => void send(all) : undefined} clearLabel="Show all conversations" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">Unread</Chip>}
+            {!searching && state.sought && <Chip onClear={() => void search("")} clearLabel="Clear the search" clearConsequence="none" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
           </div>
           <div data-alpha-messages-threads data-alpha-messages-list-read={state.list.status === "Loaded" ? state.list.ticket : undefined}
             className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain py-1">
@@ -1136,21 +1142,98 @@ function PicturePicker({ runtime, messages: { state, can, send } }: MessagesProp
   );
 }
 
+function bindNewMessageMore({
+  button, runtime, inputRef, saves, state, kept, choices, rows, thinMore, draftWitness, readNewDraft, readyPicker,
+}: {
+  readonly button: HTMLButtonElement | null;
+  readonly runtime: MessagesProps["runtime"];
+  readonly inputRef: { readonly current: HTMLInputElement | null };
+  readonly saves: { snapshot(): NewTextSave | undefined };
+  readonly state: MessagesState;
+  readonly kept: { readonly revision: number; readonly body: string; readonly recipients: string; readonly pictures: ReadonlyArray<unknown> };
+  readonly choices: ReadonlyArray<unknown>;
+  readonly rows: ReadonlyArray<{ readonly contact: { readonly id: string }; readonly phone: string }>;
+  readonly thinMore: boolean;
+  readonly draftWitness: string | undefined;
+  readonly readNewDraft: () => { readonly revision: number; readonly body: string; readonly recipients: string; readonly pictures: ReadonlyArray<unknown> };
+  readonly readyPicker: (page: MessagesState) => boolean;
+}) {
+  if (!button || !thinMore || draftWitness === undefined) return;
+  return thinScreenDestination(button, () => {
+    const panel = button.closest("[data-alpha-messages-draft-visit]");
+    const viewport = button.closest("[data-alpha-messages-picks]");
+    const list = viewport?.querySelector("[data-alpha-messages-contact-picker]");
+    const to = inputRef.current;
+    if (!panel || !viewport || !list || !to) return undefined;
+    const retainsDraft = () => {
+      const draft = readNewDraft();
+      return inputRef.current === to && panel.contains(to) && to.value === "" && saves.snapshot() === undefined
+        && panel.getAttribute("data-alpha-draft-revision") === draftWitness && draft.recipients === "" && draft.pictures.length === 0
+        && draft.revision === kept.revision && draft.body === kept.body;
+    };
+    const before = currentMessages(runtime);
+    const readChoices = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
+    const held = readChoices();
+    if (!retainsDraft() || !readyPicker(before) || !before.moreChoices || before.picker.ticket !== state.picker.ticket
+      || held.typed !== "" || held.choicesNext === undefined || held.choices !== choices || before.choices !== choices.length
+      || list.children.length !== rows.length) return undefined;
+    const prefix = Array.from(list.children);
+    return (anchor) => {
+      const after = currentMessages(runtime);
+      const arrived = readChoices();
+      const shown = arrived.choices.flatMap((contact) => contact.phones.map((phone) => ({ contact, phone })));
+      const more = viewport.querySelector("[data-alpha-messages-more-contacts]");
+      return anchor === panel && panel.contains(viewport) && viewport.contains(list) && retainsDraft() && readyPicker(after)
+        && after.picker.ticket === before.picker.ticket + 1 && arrived.typed === "" && after.choices === arrived.choices.length
+        && list.children.length === shown.length
+        && rows.every(({ contact, phone }, index) => shown[index]?.contact.id === contact.id && shown[index].phone === phone && list.children[index] === prefix[index])
+        && (after.moreChoices ? more !== null && shown.length > prefix.length && arrived.choicesNext !== undefined && arrived.choicesNext !== held.choicesNext
+          : more === null && arrived.choicesNext === undefined);
+    };
+  }, `${draftWitness}:${state.picker.ticket}`);
+}
+
+function bindNewMessageBack({ button, runtime, saves, fresh, draftWitness, sameDraft }: {
+  readonly button: HTMLButtonElement | null;
+  readonly runtime: MessagesProps["runtime"];
+  readonly saves: { snapshot(): NewTextSave | undefined };
+  readonly fresh: MessagesState["newDraft"];
+  readonly draftWitness: string | undefined;
+  readonly sameDraft: (page: MessagesState) => boolean;
+}) {
+  if (!button || draftWitness === undefined) return;
+  return thinScreenDestination(button, () => {
+    const root = button.closest("[data-alpha-messages]");
+    const source = button.closest("[data-alpha-messages-draft-visit]");
+    const before = currentMessages(runtime);
+    if (!root || !source || !sameDraft(before) || before.newDraft.picking !== fresh.picking || saves.snapshot() !== undefined) return undefined;
+    return (anchor) => {
+      if (anchor.closest("[data-alpha-messages]") !== root) return false;
+      const after = currentMessages(runtime);
+      return fresh.picking
+        ? anchor === source && sameDraft(after) && !after.newDraft.picking
+        : !source.isConnected && after.newDraft.visit === fresh.visit && after.list.ticket === before.list.ticket + 1
+          && anchor.getAttribute("data-alpha-messages-list-visit") === messagesListVisit(after);
+    };
+  }, draftWitness);
+}
+
 /**
  * The owner's New message: its recipients as tags over the contacts the phone holds now, and its own draft below.
  * Each tag is a contact's name, or the number no contact holds; the contacts are read again whenever To opens.
  */
 function NewMessage({ runtime, messages: { state, can, send }, handoff, discardHandoff }: MessagesProps & HandoffProps & { messages: MessagesUI }) {
   const composer = useComposer(runtime);
+  const texts = useTexts(runtime);
   const standalone = use(StandaloneView) === "Messages";
-  const [{ text: query, revision: queryRevision }, changeQuery] = useState({ text: "", revision: 0 });
-  const setQuery = (text: string) => changeQuery((old) => old.text === text ? old : { text, revision: old.revision + 1 });
+  const [queryDraft, setQueryDraft] = useState(() => ({ text: typedOf(texts.snapshot()), revision: 0 }));
+  const { text: query, revision: queryRevision } = queryDraft;
+  const setQuery = (text: string) => setQueryDraft((old) => old.text === text ? old : { text, revision: old.revision + 1 });
   const [selected, setSelected] = useState<string>();
   const [saves] = useState(() => externalStore<NewTextSave | undefined>(undefined));
   const textSave = useStore(saves);
   const inputRef = useRef<HTMLInputElement>(null);
   const messageRef = useRef<HTMLTextAreaElement>(null);
-  const texts = useTexts(runtime);
   const choices = useStore(texts, choicesOf);
   const looked = useStore(texts, typedOf);
   const fresh = state?.pane === "New" ? state.newDraft : undefined;
@@ -1299,58 +1382,12 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     });
     return () => { detach(); if (messageRef.current === field) messageRef.current = null; };
   };
-  const bindMore: RefCallback<HTMLButtonElement> = (button) => {
-    if (!button || !thinMore || draftWitness === undefined) return;
-    return thinScreenDestination(button, () => {
-      const panel = button.closest("[data-alpha-messages-draft-visit]");
-      const viewport = button.closest("[data-alpha-messages-picks]");
-      const list = viewport?.querySelector("[data-alpha-messages-contact-picker]");
-      const to = inputRef.current;
-      if (!panel || !viewport || !list || !to) return undefined;
-      const retainsDraft = () => {
-        const draft = readNewDraft();
-        return inputRef.current === to && panel.contains(to) && to.value === "" && saves.snapshot() === undefined
-          && panel.getAttribute("data-alpha-draft-revision") === draftWitness && isUnaddressedTextDraft(draft)
-          && draft.revision === kept.revision && draft.body === kept.body;
-      };
-      const before = currentMessages(runtime);
-      const readChoices = () => runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
-      const held = readChoices();
-      if (!retainsDraft() || !readyPicker(before) || !before.moreChoices || before.picker.ticket !== state.picker.ticket
-        || held.typed !== "" || held.choicesNext === undefined || held.choices !== choices || before.choices !== choices.length
-        || list.children.length !== rows.length) return undefined;
-      const prefix = Array.from(list.children);
-      return (anchor) => {
-        const after = currentMessages(runtime);
-        const arrived = readChoices();
-        const shown = arrived.choices.flatMap((contact) => contact.phones.map((phone) => ({ contact, phone })));
-        const more = viewport.querySelector("[data-alpha-messages-more-contacts]");
-        return anchor === panel && panel.contains(viewport) && viewport.contains(list) && retainsDraft() && readyPicker(after)
-          && after.picker.ticket === before.picker.ticket + 1 && arrived.typed === "" && after.choices === arrived.choices.length
-          && list.children.length === shown.length
-          && rows.every(({ contact, phone }, index) => shown[index]?.contact.id === contact.id && shown[index].phone === phone && list.children[index] === prefix[index])
-          && (after.moreChoices ? more !== null && shown.length > prefix.length && arrived.choicesNext !== undefined && arrived.choicesNext !== held.choicesNext
-            : more === null && arrived.choicesNext === undefined);
-      };
-    }, `${draftWitness}:${state.picker.ticket}`);
-  };
-  const bindBack: RefCallback<HTMLButtonElement> = (button) => {
-    if (!button || draftWitness === undefined) return;
-    return thinScreenDestination(button, () => {
-      const root = button.closest("[data-alpha-messages]");
-      const source = button.closest("[data-alpha-messages-draft-visit]");
-      const before = currentMessages(runtime);
-      if (!root || !source || !sameDraft(before) || before.newDraft.picking !== fresh.picking || saves.snapshot() !== undefined) return undefined;
-      return (anchor) => {
-        if (anchor.closest("[data-alpha-messages]") !== root) return false;
-        const after = currentMessages(runtime);
-        return fresh.picking
-          ? anchor === source && sameDraft(after) && !after.newDraft.picking
-          : !source.isConnected && after.newDraft.visit === fresh.visit && after.list.ticket === before.list.ticket + 1
-            && anchor.getAttribute("data-alpha-messages-list-visit") === messagesListVisit(after);
-      };
-    }, draftWitness);
-  };
+  const bindMore: RefCallback<HTMLButtonElement> = (button) => bindNewMessageMore({
+    button, runtime, inputRef, saves, state, kept, choices, rows, thinMore, draftWitness, readNewDraft, readyPicker,
+  });
+  const bindBack: RefCallback<HTMLButtonElement> = (button) => bindNewMessageBack({
+    button, runtime, saves, fresh, draftWitness, sameDraft,
+  });
   // spec/app/messages/index.md, "Backspace in an empty To field selects the last tag, and a second Backspace removes it"
   const pressed = (key: "Backspace" | "Other") => {
     const change = tagChangeAfter(tags.length, selected !== undefined, query !== "", key === "Backspace" ? "Backspace" : "OtherKey");

@@ -63,6 +63,7 @@ import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.AssistToolReceipt
 import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.ControlLadderTier
+import ai.alphacompute.os.overlay.ui.components.ScreenshotAttachmentStrip
 import ai.alphacompute.os.overlay.ui.components.VoiceWaveformOrb
 import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayStatusColors
 
@@ -83,6 +84,7 @@ fun AssistSheetScreen(
     onCycleContext: () -> Unit,
     onOpenPhoneUseHud: () -> Unit,
     onDismiss: () -> Unit,
+    onRemoveScreenshot: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
@@ -147,11 +149,41 @@ fun AssistSheetScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    ActiveContextPill(
-                        context = state.activeContext,
-                        onClick = onCycleContext,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                    val activeContext = state.activeContext
+                    if (activeContext != null) {
+                        ActiveContextPill(
+                            context = activeContext,
+                            onClick = onCycleContext,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f, fill = false),
+                        ) {
+                            Text(
+                                text = "Ask Alpha",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!state.brokerConnected) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    Text(
+                                        text = "Disconnected",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -184,20 +216,47 @@ fun AssistSheetScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // Crisp live conversation & structured execution receipts
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 160.dp, max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                ) {
-                    items(state.turns, key = { it.id }) { turn ->
-                        AssistTurnSection(turn = turn)
+                if (state.turns.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 140.dp, max = 220.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (state.brokerConnected) {
+                                "Ask Alpha anything about your screen or device."
+                            } else {
+                                "Alpha Core is not connected. Open Alpha Phone to chat."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 160.dp, max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                    ) {
+                        items(state.turns, key = { it.id }) { turn ->
+                            AssistTurnSection(turn = turn)
+                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
+
+                if (state.attachedScreenshots.isNotEmpty()) {
+                    ScreenshotAttachmentStrip(
+                        attachments = state.attachedScreenshots,
+                        onRemove = onRemoveScreenshot,
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                }
 
                 // Clean single-row rounded Material 3 input bar paired with minimal voice waveform orb.
                 // Zero suggestion chips and zero helper/status clutter near the composer.
@@ -216,7 +275,9 @@ fun AssistSheetScreen(
 
                     SingleRowComposerBar(
                         value = state.composerText,
+                        hasAttachments = state.attachedScreenshots.isNotEmpty(),
                         isVoiceListening = state.isVoiceListening,
+                        isSending = state.isSending,
                         onValueChange = onComposerChanged,
                         onSubmit = onSubmitPrompt,
                         onToggleVoice = onToggleVoice,
@@ -294,12 +355,23 @@ private fun AssistTurnSection(
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                 modifier = Modifier.widthIn(max = 310.dp),
             ) {
-                Text(
-                    text = turn.userPrompt,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                Column(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (turn.attachments.isNotEmpty()) {
+                        ScreenshotAttachmentStrip(
+                            attachments = turn.attachments,
+                            onRemove = null,
+                            thumbnailSize = 54.dp,
+                        )
+                    }
+                    Text(
+                        text = turn.userPrompt,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
 
@@ -329,11 +401,18 @@ private fun AssistTurnSection(
         }
 
         // Direct Alpha response (zero canned acknowledgements)
-        if (turn.answer.isNotEmpty()) {
+        if (turn.isPending) {
+            Text(
+                text = "Waiting for Alpha Core...",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
+        } else if (turn.answer.isNotEmpty()) {
             Text(
                 text = turn.answer,
                 style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (turn.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = 2.dp),
             )
         }
@@ -413,13 +492,15 @@ private fun ReceiptRow(
 @Composable
 private fun SingleRowComposerBar(
     value: String,
+    hasAttachments: Boolean,
     isVoiceListening: Boolean,
+    isSending: Boolean,
     onValueChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onToggleVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val canSend = value.isNotBlank()
+    val canSend = (value.isNotBlank() || hasAttachments) && !isSending
 
     Surface(
         modifier = modifier.heightIn(min = 50.dp),
@@ -442,7 +523,11 @@ private fun SingleRowComposerBar(
             ) {
                 if (value.isEmpty()) {
                     Text(
-                        text = if (isVoiceListening) "Listening…" else "Ask Alpha",
+                        text = when {
+                            isVoiceListening -> "Listening..."
+                            hasAttachments -> "Add a note or send screenshot"
+                            else -> "Ask Alpha"
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                         maxLines = 1,

@@ -69,7 +69,7 @@ it("imports a chosen file, opens its text, and finds it again in a new browser l
     const reviewed = await storage.storageReviewedIdentities({ paths: [path] });
     expect(reviewed.reviewed).toHaveLength(1);
     const trashed = await storage.storageTrash({ paths: [path], reviewed: reviewed.reviewed });
-    expect(trashed.outcomes).toEqual([expect.objectContaining({ path, status: "trashed" })]);
+    expect(trashed.outcomes).toEqual([expect.objectContaining({ path, status: "trashed" }) as unknown]);
     const trash = await storage.storageTrashList();
     const item = trash.items?.find((one) => one.unreadable !== true && one.origin === "Download" && one.name === name);
     if (!item) throw new Error("the imported file did not reach Recently deleted");
@@ -468,11 +468,11 @@ it('Fill a folder draft and review Create from its dialog (spec/app/files/index.
     world.ask.nextReplyChunks = ["Filling the folder name."];
     world.ask.nextActions = () => bindDirect(world, review);
     await send.click();
-    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-folder-draft" })]);
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-folder-draft" }) as unknown]);
     await expect.element(name).toHaveValue("Weekend plans");
     expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "New folder", controls: expect.arrayContaining([
-      expect.objectContaining({ label: "Name", role: "field" }),
-    ]) } });
+      expect.objectContaining({ label: "Name", role: "field" }) as unknown,
+    ]) as unknown } });
     expect(stored()).toEqual(original);
 
     await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
@@ -486,8 +486,8 @@ it('Fill a folder draft and review Create from its dialog (spec/app/files/index.
     const approve = dock.getByRole("button", { name: "Approve", exact: true });
     await expect.element(approve).toBeVisible();
     expect(world.ask.metadata.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
-      expect.objectContaining({ label: "Create", role: "button", consequence: "outward" }),
-    ]));
+      expect.objectContaining({ label: "Create", role: "button", consequence: "outward" }) as unknown,
+    ]) as unknown);
     await dock.getByRole("button", { name: "Decline", exact: true }).click();
     await expect.element(approve).not.toBeInTheDocument();
     await expect.element(name).toHaveValue("Weekend plans");

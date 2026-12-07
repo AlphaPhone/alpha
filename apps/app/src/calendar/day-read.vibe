@@ -1,13 +1,14 @@
-// spec/app/calendar/sharing.md, "The days the owner asked about are read from the phone's own calendar, with titles and times alone"
+// spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
 import { NOT_DISPATCHED, readResult } from "@elizaos/agent"
-import { dayRead } from "../../gen/app__calendar__sharing.effect.vibe"
+import { type FeedDay, dayRead, dayWhole } from "../../gen/app__calendar__sharing.effect.vibe"
 import { Device, PhoneCalendar } from "../platform/index.vibe"
-import { type DayRead, civilOf, eventsOn } from "./pointed.ts"
-import { dayStart, zone } from "./time.ts"
+import { readWhole } from "./calendar.vibe"
+import { type DayRead, type NextRead, civilOf, eventsOn, nextOf, phoneTimed } from "./pointed.ts"
+import { civilDay, dayStart, zone } from "./time.ts"
 
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 
-/** The agent's read of the days the owner asked about: the phone's own calendar, read while Alpha is in sight, told as titles and times alone. */
+/** The agent's read of the days the owner asked about: the phone's own calendar and the agent's calendar feed Calendar shows beside it, read while Alpha is in sight, told as titles and times alone. */
 export effect function readDays(operation: DayRead, current: () => Promise<boolean>) {
   const phone = try PhoneCalendar
   const approved = tryPromise(current) catch () => false
@@ -16,8 +17,12 @@ export effect function readDays(operation: DayRead, current: () => Promise<boole
   const days = operation.days ?? 1
   const granted = seen && (try phone.grant()) === "Granted"
   const listed = granted ? (phone.list({ begin: dayStart(first), end: dayStart(first + days) }) catch () => undefined) : undefined
-  const read = listed?.status === "ready" ? eventsOn(listed.events, first, days) : undefined
-  const whole = listed?.status === "ready" && !listed.truncated && read?.all === true
+  const ready = listed?.status === "ready" ? listed : undefined
+  const feed = ready === undefined ? undefined : readWhole(first) catch () => undefined
+  const fed = feed === undefined || Option.isNone(feed) || !feed.value.exact ? [] : feed.value.rows
+  const feedDay: FeedDay = feed === undefined ? "FeedUnread" : Option.isNone(feed) ? "NoAccountConnected" : !feed.value.exact ? "FeedUnread" : feed.value.partial ? "FeedInPart" : "FeedWhole"
+  const read = ready === undefined ? undefined : eventsOn([...ready.events.map(phoneTimed), ...fed], first, days)
+  const whole = ready !== undefined && dayWhole(!ready.truncated && read?.all === true, feedDay)
   const answer = { version: 1, kind: "calendar_read_day", date: operation.date, days, timeZone: zone() } as const
   switch (dayRead(seen, granted && listed?.status !== "permission-required", read !== undefined)) {
     case "DayUnavailable": return refused
@@ -26,8 +31,28 @@ export effect function readDays(operation: DayRead, current: () => Promise<boole
   }
 }
 
+/** The agent's read of the next event: the phone's own calendar from now to the start of the thirtieth day ahead, read while Alpha is in sight, told as one title and its times. */
+export effect function readNext(operation: NextRead, current: () => Promise<boolean>) {
+  const phone = try PhoneCalendar
+  const approved = tryPromise(current) catch () => false
+  const seen = approved && phone.present && (try (try Device).showing())
+  const now = try Clock.currentTimeMillis
+  const until = dayStart(civilDay(now) + 30)
+  const granted = seen && (try phone.grant()) === "Granted"
+  const listed = granted ? (phone.list({ begin: dayStart(civilDay(now)), end: until }) catch () => undefined) : undefined
+  const whole = listed?.status === "ready" && !listed.truncated
+  switch (dayRead(seen, granted && listed?.status !== "permission-required", whole)) {
+    case "DayUnavailable": case "DayNeedsAccess": return refused
+    case "DayShared": {
+      const timeZone = zone()
+      const window = { start: new Date(now).toISOString(), end: new Date(until).toISOString(), timeZone }
+      return admitted(operation, { version: 1, kind: "calendar_read_next", window, event: whole ? nextOf(listed.events, now, until, timeZone) : null })
+    }
+  }
+}
+
 /** The answer as the agent's wire admits it, or a refusal where it does not. */
-function admitted(operation: DayRead, answer: unknown) {
+function admitted(operation: DayRead | NextRead, answer: unknown) {
   const result = readResult(operation, answer)
   return result === undefined ? refused : { kind: "applied", result } as const
 }

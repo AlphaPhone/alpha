@@ -117,7 +117,7 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   super.removeAllListeners();
  }
 
- private void keepScreenOn(boolean on) {
+ protected void keepScreenOn(boolean on) {
   com.getcapacitor.Bridge bridge = getBridge();
   android.webkit.WebView page = bridge == null ? null : bridge.getWebView();
   if (page != null) mainHandler().post(() -> page.setKeepScreenOn(on));

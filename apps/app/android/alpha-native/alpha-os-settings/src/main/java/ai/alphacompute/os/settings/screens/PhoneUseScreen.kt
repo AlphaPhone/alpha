@@ -74,7 +74,7 @@ internal fun PhoneUseScreen(
     onPreviewProfile: (String, Boolean) -> ProfilePreviewState?,
     onDismissPreview: (Long) -> Boolean,
     onApplyProfile: (String) -> Unit,
-    onSimulateManualEdit: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onSimulateManualEdit: () -> Unit = {},
     onRestoreProfile: () -> Unit,
     choices: VisibleSettingsChoices,
     previewChoices: VisibleSettingsChoices,
@@ -306,11 +306,6 @@ internal fun PhoneUseScreen(
                             ) {
                                 Button(onClick = onRestoreProfile) {
                                     Text("Restore baseline")
-                                }
-                                if (active.manualEditSimulatedKey == null) {
-                                    FilledTonalButton(onClick = onSimulateManualEdit) {
-                                        Text("Edit DND manually")
-                                    }
                                 }
                             }
                         }

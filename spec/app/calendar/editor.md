@@ -181,7 +181,9 @@ opened, that another form or draft was in the way, or that it could not
 open, never that an event was saved, and answers the owner's message with
 which one, after its reply: where a form or draft is in the way, that answer
 says to save or discard it first, so the owner is never left with a reply
-that promised a form and none.
+that promised a form and none. Asked in Talk, the form opens the same way
+while Talk keeps listening, and that answer is spoken and shown although
+Calendar, not the screen the turn was asked from, is now in front.
 
 ```quint
 pure def canFromNote(s: Editor): bool = s.form == NoForm and not(s.unreadable)

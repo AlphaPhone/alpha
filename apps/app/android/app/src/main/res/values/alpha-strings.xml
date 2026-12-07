@@ -15,4 +15,5 @@
     <string name="alpha_gmail_public_title">Alpha Phone</string>
     <string name="alpha_gmail_public_text">Tap to open.</string>
     <string name="alpha_gmail_ask">Ask Alpha</string>
+    <string name="alpha_add_to_chat_label">Add to Alpha chat</string>
 </resources>

@@ -78,6 +78,16 @@ export function currentSurface(): AlphaSurface {
   return observedSurface(typeof location !== "undefined" ? location.search : undefined);
 }
 
+/** Whether `surface` is a standalone single-view app (`surface=app`). @throws {never} */
+export function isStandaloneAppSurface(surface: AlphaSurface = currentSurface()): boolean {
+  return surface.mode === "app";
+}
+
+/** Whether `surface` may write shared account and AI preferences (`AlphaSuitePolicy` privileged writers: Core and standalone Settings). @throws {never} */
+export function canWriteSharedAccountPreferences(surface: AlphaSurface = currentSurface()): boolean {
+  return surface.mode !== "app" || surface.view === "Settings";
+}
+
 /** Lock key scoped to `surface` so multi-surface tabs do not contend with one another. @throws {never} */
 export function lockNameFor(surface: AlphaSurface): string {
   switch (surface.mode) {

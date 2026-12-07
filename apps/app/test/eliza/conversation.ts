@@ -1,5 +1,6 @@
 import { owned, type Reply } from "@repo/eliza-harness";
-import { Effect } from "effect";
+import { ConversationRecord } from "@elizaos/agent";
+import { Effect, Schema } from "effect";
 import { afterEach, beforeAll, expect, vi } from "vitest";
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
@@ -9,10 +10,14 @@ import type { Shell as ShellState } from "../../gen/app__shell.ts";
 import { at } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
 import type { Alpha } from "../../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, only, openOver, press, underAct, until } from "../alpha.tsx";
+import { attachCoreScreen } from "../../src/assistant/core-screen.vibe";
+import { fresh } from "../../src/platform/preferenceDocuments.vibe";
+import { button, closeAll, drawn, fill, hardware, only, openOver, press, underAct, until } from "../alpha.tsx";
+import { plugIn } from "../fakes/phone.ts";
+import { plugins } from "../fakes/plugins.ts";
 import { scene } from "../fakes/scene.ts";
 import { fakeWorld } from "../fakes/world.vibe";
-import { forward } from "./forward.ts";
+import { type Exchange, forward } from "./forward.ts";
 
 /** Register the journey's React act/cleanup hooks and open its isolated eliza owner in `beforeAll`. */
 export function elizaOwner(name: string) {
@@ -49,6 +54,15 @@ export async function raiseConversation(alpha: Alpha, chat: Chat, sheet: (state:
   await until(alpha, chat, Conversation, (state) => state.ready);
   await press("Open conversation");
   await until(alpha, alpha.runtime, Shell, sheet);
+}
+
+// spec/app/shell/index.md, "Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home"
+/** Home pressed from an app and again on Home, until bare Home shows with Ask Alpha at rest. */
+export async function bareHome(alpha: Alpha) {
+  await hardware("home");
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
+  await hardware("home");
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
 }
 
 /** Send the draft as written, and wait for the finished turn's `reply` in the transcript, looking with `screen`. */
@@ -108,4 +122,80 @@ export async function askOnPhone(mine: Awaited<ReturnType<typeof owned>>) {
   await until(alpha, alpha.runtime, Shell, (state) => state.image && state.contacts);
   await until(alpha, alpha.runtime, Phone, (state) => state.telecom === "NoCall");
   return { alpha, runtime, world, journal: enrollment.journal, send };
+}
+
+/** Open a resident conversation against `mine`'s real agent server on an enrolled phone fixture. */
+export async function createResidentConversation(
+  mine: Awaited<ReturnType<typeof owned>>,
+  wrapAgent?: (route: ReturnType<typeof forward>) => ReturnType<typeof forward>,
+) {
+  const { world, enrollment } = enrolledPhone();
+  const exchanges: Exchange[] = [];
+  const route = forward(mine.agent.origin, mine.agent.token, exchanges);
+  const agent = wrapAgent ? wrapAgent(route) : route;
+  const created = await agent(new Request("http://agent.phone/api/conversations", {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+  }));
+  const { conversation } = Schema.decodeUnknownSync(Schema.Struct({ conversation: ConversationRecord }))(await created.json());
+  return { world, enrollment, exchanges, agent, conversation };
+}
+
+export interface CoreScreenReply {
+  readonly id?: string;
+  readonly kind: string;
+  readonly text?: string;
+}
+
+export interface CoreScreenCard {
+  readonly id: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly action?: unknown;
+}
+
+/** Mount `attachCoreScreen` against a real resident conversation with scripted native screen & review hooks. */
+export async function mountCoreScreen(
+  mine: Awaited<ReturnType<typeof owned>>,
+  options: {
+    readonly askFirst?: boolean;
+    readonly wrapAgent?: (route: ReturnType<typeof forward>) => ReturnType<typeof forward>;
+    readonly isCurrent: (lease: string) => boolean;
+    readonly getNativeScreen: () => unknown;
+    readonly performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) => { applied: boolean };
+  },
+) {
+  const { world, exchanges, agent, conversation } = await createResidentConversation(mine, options.wrapAgent);
+  let emitEvent: ((name: string, value: unknown) => void) | undefined;
+  let reviewCard: CoreScreenCard | undefined;
+  let decideReview: ((result: { approved: boolean }) => void) | undefined;
+  const replies: CoreScreenReply[] = [];
+  const preferences = options.askFirst === undefined ? undefined : JSON.stringify({ ...fresh, askFirst: options.askFirst });
+  const unplug = plugIn({
+    ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
+    ...(preferences === undefined ? {} : { AlphaPreferences: () => ({ get: () => Promise.resolve({ found: true, value: preferences }) }) }),
+    AlphaCoreScreen: (emit) => {
+      emitEvent = emit;
+      return {
+        ready: () => Promise.resolve(undefined),
+        current: ({ lease }: { lease: string }) => Promise.resolve({ current: options.isCurrent(lease) }),
+        review: (asked: CoreScreenCard) => new Promise((resolve) => { reviewCard = asked; decideReview = resolve; }),
+        reply: (entry: CoreScreenReply) => { replies.push(entry); return Promise.resolve(); },
+      };
+    },
+    AlphaOverlayHost: () => ({
+      getNativeScreen: () => Promise.resolve({ screen: options.getNativeScreen() }),
+      performNativeScreenAction: (asked: { lease: string; role: string; label: string; value?: string }) =>
+        Promise.resolve(options.performNativeScreenAction(asked)),
+    }),
+  });
+  await attachCoreScreen();
+  return {
+    conversation,
+    exchanges,
+    replies,
+    unplug,
+    turn: (id: string, text: string) => emitEvent?.("turn", { id, text, conversation }),
+    card: () => reviewCard,
+    decide: (approved: boolean) => decideReview?.({ approved }),
+  };
 }

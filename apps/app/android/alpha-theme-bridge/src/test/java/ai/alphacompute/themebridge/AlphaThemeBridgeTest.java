@@ -154,11 +154,53 @@ public final class AlphaThemeBridgeTest {
         check("stock-recents".equals(reset.getString("activeNavModeId")), "reset restores stock-recents");
     }
 
+    @Test
+    public void testCaseInsensitiveLookupPayloadMergeAndAtomicResetRollback() throws Exception {
+        check(
+            "tokyo-night".equals(AlphaThemeCatalog.findPack(" TOKYO-NIGHT ").id()),
+            "findPack normalizes case and whitespace"
+        );
+        check(
+            "focused-home-back".equals(AlphaThemeCatalog.findNavMode(" FOCUSED-HOME-BACK ").id()),
+            "findNavMode normalizes case and whitespace"
+        );
+
+        String mergedRaw = AlphaThemeBridge.mergeThemeCustomizationPayload(
+            "{\"android.theme.customization.font\":\"roboto\",\"android.theme.customization.icon_pack\":\"rounded\"}",
+            "7aa8fe"
+        );
+        check(mergedRaw != null, "valid seed hex merges cleanly");
+        JSONObject merged = new JSONObject(mergedRaw);
+        check("roboto".equals(merged.getString("android.theme.customization.font")), "existing font customization preserved");
+        check("rounded".equals(merged.getString("android.theme.customization.icon_pack")), "existing icon pack preserved");
+        check("7AA8FE".equals(merged.getString("android.theme.customization.system_palette")), "system palette updated uppercase");
+        check("7AA8FE".equals(merged.getString("android.theme.customization.accent_color")), "accent color updated uppercase");
+        check(AlphaThemeBridge.mergeThemeCustomizationPayload("{}", "not-hex") == null, "invalid seed hex rejected");
+        check(AlphaThemeBridge.mergeThemeCustomizationPayload("{invalid", "8A93FF") != null, "corrupt existing JSON falls back cleanly");
+
+        FakeOverlayBackend backend = new FakeOverlayBackend();
+        MemoryStore store = new MemoryStore();
+        AlphaThemeBridge bridge = new AlphaThemeBridge(backend, store);
+        check(bridge.applyTheme("catppuccin").getBoolean("ok"), "catppuccin applied");
+        check(bridge.setNavigationMode("focused-home-back").getBoolean("ok"), "focused-home-back applied");
+
+        backend.failOnPackage = "ai.alphacompute.alpha.navmode.stockrecents";
+        JSONObject failedReset = bridge.resetDefaults();
+        check(!failedReset.getBoolean("ok"), "resetDefaults fails when nav reset fails");
+        check("catppuccin".equals(failedReset.getString("activeThemeId")), "theme rolled back to catppuccin on nav reset failure");
+        check("focused-home-back".equals(failedReset.getString("activeNavModeId")), "nav mode remains focused-home-back");
+        check(
+            "ai.alphacompute.alpha.theme.catppuccin.systemui".equals(backend.activeBySuffix.get("systemui")),
+            "SystemUI overlay rolled back to catppuccin"
+        );
+    }
+
     /** Standalone JVM entry point for fast verification without Gradle overhead. */
     public static void main(String[] args) throws Exception {
         AlphaThemeBridgeTest suite = new AlphaThemeBridgeTest();
         suite.testCatalogIntegrityAndFullOsThemeSwitch();
         suite.testAtomicRollbackOnPartialOverlayFailure();
         suite.testNavigationModeToggleAndReset();
+        suite.testCaseInsensitiveLookupPayloadMergeAndAtomicResetRollback();
     }
 }

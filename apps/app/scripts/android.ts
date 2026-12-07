@@ -4,17 +4,16 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { gzipSync } from "node:zlib";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { generateAndroidHost, stageRuntimePayload } from "@elizaos/os";
-import { packagedWorkflowWorker, prepared } from "@repo/eliza-harness";
+import { packagedWorkflowWorker, pinBranchMembership, prepared } from "@repo/eliza-harness";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { androidPaths, identity, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
 import { releaseBlockedByLicences } from "../gen/app__image__licences.ts";
-import { assertSafeZipEntry, buildTool, deployDisabled } from "./apk-tools.ts";
+import { assertSafeZipEntry, buildTool, deployDisabled, keepGzipAssets } from "./apk-tools.ts";
 import { inventory as licenceInventory } from "./licences.ts";
 import { localOcrAssets } from "./ocr-assets.ts";
 
@@ -36,7 +35,7 @@ const surfaceOverrides = ["VITE_ALPHA_SURFACE", "VITE_ALPHA_VIEW"];
 const signingNames = ["ELIZAOS_KEYSTORE_PATH", "ELIZAOS_KEYSTORE_PASSWORD", "ELIZAOS_KEY_ALIAS", "ELIZAOS_KEY_PASSWORD"];
 const TELEGRAM_API_ID_PATTERN = /^[1-9][0-9]*$/;
 const TELEGRAM_API_HASH_PATTERN = /^[0-9a-fA-F]{32}$/;
-const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web [--view-tasks]|serve PORT|host|build [--release] [--view-tasks] [--flavor launcher|core]|verify [--debug-only|--release-only] [--flavor launcher|core]|audit DIR>";
+const usage = "Usage: node scripts/android.ts <pin|inputs [--release]|pack [--without-telegram]|stage|web [--view-tasks]|serve PORT|host|build [--release] [--view-tasks] [--without-telegram] [--flavor launcher|core]|verify [--debug-only|--release-only] [--without-telegram] [--flavor launcher|core]|audit DIR>";
 
 function resolveFlavor(explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
   const candidate = (explicit ?? env.ALPHA_FLAVOR ?? DEFAULT_FLAVOR).trim();
@@ -135,19 +134,23 @@ export function pinProblems(): Problem[] {
   if (unexpectedDirtyLines(checkout, /^\?\? (?:\.alpha\/|.*\/\.cxx\/)/).length > 0) {
     problems.push({ input: ".eliza", problem: "the pinned checkout has edits or untracked files", fix: "Never edit the pinned checkout; land the change upstream and repin" });
   }
-  try {
-    git(checkout, "merge-base", "--is-ancestor", commit, "refs/remotes/origin/develop");
-  } catch {
-    problems.push({ input: "eliza.lock.json", problem: `${commit} is not on eliza's origin/develop in ${checkout}`, fix: `git -C ${checkout} fetch origin develop, then pin a commit it holds` });
-  }
+  const membership = pinBranchMembership({ root: checkout, commit });
+  if (membership === "absent") problems.push({ input: "eliza.lock.json", problem: `${commit} is not on eliza's upstream develop`, fix: "Pin a reviewed commit reached by eliza develop" });
+  if (membership === "unavailable") problems.push({ input: "eliza.lock.json", problem: `Cannot verify the upstream develop history for ${commit}`, fix: "Restore access to the upstream in eliza.lock.json and retry" });
   return problems;
 }
 
-/** What is half-configured or malformed in the build's Telegram registration, matching release.yml. */
-export function telegramRegistrationProblem(env: NodeJS.ProcessEnv = environment()): Problem | undefined {
+/** What is missing, half-configured or malformed in the build's Telegram registration, matching release.yml; a build for a phone (`required`) must carry it. */
+export function telegramRegistrationProblem(env: NodeJS.ProcessEnv = environment(), required = false): Problem | undefined {
   const id = (env.TELEGRAM_API_ID ?? "").trim();
   const hash = (env.TELEGRAM_API_HASH ?? "").trim();
-  if (id === "" && hash === "") return undefined;
+  if (id === "" && hash === "") {
+    return required ? {
+      input: "Telegram registration",
+      problem: "TELEGRAM_API_ID and TELEGRAM_API_HASH are unset; a phone build without them ships with Telegram sign-in disabled",
+      fix: "Set TELEGRAM_API_ID and TELEGRAM_API_HASH as release.yml does, or pass --without-telegram for a build no phone installs",
+    } : undefined;
+  }
   if (id === "" || hash === "") {
     const missing = id === "" ? "TELEGRAM_API_ID" : "TELEGRAM_API_HASH";
     const present = id === "" ? "TELEGRAM_API_HASH" : "TELEGRAM_API_ID";
@@ -167,6 +170,13 @@ export function telegramRegistrationProblem(env: NodeJS.ProcessEnv = environment
   return undefined;
 }
 
+const telegramRegistered = /\[\s*"TELEGRAM_API_ID"\s*,\s*"[1-9][0-9]*"\s*,\s*false\s*\]\s*,\s*\[\s*"TELEGRAM_API_HASH"\s*,\s*"[0-9a-fA-F]{32}"\s*,\s*true\s*\]/;
+
+/** Whether a built agent entry (`agent.mjs`) hands Telegram's module the build's registration. */
+export function carriesTelegramRegistration(agentEntry: string): boolean {
+  return telegramRegistered.test(agentEntry);
+}
+
 /** Loud warning when neither Telegram registration variable is set, so local builds cannot drop Telegram sign-in silently. */
 export function telegramRegistrationWarning(env: NodeJS.ProcessEnv = environment()): string | undefined {
   const id = (env.TELEGRAM_API_ID ?? "").trim();
@@ -181,7 +191,7 @@ function warnTelegramRegistration(env: NodeJS.ProcessEnv): void {
 }
 
 /** Everything the APK build needs before Gradle runs, with the command that supplies what is missing. */
-export function inputProblems(env: NodeJS.ProcessEnv = environment()): Problem[] {
+export function inputProblems(env: NodeJS.ProcessEnv = environment(), telegramRequired = false): Problem[] {
   const problems = pinProblems();
   const sdk = env.ANDROID_HOME ?? "";
   if (!existsSync(join(env.JAVA_HOME ?? "", "bin/java"))) problems.push({ input: "JDK 21", problem: `no java under JAVA_HOME ${env.JAVA_HOME}`, fix: "Set JAVA_HOME to a JDK 21" });
@@ -193,7 +203,7 @@ export function inputProblems(env: NodeJS.ProcessEnv = environment()): Problem[]
     problems.push({ input: "Local speech engine", problem: "the supplied engine checkout does not exist", fix: "Unset ELIZA_INFERENCE_ENGINE_DIR or point it at the engine in .eliza/packages/os/android/local-inference/engine.lock.json" });
   const set = signingNames.filter((name) => (env[name] ?? "").trim() !== "");
   if (set.length > 0 && set.length < signingNames.length) problems.push({ input: "release signing", problem: `only ${set.join(", ")} are set`, fix: `Set all of ${signingNames.join(", ")} or none` });
-  const telegram = telegramRegistrationProblem(env);
+  const telegram = telegramRegistrationProblem(env, telegramRequired);
   if (telegram !== undefined) problems.push(telegram);
   return problems;
 }
@@ -298,8 +308,8 @@ async function stageVoice(env: NodeJS.ProcessEnv) {
 }
 
 /** Alpha's agent pack (apps/agent), built from the pinned eliza for the production cloud. */
-export function buildPack(env: NodeJS.ProcessEnv = environment()) {
-  const telegram = telegramRegistrationProblem(env);
+export function buildPack(env: NodeJS.ProcessEnv = environment(), telegramRequired = false) {
+  const telegram = telegramRegistrationProblem(env, telegramRequired);
   if (telegram !== undefined) refuseOn([telegram]);
   run(process.execPath, [join(root, "vibestack/spec.ts"), "tasks", "@repo/agent#build"], { cwd: root, env });
 }
@@ -308,8 +318,8 @@ const packBundle = () => join(agentPack, "dist/bundle");
 const packHost = () => join(agentPack, "dist/host");
 
 /** The exact workflow worker carried in the built agent pack. */
-function workflowWorker() {
-  const { runtimeDir, executable } = packagedWorkflowWorker();
+async function workflowWorker() {
+  const { runtimeDir, executable } = await packagedWorkflowWorker();
   return { dir: runtimeDir, executable };
 }
 
@@ -319,7 +329,7 @@ export async function stageRuntime(): Promise<string> {
   const entry = join(bundle, "agent.mjs");
   const manifestFile = join(bundle, "manifest.json");
   if (!existsSync(entry) || !existsSync(manifestFile)) throw new Error("The agent pack is not built: node scripts/android.ts pack");
-  const worker = workflowWorker();
+  const worker = await workflowWorker();
   const workerManifest = readFileSync(join(worker.dir, "manifest.json"));
   const digest = createHash("sha256")
     .update(prepared().commit)
@@ -353,22 +363,6 @@ export async function stageRuntime(): Promise<string> {
   mkdirSync(data, { recursive: true });
   for (const file of ["host.json", "character.json", "policy.json"]) copyFileSync(join(packHost(), file), join(data, file));
   return output;
-}
-
-/**
- * The Android Gradle plugin's asset merge gunzips every asset named `*.gz` once and drops the extension. eliza's
- * generated host keeps the runtime payload's inventoried archives (elizaOS/eliza#40652); the page's own `*.gz`
- * assets, the OCR training data `public/ocr/eng.traineddata.gz`, are wrapped in one more gzip layer as
- * `<name>.gz` after `cap copy`, which the merge unwraps back to the exact bytes and name. `verify` audits both.
- */
-export function keepGzipAssets(assets: string) {
-  if (!existsSync(assets)) return;
-  for (const name of readdirSync(assets, { recursive: true }).map(String)) {
-    const file = join(assets, name);
-    if (!name.endsWith(".gz") || name.endsWith(".gz.gz") || !lstatSync(file).isFile()) continue;
-    writeFileSync(`${file}.gz`, gzipSync(readFileSync(file)));
-    rmSync(file);
-  }
 }
 
 /** How the launcher shows its apps: all in its one page, or each in a task of its own that Recents lists. */
@@ -530,15 +524,16 @@ interface BuildConsumer {
 
 const consumerModule: string = "@elizaos/os/android/build-consumer.mjs";
 
-/** Both distributions of the launcher: the debug APK, its instrumentation APK and, with `release`, the unsigned release APK and its mapping. */
-export async function build(release: boolean, flavor?: string, mode: LauncherMode = "monolith") {
+/** Both distributions of the launcher: the debug APK, its instrumentation APK and, with `release`, the unsigned release APK and its mapping, which carries Telegram's registration unless `withoutTelegram`. */
+export async function build(release: boolean, flavor?: string, mode: LauncherMode = "monolith", withoutTelegram = false) {
   const env = environment();
   const variant = resolveFlavor(flavor, env);
-  refuseOn(inputProblems(env));
+  const telegramRequired = release && !withoutTelegram;
+  refuseOn(inputProblems(env, telegramRequired));
   warnTelegramRegistration(env);
   run(process.execPath, [join(app, "scripts/licences.ts")], { env });
   const voice = await stageVoice(env);
-  buildPack(env);
+  buildPack(env, telegramRequired);
   const runtime = await stageRuntime();
   buildWeb(mode);
   const findings = auditBundle(join(app, androidPaths.web));
@@ -576,7 +571,7 @@ export async function build(release: boolean, flavor?: string, mode: LauncherMod
         alphaCommit: git(root, "rev-parse", "HEAD"), elizaCommit: String(record(readJson(join(root, "eliza.lock.json"))).commit),
       },
     },
-    verify: { command: process.execPath, args: [fileURLToPath(import.meta.url), "verify", "--flavor", variant, ...(release ? [] : ["--debug-only"])] },
+    verify: { command: process.execPath, args: [fileURLToPath(import.meta.url), "verify", "--flavor", variant, ...(release ? [] : ["--debug-only"]), ...(telegramRequired ? [] : ["--without-telegram"])] },
   });
   if (!release) for (const name of [`${variant}-release.apk`, `${variant}-release-unsigned.apk`, `mapping/${variant}-release-mapping.txt`]) rmSync(join(artifacts, name), { force: true });
   mkdirSync(join(artifacts, "sbom"), { recursive: true });
@@ -707,7 +702,7 @@ function recordedRuntimeNotices({ entries, listed, packagedAbis }: {
 }
 
 /** One APK, checked: identity, version, payload, page audit and classes. Throws on the first broken rule. */
-export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.ProcessEnv = environment(), options: { readonly allowMissingVoiceReceipt?: boolean; readonly flavor?: string } = {}): Row {
+export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.ProcessEnv = environment(), options: { readonly allowMissingVoiceReceipt?: boolean; readonly flavor?: string; readonly withoutTelegram?: boolean } = {}): Row {
   const variant = resolveFlavor(options.flavor, env);
   const name = relative(artifacts, file);
   const bytes = readFileSync(file);
@@ -762,6 +757,9 @@ export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.Pr
   const inventory = record(JSON.parse(read("assets/agent/inventory.json").toString("utf8")));
   const listed = Array.isArray(inventory.files) ? inventory.files.map(record) : [];
   for (const required of ["assets/agent/agent.mjs", "assets/agent/manifest.json"]) if (!listed.some((row) => row.path === required)) throw new Error(`${name}'s inventory lists no ${required}`);
+  if (mode === "release" && options.withoutTelegram !== true && !carriesTelegramRegistration(read("assets/agent/agent.mjs").toString("utf8"))) {
+    throw new Error(`${name}'s agent carries no Telegram registration, so Telegram sign-in would be disabled on the phone: rebuild with TELEGRAM_API_ID and TELEGRAM_API_HASH set`);
+  }
   for (const row of listed) {
     const entryPath = String(row.path);
     if (entryPath.startsWith("lib/") && !wantedAbis.some((abi) => entryPath.startsWith(`lib/${abi}/`))) continue;
@@ -821,7 +819,7 @@ export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.Pr
 /** Writes the APK manifest after checking both variants or the selected build. */
 export function verify(
   env: NodeJS.ProcessEnv = environment(),
-  options: { readonly releaseOnly?: boolean; readonly debugOnly?: never; readonly flavor?: string } | { readonly debugOnly: true; readonly releaseOnly?: never; readonly flavor?: string } = {},
+  options: { readonly releaseOnly?: boolean; readonly debugOnly?: never; readonly flavor?: string; readonly withoutTelegram?: boolean } | { readonly debugOnly: true; readonly releaseOnly?: never; readonly flavor?: string; readonly withoutTelegram?: never } = {},
 ) {
   const variant = resolveFlavor(options.flavor, env);
   const debug = join(artifacts, `${variant}-debug.apk`);
@@ -834,7 +832,7 @@ export function verify(
   if (!options.debugOnly) {
     const [file] = release;
     if (release.length !== 1 || file === undefined) throw new Error(`artifacts/ must hold exactly one ${variant} release APK, holds ${release.length}`);
-    results.push(checkApk(file, "release", env, { allowMissingVoiceReceipt: options.releaseOnly === true, flavor: variant }));
+    results.push(checkApk(file, "release", env, { allowMissingVoiceReceipt: options.releaseOnly === true, flavor: variant, withoutTelegram: options.withoutTelegram === true }));
   }
   if (new Set(results.map((row) => row.versionCode)).size !== 1) throw new Error("The debug and release APKs have different version codes");
   const tests = join(artifacts, "instrumentation", `${variant}-androidTest.apk`);
@@ -875,7 +873,7 @@ async function main(argv: readonly string[]) {
   switch (command) {
     case "inputs": {
       const env = environment();
-      const problems = inputProblems(env);
+      const problems = inputProblems(env, parseFlavorFlag(rest, new Set(["--release"])).flags.has("--release"));
       for (const { input, problem, fix } of problems) process.stdout.write(`MISSING ${input}: ${problem}. Run: ${fix}\n`);
       warnTelegramRegistration(env);
       if (problems.length === 0) process.stdout.write(`Every Android build input is present for eliza ${String(record(readJson(join(root, "eliza.lock.json"))).commit)}\n`);
@@ -887,9 +885,10 @@ async function main(argv: readonly string[]) {
       return 0;
     case "pack": {
       const env = environment();
+      const withoutTelegram = parseFlavorFlag(rest, new Set(["--without-telegram"])).flags.has("--without-telegram");
       refuseOn(pinProblems());
       warnTelegramRegistration(env);
-      buildPack(env);
+      buildPack(env, !withoutTelegram);
       return 0;
     }
     case "stage":
@@ -912,18 +911,18 @@ async function main(argv: readonly string[]) {
       return 0;
     }
     case "build": {
-      const parsed = parseFlavorFlag(rest, new Set(["--release", "--view-tasks"]));
-      await build(parsed.flags.has("--release"), parsed.flavor, parsed.flags.has("--view-tasks") ? "tasks" : "monolith");
+      const parsed = parseFlavorFlag(rest, new Set(["--release", "--view-tasks", "--without-telegram"]));
+      await build(parsed.flags.has("--release"), parsed.flavor, parsed.flags.has("--view-tasks") ? "tasks" : "monolith", parsed.flags.has("--without-telegram"));
       return 0;
     }
     case "verify": {
-      const parsed = parseFlavorFlag(rest, new Set(["--release-only", "--debug-only"]));
+      const parsed = parseFlavorFlag(rest, new Set(["--release-only", "--debug-only", "--without-telegram"]));
       if (parsed.flags.has("--release-only") && parsed.flags.has("--debug-only")) throw new Error(usage);
       verify(
         environment(),
         parsed.flags.has("--debug-only")
           ? { debugOnly: true, flavor: parsed.flavor }
-          : { releaseOnly: parsed.flags.has("--release-only"), flavor: parsed.flavor },
+          : { releaseOnly: parsed.flags.has("--release-only"), flavor: parsed.flavor, withoutTelegram: parsed.flags.has("--without-telegram") },
       );
       return 0;
     }

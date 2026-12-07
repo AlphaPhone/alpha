@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.notes
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -9,8 +11,13 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.lifecycle.lifecycleScope
@@ -20,8 +27,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private data class Placement(val noteId: String?, val coordinates: LayoutCoordinates)
 
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var database: AlphaNotesDatabase
     private lateinit var store: NotesStore
+    private var isActivityResumed by mutableStateOf(false)
     private var displayedNotes: NotesUiState? = null
     private val placedControls = mutableMapOf<NotesScreenControl, Placement>()
     private val screenFrames = NotesScreenFrames()
@@ -31,6 +40,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "notes")
         database = AlphaNotesDatabase(applicationContext)
         store = NotesStore(
             transport = transport,
@@ -41,6 +51,13 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         setContent {
             AlphaAppTheme {
                 val uiState = store.uiState.collectAsState().value
+                val contextSnapshot = remember(uiState) { NotesContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(isActivityResumed, contextSnapshot) {
+                    if (isActivityResumed) {
+                        contextPublisher.publish(contextSnapshot)
+                    }
+                }
 
                 BackHandler(enabled = uiState.editingNoteId != null) {
                     store.closeEditor()
@@ -64,8 +81,11 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onAddChecklistItem = { noteId -> store.addChecklistItem(noteId) },
                     onUpdateChecklistItemText = store::updateChecklistItemText,
                     onRemoveChecklistItem = store::removeChecklistItem,
+                    onClearCompletedChecklist = store::clearCompletedChecklistItems,
                     onAddToChecklist = store::addToChecklist,
                     onDeleteNote = store::deleteNote,
+                    onUndoDelete = store::undoDelete,
+                    onDismissUndoDelete = store::dismissUndoDelete,
                     onAskAlpha = { noteId ->
                         lifecycleScope.launch { store.askAlphaAboutNote(noteId) }
                     },
@@ -89,14 +109,28 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     override fun onStart() {
         super.onStart()
         transport.connect()
+        contextPublisher.connect()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isActivityResumed = true
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        contextPublisher.clear()
+        super.onPause()
     }
 
     override fun onStop() {
+        contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
     }
 
     override fun onDestroy() {
+        contextPublisher.close()
         database.close()
         super.onDestroy()
     }
@@ -127,19 +161,24 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
-            val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().trim()
-            if (sharedText.isNotEmpty() || sharedSubject.isNotEmpty()) {
-                store.createNote(initialTitle = sharedSubject, initialBody = sharedText, openInEditor = true)
-            }
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            NotesAgentOpenHandler.apply(store, verified)
             return
         }
-        val createTitle = intent.getStringExtra(EXTRA_CREATE_TITLE)?.trim().orEmpty()
-        val createBody = intent.getStringExtra(EXTRA_CREATE_BODY)?.trim().orEmpty()
-        if (createTitle.isNotEmpty() || createBody.isNotEmpty()) {
-            store.createNote(initialTitle = createTitle, initialBody = createBody, openInEditor = false)
-        }
+        val parsed = NotesIntentParser.parse(
+            action = intent.action,
+            mimeType = intent.type,
+            subjectExtra = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            textExtra = intent.getStringExtra(Intent.EXTRA_TEXT),
+            createTitleExtra = intent.getStringExtra(EXTRA_CREATE_TITLE),
+            createBodyExtra = intent.getStringExtra(EXTRA_CREATE_BODY),
+            useStylusMode = intent.getBooleanExtra(NotesIntentParser.EXTRA_USE_STYLUS_MODE, false),
+        ) ?: return
+        store.createNote(
+            initialTitle = parsed.title,
+            initialBody = parsed.body,
+            openInEditor = parsed.openInEditor,
+        )
     }
 
     companion object {

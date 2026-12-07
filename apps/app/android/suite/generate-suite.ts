@@ -34,11 +34,19 @@ export interface SuiteAppEntry {
   readonly taskAffinity: string;
 }
 
+/** A native companion app built in `alpha-native`: no web view, only the agent routes it calls through the broker. */
+export interface NativeCompanionEntry {
+  readonly id: string;
+  readonly applicationId: string;
+  readonly allowedAgentRoutePrefixes: readonly string[];
+}
+
 export interface SuiteRegistry {
   readonly schemaVersion: 1;
   readonly corePackage: string;
   readonly ipcPermission: string;
   readonly apps: readonly SuiteAppEntry[];
+  readonly native: readonly NativeCompanionEntry[];
 }
 
 export interface GeneratedOutput {
@@ -104,11 +112,42 @@ function parseIntentFilter(raw: unknown, context: string): IntentFilterSpec {
   };
 }
 
+function requireId(raw: Record<string, unknown>, context: string): string {
+  const id = requireString(raw, "id", context);
+  if (!/^[a-z][a-z0-9_]*$/.test(id)) throw new Error(`${context}: invalid id "${id}"`);
+  return id;
+}
+
+function requireApplicationId(raw: Record<string, unknown>, context: string): string {
+  const applicationId = requireString(raw, "applicationId", context);
+  if (!/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(applicationId)) {
+    throw new Error(`${context}: invalid applicationId "${applicationId}"`);
+  }
+  return applicationId;
+}
+
+function requireRoutePrefixes(raw: Record<string, unknown>, key: string, context: string): readonly string[] {
+  const prefixes = requireStringArray(raw, key, context);
+  for (const prefix of prefixes) {
+    if (prefix !== "*" && !prefix.startsWith("/")) {
+      throw new Error(`${context}: route prefix "${prefix}" must be "*" or start with "/"`);
+    }
+  }
+  return prefixes;
+}
+
+function parseNativeEntry(raw: unknown, index: number): NativeCompanionEntry {
+  const context = `native[${index}]`;
+  if (!isRecord(raw)) throw new Error(`${context}: must be an object`);
+  const allowedAgentRoutePrefixes = requireRoutePrefixes(raw, "allowedAgentRoutePrefixes", context);
+  if (allowedAgentRoutePrefixes.includes("*")) throw new Error(`${context}: a native companion must not claim wildcard "*"`);
+  return { id: requireId(raw, context), applicationId: requireApplicationId(raw, context), allowedAgentRoutePrefixes };
+}
+
 function parseAppEntry(raw: unknown, index: number): SuiteAppEntry {
   const context = `apps[${index}]`;
   if (!isRecord(raw)) throw new Error(`${context}: must be an object`);
-  const id = requireString(raw, "id", context);
-  if (!/^[a-z][a-z0-9_]*$/.test(id)) throw new Error(`${context}: invalid id "${id}"`);
+  const id = requireId(raw, context);
   const rawView = raw.view;
   const view = rawView === null ? null : typeof rawView === "string" && rawView.trim() !== "" ? rawView : null;
   if (rawView !== null && view === null) throw new Error(`${context}: view must be string or null`);
@@ -116,23 +155,15 @@ function parseAppEntry(raw: unknown, index: number): SuiteAppEntry {
   if (surfaceRaw !== "overlay" && surfaceRaw !== "app") {
     throw new Error(`${context}: surface must be "overlay" or "app", got "${surfaceRaw}"`);
   }
-  const applicationId = requireString(raw, "applicationId", context);
-  if (!/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(applicationId)) {
-    throw new Error(`${context}: invalid applicationId "${applicationId}"`);
-  }
+  const applicationId = requireApplicationId(raw, context);
   const label = requireString(raw, "label", context);
   const defaultRoles = requireStringArray(raw, "defaultRoles", context);
   if (!Array.isArray(raw.intentFilters)) throw new Error(`${context}: intentFilters must be an array`);
   const intentFilters = raw.intentFilters.map((item, idx) => parseIntentFilter(item, `${context}.intentFilters[${idx}]`));
   const permissions = requireStringArray(raw, "permissions", context);
-  const allowedAgentRoutePrefixes = requireStringArray(raw, "allowedAgentRoutePrefixes", context);
-  const allowedCloudRoutePrefixes = requireStringArray(raw, "allowedCloudRoutePrefixes", context);
+  const allowedAgentRoutePrefixes = requireRoutePrefixes(raw, "allowedAgentRoutePrefixes", context);
+  const allowedCloudRoutePrefixes = requireRoutePrefixes(raw, "allowedCloudRoutePrefixes", context);
   const allowedSecureStoreSlots = requireStringArray(raw, "allowedSecureStoreSlots", context);
-  for (const prefix of [...allowedAgentRoutePrefixes, ...allowedCloudRoutePrefixes]) {
-    if (prefix !== "*" && !prefix.startsWith("/")) {
-      throw new Error(`${context}: route prefix "${prefix}" must be "*" or start with "/"`);
-    }
-  }
   const profileRaw = requireString(raw, "assetsProfile", context);
   if (profileRaw !== "core" && profileRaw !== "thin" && profileRaw !== "ocr") {
     throw new Error(`${context}: invalid assetsProfile "${profileRaw}"`);
@@ -166,6 +197,8 @@ export function loadSuiteRegistry(registryPath: string = DEFAULT_REGISTRY_PATH):
   const ipcPermission = requireString(raw, "ipcPermission", "root");
   if (!Array.isArray(raw.apps)) throw new Error("root.apps must be an array");
   const apps = raw.apps.map((entry, index) => parseAppEntry(entry, index));
+  if (!Array.isArray(raw.native)) throw new Error("root.native must be an array");
+  const native = raw.native.map((entry, index) => parseNativeEntry(entry, index));
 
   const seenIds = new Set<string>();
   const seenPackages = new Set<string>();
@@ -188,11 +221,17 @@ export function loadSuiteRegistry(registryPath: string = DEFAULT_REGISTRY_PATH):
       seenViews.add(app.view);
     }
   }
+  for (const companion of native) {
+    if (seenIds.has(companion.id)) throw new Error(`Duplicate app id: ${companion.id}`);
+    seenIds.add(companion.id);
+    if (seenPackages.has(companion.applicationId)) throw new Error(`Duplicate applicationId: ${companion.applicationId}`);
+    seenPackages.add(companion.applicationId);
+  }
   if (coreCount !== 1) throw new Error(`Expected exactly 1 core entry, found ${coreCount}`);
   for (const expectedView of EXPECTED_VIEWS) {
     if (!seenViews.has(expectedView)) throw new Error(`Missing required view in apps.json: ${expectedView}`);
   }
-  return { schemaVersion: 1, corePackage, ipcPermission, apps };
+  return { schemaVersion: 1, corePackage, ipcPermission, apps, native };
 }
 
 function escapeXml(value: string): string {
@@ -1047,7 +1086,7 @@ export function buildSuiteOutputs(registry: SuiteRegistry, registryRaw: string):
     schemaVersion: registry.schemaVersion,
     corePackage: registry.corePackage,
     ipcPermission: registry.ipcPermission,
-    apps: registry.apps.map((app) => ({
+    apps: [...registry.apps.map((app) => ({
       id: app.id,
       view: app.view,
       surface: app.surface,
@@ -1056,7 +1095,16 @@ export function buildSuiteOutputs(registry: SuiteRegistry, registryRaw: string):
       allowedCloudRoutePrefixes: app.allowedCloudRoutePrefixes,
       allowedSecureStoreSlots: app.allowedSecureStoreSlots,
       imageOnly: app.imageOnly,
-    })),
+    })), ...registry.native.map((companion) => ({
+      id: companion.id,
+      view: null,
+      surface: "native",
+      applicationId: companion.applicationId,
+      allowedAgentRoutePrefixes: companion.allowedAgentRoutePrefixes,
+      allowedCloudRoutePrefixes: [],
+      allowedSecureStoreSlots: [],
+      imageOnly: false,
+    }))],
   }, null, 2)}\n`;
   push("alpha-suite-policy.json", policyJson);
 

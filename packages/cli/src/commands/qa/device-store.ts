@@ -75,6 +75,13 @@ export async function phoneNow(adb: Adb): Promise<number> {
   return Number((await adb.shell("date +%s")).trim()) * 1000;
 }
 
+/** The phone's local time of day, as minutes past midnight and as it reads, in the phone's own time zone. */
+export async function phoneClock(adb: Adb): Promise<{ readonly minutes: number; readonly reads: string }> {
+  const reads = (await adb.shell("date +%H:%M")).trim();
+  const [hour = "", minute = ""] = reads.split(":");
+  return { minutes: Number(hour) * 60 + Number(minute), reads };
+}
+
 /** The directory the running agent keeps its state in. */
 export async function agentStateDir(adb: Adb): Promise<string> {
   const command = await adb.root("for p in $(pidof libeliza_node.so); do tr '\\0' ' ' < /proc/$p/cmdline; echo; done");

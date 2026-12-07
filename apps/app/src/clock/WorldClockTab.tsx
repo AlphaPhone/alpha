@@ -73,11 +73,11 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
   const readings = useMemo(() => readingsIn(new Set(WORLD_CITIES.map((entry) => entry.timeZone)), minuteNow, hour24, hostZone, hostRef), [minuteNow, hour24, hostZone, hostRef]);
   const close = { type: "closeSheet" } as const;
   const closeReady = query === asked && view.state?.tab === "World" && view.state.sheet.tag === "AddCity" && view.can(close);
-  let guardedClose: ((current: ClockView) => boolean) | undefined;
+  const guardedCloseRef = useRef<((current: ClockView) => boolean) | undefined>(undefined);
   const closePicker = (button?: HTMLButtonElement) => {
     const receipt = !standalone && closeReady && button !== undefined ? captureClose(button) : undefined;
-    const current = guardedClose ?? receipt?.current;
-    guardedClose = undefined;
+    const current = guardedCloseRef.current ?? receipt?.current;
+    guardedCloseRef.current = undefined;
     if (!view.can(close)) return;
     const moved = runtime.runPromiseExit(ClockViewMachine.use((machine) => machine.send(close, current)));
     if (button === undefined || standalone) { void moved; return; }
@@ -122,7 +122,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
     if (button === null) return undefined;
     const release = standalone ? thinScreenDestination(button, () => {
       const receipt = captureClose(button);
-      guardedClose = receipt?.current;
+      guardedCloseRef.current = receipt?.current;
       return receipt?.arrived;
     }, visit) : bindScreenControlVisit(button, closeReady ? visit : false);
     return () => { release(); if (closeRef.current === button) closeRef.current = null; };
@@ -139,7 +139,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
   };
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : closePicker(closeRef.current ?? undefined))}>
-      <SheetContent ref={sheetRef} title="Add city" closeLabel="Close add city" data-alpha-thin-layer="clock-add-city" withAskAlpha
+      <SheetContent ref={sheetRef} data-alpha-clock-sheet="" title="Add city" closeLabel="Close add city" data-alpha-thin-layer="clock-add-city" withAskAlpha
         onOpenAutoFocus={(event) => {
           const search = searchRef.current;
           if (!search) return;

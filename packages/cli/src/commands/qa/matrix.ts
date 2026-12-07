@@ -28,6 +28,8 @@ export interface OnDevice {
   readonly open?: string;
   /** Expectations that replace the case's own on the phone. */
   readonly expect: Expect;
+  /** Why the owner's own phone never hears this case, such as a yes that confirms deleting what the owner keeps there; the device lever skips it and the cases after it. */
+  readonly skip?: string;
 }
 
 /** One line of the owner's QA list as an area's matrix file states it, with the file it came from as its area. */
@@ -64,7 +66,7 @@ export const caseFields: { readonly [Field in Exclude<keyof QaCase, "area">]-?: 
 };
 
 /** Every field a case's `device` may state, and its shape. */
-export const deviceFields: { readonly [Field in keyof OnDevice]-?: Shape } = { tab: "text", open: "text", expect: "object" };
+export const deviceFields: { readonly [Field in keyof OnDevice]-?: Shape } = { tab: "text", open: "text", expect: "object", skip: "text" };
 
 /** Every field a case's `expect` may state, and its shape. */
 export const expectFields: { readonly [Field in keyof Expect]-?: Shape } = {
@@ -101,7 +103,7 @@ function expectOf(value: unknown): Expect {
 function onDeviceOf(value: unknown): OnDevice {
   const read = record(value);
   const words = (name: string) => (typeof read[name] === "string" && read[name] !== "" ? { [name]: read[name] } : {});
-  return { ...words("tab"), ...words("open"), expect: expectOf(read.expect) };
+  return { ...words("tab"), ...words("open"), ...words("skip"), expect: expectOf(read.expect) };
 }
 
 /**
@@ -126,6 +128,18 @@ export function pickCases(
     picked: cases.filter((one) => ids.has(one.id)),
     unknown: [...ids].filter((id) => !known.has(id)).map((id) => `${id}${near(id).length === 0 ? "" : ` (near: ${near(id).join(", ")})`}`),
   };
+}
+
+/**
+ * The time of day a case's `fixture` asks for, as a clause "local time is before|after H:MM AM|PM": the clause, and
+ * whether it holds at a clock reading of `minutes` past midnight; undefined where the fixture asks for none.
+ */
+export function clockClause(fixture: string): { readonly clause: string; readonly holds: (minutes: number) => boolean } | undefined {
+  const found = /local time is (before|after) (\d{1,2}):(\d{2}) ?([AP]M)/i.exec(fixture);
+  if (found === null) return undefined;
+  const [clause, side = "", hour = "", minute = "", half = ""] = found;
+  const at = ((Number(hour) % 12) + (half.toUpperCase() === "PM" ? 12 : 0)) * 60 + Number(minute);
+  return { clause, holds: (minutes) => (minutes >= at) === (side.toLowerCase() === "after") };
 }
 
 /** The directory of matrix files a command reads: `--matrix` from where it was run, or the lever's own. */

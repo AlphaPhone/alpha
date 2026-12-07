@@ -1,12 +1,25 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
 import { Button, cn } from "@repo/ui";
 import { ChevronLeft } from "lucide-react";
-import type { Ref } from "react";
+import { type ReactNode, type Ref, createContext, use } from "react";
 import { type AppPage, type Shell, drawsAppBack } from "../../gen/app__shell.ts";
 import { useMachineSelector as useShellSelector } from "../../gen/app__shell.react.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { useMachineSelector as useCanvasSelector } from "../../gen/app__shell__keyboard.react.ts";
 import type { Alpha } from "../runtime/ui.tsx";
+import { type AlphaSurface, currentSurface } from "../surface.ts";
+
+const SurfaceContext = createContext<AlphaSurface | undefined>(undefined);
+
+/** Provides the resolved active `AlphaSurface` to descendant views and shell back controls. */
+export function SurfaceProvider({ surface, children }: { surface: AlphaSurface; children: ReactNode }) {
+  return <SurfaceContext value={surface}>{children}</SurfaceContext>;
+}
+
+/** Whether the active surface is a standalone single-view app (`surface=app`). */
+export function useStandaloneAppSurface(): boolean {
+  return (use(SurfaceContext) ?? currentSurface()).mode === "app";
+}
 
 const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
 
@@ -23,19 +36,31 @@ function useBack(alpha: Alpha, page: AppPage): boolean {
   return useShellSelector(alpha.runtime, drawsBack[launcher ? "launcher" : "app"][page]);
 }
 
-/** Whether an app's first page draws its Back: never while Alpha is the launcher (`drawsAppBack`, FirstPage). */
+/** Whether an app's first page draws its Back: never while Alpha is the launcher (`drawsAppBack`, FirstPage) or in a standalone thin app (`surface=app`). */
 export function useFirstPageBack(alpha: Alpha): boolean {
-  return useBack(alpha, "FirstPage");
+  const standalone = useStandaloneAppSurface();
+  const draws = useBack(alpha, "FirstPage");
+  return !standalone && draws;
 }
 
 /**
  * The shell's Back control placed inside an area's own header; `className` sizes it to that header. Marked as an app's
- * `firstPage`, it is not drawn while Alpha is the launcher; Android's Back still leaves. `label` names it, "Back" unless the
- * app's own header names it otherwise. `thinDestination` names the next screen of an in-app Back.
+ * `firstPage`, it is not drawn while Alpha is the launcher or in a standalone thin app (`surface=app`); Android's Back
+ * still leaves. `standaloneHide` hides a root Back control only in standalone `surface=app` mode without changing
+ * unified launcher mode. `label` names it, "Back" unless the app's own header names it otherwise. `thinDestination`
+ * names the next screen of an in-app Back.
  */
-export function AppBack({ alpha, className, firstPage = false, label = "Back", thinDestination, ref }: {
-  alpha: Alpha; className?: string; firstPage?: boolean; label?: string; thinDestination?: string; ref?: Ref<HTMLButtonElement>;
+export function AppBack({ alpha, className, firstPage = false, standaloneHide = false, label = "Back", thinDestination, ref }: {
+  alpha: Alpha;
+  className?: string;
+  firstPage?: boolean;
+  standaloneHide?: boolean;
+  label?: string;
+  thinDestination?: string;
+  ref?: Ref<HTMLButtonElement>;
 }) {
-  if (!useBack(alpha, firstPage ? "FirstPage" : "InnerPage")) return null;
+  const standalone = useStandaloneAppSurface();
+  const draws = useBack(alpha, firstPage ? "FirstPage" : "InnerPage");
+  if (!draws || (standalone && (firstPage || standaloneHide))) return null;
   return <Button variant="ghost" size="icon" aria-label={label} data-alpha-thin-control={thinDestination} ref={ref} className={cn("rounded-lg", className)} onClick={() => void alpha.back()}><ChevronLeft /></Button>;
 }

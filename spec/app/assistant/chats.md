@@ -100,7 +100,11 @@ pure val weight_listed = 3
 
 As in Alpha's Sunday v119 build (old-line Alpha 45f6bed30,
 settings-adapter.ts:1038-1043), the owner lists the conversations, restores
-one and starts a new one from Agent activity in Settings. Ask Alpha's own
+one and starts a new one from Agent activity in Settings. History there reads
+the list, and so does Ask Alpha's chats view as it opens Agent activity,
+which then lists the conversations of that read until another is asked:
+asked to show the owner's previous chats, the agent had no view of them and
+listed the owner's Telegram chats instead. Ask Alpha's own
 chat actions offer only Attach media and Search chat (template.html:59-67).
 Once that menu closes, a + a touch opened keeps its focus with no ring, as
 v119's + showed none; a + opened from the keyboard, or whose menu Escape
@@ -479,7 +483,11 @@ pure def sometimesAMakeIsUnknown(c: Chats): bool = c.make.outcome == A::Unknown
 ### A hit opens its conversation around its message, and another conversation only while the turn and the composer are free
 
 Nothing to send or attached is carried into another conversation: the
-owner sends or removes it first.
+owner sends or removes it first. A tapped chat notice opens the
+conversation it names the same way, around the message it names, or
+chooses it where it names no message; the agent's list is read first when
+it has not named that conversation yet, so a conversation a scheduled
+prompt just wrote in can open.
 
 ```quint
 pure def canOpenHit(c: Chats, conversation: int, message: int, replying: bool, holding: bool): bool =

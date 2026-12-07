@@ -1,7 +1,7 @@
 name: ci
 
 # Parallel CI pipeline for Alpha:
-# - Precomputes root Quint simulations across 2 LPT-balanced shards at t=0.
+# - Precomputes root Quint simulations across 4 LPT-balanced shards at t=0.
 # - Probes the trimmed pinned Eliza checkout cache (`eliza-checkout-v4`); warms
 #   and saves it once on branch pushes (`prepare-eliza`), skipping on warm PRs.
 # - Fans out build/typecheck/lint/analyze/non-app unit tests, 3x sharded
@@ -96,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -379,7 +379,8 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           job: build-and-unit
-          verification: "false"
+          verification: ${{ needs.changes.outputs.vibestack != 'false' && 'true' || 'false' }}
+          test-receipts: "true"
           eliza: "true"
           playwright: "true"
           chromium-mode: shell
@@ -388,9 +389,9 @@ jobs:
         env:
           INCLUDE_VIBESTACK: ${{ needs.changes.outputs.vibestack != 'false' }}
         run: |
-          tasks=(//#no-bun build typecheck //#lint:js //#lint:css //#analyze //#selftest:docs @repo/agent#test @repo/cloud#test @repo/deployment#test @repo/eliza-harness#test @repo/site#test @repo/cli#test @repo/ui#test @repo/ui#test:browser)
+          tasks=(//#no-bun //#test build typecheck //#lint:js //#lint:css //#analyze //#selftest:docs @repo/agent#test @repo/cloud#test @repo/deployment#test @repo/eliza-harness#test @repo/site#test @repo/cli#test @repo/ui#test @repo/ui#test:browser)
           if [[ $INCLUDE_VIBESTACK == true ]]; then
-            tasks+=(//#test vibestack-studio#test vibestack-studio#test:browser)
+            tasks+=(vibestack-studio#test vibestack-studio#test:browser)
           fi
           node vibestack/spec.ts tasks "${tasks[@]}" --continue=dependencies-successful --summarize --log-order=stream --concurrency=4
       - name: Upload unit test receipts and built workspace outputs for check
@@ -431,6 +432,7 @@ jobs:
         with:
           job: app-test-${{ matrix.shard }}
           verification: "false"
+          test-receipts: "true"
           eliza: "true"
           playwright: "true"
           chromium-mode: shell

@@ -99,6 +99,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
 
     private AlphaOverlayCapacitorBridge(
         Context context,
+        WebView page,
         String assetDomain,
         Consumer<String> scriptSink
     ) {
@@ -110,7 +111,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         this.suitePolicy = AlphaSuitePolicyLoader.load(appContext);
         CloudRequestPolicy cloudPolicy = new CloudRequestPolicy(loadCloudRoutesJson(appContext));
         this.cloudRequests = cloudPolicy.loaded() ? new CloudRequests(cloudPolicy, grants) : null;
-        this.speechHost = new AlphaCoreSpeechHost(appContext, this::emitPluginEvent);
+        this.speechHost = new AlphaCoreSpeechHost(appContext, this::emitPluginEvent, on -> page.post(() -> page.setKeepScreenOn(on)));
         this.statusObserver = AlphaAgentService.observe(() ->
             emitPluginEvent("ElizaAgent", "status", AlphaAgentService.status(appContext))
         );
@@ -160,7 +161,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         String assetDomain,
         Consumer<String> scriptSink
     ) {
-        AlphaOverlayCapacitorBridge bridge = new AlphaOverlayCapacitorBridge(context, assetDomain, scriptSink);
+        AlphaOverlayCapacitorBridge bridge = new AlphaOverlayCapacitorBridge(context, webView, assetDomain, scriptSink);
         Set<String> allowedOrigins = Collections.singleton(bridge.overlayOrigin);
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {

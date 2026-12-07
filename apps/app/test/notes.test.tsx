@@ -278,12 +278,18 @@ describe("Notes", () => {
     const dialog = () => document.querySelector("[role=dialog]");
     expect(dialog()?.querySelector("h2")?.textContent).toBe(deleted.title);
     expect(dialog()?.querySelector("p")?.textContent).toMatch(/^Deleted /);
-    expect(seeScreen(document)).toEqual({ controls: [], text: "" });
+    expect(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence, control.answers])).toEqual([
+      ["Delete now", "destructive", undefined],
+      ["Recover", undefined, undefined],
+    ]);
 
     await press("Delete now");
     await until(alpha, runtime, Trash, (state) => state.question === "AskErase");
     expect(dialog()?.querySelector("h2")?.textContent).toBe(`Delete “${deleted.title}”?`);
-    expect(seeScreen(document)).toEqual({ controls: [], text: "" });
+    expect(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence, control.answers])).toEqual([
+      ["Cancel", undefined, undefined],
+      ["Delete", "destructive", true],
+    ]);
     await press("Cancel");
     await until(alpha, runtime, Trash, (state) => state.question === "NoQuestion" && state.opened !== 0);
     expect(dialog()?.querySelector("h2")?.textContent).toBe(deleted.title);
@@ -1647,7 +1653,10 @@ describe("Notes", () => {
     await press("Review");
     await until(alpha, runtime, Recovery.Machine, (state) => state.review.showing);
     expect(document.querySelector("[role=dialog] h2")?.textContent).toBe("Delete the recording?");
-    expect(seeScreen(document)).toEqual({ controls: [], text: "" });
+    expect(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence, control.answers])).toEqual([
+      ["Keep recording", undefined, undefined],
+      ["Delete recording", "destructive", true],
+    ]);
     await pressOnTop("Keep recording");
     await until(alpha, runtime, Recovery.Machine, (state) => state.stage === "Free");
     expect(document.body.textContent).not.toContain("Recording deletion needs review");

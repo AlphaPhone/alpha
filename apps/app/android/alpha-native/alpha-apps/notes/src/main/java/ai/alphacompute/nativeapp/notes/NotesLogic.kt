@@ -1,7 +1,14 @@
 package ai.alphacompute.nativeapp.notes
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,18 +53,100 @@ data class NotesPartitions(
 data class NotesEditor(val noteId: String, val menuOpen: Boolean = false)
 
 data class NotesUiState(
-    val notes: List<NoteEntry> = defaultNotes(),
+    val notes: List<NoteEntry> = emptyList(),
     val searchQuery: String = "",
     val isGridMode: Boolean = true,
     val editor: NotesEditor? = null,
     val alphaAnalysis: NoteAgentAnalysis? = null,
     val isAskingAlpha: Boolean = false,
+    val recentlyDeletedNote: NoteEntry? = null,
 ) {
     val editingNoteId: String?
         get() = editor?.noteId
 
     val editingNote: NoteEntry?
         get() = editingNoteId?.let { id -> notes.firstOrNull { it.id == id } }
+}
+
+object NotesShareFormatter {
+    fun format(note: NoteEntry): String {
+        val parts = mutableListOf<String>()
+        val title = note.title.trim()
+        if (title.isNotEmpty()) {
+            parts += title
+        }
+        val body = note.body.trim()
+        if (body.isNotEmpty()) {
+            parts += body
+        }
+        val checklistLines = note.checklist
+            .map { item ->
+                val text = item.text.trim()
+                if (text.isEmpty()) null else if (item.checked) "[x] $text" else "[ ] $text"
+            }
+            .filterNotNull()
+        if (checklistLines.isNotEmpty()) {
+            parts += checklistLines.joinToString("\n")
+        }
+        return parts.joinToString("\n\n")
+    }
+}
+
+data class ParsedNotesIntent(
+    val title: String = "",
+    val body: String = "",
+    val openInEditor: Boolean = true,
+    val useStylusMode: Boolean = false,
+)
+
+object NotesIntentParser {
+    const val ACTION_CREATE_NOTE = "android.intent.action.CREATE_NOTE"
+    const val ACTION_SEND = "android.intent.action.SEND"
+    const val EXTRA_USE_STYLUS_MODE = "android.intent.extra.USE_STYLUS_MODE"
+
+    fun parse(
+        action: String?,
+        mimeType: String?,
+        subjectExtra: String?,
+        textExtra: String?,
+        createTitleExtra: String?,
+        createBodyExtra: String?,
+        useStylusMode: Boolean = false,
+    ): ParsedNotesIntent? {
+        val cleanSubject = subjectExtra?.trim().orEmpty()
+        val cleanText = textExtra?.trim().orEmpty()
+        val cleanCreateTitle = createTitleExtra?.trim().orEmpty()
+        val cleanCreateBody = createBodyExtra?.trim().orEmpty()
+
+        if (action == ACTION_CREATE_NOTE) {
+            return ParsedNotesIntent(
+                title = cleanCreateTitle.ifEmpty { cleanSubject },
+                body = cleanCreateBody.ifEmpty { cleanText },
+                openInEditor = true,
+                useStylusMode = useStylusMode,
+            )
+        }
+        if (action == ACTION_SEND && mimeType == "text/plain") {
+            if (cleanText.isNotEmpty() || cleanSubject.isNotEmpty()) {
+                return ParsedNotesIntent(
+                    title = cleanSubject,
+                    body = cleanText,
+                    openInEditor = true,
+                    useStylusMode = false,
+                )
+            }
+            return null
+        }
+        if (cleanCreateTitle.isNotEmpty() || cleanCreateBody.isNotEmpty()) {
+            return ParsedNotesIntent(
+                title = cleanCreateTitle,
+                body = cleanCreateBody,
+                openInEditor = false,
+                useStylusMode = false,
+            )
+        }
+        return null
+    }
 }
 
 /**
@@ -101,81 +190,10 @@ object NotesOrganizer {
     }
 }
 
-fun defaultNotes(): List<NoteEntry> = listOf(
-    NoteEntry(
-        id = "note-groceries",
-        title = "Weekend Market",
-        body = "",
-        checklist = listOf(
-            ChecklistItem("g1", "Sourdough loaf", checked = false),
-            ChecklistItem("g2", "Honeycrisp apples", checked = false),
-            ChecklistItem("g3", "Oat milk", checked = false),
-            ChecklistItem("g4", "Fresh basil", checked = false),
-            ChecklistItem("g5", "Espresso beans", checked = true),
-            ChecklistItem("g6", "Sparkling water", checked = true),
-        ),
-        isPinned = true,
-        tint = NoteTint.SAGE,
-        updatedEpochSec = 1_764_708_900L,
-        editedLabel = "Edited 2:10 PM",
-    ),
-    NoteEntry(
-        id = "note-design-sync",
-        title = "4:30 Design Sync",
-        body = "Review Material 3 Expressive type scale on 412dp viewport.\n\nConfirm edge-to-edge inset behavior for gesture nav bar and adaptive icon monochrome silhouettes.",
-        isPinned = true,
-        tint = NoteTint.MIST,
-        updatedEpochSec = 1_764_707_400L,
-        editedLabel = "Edited 1:45 PM",
-    ),
-    NoteEntry(
-        id = "note-packing",
-        title = "Tokyo Flight Checklist",
-        body = "",
-        checklist = listOf(
-            ChecklistItem("p1", "Passport & Suica card", checked = true),
-            ChecklistItem("p2", "65W USB-C GaN charger", checked = false),
-            ChecklistItem("p3", "SIM ejector pin", checked = false),
-            ChecklistItem("p4", "Noise-cancelling earbuds", checked = false),
-        ),
-        isPinned = false,
-        tint = NoteTint.SAND,
-        updatedEpochSec = 1_764_700_000L,
-        editedLabel = "Edited 11:40 AM",
-    ),
-    NoteEntry(
-        id = "note-coffee",
-        title = "Pour-over recipe",
-        body = "18g medium-fine grind\n300g water at 93°C\n45g bloom for 40s\nTwo steady pours to 2:45 total drawdown.",
-        isPinned = false,
-        tint = NoteTint.DEFAULT,
-        updatedEpochSec = 1_764_640_000L,
-        editedLabel = "Edited Yesterday",
-    ),
-    NoteEntry(
-        id = "note-books",
-        title = "Reading list",
-        body = "• The Design of Everyday Things\n• Designing Data-Intensive Applications\n• Making Things See",
-        isPinned = false,
-        tint = NoteTint.TERRACOTTA,
-        updatedEpochSec = 1_764_590_000L,
-        editedLabel = "Edited Mon",
-    ),
-    NoteEntry(
-        id = "note-home",
-        title = "Hardware bench",
-        body = "Pixel 10a test unit on bench 4. South lobby unlocked until 6 PM.",
-        isPinned = false,
-        tint = NoteTint.DEFAULT,
-        updatedEpochSec = 1_764_520_000L,
-        editedLabel = "Edited Sun",
-    ),
-)
-
 class NotesStore(
     private val transport: AlphaAgentTransport,
     private val persistence: NotesPersistence = InMemoryNotesPersistence(),
-    initialSeedNotes: List<NoteEntry> = defaultNotes(),
+    initialSeedNotes: List<NoteEntry> = emptyList(),
 ) {
     private val _uiState: MutableStateFlow<NotesUiState>
     val uiState: StateFlow<NotesUiState>
@@ -184,12 +202,13 @@ class NotesStore(
     private var epochClock = System.currentTimeMillis() / 1_000L
 
     init {
-        val loaded = if (!persistence.isSeeded()) {
-            persistence.upsertAll(initialSeedNotes)
-            persistence.markSeeded()
-            persistence.loadAll()
-        } else {
-            persistence.loadAll()
+        val loaded = persistence.loadAll().ifEmpty {
+            if (initialSeedNotes.isNotEmpty()) {
+                persistence.upsertAll(initialSeedNotes)
+                persistence.loadAll()
+            } else {
+                emptyList()
+            }
         }
         val maxExistingEpoch = loaded.maxOfOrNull { it.updatedEpochSec } ?: 0L
         if (epochClock <= maxExistingEpoch) {
@@ -208,7 +227,13 @@ class NotesStore(
     }
 
     fun openNote(noteId: String) {
-        _uiState.update { it.copy(editor = NotesEditor(noteId), alphaAnalysis = null) }
+        _uiState.update {
+            it.copy(
+                editor = NotesEditor(noteId),
+                alphaAnalysis = null,
+                recentlyDeletedNote = null,
+            )
+        }
     }
 
     fun setEditorMenuOpen(open: Boolean) {
@@ -222,7 +247,8 @@ class NotesStore(
         val currentId = _uiState.value.editingNoteId
         if (currentId != null) {
             val target = _uiState.value.notes.firstOrNull { it.id == currentId }
-            if (target != null && target.title.isBlank() && target.body.isBlank() && target.checklist.isEmpty()) {
+            val hasChecklistText = target?.checklist?.any { it.text.isNotBlank() } == true
+            if (target != null && target.title.isBlank() && target.body.isBlank() && !hasChecklistText) {
                 persistence.delete(currentId)
                 _uiState.update { state ->
                     state.copy(
@@ -257,6 +283,7 @@ class NotesStore(
                 notes = listOf(fresh) + state.notes,
                 editor = if (openInEditor) NotesEditor(id) else state.editor,
                 alphaAnalysis = null,
+                recentlyDeletedNote = null,
             )
         }
         return id
@@ -338,6 +365,16 @@ class NotesStore(
         }
     }
 
+    fun clearCompletedChecklistItems(noteId: String) {
+        mutateNote(noteId) { note ->
+            if (note.checkedItems.isEmpty()) return@mutateNote note
+            note.copy(
+                checklist = note.uncheckedItems,
+                editedLabel = "Edited just now",
+            )
+        }
+    }
+
     fun addToChecklist(noteId: String) {
         val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return
         if (note.checklist.isEmpty()) convertBodyToChecklist(noteId) else addChecklistItem(noteId)
@@ -359,24 +396,54 @@ class NotesStore(
     }
 
     fun deleteNote(noteId: String) {
+        val deleted = _uiState.value.notes.firstOrNull { it.id == noteId }
         persistence.delete(noteId)
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.filterNot { it.id == noteId },
                 editor = state.editor?.takeUnless { it.noteId == noteId },
                 alphaAnalysis = null,
+                recentlyDeletedNote = deleted ?: state.recentlyDeletedNote,
             )
         }
+    }
+
+    fun undoDelete() {
+        val deleted = _uiState.value.recentlyDeletedNote ?: return
+        persistence.upsert(deleted)
+        _uiState.update { state ->
+            val restoredList = if (state.notes.any { it.id == deleted.id }) {
+                state.notes
+            } else {
+                listOf(deleted) + state.notes
+            }
+            state.copy(
+                notes = restoredList,
+                recentlyDeletedNote = null,
+            )
+        }
+    }
+
+    fun dismissUndoDelete() {
+        _uiState.update { it.copy(recentlyDeletedNote = null) }
     }
 
     suspend fun askAlphaAboutNote(noteId: String) {
         val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return
         _uiState.update { it.copy(isAskingAlpha = true) }
-        val result = transport.analyzeNote(
-            title = note.title,
-            body = note.body,
-            uncheckedItems = note.uncheckedItems.map { it.text }.filter { it.isNotBlank() },
-        )
+        val result = try {
+            transport.analyzeNote(
+                title = note.title,
+                body = note.body,
+                uncheckedItems = note.uncheckedItems.map { it.text }.filter { it.isNotBlank() },
+            )
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isAskingAlpha = false) }
+            throw e
+        } catch (_: Throwable) {
+            _uiState.update { it.copy(isAskingAlpha = false) }
+            return
+        }
         _uiState.update { it.copy(isAskingAlpha = false, alphaAnalysis = result) }
     }
 
@@ -416,5 +483,98 @@ class NotesStore(
             )
         }
         updatedNote?.let(persistence::upsert)
+    }
+}
+
+object NotesContextBuilder {
+    fun fromState(state: NotesUiState): ForegroundContextSnapshot {
+        val editing = state.editingNote
+        return if (editing != null) {
+            ForegroundContextSnapshot(
+                view = "notes",
+                route = "/notes/${editing.id}",
+                screen = "editor",
+                focusedEntityId = editing.id,
+                summary = editing.title.ifBlank { "Untitled note" },
+                sensitive = false,
+                metadata = mapOf(
+                    "pinned" to editing.isPinned.toString(),
+                    "checklistCount" to editing.checklist.size.toString(),
+                    "uncheckedCount" to editing.uncheckedItems.size.toString(),
+                ),
+            )
+        } else {
+            ForegroundContextSnapshot(
+                view = "notes",
+                route = "/notes",
+                screen = "list",
+                summary = if (state.searchQuery.isNotBlank()) {
+                    "${state.notes.size} notes (filtered)"
+                } else {
+                    "${state.notes.size} notes"
+                },
+                sensitive = false,
+                metadata = mapOf(
+                    "layout" to if (state.isGridMode) "grid" else "list",
+                    "noteCount" to state.notes.size.toString(),
+                    "searchActive" to state.searchQuery.isNotBlank().toString(),
+                ),
+            )
+        }
+    }
+}
+
+object NotesAgentOpenHandler {
+    fun apply(store: NotesStore, verified: VerifiedAgentOpen): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "notes")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val first = target.firstSegment()
+        val firstLower = first?.lowercase(Locale.ROOT)
+        val createTitle = target.queryOrPayload("title").orEmpty()
+        val createBody = target.queryOrPayload("body").orEmpty()
+        if (firstLower == "new") {
+            store.createNote(initialTitle = createTitle, initialBody = createBody, openInEditor = true)
+            verified.reply(true, """{"view":"notes","action":"create"}""", null)
+            return true
+        }
+        if (firstLower == "list") {
+            store.closeEditor()
+            val search = target.queryOrPayload("search", "q")
+            if (!search.isNullOrBlank()) {
+                store.updateSearch(search)
+            }
+            verified.reply(true, """{"view":"notes"}""", null)
+            return true
+        }
+        val explicitNoteId = when {
+            firstLower == "note" -> target.secondSegment()
+            firstLower != null && firstLower != "search" -> first
+            else -> target.queryOrPayload("id", "noteId")
+        }
+        if (!explicitNoteId.isNullOrBlank()) {
+            val exists = store.uiState.value.notes.any { it.id == explicitNoteId }
+            if (!exists) {
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            store.openNote(explicitNoteId)
+            verified.reply(true, """{"view":"notes","noteId":"${BinderJsonCodec.escape(explicitNoteId)}"}""", null)
+            return true
+        }
+        if (firstLower == null && (createTitle.isNotEmpty() || createBody.isNotEmpty())) {
+            store.createNote(initialTitle = createTitle, initialBody = createBody, openInEditor = true)
+            verified.reply(true, """{"view":"notes","action":"create"}""", null)
+            return true
+        }
+        val search = target.queryOrPayload("search", "q")
+        if (!search.isNullOrBlank()) {
+            store.closeEditor()
+            store.updateSearch(search)
+        }
+        verified.reply(true, """{"view":"notes"}""", null)
+        return true
     }
 }

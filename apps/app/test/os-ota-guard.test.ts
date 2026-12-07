@@ -17,6 +17,7 @@ import {
   checkOsChannelStatus,
   isCompatibleOsBuildTransition,
   ledger,
+  osArchiveTagOf,
   osArchiveUrl,
   osBuildVariant,
   osChannelTagValid,
@@ -25,6 +26,7 @@ import {
   osManifestUrl,
   publishOsRelease,
   release,
+  versionedOsArchiveTagValid,
 } from "../scripts/release.ts";
 
 const APP_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -47,9 +49,10 @@ function failureMessage(exit: Exit.Exit<unknown, unknown>): string {
   return JSON.stringify(exit.cause);
 }
 
-function makeFakeOsChannel(tag: string, seed: Record<string, Uint8Array> = {}) {
+function makeFakeOsChannel(tag: string, seed: Record<string, Uint8Array> = {}, peers: ReadonlyMap<string, ReadonlyMap<string, Uint8Array>> = new Map()) {
   const files = new Map<string, Uint8Array>(Object.entries(seed));
   const uploaded: string[] = [];
+  const base = "https://github.com/AlphaPhone/alpha/releases/download/";
   const prefix = osManifestUrl(tag).slice(0, osManifestUrl(tag).lastIndexOf("/") + 1);
   const port: ChannelPort = {
     listed: Effect.sync(() => [...files.keys()]),
@@ -66,16 +69,21 @@ function makeFakeOsChannel(tag: string, seed: Record<string, Uint8Array> = {}) {
       return Effect.void;
     }),
     read: (url, bound) => Effect.suspend(() => {
-      if (!url.startsWith(prefix)) {
+      let data: Uint8Array | undefined;
+      if (url.startsWith(prefix)) {
+        data = files.get(url.slice(prefix.length));
+      } else if (url.startsWith(base)) {
+        const rest = url.slice(base.length);
+        const slash = rest.indexOf("/");
+        if (slash > 0) data = peers.get(rest.slice(0, slash))?.get(rest.slice(slash + 1));
+      } else {
         return Effect.fail(new ReleaseRefused({ message: `unexpected channel URL ${url}`, httpStatus: 404 }));
       }
-      const asset = url.slice(prefix.length);
-      const data = files.get(asset);
       if (data === undefined) {
-        return Effect.fail(new ReleaseRefused({ message: `missing ${asset}`, httpStatus: 404 }));
+        return Effect.fail(new ReleaseRefused({ message: `missing ${url}`, httpStatus: 404 }));
       }
       if (data.length > bound) {
-        return Effect.fail(new ReleaseRefused({ message: `asset ${asset} exceeds bound` }));
+        return Effect.fail(new ReleaseRefused({ message: `asset ${url} exceeds bound` }));
       }
       return Effect.succeed({ bytes: data, size: data.length, sha256: sha256Hex(data), redirects: 1 });
     }),
@@ -176,6 +184,22 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
     const stableUrl = osArchiveUrl("alpha-os-1.zip", undefined, "os-stable");
     expect(osKept(stableUrl, "alpha-os-1.zip", "os-stable")).toBe(true);
     expect(osKept(stableUrl, "alpha-os-1.zip", "os-pilot")).toBe(false);
+    expect(osArchiveTagOf(stableUrl, "alpha-os-1.zip", "os-stable")).toBe("os-stable");
+
+    const versionedUrl = osArchiveUrl("alpha-os-1.zip", undefined, "alpha-v1400");
+    const osBuildUrl = osArchiveUrl("alpha-os-2.zip", undefined, "alpha-os-alpha.901.1");
+    expect(versionedOsArchiveTagValid("alpha-v1400")).toBe(true);
+    expect(versionedOsArchiveTagValid("alpha-os-alpha.901.1")).toBe(true);
+    expect(versionedOsArchiveTagValid("alpha-v0")).toBe(false);
+    expect(versionedOsArchiveTagValid("alpha-v2100000001")).toBe(false);
+    expect(versionedOsArchiveTagValid("app-stable-alphacompute")).toBe(false);
+    expect(osArchiveTagOf(versionedUrl, "alpha-os-1.zip", "os-stable")).toBe("alpha-v1400");
+    expect(osArchiveTagOf(osBuildUrl, "alpha-os-2.zip", "os-stable")).toBe("alpha-os-alpha.901.1");
+    expect(osKept(versionedUrl, "alpha-os-1.zip", "os-stable")).toBe(true);
+    expect(osKept(osBuildUrl, "alpha-os-2.zip", "os-stable")).toBe(true);
+    expect(osKept(versionedUrl, "alpha-os-1.zip", "os-pilot")).toBe(false);
+    expect(osKept(osArchiveUrl("alpha-os-1.zip", undefined, "app-stable-alphacompute"), "alpha-os-1.zip", "os-stable")).toBe(false);
+    expect(osKept(osArchiveUrl("alpha-os-1.zip", "someone/alpha", "alpha-v1400"), "alpha-os-1.zip", "os-stable")).toBe(false);
   });
 
   it("enforces pilot-system-update-enrollment.json against release-keys on os-pilot while allowing os-stable", () => {
@@ -305,6 +329,14 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
     const stableManifestFile = join(work, "release-for-stable.json");
     writeFileSync(stableManifestFile, encodeJson(stableManifest));
     const stableChannel = makeFakeOsChannel("os-stable");
+    const stableArgs = {
+      run: ledger<Os.Os, Os.Event>(Os, join(work, "reserved-stable.json")), port: stableChannel.port, ota: releaseZip,
+      manifestFile: stableManifestFile, assetName: "alpha-os-release-1.zip", manifest: stableManifest,
+      modelManifest: osManifestFacts(stableManifest, 0, true), tag: "os-stable",
+    };
+    expect(failureMessage(await Effect.runPromiseExit(publishOsRelease(stableArgs)))).toContain("protected stable predecessor");
+    expect(failureMessage(await Effect.runPromiseExit(publishOsRelease({ ...stableArgs, expectedPointer: "f".repeat(64) })))).toContain("reserved predecessor");
+    expect(stableChannel.uploaded).toEqual([]);
     const stablePublished = await Effect.runPromiseExit(
       publishOsRelease({
         run: ledger<Os.Os, Os.Event>(Os, join(work, "stable-publish.json")),
@@ -314,7 +346,7 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
         assetName: "alpha-os-release-1.zip",
         manifest: stableManifest,
         modelManifest: osManifestFacts(stableManifest, 0, true),
-        tag: "os-stable",
+        tag: "os-stable", expectedPointer: "genesis",
       }),
     );
     expect(Exit.isSuccess(stablePublished)).toBe(true);
@@ -346,7 +378,7 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
         assetName: "alpha-os-pilot-next.zip",
         manifest: reverseManifest,
         modelManifest: osManifestFacts(reverseManifest, 0, true),
-        tag: "os-stable",
+        tag: "os-stable", expectedPointer: sha256Hex(readFileSync(stableManifestFile)),
       }),
     );
     expect(Exit.isFailure(reverseBlocked)).toBe(true);
@@ -434,11 +466,118 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
     expect(failureMessage(wrongTagUrlExit)).toContain("kept os-stable asset");
   });
 
-  it("wires channel_tag and pilot enrollment guard into release-os-ota-publish.yml", () => {
+  it("keeps os-stable at one manifest asset across consecutive versioned whole OTA releases (#2454)", async () => {
+    const work = makeWorkDir();
+    const keyFile = join(work, "stable-ota.key");
+    const certFile = join(work, "stable-ota.pem");
+    execFileSync(
+      "openssl",
+      ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyFile, "-out", certFile, "-subj", "/CN=Alpha Stable Test", "-days", "1"],
+      { stdio: "ignore" },
+    );
+    const certSha = sha256Hex(execFileSync("openssl", ["x509", "-in", certFile, "-outform", "DER"]));
+
+    const fp1 = "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.901.1:user/release-keys";
+    const fp2 = "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.902.1:user/release-keys";
+    const ota1Path = buildSignedOtaFixture(work, "alpha-os-901-1", fp1, 1796300001, keyFile, certFile);
+    const ota2Path = buildSignedOtaFixture(work, "alpha-os-902-1", fp2, 1796300002, keyFile, certFile);
+    const ota1Bytes = readFileSync(ota1Path);
+    const ota2Bytes = readFileSync(ota2Path);
+
+    const badArchiveTag = await Effect.runPromiseExit(
+      release(["os-manifest", "--ota", ota1Path, "--asset", "alpha-os-901-1.zip", "--tag", "os-pilot", "--archive-tag", "alpha-v1400", "--out", join(work, "bad-pilot.json")]),
+    );
+    expect(Exit.isFailure(badArchiveTag)).toBe(true);
+    expect(failureMessage(badArchiveTag)).toContain("--archive-tag must name a versioned Pixel release");
+
+    const badStableArchiveTag = await Effect.runPromiseExit(
+      release(["os-manifest", "--ota", ota1Path, "--asset", "alpha-os-901-1.zip", "--tag", "os-stable", "--archive-tag", "app-stable-alphacompute", "--out", join(work, "bad-stable.json")]),
+    );
+    expect(Exit.isFailure(badStableArchiveTag)).toBe(true);
+
+    const release1Files = new Map<string, Uint8Array>();
+    const release2Files = new Map<string, Uint8Array>([["alpha-os-902-1.zip", ota2Bytes]]);
+    const peers = new Map<string, ReadonlyMap<string, Uint8Array>>([
+      ["alpha-v1400", release1Files],
+      ["alpha-v1401", release2Files],
+    ]);
+    const stable = makeFakeOsChannel("os-stable", {}, peers);
+    const release1Channel = makeFakeOsChannel("alpha-v1400");
+    const release2Channel = makeFakeOsChannel("alpha-v1401", { "alpha-os-902-1.zip": ota2Bytes });
+
+    const manifest1: OsManifestWire = {
+      schema: 1, product: "alpha_stallion_phone", device: "stallion",
+      url: osArchiveUrl("alpha-os-901-1.zip", undefined, "alpha-v1400"),
+      sha256: sha256Hex(ota1Bytes), sizeBytes: ota1Bytes.length,
+      buildFingerprint: fp1, buildTimestamp: 1796300001,
+    };
+    const manifest1File = join(work, "manifest-1.json");
+    writeFileSync(manifest1File, encodeJson(manifest1));
+
+    const publishVersioned = (ledgerName: string, archivePort: ChannelPort, ota: string, manifestFile: string, assetName: string, manifest: OsManifestWire, expectedPointer: string) =>
+      Effect.runPromiseExit(
+        publishOsRelease({
+          run: ledger<Os.Os, Os.Event>(Os, join(work, ledgerName)),
+          port: stable.port, archivePort, ota, manifestFile, assetName, manifest,
+          modelManifest: osManifestFacts(manifest, 0, true), tag: "os-stable", expectedPointer,
+        }),
+      );
+
+    const missingArchiveExit = await publishVersioned("missing-1.json", release1Channel.port, ota1Path, manifest1File, "alpha-os-901-1.zip", manifest1, "genesis");
+    expect(Exit.isFailure(missingArchiveExit)).toBe(true);
+    expect(failureMessage(missingArchiveExit)).toContain("versioned release alpha-v1400 does not hold");
+    expect(stable.uploaded).toEqual([]);
+
+    release1Files.set("alpha-os-901-1.zip", ota1Bytes);
+    release1Channel.files.set("alpha-os-901-1.zip", ota1Bytes);
+
+    const publish1 = await publishVersioned("run-1.json", release1Channel.port, ota1Path, manifest1File, "alpha-os-901-1.zip", manifest1, "genesis");
+    expect(Exit.isSuccess(publish1)).toBe(true);
+    expect(stable.uploaded).toEqual(["alpha-os-update.json"]);
+    expect([...stable.files.keys()]).toEqual(["alpha-os-update.json"]);
+
+    const status1 = await Effect.runPromiseExit(
+      checkOsChannelStatus({
+        port: stable.port, tag: "os-stable", minTimestamp: 1796300001,
+        expectedCert: certSha, expectedManifestSha256: sha256Hex(readFileSync(manifest1File)),
+      }),
+    );
+    expect(Exit.isSuccess(status1)).toBe(true);
+
+    const manifest2: OsManifestWire = {
+      schema: 1, product: "alpha_stallion_phone", device: "stallion",
+      url: osArchiveUrl("alpha-os-902-1.zip", undefined, "alpha-v1401"),
+      sha256: sha256Hex(ota2Bytes), sizeBytes: ota2Bytes.length,
+      buildFingerprint: fp2, buildTimestamp: 1796300002,
+    };
+    const manifest2File = join(work, "manifest-2.json");
+    writeFileSync(manifest2File, encodeJson(manifest2));
+
+    const publish2 = await publishVersioned("run-2.json", release2Channel.port, ota2Path, manifest2File, "alpha-os-902-1.zip", manifest2, sha256Hex(readFileSync(manifest1File)));
+    expect(Exit.isSuccess(publish2)).toBe(true);
+    expect(stable.uploaded).toEqual(["alpha-os-update.json", "alpha-os-update.json"]);
+    expect([...stable.files.keys()]).toEqual(["alpha-os-update.json"]);
+
+    const status2 = await Effect.runPromiseExit(
+      checkOsChannelStatus({
+        port: stable.port, tag: "os-stable", minTimestamp: 1796300002,
+        expectedCert: certSha, expectedManifestSha256: sha256Hex(readFileSync(manifest2File)),
+      }),
+    );
+    expect(Exit.isSuccess(status2)).toBe(true);
+
+    const refetch1 = await Effect.runPromise(stable.port.read(manifest1.url, Os.maxOsBytes));
+    const refetch2 = await Effect.runPromise(stable.port.read(manifest2.url, Os.maxOsBytes));
+    expect({ size: refetch1.size, sha256: refetch1.sha256 }).toEqual({ size: ota1Bytes.length, sha256: sha256Hex(ota1Bytes) });
+    expect({ size: refetch2.size, sha256: refetch2.sha256 }).toEqual({ size: ota2Bytes.length, sha256: sha256Hex(ota2Bytes) });
+  });
+
+  it("wires channel_tag, versioned production OTA asset routing and pilot enrollment guard into release-os-ota-publish.yml", () => {
     const workflow = readFileSync(PUBLISH_WORKFLOW_PATH, "utf8");
     expect(workflow).toContain("channel_tag:");
     expect(workflow).toContain('^os-[A-Za-z0-9][A-Za-z0-9._-]{0,124}$');
     expect(workflow).toContain('--tag "$OS_CHANNEL_TAG"');
+    expect(workflow).toContain('--ota-asset "$OS_ASSET_NAME"');
     expect(workflow).toContain("--enrollment aosp/pilot-system-update-enrollment.json");
   });
 });

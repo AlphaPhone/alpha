@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
+import { expect, it } from "vitest";
 import { ConversationRecord } from "@elizaos/agent";
 import { Schema } from "effect";
-import { expect, it } from "vitest";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
 import { elizaOwner, enrolledPhone, onScreen } from "./eliza/conversation.ts";
 import { type Exchange, forward } from "./eliza/forward.ts";

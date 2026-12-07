@@ -307,18 +307,31 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         });
     }
 
+    private static final java.util.Set<String> HOME_LAUNCHER_PACKAGES = java.util.Set.of(
+        "com.google.android.apps.nexuslauncher",
+        "com.android.launcher3",
+        "com.android.launcher",
+        "com.sec.android.app.launcher",
+        "com.oneplus.launcher",
+        "com.miui.home"
+    );
+
     /** Resolves a human-readable application label for {@code packageName}. */
     public String resolveAppLabel(String packageName) {
         if (packageName == null || packageName.isBlank()) return "";
+        String normalized = packageName.trim();
+        if (HOME_LAUNCHER_PACKAGES.contains(normalized)) return "Home";
         try {
             PackageManager pm = appContext.getPackageManager();
-            ApplicationInfo info = pm.getApplicationInfo(packageName, 0);
+            ApplicationInfo info = pm.getApplicationInfo(normalized, 0);
             CharSequence label = pm.getApplicationLabel(info);
             if (label != null && label.length() > 0) return label.toString();
         } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
         }
-        int dot = packageName.lastIndexOf('.');
-        return dot >= 0 && dot + 1 < packageName.length() ? packageName.substring(dot + 1) : packageName;
+        int dot = normalized.lastIndexOf('.');
+        String fallback = dot >= 0 && dot + 1 < normalized.length() ? normalized.substring(dot + 1) : normalized;
+        if (fallback.isEmpty()) return normalized;
+        return Character.toUpperCase(fallback.charAt(0)) + fallback.substring(1);
     }
 
     /** Notifies the underlying speech host when the overlay sheet becomes visible. */

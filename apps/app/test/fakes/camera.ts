@@ -2,6 +2,7 @@
 import type { CameraErrorEvent, CameraGrant, CameraPlugin, CameraPreviewOptions, CameraPreviewResult, CameraSettings, PhotoCaptureOptions, VideoRecordingState } from "@elizaos/os-bridges";
 import { boardingPass } from "./img/boarding-pass.ts";
 import { plugin, rejection, type Emit, type Faked } from "./phone.ts";
+import { savedVideo, type PhotosScene } from "./photos.ts";
 
 /** What ElizaCamera tells the page's listeners: a preview it lost, and a recording's size and end. */
 type CameraEvents = { error: CameraErrorEvent; recordingState: VideoRecordingState };
@@ -76,7 +77,8 @@ function nativeLayer(shown: boolean) {
   document.body.prepend(behind);
 }
 
-export function elizaCamera(world: CameraScene): Faked {
+/** ElizaCamera over `world`; a recording it saves lands in `library` too, as MediaStore holds it for Photos. */
+export function elizaCamera(world: CameraScene, library?: PhotosScene): Faked {
   const settings: CameraSettings = {
     flash: "off", zoom: 1, focusMode: "auto", exposureMode: "auto", exposureCompensation: 0, whiteBalance: "auto",
   };
@@ -160,6 +162,7 @@ export function elizaCamera(world: CameraScene): Faked {
       const path = `content://media/external/video/media/${world.savedVideos.length + 1}`;
       const fileSize = world.videoBytes ?? 10_000;
       if (fileSize > 0) world.savedVideos.push(path);
+      if (fileSize > 0 && library !== undefined) savedVideo(library, world.savedVideos.length, fileSize);
       return { path, duration: fileSize > 0 ? 1 : 0, width: 1280, height: 720, fileSize, mimeType: "video/mp4" };
     },
     getRecordingState: () => Promise.resolve({ isRecording: recording, duration: recording ? 1 : 0, fileSize: recording ? 10_000 : 0 }),

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
+// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
 import { admitPixelArchiveLayout, admittedPixelToolArguments } from "./pixel-archive.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes, sign as signBytes, verify as verifyBytes, X509Certificate } from "node:crypto";
@@ -17,7 +17,8 @@ import {
   readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, reviewAppliedCandidateChallenge, snapshotAndroidArtifact,
   type AppliedCandidateChallenge,
 } from "@elizaos/os";
-import { Data, Effect } from "effect";
+import { Data, Effect, Schema } from "effect";
+import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
 import type { verify } from "./android.ts";
 import * as Channel from "../gen/release.ts";
 import {
@@ -60,20 +61,28 @@ const USAGE = [
   "pnpm release record --run FILE --manifest FILE",
   "pnpm release status",
   "pnpm release pilot --serial SERIAL --apk FILE --version N --record NEW_FILE [--stock-home PACKAGE/ACTIVITY]",
-  "pnpm release readback --serial SERIAL --record NEW_FILE [--before FILE]",
+  "pnpm release readback --serial SERIAL --record NEW_FILE [--unattended] [--before FILE]",
   "pnpm release custody --out NEW_FILE [--scratch TMPFS_DIR]",
   "pnpm release pixel-sign --request FILE [--scratch TMPFS_DIR] < PROTECTED_KEY_STREAM",
   "pnpm release pixel-resolve --challenge FILE --action finish-superseded|recover-withdrawn --applied-sha256 HEX --challenge-sha256 HEX --out NEW_FILE",
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
-  "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG]",
-  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--tag TAG] [--enrollment FILE] [--execute]",
+  "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG] [--archive-tag TAG]",
+  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--tag TAG] [--enrollment FILE] [--expected-pointer genesis|SHA256] [--execute]",
   "pnpm release os-status [--run FILE] [--min-timestamp N] [--manifest FILE] [--tag TAG]",
 ].join("\n");
 
 const OS_CHANNEL_TAG = /^os-[A-Za-z0-9][A-Za-z0-9._-]{0,124}$/;
+const VERSIONED_LAUNCHER_TAG = /^alpha-v([1-9][0-9]{0,9})$/;
+const VERSIONED_OS_BUILD_TAG = /^alpha-os-alpha\.[1-9][0-9]{0,24}\.[1-9][0-9]{0,24}$/;
 /** Whether `tag` names a dedicated OS OTA release channel (`os-*`), excluding launcher and versioned release tags. */
 export const osChannelTagValid = (tag: string) => OS_CHANNEL_TAG.test(tag);
+/** Whether `tag` names a versioned Pixel release that may hold a durable production whole OTA archive. */
+export const versionedOsArchiveTagValid = (tag: string) => {
+  const launcher = VERSIONED_LAUNCHER_TAG.exec(tag);
+  if (launcher !== null) return Number(launcher[1]) <= 2_100_000_000;
+  return VERSIONED_OS_BUILD_TAG.test(tag);
+};
 
 /** The manifest phones read, at the release of the channel's tag. */
 export const manifestUrl = (tag: string = channelTag) => `https://github.com/${channelRepository}/releases/download/${tag}/${channelManifest}`;
@@ -85,12 +94,24 @@ export const kept = (url: string, version: number) =>
   [channelRepository, ...earlierRepositories].some((repository) => [channelTag, retiredTag].some((tag) => url === apkUrl(version, repository, tag)));
 /** The OS manifest phones read, at the release of the OS channel's tag. */
 export const osManifestUrl = (tag: string = osChannelTag) => `https://github.com/${osChannelRepository}/releases/download/${tag}/${osChannelManifest}`;
-/** Where the OS archive `asset` is kept on the OS channel. */
+/** Where the OS archive `asset` is kept on a release tag. */
 export const osArchiveUrl = (asset: string, repository: string = osChannelRepository, tag: string = osChannelTag) =>
   `https://github.com/${repository}/releases/download/${tag}/${asset}`;
-/** Whether `url` is an OS archive of `asset` kept under Alpha's repository or its earlier names for `tag`. */
+/** The GitHub release tag holding `asset` for `tag` (`tag` itself, or a versioned Pixel release for `os-stable`). */
+export function osArchiveTagOf(url: string, asset: string, tag: string = osChannelTag): string | undefined {
+  if ([osChannelRepository, ...osEarlierRepositories].some((repository) => url === osArchiveUrl(asset, repository, tag))) {
+    return tag;
+  }
+  if (tag !== Os.stableOsChannelTag) return undefined;
+  const prefix = `https://github.com/${osChannelRepository}/releases/download/`;
+  const suffix = `/${asset}`;
+  if (!url.startsWith(prefix) || !url.endsWith(suffix)) return undefined;
+  const archiveTag = url.slice(prefix.length, url.length - suffix.length);
+  return versionedOsArchiveTagValid(archiveTag) ? archiveTag : undefined;
+}
+/** Whether `url` is an OS archive of `asset` kept on `tag` (or, for `os-stable`, on its versioned Pixel release). */
 export const osKept = (url: string, asset: string, tag: string = osChannelTag) =>
-  [osChannelRepository, ...osEarlierRepositories].some((repository) => url === osArchiveUrl(asset, repository, tag));
+  osArchiveTagOf(url, asset, tag) !== undefined;
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const sha256File = (file: string) => sha256(readFileSync(file));
@@ -270,7 +291,7 @@ export interface ChannelPort {
 const refused = (cause: unknown) => new ReleaseRefused({ message: cause instanceof Error ? cause.message : String(cause) });
 
 const IDLE_TIMEOUT_MS = 30_000;
-const OS_ALLOWED_HOSTS = new Set(Os.pinned.hosts.split(" "));
+const GITHUB_RELEASE_HOSTS = new Set(Os.pinned.hosts.split(" "));
 
 /** Whether `url` is read anonymously: HTTPS, with neither a user nor a password. */
 const anonymous = (url: string) => {
@@ -486,9 +507,10 @@ export function createGithubChannel(runGh: (...args: string[]) => Effect.Effect<
 
 /** The launcher channel on GitHub: its stable release through `gh`, and what anyone downloads from it. */
 export const githubChannel: ChannelPort = createGithubChannel();
+const launcherReadbackChannel = githubChannelFor(channelTag, channelRepository, channelRepositoryId, { allowedHosts: GITHUB_RELEASE_HOSTS });
 /** Builds an OS GitHub release channel port for `tag` over `runGh`. */
 export function createGithubOsChannel(tag: string = osChannelTag, runGh: (...args: string[]) => Effect.Effect<string, ReleaseRefused> = gh): ChannelPort {
-  return githubChannelFor(tag, osChannelRepository, osChannelRepositoryId, { allowedHosts: OS_ALLOWED_HOSTS, maxHops: maxOsRedirects }, runGh);
+  return githubChannelFor(tag, osChannelRepository, osChannelRepositoryId, { allowedHosts: GITHUB_RELEASE_HOSTS, maxHops: maxOsRedirects }, runGh);
 }
 /** The default OS channel on GitHub: its `os-pilot` release through `gh`, and what anyone downloads from it. */
 export const githubOsChannel: ChannelPort = createGithubOsChannel(osChannelTag);
@@ -765,7 +787,7 @@ export function osManifestFacts(
   const parsedUrl = URL.canParse(rawUrl) ? new URL(rawUrl) : undefined;
   const https = parsedUrl !== undefined && parsedUrl.protocol === "https:";
   const credentials = parsedUrl !== undefined && (parsedUrl.username !== "" || parsedUrl.password !== "");
-  const allowedHost = parsedUrl !== undefined && OS_ALLOWED_HOSTS.has(parsedUrl.hostname.toLowerCase());
+  const allowedHost = parsedUrl !== undefined && GITHUB_RELEASE_HOSTS.has(parsedUrl.hostname.toLowerCase());
   const bytes = typeof manifest.sizeBytes === "number" && Number.isSafeInteger(manifest.sizeBytes) ? manifest.sizeBytes : 0;
   const timestamp = typeof manifest.buildTimestamp === "number" && Number.isSafeInteger(manifest.buildTimestamp) ? manifest.buildTimestamp : 0;
   return {
@@ -830,25 +852,40 @@ export function inspectOsOtaArchive(file: string, expectedCert: string = Os.pinn
 
 /**
  * Publishes an admitted signed OS OTA archive to the OS channel: observes the current pointer timestamp,
- * uploads the archive immutably (reusing without overwriting if present), verifies anonymous HTTPS download
- * within the redirect cap, moves `alpha-os-update.json` only after verification, and reads it back.
+ * uploads the archive immutably (or verifies it is already retained on its versioned release for `os-stable`),
+ * verifies anonymous HTTPS download within the redirect cap, moves `alpha-os-update.json` only after
+ * verification, and reads it back.
  */
-export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, manifest, modelManifest, tag = osChannelTag }: {
+export const publishOsRelease = ({ run, port, archivePort, ota, manifestFile, assetName, manifest, modelManifest, tag = osChannelTag, expectedPointer }: {
   readonly run: ReturnType<typeof osRunOf>;
   readonly port: ChannelPort;
+  readonly archivePort?: ChannelPort | undefined;
   readonly ota: string;
   readonly manifestFile: string;
   readonly assetName: string;
   readonly manifest: OsManifestWire;
   readonly modelManifest: OsManifest;
   readonly tag?: string;
+  readonly expectedPointer?: string | undefined;
 }) => Effect.gen(function* () {
   if (!osChannelTagValid(tag)) {
     return yield* new ReleaseRefused({ message: `OS channel tag must match os-*, not ${JSON.stringify(tag)}` });
   }
+  const archiveTag = osArchiveTagOf(manifest.url, assetName, tag);
+  if (archiveTag === undefined) {
+    return yield* new ReleaseRefused({ message: `OS manifest URL ${manifest.url} does not name a kept ${tag} asset` });
+  }
+  const externalArchive = archiveTag !== tag;
+  const assetPort = archivePort ?? port;
   yield* attempt(() => requireGithubOtaSize(ota));
   const expectedSha256 = yield* attempt(() => sha256File(manifestFile));
   const before = yield* readOsPointer(port, tag);
+  if (tag === Os.stableOsChannelTag && (!expectedPointer || !/^(genesis|[a-f0-9]{64})$/.test(expectedPointer))) {
+    return yield* new ReleaseRefused({ message: "Production publication requires the protected stable predecessor" });
+  }
+  if (!Os.osPredecessorMatches(tag, expectedPointer ?? "", before.kind === "Named" ? before.sha256 : "genesis")) {
+    return yield* new ReleaseRefused({ message: "The live OS pointer differs from the reserved predecessor" });
+  }
   if (before.kind === "Named" && (before.buildFingerprint === undefined || !isCompatibleOsBuildTransition(before.buildFingerprint, manifest.buildFingerprint))) {
     const liveFlavor = before.buildFingerprint === undefined ? "missing" : (osBuildVariant(before.buildFingerprint)?.flavor ?? "unknown");
     const candidateFlavor = osBuildVariant(manifest.buildFingerprint)?.flavor ?? "unknown";
@@ -865,6 +902,15 @@ export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, mani
     if (run.state.channel.candidateTimestamp !== manifest.buildTimestamp) {
       return yield* new ReleaseRefused({ message: "the OS publication ledger belongs to another candidate timestamp" });
     }
+  } else if (externalArchive) {
+    const retained = (yield* assetPort.listed).includes(assetName)
+      && (yield* assetPort.assetDigest(assetName)) === manifest.sha256;
+    if (!retained) {
+      return yield* new ReleaseRefused({ message: `versioned release ${archiveTag} does not hold the verified OS archive ${assetName}` });
+    }
+    const upload = { type: "uploadOs" as const, manifest: modelManifest, existing: true };
+    if (!run.can(upload)) return yield* new ReleaseRefused({ message: `the OS spec refuses uploading ${assetName}: ${JSON.stringify(run.state.channel)}` });
+    yield* attempt(() => run.take(upload));
   } else {
     const existing = (yield* port.listed).includes(assetName);
     const upload = { type: "uploadOs" as const, manifest: modelManifest, existing };
@@ -879,7 +925,8 @@ export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, mani
   if (!exact) return yield* new ReleaseRefused({ message: "the anonymous OS download did not match size, digest and redirect cap; the manifest is not moved" });
 
   if (!pendingReadBack) {
-    const present = (yield* port.listed).includes(assetName);
+    const present = (yield* assetPort.listed).includes(assetName)
+      && (!externalArchive || (yield* assetPort.assetDigest(assetName)) === manifest.sha256);
     const current = yield* readOsPointer(port, tag);
     const unchanged = current.kind === "Absent" ? before.kind === "Absent"
       : before.kind === "Named" && current.timestamp === before.timestamp && current.sha256 === before.sha256;
@@ -1168,16 +1215,14 @@ const commands = {
     });
   }),
   status: (_argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const manifest = JSON.parse(text(yield* port.read(manifestUrl(), MANIFEST_BYTES))) as Partial<Offer> & { readonly variant?: string };
-    const version = Number.isSafeInteger(manifest.versionCode) ? manifest.versionCode ?? 0 : 0;
-    const served = yield* port.read(manifest.apkUrl ?? "", maxApkBytes);
+    const { offer, signer, kept, exact } = yield* publicOffer(port);
     const facts = {
-      launcher: manifest.variant === "launcher", signer: manifest.signerSha256 === reviewedSigner(), version,
+      launcher: offer.variant === "launcher", signer, version: offer.versionCode,
       recorded: (yield* attempt(() => signerRecord(port.recordFile))).lastRelease?.versionCode ?? 0,
-      kept: kept(manifest.apkUrl ?? "", version), exact: served.size === manifest.sizeBytes && served.sha256 === manifest.sha256,
+      kept, exact,
     };
     if (!channelHealthy(facts)) return yield* new ReleaseRefused({ message: `the channel is not healthy: ${JSON.stringify({ ...facts, legacyFloor })}` });
-    return { versionCode: version, ...facts };
+    return { versionCode: offer.versionCode, ...facts };
   }),
   pilot: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["serial", "apk", "version", "record", "stock-home"]));
@@ -1200,14 +1245,19 @@ const commands = {
     return update;
   }),
   readback: (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["serial", "record", "before"]));
+    const found = yield* attempt(() => flags(argv, ["serial", "record", "before"], ["unattended"]));
     const [serial = "", out = ""] = yield* attempt(() => found.need("serial", "record"));
-    const adb: Adb = (args) => execFileSync("adb", ["-s", serial, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
-    const offer = yield* publicOffer(port);
+    const adb: Adb = (args) => execFileSync("adb", ["-s", serial, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+    const { offer, signer, kept, exact } = yield* publicOffer(port);
+    if (!signer || !kept || !exact) return yield* new ReleaseRefused({ message: `the channel's offer is not an APK of Alpha's one key served exactly as described: ${JSON.stringify(offer)}` });
     const before = found.values.before === undefined ? undefined : yield* attempt(() => (JSON.parse(readFileSync(found.values.before ?? "", "utf8")) as { readonly observed: Observed }).observed);
-    const read = yield* attempt(() => readBack({ adb, offer, before }));
+    const unattended = found.on.has("unattended");
+    if (unattended && found.values.before !== undefined && !before) return yield* new UsageError({ message: "the unattended baseline must contain an observed phone" });
+    const read = yield* attempt(() => readBack({ adb, offer, before, unattended }));
     yield* attempt(() => writeFileSync(out, `${JSON.stringify(read, null, 2)}\n`, { flag: "wx" }));
-    if (read.readback !== undefined && !read.passed) return yield* new ReleaseRefused({ message: `the phone did not update itself to ${offer.versionCode}; its record is ${out}` });
+    if ((read.readback !== undefined || read.unattended) && !read.passed) return yield* new ReleaseRefused({ message: read.unattended
+      ? `the unattended readback was ${read.unattended.method}; its record is ${out}`
+      : `the phone did not update itself to ${offer.versionCode}; its record is ${out}` });
     return read;
   }),
   custody: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
@@ -1225,7 +1275,8 @@ const commands = {
     const [file = ""] = yield* attempt(() => found.need("request"));
     for (const name of CUSTODY_SECRETS) delete process.env[name];
     const scratch = found.values.scratch ?? "/dev/shm";
-    const request = yield* attempt(() => pixelSigningRequest(file, scratch));
+    yield* attempt(() => requirePixelSigningHost(scratch));
+    const request = yield* attempt(() => pixelSigningRequest(file));
     yield* admitPixelTargetFiles(request.targetFiles);
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     return yield* attempt(() => signPixelRelease(request, scratch));
@@ -1246,11 +1297,15 @@ const commands = {
     return yield* Effect.tryPromise({ try: () => signOsUpdate({ plan: readFileSync(file), reviewed, target, tools, work, secrets, scratch: found.values.scratch ?? "/dev/shm" }), catch: refused });
   }),
   "os-manifest": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["ota", "asset", "out", "receipt", "tag"]));
+    const found = yield* attempt(() => flags(argv, ["ota", "asset", "out", "receipt", "tag", "archive-tag"]));
     const [ota = "", asset = "", out = ""] = yield* attempt(() => found.need("ota", "asset", "out"));
     if (!OS_ASSET_NAME.test(asset)) return yield* new UsageError({ message: `--asset must be a safe .zip filename, not ${JSON.stringify(asset)}` });
     const tag = found.values.tag ?? osChannelTag;
     if (!osChannelTagValid(tag)) return yield* new UsageError({ message: `--tag must name an os-* release channel, not ${JSON.stringify(tag)}` });
+    const archiveTag = found.values["archive-tag"] ?? tag;
+    if (archiveTag !== tag && (tag !== Os.stableOsChannelTag || !versionedOsArchiveTagValid(archiveTag))) {
+      return yield* new UsageError({ message: `--archive-tag must name a versioned Pixel release on ${Os.stableOsChannelTag}, not ${JSON.stringify(archiveTag)}` });
+    }
     const inspected = yield* attempt(() => inspectOsOtaArchive(ota));
     if (!inspected.enrolled || !inspected.abType || inspected.preDevice !== Os.pinned.device) {
       return yield* new ReleaseRefused({ message: `OS archive ${ota} is not an enrolled A/B update for ${Os.pinned.device}` });
@@ -1269,7 +1324,7 @@ const commands = {
       schema: 1,
       product: Os.pinned.product,
       device: Os.pinned.device,
-      url: osArchiveUrl(asset, osChannelRepository, tag),
+      url: osArchiveUrl(asset, osChannelRepository, archiveTag),
       sha256: inspected.sha256,
       sizeBytes: inspected.sizeBytes,
       buildFingerprint: inspected.postBuild,
@@ -1283,13 +1338,14 @@ const commands = {
     return manifest;
   }),
   "os-publish": (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["run", "ota", "manifest", "tag", "enrollment"], ["execute"]));
+    const found = yield* attempt(() => flags(argv, ["run", "ota", "manifest", "tag", "enrollment", "expected-pointer"], ["execute"]));
     const [file = "", ota = "", manifestFile = ""] = yield* attempt(() => found.need("run", "ota", "manifest"));
     const tag = found.values.tag ?? osChannelTag;
     if (!osChannelTagValid(tag)) return yield* new UsageError({ message: `--tag must name an os-* release channel, not ${JSON.stringify(tag)}` });
     const manifest = yield* attempt(() => JSON.parse(readFileSync(manifestFile, "utf8")) as OsManifestWire);
     const assetName = manifest.url.split("/").at(-1) ?? "";
-    if (!OS_ASSET_NAME.test(assetName) || !osKept(manifest.url, assetName, tag)) {
+    const archiveTag = OS_ASSET_NAME.test(assetName) ? osArchiveTagOf(manifest.url, assetName, tag) : undefined;
+    if (archiveTag === undefined) {
       return yield* new ReleaseRefused({ message: `OS manifest URL ${manifest.url} does not name a kept ${tag} asset` });
     }
     const enrollmentFile = found.values.enrollment;
@@ -1307,11 +1363,12 @@ const commands = {
     if (!osManifestValid(modelManifest)) {
       return yield* new ReleaseRefused({ message: `OS manifest refused by spec: ${JSON.stringify(modelManifest)}` });
     }
-    const plan = { upload: assetName, verify: manifest.url, then: osManifestUrl(tag) };
+    const plan = { ...(archiveTag === tag ? { upload: assetName } : { archiveTag }), verify: manifest.url, then: osManifestUrl(tag) };
     if (!found.on.has("execute")) return { plan, executed: false };
     const osPort = port === githubChannel ? (tag === osChannelTag ? githubOsChannel : createGithubOsChannel(tag)) : port;
+    const archivePort = port === githubChannel && archiveTag !== tag ? createGithubOsChannel(archiveTag) : undefined;
     const run = yield* attempt(() => osRunOf(file));
-    return { plan, executed: true, state: yield* publishOsRelease({ run, port: osPort, ota, manifestFile, assetName, manifest, modelManifest, tag }) };
+    return { plan, executed: true, state: yield* publishOsRelease({ run, port: osPort, archivePort, ota, manifestFile, assetName, manifest, modelManifest, tag, expectedPointer: found.values["expected-pointer"] }) };
   }),
   "os-status": (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["run", "min-timestamp", "manifest", "tag"]));
@@ -1500,16 +1557,106 @@ export function pilotUpdate({ adb, serial, apk, stockHome, locks = PILOT_LOCKS }
   return { state, taken, receipt, failures };
 }
 
-/** The launcher release the channel offers anyone now, its APK's bytes read back as the offer describes them. */
-export interface Offer { readonly versionCode: number; readonly sha256: string; readonly sizeBytes: number; readonly apkUrl: string; readonly signerSha256: string }
+const launcherOffer = Schema.Struct({
+  schema: Schema.Literal("alpha-update/v1"), variant: Schema.Literal("launcher"),
+  versionCode: Schema.Int, sha256: Schema.String, sizeBytes: Schema.Int, apkUrl: Schema.String, signerSha256: Schema.String,
+});
+/** The channel's public launcher offer, retained in the phone's before and after records. */
+export type Offer = Omit<typeof launcherOffer.Type, "schema" | "variant">;
+const isLauncherOffer = Schema.is(launcherOffer);
 
 const publicOffer = (port: ChannelPort) => Effect.gen(function* () {
-  const offer = JSON.parse(text(yield* port.read(manifestUrl(), MANIFEST_BYTES))) as Offer;
-  const served = yield* port.read(offer.apkUrl, maxApkBytes);
-  if (!kept(offer.apkUrl, offer.versionCode) || offer.signerSha256 !== reviewedSigner() || served.size !== offer.sizeBytes || served.sha256 !== offer.sha256)
-    return yield* new ReleaseRefused({ message: `the channel's offer is not an APK of Alpha's one key served exactly as described: ${JSON.stringify(offer)}` });
-  return offer;
+  const manifest = yield* port.read(manifestUrl(), MANIFEST_BYTES);
+  const offer = yield* attempt((): unknown => JSON.parse(text(manifest)));
+  if (!isLauncherOffer(offer) || offer.versionCode < 1 || offer.sizeBytes < 1 || offer.sizeBytes > maxApkBytes || !HEX.test(offer.sha256))
+    return yield* new ReleaseRefused({ message: "the channel is not healthy: the launcher offer is malformed" });
+  const retained = kept(offer.apkUrl, offer.versionCode);
+  const signer = offer.signerSha256 === reviewedSigner();
+  const served = retained && signer ? yield* port.read(offer.apkUrl, offer.sizeBytes) : undefined;
+  return { offer, signer, kept: retained, exact: served?.size === offer.sizeBytes && served.sha256 === offer.sha256 };
 });
+
+interface InstallerWindow {
+  readonly device: string;
+  readonly deviceClass: "Device" | "Emulator";
+  readonly signer: string;
+  readonly atMillis: number;
+  readonly sessionIds: readonly string[];
+}
+
+function installerHistory(adb: Adb, user: string) {
+  try {
+    const dump = adb(["shell", "dumpsys", "package", "installs"]);
+    const start = dump.indexOf("Active install sessions:");
+    const end = dump.indexOf("Legacy install sessions:", start);
+    if (start < 0 || end < 0 || !dump.slice(start, end).includes("Historical install sessions:")) return undefined;
+    const section = dump.slice(start, end);
+    const sessions = Array.from(section.matchAll(/^  (?:(?:Active|Finalized|Historical) )?Session (\d+):[ \t]*\r?\n((?:[ \t]{4}[^\r\n]*(?:\r?\n|$))+)/gm), (match) => {
+      const fields = (match[2] ?? "").replace(/^[ \t]{4}/gm, "").replace(/\r?\n/g, "");
+      const value = (key: string) => new RegExp(`(?:^|\\s)${key}=([^\\s]+)`).exec(fields)?.[1];
+      return { id: match[1] ?? "", value };
+    });
+    if (sessions.length !== (section.match(/^  [^\r\n]*Session \d+:/gm) ?? []).length) return undefined;
+    const serial = adb(["shell", "getprop", "ro.serialno"]).trim();
+    const androidId = adb(["shell", "settings", "--user", user, "get", "secure", "android_id"]).trim();
+    const qemu = adb(["shell", "getprop", "ro.kernel.qemu"]).trim();
+    if (!/^[a-z0-9._-]+$/i.test(serial) || /^(?:unknown|null)$/i.test(serial) || !/^[0-9a-f]{1,16}$/i.test(androidId)
+      || /^0+$/.test(androidId) || !["", "0", "1"].includes(qemu)) return undefined;
+    const deviceClass = qemu === "1" ? "Emulator" : "Device";
+    const identity = [deviceClass, serial, androidId];
+    if (deviceClass === "Emulator") {
+      const transport = adb(["get-serialno"]).trim();
+      const boot = adb(["shell", "cat", "/proc/sys/kernel/random/boot_id"]).trim();
+      if (!transport || transport === "unknown" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(boot)) return undefined;
+      identity.push(transport, boot);
+    }
+    const links = adb(["shell", "pm", "get-app-links", "--user", user, PACKAGE]);
+    const signer = /^\s*Signatures: \[((?:[0-9A-F]{2}:){31}[0-9A-F]{2})\]\s*$/im.exec(links)?.[1]?.replaceAll(":", "").toLowerCase();
+    const atMillis = Number(adb(["shell", "date", "+%s%3N"]).trim());
+    if (!signer || !Number.isSafeInteger(atMillis) || atMillis <= 0) return undefined;
+    const window: InstallerWindow = { device: sha256(Buffer.from(JSON.stringify(identity))), deviceClass, signer, atMillis, sessionIds: sessions.map((session) => session.id) };
+    return { window, sessions };
+  } catch { return undefined; }
+}
+
+/** Correlates one new successful Android session with Alpha's purpose-bound referrer and Android's actual confirmation record. */
+function installEvidence(before: Observed, offer: Offer, readback: Readback, user: string, installer: string, history: ReturnType<typeof installerHistory>) {
+  const baseline = before.installerWindow;
+  const unknown = { method: "Indeterminate", sessionId: null } as const;
+  if (!history || !baseline || !readback.sameInstall || installer !== PACKAGE || history.window.device !== baseline.device
+    || history.window.signer !== offer.signerSha256 || baseline.signer !== offer.signerSha256 || !Number.isSafeInteger(baseline.atMillis)
+    || baseline.atMillis <= 0 || baseline.atMillis >= history.window.atMillis || !Array.isArray(baseline.sessionIds)
+    || !/^[0-9a-f]{64}$/.test(before.sha256) || !Number.isSafeInteger(before.versionCode) || before.versionCode <= 0) return unknown;
+  const matches = history.sessions.filter(({ id, value }) => {
+    const created = Number(value("createdMillis"));
+    const committed = Number(value("committedMillis"));
+    return !baseline.sessionIds.includes(id) && created > baseline.atMillis && committed >= created && committed <= history.window.atMillis
+      && value("userId") === user && value("mAppPackageName") === PACKAGE && value("mCommitted") === "true"
+      && value("mFinalStatus") === "1" && value("mSessionApplied") === "true" && value("mSessionFailed") === "false";
+  });
+  const [session] = matches;
+  if (matches.length !== 1 || !session) return unknown;
+  const { value } = session;
+  if (value("mOriginalInstallerPackageName") !== PACKAGE || value("installInitiatingPackageName") !== PACKAGE
+    || value("installerPackageName") !== PACKAGE || value("mInstallerUid") !== before.identity.uid
+    || value("mOriginalInstallerUid") !== before.identity.uid || value("sizeBytes") !== String(offer.sizeBytes)) return unknown;
+  const referrer = value("referrerUri") ?? "";
+  const prefix = `alpha-update://${PACKAGE}/${offer.versionCode}/${offer.sha256}/${offer.signerSha256}/`;
+  const purpose = referrer.startsWith(prefix) && /^\d+\/intent(\/automatic)?$/.exec(referrer.slice(prefix.length));
+  const accepted = value("mPermissionsManuallyAccepted");
+  const previous = before.offer;
+  const previousPublicOffer = previous && Number.isSafeInteger(previous.versionCode) && previous.versionCode < offer.versionCode
+    && (before.versionCode < previous.versionCode || (before.versionCode === previous.versionCode && before.sha256 === previous.sha256))
+    && /^[0-9a-f]{64}$/.test(previous.sha256) && Number.isSafeInteger(previous.sizeBytes) && previous.sizeBytes > 0 && previous.sizeBytes <= maxApkBytes
+    && previous.signerSha256 === offer.signerSha256 && kept(previous.apkUrl, previous.versionCode);
+  const requested = !purpose ? "Indeterminate" : purpose[1] ? "Automatic" : "Manual";
+  const confirmation = accepted === "true" ? "OwnerConfirmed" : accepted === "false" ? "WithoutConfirmation" : "ConfirmationUnknown";
+  const requireUserAction = value("requireUserAction");
+  if (!requireUserAction || !["NOT_REQUIRED", "REQUIRED", "UNSPECIFIED"].includes(requireUserAction)) return unknown;
+  const method = Channel.observedInstallMethod(readback, previousPublicOffer, true, requested, confirmation, requireUserAction === "NOT_REQUIRED");
+  return { method, sessionId: session.id, requested, confirmation, requireUserAction, referrer,
+    createdMillis: Number(value("createdMillis")), committedMillis: Number(value("committedMillis")) };
+}
 
 /** One read of the phone and the offer, made without changing either. */
 export interface Observed {
@@ -1517,6 +1664,7 @@ export interface Observed {
   readonly versionCode: number;
   readonly identity: { readonly uid: string; readonly firstInstall: string };
   readonly initiator: string;
+  readonly installerWindow?: InstallerWindow;
   readonly sha256: string;
   readonly home: { readonly holders: readonly string[]; readonly activity: string };
 }
@@ -1525,28 +1673,37 @@ export interface Observed {
  * Reads, by cable and without changing anything, what a phone runs and who holds its Home, beside the offer. Given
  * the read made before the phone took the offer, it also judges whether the phone updated itself.
  */
-export function readBack({ adb, offer, before }: { readonly adb: Adb; readonly offer: Offer; readonly before?: Observed | undefined }) {
+export function readBack({ adb, offer, before, unattended = false }: { readonly adb: Adb; readonly offer: Offer; readonly before?: Observed | undefined; readonly unattended?: boolean }) {
   const user = adb(["shell", "am", "get-current-user"]).trim();
   const dump = adb(["shell", "dumpsys", "package", PACKAGE]);
   const facts = packageFacts(dump, user);
   const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", "--user", user, PACKAGE]))?.[1] ?? "";
   const home = homeOf(adb, user);
+  const history = unattended ? installerHistory(adb, user) : undefined;
   const observed: Observed = {
+    ...(history ? { installerWindow: history.window } : {}),
     offer, versionCode: facts.versionCode, identity: facts.identity,
     initiator: /(?:installInitiatingPackageName|initiatingPackageName)=([^\s,}]+)/.exec(dump)?.[1] ?? "",
     sha256: path === "" ? "" : /^([0-9a-f]{64})\b/.exec(adb(["shell", "sha256sum", path]).trim())?.[1] ?? "",
     home: { holders: home.holders, activity: home.activity },
   };
-  if (before === undefined) return { observed, readback: undefined, passed: false };
+  if (before === undefined) return unattended && !history
+    ? { observed, readback: undefined, unattended: { method: "Indeterminate", sessionId: null } as const, passed: false }
+    : { observed, readback: undefined, passed: false };
   const readback: Readback = {
     sameInstall: hasInstallIdentity(observed.identity)
-      && observed.identity.uid === before.identity.uid && observed.identity.firstInstall === before.identity.firstInstall,
+      && observed.identity.uid === before.identity?.uid && observed.identity.firstInstall === before.identity.firstInstall,
     advanced: before.versionCode < offer.versionCode && observed.versionCode === offer.versionCode,
     exact: observed.sha256 === offer.sha256,
     selfInitiated: observed.initiator === PACKAGE,
     homeKept: home.home === "AlphaHome" && JSON.stringify(observed.home) === JSON.stringify(before.home),
     offerKept: JSON.stringify(offer) === JSON.stringify(before.offer),
   };
+  if (unattended) {
+    const installer = /^\s*installerPackageName=(\S+)/m.exec(dump)?.[1] ?? "";
+    const evidence = installEvidence(before, offer, readback, user, installer, history);
+    return { observed, readback, unattended: evidence, passed: evidence.method === "Automatic" };
+  }
   return { observed, readback, passed: updatedItself(readback) };
 }
 
@@ -1554,7 +1711,8 @@ const OS_CERTIFICATES = ["releasekey", "platform", "shared", "media", "networkst
 const AVB_KEYS = ["apex_payload", "avb"] as const;
 const KEY_ARCHIVE = new Set(["fingerprints.json", "avb_pkmd.bin", ...OS_CERTIFICATES.flatMap((name) => [`${name}.pk8.enc`, `${name}.x509.pem`]),
   ...AVB_KEYS.flatMap((name) => [`${name}.avbpubkey`, `${name}.pem.enc`, `${name}.pub.pem`])]);
-const CUSTODY_SECRETS = ["ALPHA_OS_RELEASE_KEYS_PART1_B64", "ALPHA_OS_RELEASE_KEYS_PART2_B64", "ALPHA_OS_RELEASE_KEYS_PASSPHRASE", "ALPHA_APP_RELEASE_KEYSTORE_B64", KEYSTORE_PASSWORD] as const;
+const MODULE_SECRETS = ["ALPHA_OS_MODULE_KEYS_PART1_B64", "ALPHA_OS_MODULE_KEYS_PART2_B64", "ALPHA_OS_MODULE_KEYS_PASSPHRASE"] as const;
+const CUSTODY_SECRETS = ["ALPHA_OS_RELEASE_KEYS_PART1_B64", "ALPHA_OS_RELEASE_KEYS_PART2_B64", "ALPHA_OS_RELEASE_KEYS_PASSPHRASE", "ALPHA_APP_RELEASE_KEYSTORE_B64", KEYSTORE_PASSWORD, ...MODULE_SECRETS] as const;
 const KEYSTORE_ALIAS = "alpha-release";
 
 /** The identities Alpha enrolled: the expected digests, the app signer, each key's size, and the directory of committed public identities. */
@@ -1570,11 +1728,20 @@ const enrolledKeys = (): Enrolled => {
   const expected = JSON.parse(readFileSync(join(app, "aosp/signing/os-custody-expected.json"), "utf8")) as {
     readonly schemaVersion?: number; readonly osCertificateSha256: Record<string, string>; readonly avbPublicKeySha256: string; readonly appSignerSha256: string;
   };
-  const manifest = JSON.parse(readFileSync(join(app, "aosp/signing/alpha-key-manifest.json"), "utf8")) as { readonly keys: readonly { readonly name: string; readonly bits: number }[] };
+  const sourceCertificates = new Set(keyManifest.keys.flatMap((key) => (key.apkSources ?? []).map((input) => input.certificateSha256)));
   if (expected.schemaVersion !== 1 || Object.keys(expected.osCertificateSha256).length !== OS_CERTIFICATES.length || expected.appSignerSha256 !== reviewedSigner())
     throw new ReleaseRefused({ message: "the custody record does not match Alpha's enrolled keys" });
-  return { certificates: expected.osCertificateSha256, avbSha256: expected.avbPublicKeySha256, appSigner: expected.appSignerSha256,
-    bits: Object.fromEntries(manifest.keys.map((key) => [key.name, key.bits])), publicDirectory: join(app, "aosp/signing/public") };
+  const certificates = { ...expected.osCertificateSha256 };
+  for (const key of keyManifest.keys) {
+    if (key.kind !== "x509-pk8" || key.name === "alphaphone_app" || OS_CERTIFICATES.some((name) => key.name === name)) continue;
+    if (!/^[a-z][a-z0-9_]*$/.test(key.name) || Object.hasOwn(certificates, key.name) || key.bits !== 4096 || !key.certificateSha256 || !HEX.test(key.certificateSha256) || sourceCertificates.has(key.certificateSha256)) {
+      return refuse("invalid module APK key enrollment");
+    }
+    certificates[key.name] = key.certificateSha256;
+  }
+  if (Object.keys(certificates).length + AVB_KEYS.length + 1 !== Channel.custodyKeys) return refuse("incomplete OS certificate enrollment");
+  return { certificates, avbSha256: expected.avbPublicKeySha256, appSigner: expected.appSignerSha256,
+    bits: Object.fromEntries(keyManifest.keys.map((key) => [key.name, key.bits])), publicDirectory: join(app, "aosp/signing/public") };
 };
 
 const refuse = (what: string): never => { throw new ReleaseRefused({ message: `release custody: ${what}` }); };
@@ -1586,22 +1753,37 @@ const openssl = (args: readonly string[], input?: Uint8Array, password?: string)
 });
 
 /** The key archive's files, each named once, regular and small; anything else refuses it. */
-function keyArchive(compressed: Buffer, remember?: (bytes: Buffer) => void) {
+function keyArchive(compressed: Buffer, remember?: (bytes: Buffer) => void, expected = KEY_ARCHIVE) {
   const bytes = gunzipSync(compressed, { maxOutputLength: 512 * 1024 });
   remember?.(bytes);
   const files = new Map<string, Buffer>();
+  const moduleArchive = expected !== KEY_ARCHIVE;
+  let ended = false;
   for (let at = 0; at + 512 <= bytes.length;) {
     const header = bytes.subarray(at, at + 512);
-    if (header.every((byte) => byte === 0)) break;
+    if (header.every((byte) => byte === 0)) {
+      ended = true;
+      if (moduleArchive && (bytes.length % 512 !== 0 || bytes.length - at < 1024 || !bytes.subarray(at).every((byte) => byte === 0))) {
+        refuse("the module key archive has an invalid terminator");
+      }
+      break;
+    }
     const field = (from: number, to: number) => header.subarray(from, to).toString("utf8").replace(/\0.*$/s, "").trim();
     const [name, size, type] = [field(0, 100), Number.parseInt(field(124, 136) || "0", 8), String.fromCharCode(header[156] ?? 0)];
     const body = bytes.subarray(at + 512, at + 512 + size);
     at += 512 + Math.ceil(size / 512) * 512;
-    if (type === "x" || type === "g") continue;
-    if (!KEY_ARCHIVE.has(name) || files.has(name) || (type !== "0" && type !== "\0") || size <= 0 || size > 32 * 1024 || body.length !== size) refuse(`the key archive holds an unexpected entry ${name}`);
+    if (!moduleArchive && (type === "x" || type === "g")) continue;
+    if (moduleArchive) {
+      const checksum = header.reduce((sum, byte, index) => sum + (index >= 148 && index < 156 ? 32 : byte), 0);
+      if (checksum !== Number.parseInt(field(148, 156), 8) || name.includes("/") || field(345, 500) !== "" || field(157, 257) !== "") {
+        refuse("the module key archive must contain only valid flat regular files");
+      }
+    }
+    if (!expected.has(name) || files.has(name) || (type !== "0" && type !== "\0") || size <= 0 || size > 32 * 1024 || body.length !== size) refuse(`the key archive holds an unexpected entry ${name}`);
     files.set(name, body);
   }
-  if (files.size !== KEY_ARCHIVE.size) refuse("the key archive lacks an entry");
+  if (moduleArchive && !ended) refuse("the module key archive lacks its terminator");
+  if (files.size !== expected.size) refuse("the key archive lacks an entry");
   return files;
 }
 
@@ -1610,6 +1792,23 @@ const decoded = (text: string) => {
   if (text.length === 0 || text.length > 48 * 1024 || bytes.toString("base64").replace(/=+$/, "") !== text.replace(/\s+/g, "").replace(/=+$/, "")) refuse("a secret is not base64");
   return bytes;
 };
+
+function modulePacket(secrets: CustodyInput["secrets"], enrolled: Enrolled) {
+  const names = Object.keys(enrolled.certificates).filter((name) => !OS_CERTIFICATES.some((base) => name === base));
+  if (names.length + OS_CERTIFICATES.length + AVB_KEYS.length + 1 !== Channel.custodyKeys) return refuse("incomplete module APK key enrollment");
+  const [part1, part2, password] = MODULE_SECRETS;
+  const passphrase = secrets[password];
+  if (!passphrase) return refuse("the module APK key password is missing");
+  const expected = new Set(names.map((name) => `${name}.pk8.enc`));
+  const files = keyArchive(Buffer.concat([decoded(secrets[part1] ?? ""), decoded(secrets[part2] ?? "")]), undefined, expected);
+  return { names, files, passphrase };
+}
+
+function modulePrivateKey(packet: ReturnType<typeof modulePacket>, name: string) {
+  const encrypted = packet.files.get(`${name}.pk8.enc`) ?? refuse(`the module key archive lacks ${name}`);
+  const pem = openssl(["pkcs8", "-inform", "DER", "-passin", "env:ALPHA_PROOF_PASSWORD"], encrypted, packet.passphrase);
+  try { return createPrivateKey(pem); } finally { pem.fill(0); }
+}
 
 const nowInSeconds = () => Math.floor(Date.now() / 1000);
 const resolutionFingerprint = (fingerprint: string) => OS_FINGERPRINT.test(fingerprint) && fingerprint.endsWith(":user/release-keys");
@@ -1763,6 +1962,14 @@ export function custodyProof({ secrets, enrolled, scratch }: CustodyInput) {
       keys.push({ name, publicKey: identity.publicKey, enrolled: paired && entry?.kind === "x509-pk8" && identity.sha256 === enrolled.certificates[name]
         && identity.sha256 === entry.certificateSha256 && identityOf(committed(`${name}.x509.pem`)).sha256 === identity.sha256 });
     }
+    const modules = modulePacket(secrets, enrolled);
+    for (const name of modules.names) {
+      const certificate = new X509Certificate(committed(`${name}.x509.pem`));
+      const privateKey = modulePrivateKey(modules, name);
+      const publicKey = certificate.publicKey.export({ format: "der", type: "spki" });
+      keys.push({ name, publicKey, enrolled: certificate.checkPrivateKey(privateKey) && privateKey.asymmetricKeyType === "rsa"
+        && privateKey.asymmetricKeyDetails?.modulusLength === enrolled.bits[name] && sha256(certificate.raw) === enrolled.certificates[name] });
+    }
     for (const name of AVB_KEYS) {
       const publicKey = openssl(["pkey", "-pubin", "-outform", "DER"], files.get(`${name}.pub.pem`));
       const metadata = avbMetadata(publicKey, enrolled.bits[name] ?? 0);
@@ -1821,6 +2028,13 @@ export function withPixelSigningKeys<T>(input: CustodyInput, sign: (directory: s
         finally { der.fill(0); }
       }
       finally { key.fill(0); }
+      keep(`${name}.x509.pem`, readFileSync(join(input.enrolled.publicDirectory, `${name}.x509.pem`)));
+    }
+    const modules = modulePacket(input.secrets, input.enrolled);
+    for (const name of modules.names) {
+      const privateKey = modulePrivateKey(modules, name);
+      const der = privateKey.export({ type: "pkcs8", format: "der" });
+      try { keep(`${name}.pk8`, der); } finally { der.fill(0); }
       keep(`${name}.x509.pem`, readFileSync(join(input.enrolled.publicDirectory, `${name}.x509.pem`)));
     }
     for (const name of AVB_KEYS) {
@@ -1915,8 +2129,7 @@ function tail(file: string) {
   }
 }
 
-/** A full-image release uses the source, signing maps and tools admitted for this build by the protected workflow. */
-function pixelSigningRequest(file: string, scratch: string) {
+function requirePixelSigningHost(scratch: string) {
   if (process.platform !== "linux" || execFileSync("stat", ["-f", "-c", "%T", scratch], { encoding: "utf8" }).trim() !== "tmpfs") {
     return refuse("Pixel signing requires Linux and a memory-backed scratch directory");
   }
@@ -1929,9 +2142,13 @@ function pixelSigningRequest(file: string, scratch: string) {
     const options = execFileSync("findmnt", ["-n", "-o", "VFS-OPTIONS", "-T", directory], { encoding: "utf8" }).trim().split(",");
     if (!options.includes("nosymfollow")) return refuse("Pixel archive extraction needs a private no-follow filesystem");
   }
+}
+
+/** Admits the full-image request and selects the APK verifier installed by the signer image. */
+export function pixelSigningRequest(file: string) {
   const request: unknown = JSON.parse(readFileSync(file, "utf8"));
   if (request === null || typeof request !== "object" || Array.isArray(request)
-    || ["keysDir", "managed", "apksigner", "incrementalFrom", "descriptor", "product", "channel", "keyManifest"].some((field) => Object.hasOwn(request, field))
+    || ["keysDir", "managed", "apksigner", "incrementalFrom", "descriptor", "product", "channel", "keyManifest", "apkSourceCertificateSha256"].some((field) => Object.hasOwn(request, field))
     || !("targetFiles" in request) || typeof request.targetFiles !== "string" || !("out" in request) || typeof request.out !== "string"
     || !("targetFilesSha256" in request) || typeof request.targetFilesSha256 !== "string" || !HEX.test(request.targetFilesSha256)) {
     throw new UsageError({ message: "supply a full Pixel signing request without signer, executable or policy overrides" });
@@ -1940,7 +2157,7 @@ function pixelSigningRequest(file: string, scratch: string) {
   if (digestFile(targetFiles) !== request.targetFilesSha256) return refuse("the Pixel target-files differ from the admitted digest");
   const out = resolve(request.out);
   if (existsSync(out)) return refuse("the Pixel release output already exists");
-  return { ...request, targetFiles, out };
+  return { ...request, targetFiles, out, apksigner: "/usr/local/bin/apksigner" };
 }
 
 /** Opens the signing packet after the production target has passed SDK and Alpha admission. */
@@ -2295,7 +2512,10 @@ export async function runCli(program: Effect.Effect<unknown, unknown, never>, us
 }
 
 /** One `pnpm release` command over `port`, GitHub's channel unless a journey gives its own, as an effect over Node's services. */
-export const release = (argv: readonly string[], port: ChannelPort = githubChannel) =>
-  dispatch(Object.fromEntries(Object.entries(commands).map(([name, command]) => [name, (rest: readonly string[]) => command(rest, port)])), argv, (message) => new UsageError({ message }));
+export const release = (argv: readonly string[], port?: ChannelPort) =>
+  dispatch(Object.fromEntries(Object.entries(commands).map(([name, command]) => {
+    const channel = port ?? (name === "status" || name === "readback" ? launcherReadbackChannel : githubChannel);
+    return [name, (rest: readonly string[]) => command(rest, channel)];
+  })), argv, (message) => new UsageError({ message }));
 
 if (import.meta.main) await runCli(release(process.argv.slice(2)), USAGE, (failure) => failure instanceof UsageError);

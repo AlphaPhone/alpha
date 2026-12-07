@@ -185,7 +185,8 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
       </FilesCard>
       <FilesCard
         open={state.erasing.showing}
-        screen={offersReviewCancel ? undefined : "withheld"}
+        screen={offersReviewCancel ? "reviewed" : "withheld"}
+        consequence="destructive"
         readOnlyScreen={offersReviewCancel ? { label: review.publicTitle } : undefined}
         thinReadOnlyLayer={offersReviewCancel ? review.layer : undefined}
         thinReadOnlyCancel={offersReviewCancel ? { destination: "files-trash", ref: bindCancel(closeReviewEvent),

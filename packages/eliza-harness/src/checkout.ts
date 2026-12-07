@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -164,13 +164,17 @@ export function prepared(): Checkout {
   return at;
 }
 
-export async function run(cwd: string, command: string, ...args: string[]) {
+export async function runWithEnv(cwd: string, env: NodeJS.ProcessEnv, command: string, ...args: string[]) {
   const started = Date.now();
   process.stdout.write(`$ ${command} ${args.join(" ")}\n`);
-  const child = spawn(command, args, { cwd, stdio: "inherit", env: { ...process.env, CI: "1" } });
+  const child = spawn(command, args, { cwd, stdio: "inherit", env: { ...process.env, ...env, CI: "1" } });
   await once(child, "close");
   if (child.exitCode !== 0) throw new Error(`${command} ${args.join(" ")} failed (${child.signalCode ?? child.exitCode})`);
   process.stdout.write(`  ${Math.round((Date.now() - started) / 1000)} s\n`);
+}
+
+export async function run(cwd: string, command: string, ...args: string[]) {
+  await runWithEnv(cwd, {}, command, ...args);
 }
 
 function pidAlive(pid: number): boolean {
@@ -262,21 +266,68 @@ function lastBuilt(at: Pick<Checkout, "root">): string | undefined {
     .sort((a, b) => built(b) - built(a))[0];
 }
 
+type LockedBranch = Pick<Lock, "remote" | "branch">;
+type SourcePin = Pick<Checkout, "root" | "commit">;
+
+const branchScope = ({ remote, branch }: LockedBranch) =>
+  `refs/alpha/upstream/${createHash("sha256").update(remote).digest("hex")}/${branch}`;
+
+function gitRead(root: string, ...args: string[]): string | undefined {
+  const answer = spawnSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  return answer.status === 0 ? answer.stdout.trim() : undefined;
+}
+
+function reachedTip({ root, commit }: SourcePin, upstream: LockedBranch): string | undefined {
+  const scope = branchScope(upstream);
+  const refs = [`${scope}/tip`];
+  if (gitRead(root, "config", "--get", "remote.origin.url") === upstream.remote) refs.push(`refs/remotes/origin/${upstream.branch}`);
+  for (const ref of refs) {
+    const tip = gitRead(root, "rev-parse", "--verify", ref);
+    if (tip && gitRead(root, "merge-base", "--is-ancestor", commit, tip) !== undefined) return tip;
+  }
+  if (headCommit(root) !== commit) return undefined;
+  const receipt = `${scope}/pins/${commit}/`;
+  const ref = gitRead(root, "for-each-ref", "--count=1", "--points-at", commit, "--format=%(refname)", receipt);
+  const tip = ref?.slice(receipt.length);
+  return ref?.startsWith(receipt) && tip && /^[0-9a-f]{40}$/.test(tip) ? tip : undefined;
+}
+
+/** Record only the exact pin that an owned cache has already verified against a real upstream tip. */
+function carryBranch(at: SourcePin, seed: string, upstream: LockedBranch): boolean {
+  const tip = reachedTip({ root: seed, commit: at.commit }, upstream);
+  if (!tip || headCommit(at.root) !== at.commit) return false;
+  return gitRead(at.root, "update-ref", `${branchScope(upstream)}/pins/${at.commit}/${tip}`, at.commit) !== undefined;
+}
+
+/** Use retained upstream history offline, or refresh the lock's own branch when a cached checkout lacks it. */
+export function pinBranchMembership(at: SourcePin, upstream: LockedBranch = lock): "reached" | "absent" | "unavailable" {
+  if (headCommit(at.root) !== at.commit) return "unavailable";
+  if (reachedTip(at, upstream)) return "reached";
+  const seed = lastBuilt(at);
+  if (seed && carryBranch(at, seed, upstream)) return "reached";
+  const shallow = gitRead(at.root, "rev-parse", "--is-shallow-repository") === "true";
+  const fetched = gitRead(at.root, "fetch", "--no-tags", "--no-write-fetch-head", "--filter=tree:0",
+    ...(shallow ? ["--unshallow"] : []), upstream.remote, `+refs/heads/${upstream.branch}:${branchScope(upstream)}/tip`);
+  if (reachedTip(at, upstream)) return "reached";
+  return fetched === undefined ? "unavailable" : "absent";
+}
+
 /** Materialize the exact SDK pin, including blobs omitted by an earlier partial clone. */
-export async function checkoutSource(at: Pick<Checkout, "root" | "commit">, source = process.env.ALPHA_ELIZA_SOURCE ?? lock.remote) {
+export async function checkoutSource(at: SourcePin, source = process.env.ALPHA_ELIZA_SOURCE ?? lock.remote, upstream: LockedBranch = lock) {
   const fetchExact = (from: string) => run(at.root, "git", "fetch", "-q", "--refetch", "--no-filter", "--no-tags", "--depth=1", from, at.commit);
   const fetchPin = async () => {
     try {
       await fetchExact(source);
     } catch {
-      await run(at.root, "git", "fetch", "-q", "--refetch", "--no-tags", source, lock.branch);
+      await run(at.root, "git", "fetch", "-q", "--refetch", "--no-tags", source, upstream.branch);
     }
   };
+  let managedSeed: string | undefined;
   if (!fs.existsSync(path.join(at.root, ".git"))) {
     const parent = path.dirname(at.root);
     fs.mkdirSync(parent, { recursive: true });
     const local = fs.existsSync(source);
-    const seed = source === lock.remote ? lastBuilt(at) : undefined;
+    const seed = source === upstream.remote ? lastBuilt(at) : undefined;
     if (local || (seed !== undefined && hasCommit(seed, at.commit))) {
       await run(parent, "git", "init", "-q", at.root);
       await run(at.root, "git", "remote", "add", "origin", local ? path.resolve(source) : source);
@@ -286,9 +337,10 @@ export async function checkoutSource(at: Pick<Checkout, "root" | "commit">, sour
         } catch {
           await fetchPin();
         }
+        managedSeed = seed;
       }
     } else {
-      await run(parent, "git", "clone", "-q", "--no-checkout", "--filter=blob:none", "--branch", lock.branch, source, at.root);
+      await run(parent, "git", "clone", "-q", "--no-checkout", "--filter=blob:none", "--branch", upstream.branch, source, at.root);
     }
   }
   const detach = async () => {
@@ -302,6 +354,7 @@ export async function checkoutSource(at: Pick<Checkout, "root" | "commit">, sour
     await fetchPin();
     await detach();
   }
+  if (managedSeed) carryBranch(at, managedSeed, upstream);
 }
 
 async function buildBase(at: Checkout) {

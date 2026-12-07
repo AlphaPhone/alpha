@@ -800,7 +800,7 @@ function RemindersModals({
         onClose={onCloseDeleteList}
         onDelete={onDeleteList}
       />
-      <ConfirmDialog open={confirmClear} title="Clear completed?" confirmLabel="Clear" destructive onConfirm={onConfirmClear} onCancel={onCancelClear}>
+      <ConfirmDialog screen="asks" open={confirmClear} title="Clear completed?" confirmLabel="Clear" destructive onConfirm={onConfirmClear} onCancel={onCancelClear}>
         {`${completedCount} ${completedCount === 1 ? "item" : "items"}`}
       </ConfirmDialog>
     </>
@@ -812,6 +812,30 @@ function useRemindersShelves(runtime: Shown<Resident | RemindersMachines>["runti
   const store = useMemo(() => runtime.runSync(Effect.map(RemindersShelf, (service) => service.store)), [runtime]);
   const nowShelf = useMemo(() => runtime.runSync(Effect.map(RemindersNowShelf, (service) => service.shelf)), [runtime]);
   return { store, storeView: useStore(store), nowMs: useStore(nowShelf) };
+}
+
+function buildRemindersThinOffers(
+  state: NonNullable<ReturnType<typeof useRemindersMachine>["state"]>,
+  can: ReturnType<typeof useRemindersMachine>["can"],
+  readiness: string | undefined,
+  sortableList: boolean,
+  drilledIn: boolean,
+  completedCriteria: NonNullable<ReturnType<typeof useRemindersMachine>["state"]>["filter"],
+  toggleCompleted: { readonly type: "setFilter"; readonly criteria: NonNullable<ReturnType<typeof useRemindersMachine>["state"]>["filter"] },
+  changePriority: (priority: Priority) => { readonly type: "setFilter"; readonly criteria: NonNullable<ReturnType<typeof useRemindersMachine>["state"]>["filter"] },
+) {
+  const thinSortFilter = readiness !== undefined && sortableList && can(toggleCompleted)
+    ? sortFilterOffer(readiness, {
+      sort: (sort) => can({ type: "setSort", sort }) ? listMark({ ...state, sort }) : undefined,
+      completed: listMark({ ...state, filter: completedCriteria }),
+      priority: (priority) => {
+        const change = changePriority(priority);
+        return can(change) ? listMark({ ...state, filter: change.criteria }) : undefined;
+      },
+    }) : undefined;
+  const thinSmartList = (view: SmartView) => readiness !== undefined && !drilledIn && can({ type: "selectSmartView", view })
+    ? { "data-alpha-thin-control": "reminders-items" as const, "data-alpha-thin-ready": listMark({ ...state, view: { tag: "Smart", view } }) } : undefined;
+  return { thinSortFilter, thinSmartList };
 }
 
 type SearchDraft = { readonly query: string; readonly revision: number };
@@ -852,6 +876,78 @@ function overviewSearchBindings(source: SearchDraft, current: (searching: boolea
       }, JSON.stringify([visit, source.revision]));
     },
   };
+}
+
+function RemindersSearchView({ standalone, searchMatches, listNames, nowMs, canCompleteItem, onToggleComplete, onEdit }: {
+  readonly standalone: boolean;
+  readonly searchMatches: ReadonlyArray<ReminderItemRecord>;
+  readonly listNames: ReadonlyMap<string, string>;
+  readonly nowMs: number;
+  readonly canCompleteItem: (item: ReminderItemRecord) => boolean;
+  readonly onToggleComplete: (id: string) => void;
+  readonly onEdit: (item: ReminderItemRecord) => void;
+}) {
+  return (
+    <div data-reminders-search-results="" data-screen-withheld={standalone ? "" : undefined} className="contents">
+      {searchMatches.length > 0 ? (
+        <ReminderItemsCard
+          heading={`${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`}
+          items={searchMatches}
+          listNames={listNames}
+          showListBadge
+          nowMs={nowMs}
+          canCompleteItem={canCompleteItem}
+          onToggleComplete={onToggleComplete}
+          onEdit={onEdit}
+        />
+      ) : (
+        <EmptyState icon={<Search aria-hidden />} title="No matches" />
+      )}
+    </div>
+  );
+}
+
+function buildRemindersListEditorReturn({
+  runtime, state, store, storeView, standalone, open, ordinaryList, listLayer, marker, editing,
+}: {
+  readonly runtime: Shown<Resident | RemindersMachines>["runtime"];
+  readonly state: RemindersState;
+  readonly store: ReturnType<typeof useRemindersShelves>["store"];
+  readonly storeView: ReturnType<typeof useRemindersShelves>["storeView"];
+  readonly standalone: boolean;
+  readonly open: boolean;
+  readonly ordinaryList: boolean;
+  readonly listLayer: "reminders-items" | "reminders-lists";
+  readonly marker: string;
+  readonly editing: ReminderListRecord | null;
+}): ListEditorReturn | undefined {
+  if (!standalone || !open || !ordinaryList) return undefined;
+  return {
+    layer: listLayer,
+    marker,
+    current: () => {
+      const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
+      return live.front && !live.searchOpen && live.selectedId === 0 && live.sync.ticket === state.sync.ticket
+        && live.sync.status === state.sync.status && listMark(live) === marker && store.snapshot() === storeView;
+    },
+    ...(state.sync.status === "Loaded" && state.write.outcome !== "Sent" && state.undo.holding !== "Held"
+      ? { save: (name: string, color: ReminderListColor, icon: ReminderListIcon, current: () => Promise<boolean>) =>
+        runtime.runPromise(saveReviewedReminderList(editing, name, color, icon, async () => {
+          if (!await current()) return false;
+          const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
+          return live.owner === state.owner && live.front && !live.searchOpen && live.selectedId === 0 && listMark(live) === marker;
+        })) }
+      : {}),
+  };
+}
+
+function canCompleteReminderItem(state: RemindersState, store: ReturnType<typeof useRemindersShelves>["store"], nowMs: number, item: ReminderItemRecord): boolean {
+  const specId = store.specIdForItem(item.id);
+  if (specId <= 0) return false;
+  const recurring = !item.completed && item.recurrence !== "none" && item.dueDate !== null;
+  const nextDueDate = recurring && item.dueDate !== null ? advanceDueDate(item.dueDate, item.recurrence) : item.dueDate;
+  const nextDueDay = civilDayFromString(nextDueDate) ?? (civilDayFromString(item.dueDate) ?? civilDayNumber(nowMs)) + 1;
+  return offersToggleComplete(state, specId, nextDueDay);
 }
 
 /** Main Reminders screen: Smart Lists overview, Custom Lists, live search, quick add, sort/filter, and the editor page in their place while it is open. */
@@ -912,24 +1008,9 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const ordinaryList = state.front && !state.searchOpen && !searching && !searchingShown && deletingList === null && !confirmClear;
   const marker = listMark(state);
   const readiness = ordinaryList && !listDialog.open ? marker : undefined;
-  const listBeingEdited = listDialog.editing;
-  const listEditorReturn: ListEditorReturn | undefined = standalone && listDialog.open && ordinaryList ? {
-    layer: listLayer,
-    marker,
-    current: () => {
-      const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
-      return live.front && !live.searchOpen && live.selectedId === 0 && live.sync.ticket === state.sync.ticket
-        && live.sync.status === state.sync.status && listMark(live) === marker && store.snapshot() === storeView;
-    },
-    ...(state.sync.status === "Loaded" && state.write.outcome !== "Sent" && state.undo.holding !== "Held"
-      ? { save: (name: string, color: ReminderListColor, icon: ReminderListIcon, current: () => Promise<boolean>) =>
-        runtime.runPromise(saveReviewedReminderList(listBeingEdited, name, color, icon, async () => {
-          if (!await current()) return false;
-          const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
-          return live.owner === state.owner && live.front && !live.searchOpen && live.selectedId === 0 && listMark(live) === marker;
-        })) }
-      : {}),
-  } : undefined;
+  const listEditorReturn = buildRemindersListEditorReturn({
+    runtime, state, store, storeView, standalone, open: listDialog.open, ordinaryList, listLayer, marker, editing: listDialog.editing,
+  });
   const searchScoped = standalone && !drilledIn && state.front && state.sync.status === "Loaded" && state.selectedId === 0
     && !listDialog.open && deletingList === null && !confirmClear;
   const thinSearch = searchScoped && shownSearch === searchDraft && searching === state.searchOpen
@@ -938,17 +1019,9 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
       return live.front && live.searchOpen === open && live.selectedId === 0 && live.sync.status === "Loaded"
         && live.sync.ticket === state.sync.ticket && listMark(live) === listMark(state) && store.snapshot() === storeView;
     }, changeSearch, JSON.stringify([listMark(state), state.sync.ticket])) : undefined;
-  const thinSortFilter = readiness !== undefined && sortableList && can(toggleCompleted)
-    ? sortFilterOffer(readiness, {
-      sort: (sort) => can({ type: "setSort", sort }) ? listMark({ ...state, sort }) : undefined,
-      completed: listMark({ ...state, filter: completedCriteria }),
-      priority: (priority) => {
-        const change = changePriority(priority);
-        return can(change) ? listMark({ ...state, filter: change.criteria }) : undefined;
-      },
-    }) : undefined;
-  const thinSmartList = (view: SmartView) => readiness !== undefined && !drilledIn && can({ type: "selectSmartView", view })
-    ? { "data-alpha-thin-control": "reminders-items" as const, "data-alpha-thin-ready": listMark({ ...state, view: { tag: "Smart", view } }) } : undefined;
+  const { thinSortFilter, thinSmartList } = buildRemindersThinOffers(
+    state, can, readiness, sortableList, drilledIn, completedCriteria, toggleCompleted, changePriority,
+  );
 
   const canCreateList = can({ type: "createList" });
   const canClearCompleted = can({ type: "clearCompleted" });
@@ -964,15 +1037,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     const specId = store.specIdForList(list.id);
     return !list.isDefault && specId > 1 && can({ type: "deleteList", listId: specId, mode: "ReassignToDefault" });
   };
-  const canCompleteItem = (item: ReminderItemRecord): boolean => {
-    const specId = store.specIdForItem(item.id);
-    if (specId <= 0) return false;
-    const recurring = !item.completed && item.recurrence !== "none" && item.dueDate !== null;
-    const nextDueDate = recurring && item.dueDate !== null ? advanceDueDate(item.dueDate, item.recurrence) : item.dueDate;
-    const nextDueDay = civilDayFromString(nextDueDate) ?? (civilDayFromString(item.dueDate) ?? civilDayNumber(nowMs)) + 1;
-    return offersToggleComplete(state, specId, nextDueDay);
-  };
-
+  const canCompleteItem = (item: ReminderItemRecord): boolean => canCompleteReminderItem(state, store, nowMs, item);
   const runVoid = (work: Effect.Effect<unknown, unknown, Resident | RemindersMachines>) => { void runtime.runPromise(work); };
   const openSmart = (view: SmartView) => { if (can({ type: "selectSmartView", view })) void send({ type: "selectSmartView", view }); };
   const openCustomList = (list: ReminderListRecord) => {
@@ -980,42 +1045,19 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     if (specId > 0 && can({ type: "selectCustomList", listId: specId })) void send({ type: "selectCustomList", listId: specId });
   };
   const showLists = () => { if (can({ type: "showLists" })) void send({ type: "showLists" }); };
-  const openNewEditor = () => {
-    if (!canCreateItem) return;
-    const presetDue = activeView.tag === "Smart" && (activeView.view === "TodayView" || activeView.view === "ScheduledView") ? todayStr : null;
-    runVoid(beginNewReminder(activeListId, { dueDate: presetDue }));
-  };
+  const defaultQuickDue = activeView.tag === "Smart" && (activeView.view === "TodayView" || activeView.view === "ScheduledView") ? todayStr : null;
+  const openNewEditor = () => { if (canCreateItem) runVoid(beginNewReminder(activeListId, { dueDate: defaultQuickDue })); };
   const handleSaveDraft = () => { runVoid(saveReminderDraft()); };
-  const handleDeleteItem = (id: string): Promise<void> =>
-    runtime.runPromise(deleteReminderItem(id, store.findItem(id)?.revision)).then(() => undefined, () => undefined);
-  const handleQuickAdd = (title: string, dueDate: string | null): Promise<boolean> => {
-    return runtime.runPromise(createReminderItem({ listId: activeListId, title, dueDate }))
-      .then((created) => created !== undefined, () => false);
-  };
+  const handleDeleteItem = (id: string): Promise<void> => runtime.runPromise(deleteReminderItem(id, store.findItem(id)?.revision)).then(() => undefined, () => undefined);
+  const handleQuickAdd = (title: string, dueDate: string | null): Promise<boolean> =>
+    runtime.runPromise(createReminderItem({ listId: activeListId, title, dueDate })).then((created) => created !== undefined, () => false);
   const handleListSubmit = (name: string, color: ReminderListColor, icon: ReminderListIcon): Promise<boolean> =>
-    runtime.runPromise(listDialog.editing ? updateReminderList(listDialog.editing.id, name, color, icon) : createReminderList(name, color, icon))
-      .then((saved) => saved !== undefined, () => false);
+    runtime.runPromise(listDialog.editing ? updateReminderList(listDialog.editing.id, name, color, icon) : createReminderList(name, color, icon)).then((saved) => saved !== undefined, () => false);
   const handleDeleteList = (listId: string, mode: DeleteMode) => { runVoid(deleteReminderList(listId, mode)); };
-
-  const wireFilter = {
-    showCompleted: state.filter.showCompleted,
-    priority: specToPriority(state.filter.priority),
-  };
-
+  const wireFilter = { showCompleted: state.filter.showCompleted, priority: specToPriority(state.filter.priority) };
   const detailItems = activeView.tag !== "Overview" && !searchingShown
-    ? selectViewItems(
-        snapshot.items,
-        activeView.tag === "Smart" ? { kind: "smart", view: activeView.view } : { kind: "list", listId: activeListId },
-        wireFilter,
-        state.sort,
-        hiddenIds,
-        nowMs,
-      )
+    ? selectViewItems(snapshot.items, activeView.tag === "Smart" ? { kind: "smart", view: activeView.view } : { kind: "list", listId: activeListId }, wireFilter, state.sort, hiddenIds, nowMs)
     : [];
-
-  const defaultQuickDue = activeView.tag === "Smart" && (activeView.view === "TodayView" || activeView.view === "ScheduledView")
-    ? todayStr
-    : null;
 
   if (editing) {
     return (
@@ -1083,22 +1125,8 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           ) : null}
 
           {searchingShown ? (
-            <div data-reminders-search-results="" data-screen-withheld={standalone ? "" : undefined} className="contents">
-              {searchMatches.length > 0 ? (
-                <ReminderItemsCard
-                  heading={`${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`}
-                  items={searchMatches}
-                  listNames={listNames}
-                  showListBadge
-                  nowMs={nowMs}
-                  canCompleteItem={canCompleteItem}
-                  onToggleComplete={handleToggleComplete}
-                  onEdit={openEditEditor}
-                />
-              ) : (
-                <EmptyState icon={<Search aria-hidden />} title="No matches" />
-              )}
-            </div>
+            <RemindersSearchView standalone={standalone} searchMatches={searchMatches} listNames={listNames} nowMs={nowMs}
+              canCompleteItem={canCompleteItem} onToggleComplete={handleToggleComplete} onEdit={openEditEditor} />
           ) : activeView.tag === "Overview" ? (
             <RemindersOverview
               counts={counts}

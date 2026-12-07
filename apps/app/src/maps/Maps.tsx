@@ -55,6 +55,7 @@ const sheetCrowdsFloating = (now: ReturnType<typeof mode>, sheet: Sheet, numeric
 
 /** The open map drawn where no provider is working, and outside the provider's coverage. */
 const worldStyle = "https://tiles.openfreemap.org/styles/bright";
+const worldDarkStyle = "https://tiles.openfreemap.org/styles/dark";
 
 const notices: Record<SavedNotice, string> = {
   NoNotice: "",
@@ -129,7 +130,7 @@ function lineOf(way: Way): ReadonlyArray<ReturnType<typeof degreesOf>> {
   return line;
 }
 
-const worldMap: MapStyle = { kind: "vector", url: worldStyle };
+const worldMap: MapStyle = { kind: "vector", url: worldStyle, darkUrl: worldDarkStyle };
 
 /** develop's 24px stroke icon of each manoeuvre a provider names; a step with none goes straight on. */
 const manoeuvres: Record<string, string> = {
@@ -338,6 +339,24 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
   return { pins, here, following, compass, mapEvents, style, opening, coverage, tiles };
 }
 
+function mapsFloatLayout(now: ReturnType<typeof mode>, state: State, spot: Spot | undefined, alternativeCount: number) {
+  const cardHeight = now === "Place"
+    ? (state.sheet === "Full" ? sheetHeights.Full : state.sheet === "Peek" ? 250 : (spot?.phone === undefined ? 400 : 452))
+    : now === "Directions"
+      ? (state.sheet === "Full" ? sheetHeights.Full : state.sheet === "Peek" ? 250 : 300 + 50 * alternativeCount)
+      : 0;
+  const numericFloat = now === "Search" ? (state.sheet === "Peek" ? 250 : 520) : typeof cardHeight === "number" && cardHeight > 0 ? cardHeight : 110;
+  return { cardHeight, numericFloat, floatBottom: numericFloat + 14 };
+}
+
+function spotInsideCoverage(spot: Spot | undefined, coverage: Coverage | undefined): boolean {
+  return spot === undefined || !coverage?.available || coverage.regions.some(({ bounds: [west, south, east, north] }) => {
+    const at = degreesOf(spot.at);
+    const lng = normalizeLng(at.lng);
+    return lng >= west && lng <= east && at.lat >= south && at.lat <= north;
+  });
+}
+
 /**
  * Maps: the map with its credits, the search and its results, a place's card, its directions and guidance along them,
  * the saved places and the agent's questions. Each control is offered exactly when its event is.
@@ -351,7 +370,6 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const seen = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const [field, setField] = useState<Field>({ text: "", query: "" });
   const [recentered, setRecentered] = useState(0);
-  const creditsPanel = useId();
   const { launcher, visible } = useCanvas(alpha.runtime, canvasOf, shallow).state;
   const { state, can, send } = screen;
   const setTyped = (text: string) => setField({ text, query: state?.query ?? "" });
@@ -393,13 +411,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     void send({ type: "goBack" }).then(() => send({ type: "search", query: "", chars: 0 }));
   };
   const alternatives = seen.ways.get(state.trip.route) ?? [];
-  const cardHeight = now === "Place"
-    ? (state.sheet === "Full" ? sheetHeights.Full : state.sheet === "Peek" ? 250 : (spot?.phone === undefined ? 400 : 452))
-    : now === "Directions"
-      ? (state.sheet === "Full" ? sheetHeights.Full : state.sheet === "Peek" ? 250 : 300 + 50 * alternatives.length)
-      : 0;
-  const numericFloat = now === "Search" ? (state.sheet === "Peek" ? 250 : 520) : typeof cardHeight === "number" && cardHeight > 0 ? cardHeight : 110;
-  const floatBottom = numericFloat + 14;
+  const { cardHeight, numericFloat, floatBottom } = mapsFloatLayout(now, state, spot, alternatives.length);
   const goBack = offer(screen, { type: "goBack" });
   const back = info.infoOpen && credits.can({ type: "closeInfo" })
     ? () => void credits.send({ type: "closeInfo" })
@@ -408,11 +420,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const openSearch = opened && (() => { setTyped(""); opened(); });
   const leave = back && (() => { if (now === "Search") setTyped(""); back(); });
   const placeName = spot === undefined ? "" : titleOf(spot, kept, state);
-  const inside = spot === undefined || !coverage?.available || coverage.regions.some(({ bounds: [west, south, east, north] }) => {
-    const at = degreesOf(spot.at);
-    const lng = normalizeLng(at.lng);
-    return lng >= west && lng <= east && at.lat >= south && at.lat <= north;
-  });
+  const inside = spotInsideCoverage(spot, coverage);
   const retryMap = offer(screen, { type: "retryMap" });
   const refused = now === "Browse" && needsSettings(state.link);
   const myLocation = offer(screen, { type: "useMyLocation" });
@@ -461,24 +469,6 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     retryConnect && <MapsPillButton key="connect" tone="fill" className="gap-1.5 px-3 text-sm font-normal [&_svg]:size-4.5" onClick={() => void send({ type: "connect" })}><RotateCw aria-hidden />Retry</MapsPillButton>,
   ].filter(Boolean);
   const compactSignInCard = signedOut && !disclosing && said.length === 1 && statusActions.length === 1;
-  const infoShown = !badgeOnly(state.link) && coverage?.available === true;
-  const screenCredits = infoShown && ordinaryBrowse(state) && info.drawn
-    && info.plane === state.link.plane && state.link.surface === "Drawn";
-  const creditsLayer = screenCredits && info.infoOpen ? mapsCreditsLayer : undefined;
-  const thinCredits = standalone && screenCredits;
-  const launcherCredits = !standalone && screenCredits;
-  const toggleCredits = (button: HTMLButtonElement) => {
-    const open = info.infoOpen;
-    const destination = launcherCredits ? mapCreditsDestination(button, runtime, mapSurfaceVisit(state), open) : undefined;
-    const moved = credits.send({ type: open ? "closeInfo" : "openInfo" });
-    if (!launcherCredits) { void moved; return; }
-    reportScreenPress(button, moved.then((result) => destination !== undefined && Exit.isSuccess(result) && (() => {
-      const screen = seeScreen(button.ownerDocument);
-      if (screen?.root === undefined) return false;
-      const anchor = open ? screen.root.querySelector('[data-alpha-thin-layer="maps-browse"]') : screen.root;
-      return anchor !== null && destination(anchor);
-    })));
-  };
   const clockNow = runtime.runSync(Effect.flatMap(Time, (t) => t.latest()));
   return (
     <section aria-label="Maps" data-alpha-thin-layer={directionsOnScreen ? "maps-directions" : !disclosing ? now === "Browse" ? "maps-browse" : now === "Search" ? "maps-search" : undefined : undefined}
@@ -488,29 +478,36 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           Map unavailable
         </div>
       ) : (
-        <MapView
-          className="absolute inset-0 h-full rounded-none"
-          zoomControls={false}
-          followZoom={followZoom}
-          fitPadding={fitPadding}
-          opening={opening}
-          compassBottom={now === "Navigating" ? 198 : floatBottom + 60}
-          label={spot === undefined ? "Map" : `Map of ${placeName}`}
-          surface={state.link.plane}
-          style={style}
-          pins={pins}
-          here={here}
-          line={(now === "Directions" || now === "Navigating") && way !== undefined ? lineOf(way) : undefined}
-          camera={cameraOf(state, seen, store, following, recentered, floatBottom, launcher)}
-          compass={compass}
-          {...mapEvents}
-        />
+        <>
+          <MapView
+            className="absolute inset-0 h-full rounded-none"
+            zoomControls={false}
+            followZoom={followZoom}
+            fitPadding={fitPadding}
+            opening={opening}
+            compassBottom={now === "Navigating" ? 198 : floatBottom + 60}
+            label={spot === undefined ? "Map" : `Map of ${placeName}`}
+            surface={state.link.plane}
+            style={style}
+            pins={pins}
+            here={here}
+            line={(now === "Directions" || now === "Navigating") && way !== undefined ? lineOf(way) : undefined}
+            camera={cameraOf(state, seen, store, following, recentered, floatBottom, launcher)}
+            compass={compass}
+            {...mapEvents}
+          />
+          <div
+            aria-hidden
+            data-maps-status-scrim=""
+            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(var(--alpha-safe-top)+--spacing(7))] bg-linear-to-b from-background/90 from-55% via-background/50 via-78% to-transparent"
+          />
+        </>
       )}
 
       {(now === "Browse" || now === "Search" || now === "Place") && (
         <MapsSearchBar
           className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(2))] z-10 in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(2))]"
-          leading={now === "Browse" && <AppBack alpha={alpha} />}
+          leading={now === "Browse" && <AppBack alpha={alpha} standaloneHide />}
           lead={now === "Browse" ? "search" : "back"}
           onLead={now === "Browse" ? openSearch : leave}
           leadLayer={now === "Browse" && openSearch ? "maps-search" : now === "Search" ? "maps-browse" : undefined}
@@ -580,42 +577,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
         <MapsRoundButton tone="night" size="xl" aria-label="Recenter" className="absolute right-4 bottom-34 z-10" onClick={() => { setRecentered((n) => n + 1); void send({ type: "recenter" }); }}><LocateFixed /></MapsRoundButton>
       )}
       {now !== "Navigating" && !hideFloatingForSheet && (
-        <Floating at={floatBottom} className="pointer-events-none absolute right-21 left-4 z-10 flex items-center gap-2 text-xs leading-tight text-muted-foreground" style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }}>
-          {badgeOnly(state.link)
-            ? credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
-            : (
-              <span className="pointer-events-auto min-w-0 max-w-full rounded-xl bg-background/90 px-2.5 py-1.5 wrap-anywhere shadow-credit ring-1 ring-border/60 backdrop-blur-sm dark:shadow-credit-dark [&_a]:font-medium [&_a]:text-foreground/80 [&_a]:no-underline [&_a]:hover:underline [&_a]:focus-visible:underline">
-                {style.kind === "raster"
-                  ? coverage?.available ? coverage.attribution : null
-                  : <><a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener noreferrer">© OpenMapTiles</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a>{coverage?.available && coverage.attribution !== "" && ` · ${coverage.attribution}`}</>}
-              </span>
-            )}
-          {infoShown && (credits.can({ type: "openInfo" }) || info.infoOpen) && (
-            <div data-alpha-thin-layer={creditsLayer} data-alpha-thin-describe={creditsLayer === undefined ? undefined : ""}
-              className="pointer-events-auto relative -order-1 shrink-0">
-              <MapsRoundButton tone="float" size="md" aria-label="Map credits" aria-expanded={info.infoOpen}
-                aria-controls={info.infoOpen ? creditsPanel : undefined}
-                data-alpha-thin-control={thinCredits ? info.infoOpen ? "maps-browse" : mapsCreditsLayer : undefined}
-                data-screen-press-receipt={launcherCredits ? "" : undefined}
-                ref={thinCredits ? (button) => bindMapCredits(button, runtime, state, info.infoOpen) : undefined}
-                onClick={(event) => toggleCredits(event.currentTarget)}><Info className="size-5" /></MapsRoundButton>
-              {info.infoOpen && (
-                <div id={creditsPanel} role="dialog" aria-label="Map credits" data-screen-withheld={creditsLayer === undefined ? undefined : ""}
-                  className="absolute bottom-[calc(100%+10px)] left-0 z-dialog grid max-h-60 w-[min(300px,calc(100vw-32px))] gap-2.5 overflow-y-auto rounded-xl bg-background px-4 py-3.5 text-sm leading-snug wrap-anywhere text-foreground shadow-float ring-1 ring-border dark:shadow-float-dark">
-                  <p className="flex items-center gap-2"><Lock aria-hidden className="size-4 shrink-0" />Routes share selected points</p>
-                  <p>{`${coverage.disclosure.recipients.map((r) => `${r.name} (${r.operator})`).join(", ")} receive searches and route points through Alpha Cloud, which keeps only the kind of each request and its result.`}</p>
-                  {info.copyrightShown && <p className="text-xs text-muted-foreground">{info.copyright}</p>}
-                </div>
-              )}
-            </div>
-          )}
-          {badgeOnly(state.link) && info.infoOpen && (
-            <div role="dialog" aria-label="Map credits" className="absolute bottom-[calc(100%+10px)] left-0 z-dialog grid max-h-60 w-[min(300px,calc(100vw-32px))] gap-2.5 overflow-y-auto rounded-xl bg-background px-4 py-3.5 text-sm leading-snug wrap-anywhere text-foreground shadow-float ring-1 ring-border dark:shadow-float-dark">
-              <p>{info.copyrightShown ? info.copyright : coverage?.available ? coverage.attribution : ""}</p>
-              {coverage?.available && <p className="flex items-center gap-2"><Lock aria-hidden className="size-4 shrink-0" />Routes share selected points</p>}
-            </div>
-          )}
-        </Floating>
+        <MapCreditsBar runtime={runtime} state={state} credits={credits} info={info} style={style} coverage={coverage} floatBottom={floatBottom} standalone={standalone} />
       )}
 
       {state.copyNotice !== "Uncopied" && <ToastRegion><Toast>{copies[state.copyNotice]}</Toast></ToastRegion>}
@@ -624,6 +586,70 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       {now === "Place" && spot !== undefined && <PlaceSheet key={`${state.link.account}:${state.place}`} screen={screen} state={state} spot={spot} kept={kept} height={cardHeight} back={back} outside={saysOutsideCoverage(state, inside)} returnLayer={placeReturnLayer} visit={placeVisit} />}
       {now === "Directions" && <DirectionsSheet screen={screen} state={state} store={store} way={way} alternatives={alternatives} height={cardHeight} onScreen={settledDirections} thinRuntime={standalone ? runtime : undefined} />}
     </section>
+  );
+}
+
+/** Floating map attribution badge and credits disclosure dialog. */
+function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBottom, standalone }: {
+  runtime: MapsRuntime; state: State; credits: ReturnType<typeof useCredits>; info: NonNullable<ReturnType<typeof useCredits>["state"]>;
+  style: MapStyle; coverage: Coverage | undefined; floatBottom: number; standalone: boolean;
+}) {
+  const creditsPanelId = useId();
+  const infoShown = !badgeOnly(state.link) && coverage?.available === true;
+  const screenCredits = infoShown && ordinaryBrowse(state) && info.drawn
+    && info.plane === state.link.plane && state.link.surface === "Drawn";
+  const creditsLayer = screenCredits && info.infoOpen ? mapsCreditsLayer : undefined;
+  const thinCredits = standalone && screenCredits;
+  const launcherCredits = !standalone && screenCredits;
+  const toggleCredits = (button: HTMLButtonElement) => {
+    const open = info.infoOpen;
+    const destination = launcherCredits ? mapCreditsDestination(button, runtime, mapSurfaceVisit(state), open) : undefined;
+    const moved = credits.send({ type: open ? "closeInfo" : "openInfo" });
+    if (!launcherCredits) { void moved; return; }
+    reportScreenPress(button, moved.then((result) => destination !== undefined && Exit.isSuccess(result) && (() => {
+      const screen = seeScreen(button.ownerDocument);
+      if (screen?.root === undefined) return false;
+      const anchor = open ? screen.root.querySelector('[data-alpha-thin-layer="maps-browse"]') : screen.root;
+      return anchor !== null && destination(anchor);
+    })));
+  };
+  return (
+    <Floating at={floatBottom} className="pointer-events-none absolute right-21 left-4 z-10 flex items-center gap-2 text-xs leading-tight text-muted-foreground" style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }}>
+      {badgeOnly(state.link)
+        ? credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
+        : (
+          <span className="pointer-events-auto min-w-0 max-w-full rounded-xl bg-background/90 px-2.5 py-1.5 wrap-anywhere shadow-credit ring-1 ring-border/60 backdrop-blur-sm dark:shadow-credit-dark [&_a]:font-medium [&_a]:text-foreground/80 [&_a]:no-underline [&_a]:hover:underline [&_a]:focus-visible:underline">
+            {style.kind === "raster"
+              ? coverage?.available ? coverage.attribution : null
+              : <><a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener noreferrer">© OpenMapTiles</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a>{coverage?.available && coverage.attribution !== "" && ` · ${coverage.attribution}`}</>}
+          </span>
+        )}
+      {infoShown && (credits.can({ type: "openInfo" }) || info.infoOpen) && (
+        <div data-alpha-thin-layer={creditsLayer} data-alpha-thin-describe={creditsLayer === undefined ? undefined : ""}
+          className="pointer-events-auto relative -order-1 shrink-0">
+          <MapsRoundButton tone="float" size="md" aria-label="Map credits" aria-expanded={info.infoOpen}
+            aria-controls={info.infoOpen ? creditsPanelId : undefined}
+            data-alpha-thin-control={thinCredits ? info.infoOpen ? "maps-browse" : mapsCreditsLayer : undefined}
+            data-screen-press-receipt={launcherCredits ? "" : undefined}
+            ref={thinCredits ? (button) => bindMapCredits(button, runtime, state, info.infoOpen) : undefined}
+            onClick={(event) => toggleCredits(event.currentTarget)}><Info className="size-5" /></MapsRoundButton>
+          {info.infoOpen && (
+            <div id={creditsPanelId} role="dialog" aria-label="Map credits" data-screen-withheld={creditsLayer === undefined ? undefined : ""}
+              className="absolute bottom-[calc(100%+10px)] left-0 z-dialog grid max-h-60 w-[min(300px,calc(100vw-32px))] gap-2.5 overflow-y-auto rounded-xl bg-background px-4 py-3.5 text-sm leading-snug wrap-anywhere text-foreground shadow-float ring-1 ring-border dark:shadow-float-dark">
+              <p className="flex items-center gap-2"><Lock aria-hidden className="size-4 shrink-0" />Routes share selected points</p>
+              <p>{`${coverage.disclosure.recipients.map((r) => `${r.name} (${r.operator})`).join(", ")} receive searches and route points through Alpha Cloud, which keeps only the kind of each request and its result.`}</p>
+              {info.copyrightShown && <p className="text-xs text-muted-foreground">{info.copyright}</p>}
+            </div>
+          )}
+        </div>
+      )}
+      {badgeOnly(state.link) && info.infoOpen && (
+        <div role="dialog" aria-label="Map credits" className="absolute bottom-[calc(100%+10px)] left-0 z-dialog grid max-h-60 w-[min(300px,calc(100vw-32px))] gap-2.5 overflow-y-auto rounded-xl bg-background px-4 py-3.5 text-sm leading-snug wrap-anywhere text-foreground shadow-float ring-1 ring-border dark:shadow-float-dark">
+          <p>{info.copyrightShown ? info.copyright : coverage?.available ? coverage.attribution : ""}</p>
+          {coverage?.available && <p className="flex items-center gap-2"><Lock aria-hidden className="size-4 shrink-0" />Routes share selected points</p>}
+        </div>
+      )}
+    </Floating>
   );
 }
 
@@ -866,7 +892,8 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
 
 /** The card over the top of the map in directions: where from, where to, and how to travel. */
 function DirectionsCard({ screen, state, seen, store, spot, kept, saved, coverage, back, locate, onScreen, backVisit }: { screen: Screen; state: State; seen: Seen; store: AtlasStore; spot: Spot; kept: Kept | undefined; saved: Kept[]; coverage: Coverage | undefined; back: (() => void) | undefined; locate: (() => void) | undefined; onScreen: boolean; backVisit: string | undefined }) {
-  const [{ text: start, revision }, setDraft] = useState({ text: "", revision: 0 });
+  const [draft, setDraft] = useState({ text: "", revision: 0 });
+  const { text: start, revision } = draft;
   const setStart = (text: string) => setDraft((previous) => ({ text, revision: previous.revision + 1 }));
   const { can, send } = screen;
   const serving = coverage?.available ? coverage.providerId : "";

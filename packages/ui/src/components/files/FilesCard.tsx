@@ -1,5 +1,6 @@
 import type { ReactNode, Ref } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
+import { type ScreenShown, screenMark } from "../../lib/screen.ts";
 import { Dialog, DialogClose, DialogContent, type DialogContentProps, DialogTitle } from "../Dialog.tsx";
 
 type CancelBinding = { readonly ref: Ref<HTMLButtonElement>; readonly press?: (button: HTMLButtonElement) => void };
@@ -7,8 +8,8 @@ type CancelBinding = { readonly ref: Ref<HTMLButtonElement>; readonly press?: (b
 export type FilesCardProps = {
   /** Whether the card is showing; the parent keeps it. */
   open: boolean;
-  /** Withholds the card from screen descriptions, or admits its draft fields while requiring review of its confirm action. */
-  screen?: "withheld" | "draft";
+  /** How the agent's screen description takes the card: `asks` for a question about the owner's files, `withheld` to keep the card and its facts out of it, `draft` to admit draft fields while requiring review of its confirm action, and `reviewed`, the default, for facts and choices described as they draw. */
+  screen?: ScreenShown | "draft";
   /** Offers Ask Alpha inside a card of facts with a fixed public label in place of its owner's title. */
   readOnlyScreen?: { readonly label: string; readonly ref?: Ref<HTMLDivElement> };
   /** The standalone draft's scope and the scope that Cancel returns to. */
@@ -34,6 +35,8 @@ export type FilesCardProps = {
   confirmDisabled?: boolean;
   /** Called by the accent button. */
   onConfirm?: () => void;
+  /** What the accent button does that cannot be taken back, where the card asks before it: `destructive` deletes, `outward` keeps or sends something beyond the card. */
+  consequence?: "outward" | "destructive";
   /** Custom initial focus when the card needs to preserve a text selection. */
   onOpenAutoFocus?: DialogContentProps["onOpenAutoFocus"];
   /** Returns focus to the control that opened a card without its own trigger. */
@@ -50,17 +53,17 @@ export const filesCardCancel = cn(focusRing, "min-h-11 rounded-full px-4.5 text-
  * A Files question or set of facts, as a `Dialog` card resting above Ask Alpha at the foot of the screen: a serif heading,
  * an optional muted line, its content, then Cancel and an accent pill at the end.
  */
-export function FilesCard({ open, onOpenChange, screen, readOnlyScreen, thinDraft, thinReadOnlyLayer, thinReadOnlyCancel, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
+export function FilesCard({ open, onOpenChange, screen = "reviewed", readOnlyScreen, thinDraft, thinReadOnlyLayer, thinReadOnlyCancel, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, consequence, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
   const draft = screen === "draft";
   const thin = draft ? thinDraft : undefined;
-  const facts = screen === undefined ? readOnlyScreen : undefined;
-  const readOnlyCancel = screen === undefined && thinReadOnlyLayer !== undefined ? thinReadOnlyCancel : undefined;
+  const facts = screen === "reviewed" ? readOnlyScreen : undefined;
+  const readOnlyCancel = screen === "reviewed" && thinReadOnlyLayer !== undefined ? thinReadOnlyCancel : undefined;
   const cancel = thin?.cancel ?? readOnlyCancel;
   const pressCancel = cancel?.press;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent withAskAlpha={draft || facts !== undefined} ref={facts?.ref} aria-label={facts?.label}
-        data-alpha-thin-layer={screen === "withheld" ? undefined : thin?.layer ?? thinReadOnlyLayer} data-screen-withheld={screen === "withheld" ? "" : undefined}
+      <DialogContent withAskAlpha={draft || facts !== undefined} {...screenMark(draft ? "reviewed" : screen)} ref={facts?.ref} aria-label={facts?.label}
+        data-alpha-thin-layer={screen === "withheld" ? undefined : thin?.layer ?? thinReadOnlyLayer}
         data-alpha-draft-revision={thin?.revision}
         aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
         <DialogTitle data-screen-withheld={facts === undefined ? undefined : ""} className="mb-1.5 leading-field">{title}</DialogTitle>
@@ -68,13 +71,13 @@ export function FilesCard({ open, onOpenChange, screen, readOnlyScreen, thinDraf
         {children}
         {cancelLabel || confirmLabel ? (
           <div className="mt-4.5 flex flex-wrap justify-end gap-2.5">
-            {cancelLabel ? <DialogClose ref={cancel?.ref} className={filesCardCancel} data-alpha-thin-control={thin?.back ?? readOnlyCancel?.destination}
+            {cancelLabel ? <DialogClose ref={cancel?.ref} data-consequence="none" className={filesCardCancel} data-alpha-thin-control={thin?.back ?? readOnlyCancel?.destination}
               data-screen-press-receipt={pressCancel === undefined ? undefined : ""} onClick={pressCancel === undefined ? undefined : (event) => {
                 event.preventDefault();
                 pressCancel(event.currentTarget);
               }}>{cancelLabel}</DialogClose> : null}
             {confirmLabel ? <button ref={thin?.confirmRef} type="button" className={filesCardConfirm} data-alpha-thin-control={thin && !thin.withholdConfirm ? "" : undefined}
-              data-screen-withheld={facts !== undefined || thin?.withholdConfirm === true ? "" : undefined} data-consequence={draft ? "outward" : undefined}
+              data-screen-withheld={facts !== undefined || thin?.withholdConfirm === true ? "" : undefined} data-consequence={consequence ?? (draft ? "outward" : undefined)}
               disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
           </div>
         ) : null}

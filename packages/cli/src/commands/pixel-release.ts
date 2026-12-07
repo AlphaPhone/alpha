@@ -6,11 +6,11 @@ import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineCommand } from "../runner.ts";
+import { stableOsHosts, stableOsManifest as releaseManifestUrl } from "./pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, type PixelReleaseMapping } from "./pixel-release-mapping.ts";
 
 const releaseBucket = "alpha-aosp-lab-20261024-private-apks";
 const qualificationBucket = "alpha-aosp-lab-20261024-pixel-qualification";
-const releaseManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/alpha-os-update.json";
 const productName = "alpha_stallion_phone";
 const deviceName = "stallion";
 const workRoot = "/srv/alpha-release";
@@ -23,6 +23,7 @@ const positiveId = /^[1-9][0-9]{0,24}$/;
 const signingSecrets = [
   "ALPHA_OS_RELEASE_KEYS_PART1_B64", "ALPHA_OS_RELEASE_KEYS_PART2_B64", "ALPHA_OS_RELEASE_KEYS_PASSPHRASE",
   "ALPHA_APP_RELEASE_KEYSTORE_B64", "ALPHA_APP_RELEASE_KEYSTORE_PASSWORD",
+  "ALPHA_OS_MODULE_KEYS_PART1_B64", "ALPHA_OS_MODULE_KEYS_PART2_B64", "ALPHA_OS_MODULE_KEYS_PASSPHRASE",
 ] as const;
 
 type JsonRecord = Record<string, unknown>;
@@ -363,30 +364,41 @@ async function verifyUpdaterEnrollment(archive: string, work: string, guest: Gue
   const bytes = execFileSync("unzip", ["-p", "-UU", archive, entry], { maxBuffer: 16 << 20, stdio: ["ignore", "pipe", "pipe"], env: environment() });
   await writeFile(apk, bytes, { flag: "wx", mode: 0o600 });
   try {
-    const table = capture("aapt", ["dump", "--values", "resources", apk], work);
-    const values = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:bool\/os_update_enabled: (.+)$/gm)];
-    const enabled = approval !== undefined;
-    if (values.length !== 1 || !values[0]?.[1]?.startsWith(`t=0x12 d=${enabled ? "0xffffffff" : "0x00000000"} `)) {
-      throw new Error(`The compiled Pixel updater does not have the expected ${enabled ? "enabled" : "disabled"} enrollment`);
-    }
-    if (approval !== undefined) {
-      const identity = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:string\/os_update_(manifest|ota_certificate|owner_certificate): ([^\r\n]*)\r?\n([^\r\n]*)$/gm)];
-      const valueOf = (name: string) => {
-        const resource = identity.find(([, resource, type]) => resource === name && type?.startsWith("t=0x03 "));
-        return /\(string(?:8|16)\) "([^"\r\n]*)"$/.exec(resource?.[3] ?? "")?.[1];
-      };
-      if (valueOf("manifest") !== approval.manifestUrl || valueOf("ota_certificate") !== approval.certificateSha256) {
-        throw new Error("The compiled Pixel updater has different channel or certificate pins");
-      }
-      const owner = valueOf("owner_certificate");
-      const der = Buffer.from(owner ?? "", "base64");
-      if (identity.length !== 3 || der.length === 0 || der.toString("base64") !== owner ||
-          createHash("sha256").update(der).digest("hex") !== approval.certificateSha256) {
-        throw new Error("The compiled Pixel updater has a missing or mismatched owner certificate");
-      }
-    }
+    verifyCompiledUpdater(apk, work, approval);
   } finally {
     await rm(apk, { force: true });
+  }
+}
+
+/** Reads the updater's actual APK resources on the build and signing hosts. */
+export function verifyCompiledUpdater(apk: string, work: string, approval?: Pick<UpdaterEnrollment, "manifestUrl" | "certificateSha256">) {
+  const table = capture("aapt", ["dump", "--values", "resources", apk], work);
+  const values = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:bool\/os_update_enabled: (.+)$/gm)];
+  const enabled = approval !== undefined;
+  if (values.length !== 1 || !values[0]?.[1]?.startsWith(`t=0x12 d=${enabled ? "0xffffffff" : "0x00000000"} `)) {
+    throw new Error(`The compiled Pixel updater does not have the expected ${enabled ? "enabled" : "disabled"} enrollment`);
+  }
+  if (approval !== undefined) {
+    const identity = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:string\/os_update_(manifest|ota_certificate|owner_certificate): ([^\r\n]*)\r?\n([^\r\n]*)$/gm)];
+    const valueOf = (name: string) => {
+      const resource = identity.find(([, resource, type]) => resource === name && type?.startsWith("t=0x03 "));
+      return /\(string(?:8|16)\) "([^"\r\n]*)"$/.exec(resource?.[3] ?? "")?.[1];
+    };
+    if (valueOf("manifest") !== approval.manifestUrl || valueOf("ota_certificate") !== approval.certificateSha256) {
+      throw new Error("The compiled Pixel updater has different channel or certificate pins");
+    }
+    const arrays = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:array\/os_update_hosts: <bag>[^\r\n]*\r?\n[ \t]*Parent=[^\r\n]*, Count=([0-9]+)\r?\n((?:[ \t]*#[^\r\n]*(?:\r?\n|$))*)/gm)];
+    const hosts = [...(arrays[0]?.[2] ?? "").matchAll(/^[ \t]*#[0-9]+ \(Key=0x[0-9a-f]+\): \(string(?:8|16)\) "([a-z0-9.-]+)"\r?$/gm)].map(row => row[1]).sort();
+    const expectedHosts = approval.manifestUrl === releaseManifestUrl ? stableOsHosts : [new URL(approval.manifestUrl).hostname];
+    if (arrays.length !== 1 || Number(arrays[0]?.[1]) !== expectedHosts.length || hosts.join() !== [...expectedHosts].sort().join()) {
+      throw new Error("The compiled Pixel updater has a different download host list");
+    }
+    const owner = valueOf("owner_certificate");
+    const der = Buffer.from(owner ?? "", "base64");
+    if (identity.length !== 3 || der.length === 0 || der.toString("base64") !== owner ||
+        createHash("sha256").update(der).digest("hex") !== approval.certificateSha256) {
+      throw new Error("The compiled Pixel updater has a missing or mismatched owner certificate");
+    }
   }
 }
 

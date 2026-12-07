@@ -13,7 +13,7 @@ import { untimed } from "../src/runtime/reactor.vibe";
 import * as From from "../src/runtime/senders.auth.vibe";
 import { drawn, later, open, press, typeInto, until } from "./alpha.tsx";
 import type { Scene } from "./fakes/scene.ts";
-import type { TextReviewScene } from "./fakes/text-review.ts";
+import { alsoPending, type TextReviewScene } from "./fakes/text-review.ts";
 
 type Area = ReturnType<typeof assistant.runtime>;
 
@@ -41,6 +41,14 @@ export function lastOwnerTurn(world: Scene) {
 export function bindDirect(world: Scene, review: TextReviewScene) {
   review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
   return [directProposal(review.proposal.id)];
+}
+
+/** Add a follow-up direct proposal for the owner's latest turn on `review`. */
+export function proposeDirect(world: Scene, review: TextReviewScene, id: string, operation: Parameters<typeof alsoPending>[2]) {
+  return () => {
+    alsoPending(review, id, operation, lastOwnerTurn(world).messageId);
+    return [directProposal(id)];
+  };
 }
 
 /** Poll the phone's recorded device receipts while its clock advances. */
@@ -76,9 +84,8 @@ export async function openAssistant(world: Scene, mounts: readonly Mount[], { as
   return { alpha, area, close };
 }
 
-/** Type `text` into Ask Alpha's composer, send it and wait for the reply to complete. */
-export async function sendTyped(alpha: Alpha, area: Area, text: string) {
-  await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
+/** Type `text` into Ask Alpha's composer and press Send once the draft is kept. */
+export async function submitTyped(alpha: Alpha, area: Area, text: string) {
   act(() => {
     const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
     if (!box) throw new Error("no composer");
@@ -86,6 +93,12 @@ export async function sendTyped(alpha: Alpha, area: Area, text: string) {
   });
   await until(alpha, area, Composer, (s) => s.draft.sync === "Kept");
   await press("Send");
+}
+
+/** Type `text` into Ask Alpha's composer, send it and wait for the reply to complete. */
+export async function sendTyped(alpha: Alpha, area: Area, text: string) {
+  await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
+  await submitTyped(alpha, area, text);
   await until(alpha, area, Conversation, (s) => s.turn.reply === "Complete");
 }
 

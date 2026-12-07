@@ -358,6 +358,95 @@
       ],
       "allowedSecureStoreSlots": [],
       "imageOnly": false
+    },
+    {
+      "id": "native_assistant",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.assistant",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/conversations",
+        "/api/chat",
+        "/api/alpha/control/state",
+        "/api/alpha/notifications/status"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_phone",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.phone",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/views/phone/lookup"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_messages",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.messages",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "native_notes",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.native.notes",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/notes/ask"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "os_overlay",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.os.overlay",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status",
+        "/api/conversations",
+        "/api/chat",
+        "/api/alpha/control/state",
+        "/api/alpha/control/stop",
+        "/api/alpha/notifications/status"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
+    },
+    {
+      "id": "os_settings",
+      "view": null,
+      "surface": "native",
+      "applicationId": "ai.alphacompute.os.settings",
+      "allowedAgentRoutePrefixes": [
+        "/api/health",
+        "/api/status"
+      ],
+      "allowedCloudRoutePrefixes": [],
+      "allowedSecureStoreSlots": [],
+      "imageOnly": false
     }
   ]
 }

@@ -24,7 +24,8 @@ toggle Vibrate and confirm the new setting in the same unsaved draft. This
 choice changes the draft without vibrating the phone. Ask Alpha can cancel
 the draft.
 The owner previews the sound, saves the alarm and grants permissions.
-On an unchanged, loaded saved alarm, Ask Alpha can press Cancel and return
+On an unchanged, loaded saved alarm that is neither ringing nor snoozed,
+Ask Alpha can press Cancel and return
 to the same Alarms tab. Changes to the draft withhold that action, and the
 saved alarm's details and other controls stay private to the owner.
 

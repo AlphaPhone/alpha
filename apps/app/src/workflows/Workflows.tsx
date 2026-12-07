@@ -197,19 +197,10 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       : [],
     [snapshot, kind, status],
   );
-  const isWaiting = (row: WorkflowRow) =>
-    state !== undefined &&
-    approval?.approval === "Waiting" &&
-    approval.owner === state.owner &&
-    pendingApproval?.owner === state.owner &&
-    pendingApproval.number === approval.digest &&
-    pendingApproval.run.workflowId === row.id;
-  const canToggleRow = (row: WorkflowRow) =>
-    state !== undefined &&
-    state.list.status === "Loaded" &&
-    !row.removed &&
-    !definitionSnapshot.toggling.has(row.number) &&
-    (row.kind === "Routine" ? workflowFiles : row.kind === "Prompt" ? automations?.files === true : false);
+  const isWaiting = (row: WorkflowRow) => state !== undefined && approval?.approval === "Waiting" && approval.owner === state.owner
+    && pendingApproval?.owner === state.owner && pendingApproval.number === approval.digest && pendingApproval.run.workflowId === row.id;
+  const canToggleRow = (row: WorkflowRow) => state !== undefined && state.list.status === "Loaded" && !row.removed
+    && !definitionSnapshot.toggling.has(row.number) && (row.kind === "Routine" ? workflowFiles : row.kind === "Prompt" ? automations?.files === true : false);
   const dispatch = useCallback((event: Event) => { if (can(event)) void send(event); }, [can, send]);
   const place = state?.place;
   const selected = place?.tag === "ListingDetail" ? snapshot?.rows.find((row) => row.number === place.row) : undefined;

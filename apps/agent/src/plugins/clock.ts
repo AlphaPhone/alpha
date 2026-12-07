@@ -1,6 +1,6 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ClockAlarmRecord, ClockStopwatchRecord, ClockTimerRecord } from "@repo/launcher-records";
-import { readTurnContext, showsApp } from "@elizaos/agent-host";
+import { readTurnContext, showsApp, turnNotes } from "@elizaos/agent-host";
 import { type StopwatchCommand, stopwatchElapsed } from "../../gen/agent.ts";
 import {
   type AlphaAppsStore, addCivilDays, AlphaStoreCapacityError, DEFAULT_SNOOZE_MINUTES, isValidTimeZone, normalizeSound, parseClockSyncPayload, parseSound, stopwatchOf, todayCivilDate,
@@ -253,17 +253,22 @@ function parseTimerDurationMs(params: Record<string, unknown>): number | undefin
 
 /**
  * The one alarm the model named: by id, by label, or by its time; an update names it by id, since its label and time are the new ones.
+ * An id that is no alarm's names the one alarm with that label, as when the model gives the label where the id is asked.
  * A label that names no single alarm leaves the time to name it. When neither names one, only the sole candidate is acted on:
  * for snooze and dismiss the only alarm ringing, and when the model named nothing at all, the only alarm. Nothing is guessed:
  * a ringing alarm never wins over the one named.
  */
 function findAlarmTarget(alarms: readonly ClockAlarmRecord[], params: Record<string, unknown>, op: string): ClockAlarmRecord | undefined {
   const id = readString(params, "id");
-  if (id !== undefined) return alarms.find((entry) => entry.id === id);
+  const labelled = (name: string) => {
+    const matches = alarms.filter((entry) => entry.label.toLowerCase() === name.toLowerCase());
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  if (id !== undefined) return alarms.find((entry) => entry.id === id) ?? (op === "update" ? undefined : labelled(id));
   if (op === "update") return alarms.length === 1 ? alarms[0] : undefined;
-  const label = readString(params, "label")?.toLowerCase();
-  const byLabel = label === undefined ? [] : alarms.filter((entry) => entry.label.toLowerCase() === label);
-  if (byLabel.length === 1) return byLabel[0];
+  const label = readString(params, "label");
+  const byLabel = label === undefined ? undefined : labelled(label);
+  if (byLabel !== undefined) return byLabel;
   const time = parseAlarmTime(params);
   const byTime = time === undefined ? [] : alarms.filter((entry) => entry.hour === time.hour && entry.minute === time.minute);
   if (byTime.length === 1) return byTime[0];
@@ -318,20 +323,63 @@ function nextRing(alarm: ClockAlarmRecord, timeZone: string): string {
   return alarm.enabled && alarm.fireAtMs !== null ? `, next rings ${formatClockTime(alarm.fireAtMs, timeZone)}` : "";
 }
 
+/** Whether an enabled alarm rings on `day`, a civil date in the owner's zone: its next ring falls on it, or it repeats on that weekday after its next ring. */
+function ringsOn(alarm: ClockAlarmRecord, day: string, timeZone: string): boolean {
+  const next = alarm.snoozeUntilMs ?? alarm.fireAtMs;
+  if (!alarm.enabled || next === null) return false;
+  const nextDay = todayCivilDate(next, timeZone);
+  return nextDay === day || (alarm.daysMask !== 0 && day > nextDay && (alarm.daysMask & (1 << new Date(`${day}T12:00:00Z`).getUTCDay())) !== 0);
+}
+
+/** The alarms the agent's last delete removed, so asking to undo it brings them back as they were; the next delete replaces them, and a restore or a restart forgets them. */
+interface LastDeleted { alarms: readonly ClockAlarmRecord[] }
+
+function listAlarms(store: AlphaAppsStore, timeZone: string, params: Record<string, unknown>) {
+  const nowMs = store.now();
+  const alarms = store.getClock().alarms;
+  const now = `Now: ${formatClockTime(nowMs, timeZone)}.`;
+  const asked = readString(params, "day")?.toLowerCase();
+  if (asked === undefined) {
+    const lines = alarms.map((alarm) => alarmLine(alarm, timeZone));
+    return { success: true, text: lines.length === 0 ? "No alarms set." : `${now}\nAlarms:\n${lines.join("\n")}`, data: { op: "list", alarms, readOnlyOperation: true } };
+  }
+  const today = todayCivilDate(nowMs, timeZone);
+  const day = asked === "today" ? today : asked === "tomorrow" ? addCivilDays(today, 1) : /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : undefined;
+  if (day === undefined) return { success: false, text: `Name the day as today, tomorrow or YYYY-MM-DD, not "${asked}".` };
+  const named = day === today ? `today, ${day}` : day === addCivilDays(today, 1) ? `tomorrow, ${day}` : day;
+  const ringing = alarms.filter((alarm) => ringsOn(alarm, day, timeZone));
+  const text = ringing.length === 0 ? `${now}\nNo alarm rings ${named}.` : `${now}\nAlarms that ring ${named}:\n${ringing.map((alarm) => alarmLine(alarm, timeZone)).join("\n")}`;
+  return { success: true, text, data: { op: "list", day, alarms: ringing, readOnlyOperation: true } };
+}
+
+function restoreAlarms(store: AlphaAppsStore, timeZone: string, lastDeleted: LastDeleted) {
+  if (lastDeleted.alarms.length === 0) return { success: false, text: "No alarm deleted here since the agent started is waiting to come back; set it again by its time." };
+  try {
+    const restored = lastDeleted.alarms.map((alarm) => store.createAlarm({
+      hour: alarm.hour, minute: alarm.minute, daysMask: alarm.daysMask, label: alarm.label, sound: alarm.sound,
+      vibrate: alarm.vibrate, enabled: alarm.enabled, snoozeMinutes: alarm.snoozeMinutes, timeZone,
+    }));
+    lastDeleted.alarms = [];
+    const told = restored.map((alarm) => `${formatHourMinute(alarm.hour, alarm.minute)}${alarm.label ? ` "${alarm.label}"` : ""}${repeating(alarm)}${alarm.enabled ? nextRing(alarm, timeZone) : ", off as it was"}`);
+    return { success: true, text: `Restored the deleted alarm${restored.length === 1 ? "" : "s"}: ${told.join("; ")}.`, data: { op: "restore", alarms: restored } };
+  } catch (error) {
+    if (error instanceof AlphaStoreCapacityError) return { success: false, text: error.message };
+    throw error;
+  }
+}
+
 function handleClockAlarm(
   store: AlphaAppsStore,
   timeZone: string,
   params: Record<string, unknown>,
   message: ClockMessage,
   gate: DestructiveActionGate,
+  lastDeleted: LastDeleted,
 ) {
   const op = inferAlarmOp(params);
   const snapshot = store.getClock();
-  if (op === "list") {
-    const now = `Now: ${formatClockTime(store.now(), timeZone)}.`;
-    const lines = snapshot.alarms.map((alarm) => alarmLine(alarm, timeZone));
-    return { success: true, text: lines.length === 0 ? "No alarms set." : `${now}\nAlarms:\n${lines.join("\n")}`, data: { op, alarms: snapshot.alarms, readOnlyOperation: true } };
-  }
+  if (op === "list") return listAlarms(store, timeZone, params);
+  if (op === "restore") return restoreAlarms(store, timeZone, lastDeleted);
   if (op === "delete_all") {
     if (snapshot.alarms.length > 0) {
       const targetIds = snapshot.alarms.map((alarm) => alarm.id).sort();
@@ -348,6 +396,7 @@ function handleClockAlarm(
       if (blocked !== undefined) return blocked;
     }
     const removed = snapshot.alarms.flatMap((alarm) => store.deleteAlarm(alarm.id) ?? []);
+    if (removed.length > 0) lastDeleted.alarms = removed;
     const left = store.getClock().alarms.length;
     const told = removed.length === 0 ? "There were no alarms to delete." : `Deleted ${removed.length} alarm${removed.length === 1 ? "" : "s"}: ${removed.map((alarm) => formatHourMinute(alarm.hour, alarm.minute)).join(", ")}.`;
     return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be deleted.`, data: { op, alarms: removed } };
@@ -408,8 +457,12 @@ function handleClockAlarm(
   }
   const target = findAlarmTarget(snapshot.alarms, params, op);
   if (target === undefined) return { success: false, text: "No single alarm matches: name it by its id from the Clock context." };
-  if (op === "snooze" && target.phase !== "ringing") return { success: false, text: `The ${formatHourMinute(target.hour, target.minute)} alarm is not ringing, so there is nothing to snooze.` };
-  if (op === "dismiss" && target.phase !== "ringing" && target.phase !== "snoozed") return { success: false, text: `The ${formatHourMinute(target.hour, target.minute)} alarm is not ringing or snoozed, so there is nothing to dismiss.` };
+  const quiet = (nothing: string) => {
+    const text = `The ${formatHourMinute(target.hour, target.minute)}${target.label ? ` "${target.label}"` : ""} alarm ${nothing}.`;
+    return { success: false, text, userFacingText: text, verifiedUserFacing: true };
+  };
+  if (op === "snooze" && target.phase !== "ringing") return quiet("is not ringing, so there is nothing to snooze");
+  if (op === "dismiss" && target.phase !== "ringing" && target.phase !== "snoozed") return quiet("is not ringing or snoozed, so there is nothing to dismiss");
   if (op === "snooze") {
     const updated = store.snoozeAlarm(target.id, readNumber(params, "snoozeMinutes") ?? readNumber(params, "minutes"));
     return { success: true, text: `Snoozed ${formatHourMinute(target.hour, target.minute)} alarm.`, data: { op, alarm: updated } };
@@ -431,7 +484,8 @@ function handleClockAlarm(
     });
     if (blocked !== undefined) return blocked;
     const removed = store.deleteAlarm(target.id);
-    return { success: true, text: `Deleted ${formatHourMinute(target.hour, target.minute)} alarm.`, data: { op, alarm: removed } };
+    if (removed !== undefined) lastDeleted.alarms = [removed];
+    return { success: true, text: `Deleted ${formatHourMinute(target.hour, target.minute)} alarm; restore brings it back as it was.`, data: { op, alarm: removed } };
   }
   if (op === "toggle") {
     const enabled = readBoolean(params, "enabled") ?? !target.enabled;
@@ -669,27 +723,49 @@ function makeClockAction(
   return action;
 }
 
+/** What rings on the phone now, sent with each turn while an alarm rings, so snoozing or stopping "it" acts on that alarm. */
+function ringingAlarmNote(store: AlphaAppsStore): string | undefined {
+  const ringing = store.getClock().alarms.filter((alarm) => alarm.phase === "ringing");
+  if (ringing.length === 0) return undefined;
+  const named = ringing.map((alarm) => `the ${formatHourMinute(alarm.hour, alarm.minute)}${alarm.label ? ` "${alarm.label}"` : ""} alarm [${alarm.id}]`).join(" and ");
+  return `Ringing on the phone right now: ${named}. A request to snooze, stop, dismiss or silence it, or the alarm, means ${ringing.length === 1 ? "this one" : "one of these"}: CLOCK_ALARM snooze or dismiss with its id.`;
+}
+
+/** What rings on the phone now, sent with each turn while a timer rings, so stopping "it" acts on that timer. */
+function ringingTimerNote(store: AlphaAppsStore): string | undefined {
+  const ringing = store.getClock().timers.filter((timer) => timer.status === "ringing");
+  if (ringing.length === 0) return undefined;
+  const named = ringing.map((timer) => `the ${timer.label ? `"${timer.label}" ` : ""}timer [${timer.id}], finished`).join(" and ");
+  return `Ringing on the phone right now: ${named}. A request to stop, dismiss or silence it, or the timer, means ${ringing.length === 1 ? "this one" : "one of these"}: CLOCK_TIMER dismiss with its id.`;
+}
+
 /** Alpha Clock actions (`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`) bound to the shared store. */
 export function clockActions(store: AlphaAppsStore, launchZone: string, gate: DestructiveActionGate = new DestructiveActionGate()): AgentAction[] {
+  const lastDeleted: LastDeleted = { alarms: [] };
+  const noted = (action: AgentAction, note: () => string | undefined) => {
+    turnNotes.set(action, note);
+    return action;
+  };
   return [
-    makeClockAction(
+    noted(makeClockAction(
       "CLOCK_ALARM",
       ["SET_ALARM", "MANAGE_ALARM", "SNOOZE_ALARM", "DISMISS_ALARM"],
-      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm. set makes a new alarm at once from the time the owner gave, with no review, and answers with when it next rings: tell the owner that time, and also show the Alarms view with VIEWS. list names when each alarm next rings. disable_all turns every alarm off and keeps them: it is the op for turning off, silencing or disabling all alarms. delete_all deletes every alarm for good, only when the owner asks to delete, remove or clear all of them.",
+      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm. set makes a new alarm at once from the time the owner gave, with no review, and answers with when it next rings: tell the owner that time, and also show the Alarms view with VIEWS. list names when each alarm next rings; for a question about one day, list with day gives only the alarms that ring that day. restore brings back, as they were, the alarms the last delete or delete_all removed: it is the op for undoing a delete. disable_all turns every alarm off and keeps them: it is the op for turning off, silencing or disabling all alarms. delete_all deletes every alarm for good, only when the owner asks to delete, remove or clear all of them.",
       [
-        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "disable_all", "delete_all", "list"] } },
+        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "restore", "disable_all", "delete_all", "list"] } },
         { name: "hour", description: "24h hour.", required: false, schema: { type: "integer", minimum: 0, maximum: 23 } },
         { name: "minute", description: "Minute.", required: false, schema: { type: "integer", minimum: 0, maximum: 59 } },
         { name: "days", description: "Repeat days, each by name (monday), or weekdays, weekends, daily. Omit for one-time.", required: false, schema: { type: "array", items: { type: "string" } } },
         labelParameter(),
         { name: "enabled", description: "On/off.", required: false, schema: { type: "boolean" } },
         { name: "snoozeMinutes", description: "Snooze min.", required: false, schema: { type: "integer", minimum: 1 } },
+        { name: "day", description: "list: only alarms that ring this day: today, tomorrow or YYYY-MM-DD.", required: false, schema: { type: "string" } },
         idParameter(),
         askFirstConfirmedParam(),
       ],
-      (params, message) => handleClockAlarm(store, clockTimeZone(message, launchZone), params, message, gate),
-    ),
-    makeClockAction(
+      (params, message) => handleClockAlarm(store, clockTimeZone(message, launchZone), params, message, gate, lastDeleted),
+    ), () => ringingAlarmNote(store)),
+    noted(makeClockAction(
       "CLOCK_TIMER",
       ["START_TIMER", "SET_TIMER", "PAUSE_TIMER", "CANCEL_TIMER"],
       "Alpha Clock countdown timers. start makes a new timer of the length the owner gave and runs it at once, with no review: also show the Timers view with VIEWS. pause_all pauses every running timer, for pausing all of them. cancel_all cancels every timer for good, only when the owner asks to cancel, delete or clear all of them. The stopwatch is no timer: CLOCK_STOPWATCH runs it.",
@@ -701,7 +777,7 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
         askFirstConfirmedParam(),
       ],
       (params, message) => handleClockTimer(store, params, message, gate),
-    ),
+    ), () => ringingTimerNote(store)),
     makeClockAction(
       "CLOCK_STOPWATCH",
       ["START_STOPWATCH", "STOP_STOPWATCH", "LAP_STOPWATCH", "RESET_STOPWATCH"],

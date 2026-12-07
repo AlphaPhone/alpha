@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings.screens
 
 import ai.alphacompute.nativeipc.AlphaOsUiState
+import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SettingsSuggest
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +37,7 @@ internal fun HubScreen(
     state: AlphaOsUiState,
     onNavigate: (SettingsHubSection) -> Unit,
     onSectionPlaced: (SettingsHubSection, LayoutCoordinates) -> Unit,
+    onOpenLinuxTerminal: () -> Unit = {},
 ) {
     val phoneUseSummary = buildString {
         val activeProfile = state.phoneUse.activeProfile
@@ -62,6 +65,22 @@ internal fun HubScreen(
 
     val themesSummary = "${state.themes.activeThemeMode.displayName} · ${state.themes.activeNavMode.title}"
 
+    val localAiTone = when {
+        !state.localAi.brokerConnected -> StatusTone.Warn
+        state.localAi.loaded && state.localAi.mode == LocalAiMode.LOCAL && state.localAi.activeStatus == "ready" -> StatusTone.Ok
+        state.localAi.loaded -> StatusTone.Active
+        else -> StatusTone.Neutral
+    }
+    val localAiPill = when {
+        !state.localAi.brokerConnected -> "Offline"
+        !state.localAi.loaded && state.localAi.busy -> "Loading"
+        !state.localAi.loaded -> "Retry"
+        state.localAi.mode == LocalAiMode.LOCAL -> "Local"
+        state.localAi.mode == LocalAiMode.CLOUD -> "Cloud"
+        state.localAi.mode == LocalAiMode.OWN_KEY -> "Your key"
+        else -> "Standby"
+    }
+
     AndroidSettingsScaffold(title = "Alpha OS") {
         item(key = "agent_card") {
             SettingsCardGroup {
@@ -73,6 +92,8 @@ internal fun HubScreen(
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubSection.LOCAL_AI) },
                         trailingContent = {
                             StatusPill(
                                 label = state.agent.runtimeStatusLabel,
@@ -90,6 +111,25 @@ internal fun HubScreen(
 
         item(key = "subsystems_group") {
             SettingsCardGroup {
+                item {
+                    SettingsActionRow(
+                        title = SettingsHubSection.LOCAL_AI.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.LOCAL_AI, it) },
+                        summary = state.localAi.summaryLine,
+                        leadingIcon = Icons.Rounded.Memory,
+                        useTonalIconBadge = true,
+                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubSection.LOCAL_AI) },
+                        trailingContent = {
+                            StatusPill(
+                                label = localAiPill,
+                                tone = localAiTone,
+                            )
+                        },
+                    )
+                }
                 item {
                     SettingsActionRow(
                         title = SettingsHubSection.PHONE_USE.label,
@@ -170,6 +210,38 @@ internal fun HubScreen(
                             StatusPill(
                                 label = if (state.agent.meetsLocalRamGuardrail) "Local ready" else "Hybrid",
                                 tone = if (state.agent.meetsLocalRamGuardrail) StatusTone.Ok else StatusTone.Active,
+                            )
+                        },
+                    )
+                }
+                item {
+                    val bridgeRunning = state.linuxBridge.running && state.linuxBridge.port > 0
+                    val avfTone = when {
+                        bridgeRunning -> StatusTone.Ok
+                        state.avfTerminal.availability == "ready" -> StatusTone.Ok
+                        state.avfTerminal.availability == "needs_enable" -> StatusTone.Active
+                        else -> StatusTone.Neutral
+                    }
+                    val avfPill = if (bridgeRunning) {
+                        "CLI :${state.linuxBridge.port}"
+                    } else {
+                        resolveAvfStatusBadgeLabel(state.avfTerminal)
+                    }
+                    val avfSummary = if (bridgeRunning) {
+                        "${state.avfTerminal.statusLabel} - alpha CLI bridge on 127.0.0.1:${state.linuxBridge.port}"
+                    } else {
+                        state.avfTerminal.lastLaunchMessage ?: state.avfTerminal.summaryLine
+                    }
+                    SettingsActionRow(
+                        title = "Linux Terminal (AVF)",
+                        summary = avfSummary,
+                        leadingIcon = Icons.Rounded.Terminal,
+                        showChevron = true,
+                        onClick = onOpenLinuxTerminal,
+                        trailingContent = {
+                            StatusPill(
+                                label = avfPill,
+                                tone = avfTone,
                             )
                         },
                     )

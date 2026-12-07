@@ -4,6 +4,7 @@
 // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
 // spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
+// spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
 // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
@@ -22,7 +23,7 @@ import { approveButtons, bindDirect, directProposal, lastOwnerTurn, openAssistan
 underAct();
 afterEach(closeAll);
 
-const mounts = only("home", "assistant", "view:Settings", "view:Messages", "view:Notes", "view:Phone", "notice");
+const mounts = only("home", "assistant", "view:Settings", "view:Messages", "view:Notes", "view:Phone", "view:Calendar", "notice");
 
 function bindDirectRead(world: Scene, review: TextReviewScene) {
   const { conversationId, messageId, requestId } = lastOwnerTurn(world);
@@ -47,6 +48,43 @@ const bootApp = (world: Scene, askFirst: boolean, sheet = true) => openAssistant
 const declineButtons = () => [...document.querySelectorAll("button")].filter((one) => one.textContent === "Decline");
 
 describe("Approvals mode, Legible text consequence, compound reviews, and Voice reads", () => {
+  it.each(["stay", "leave", "return"] as const)(`checks the original Calendar create approval after Android grants access (%s) (spec/app/calendar/actions.md, "Creating on the phone asks Android for access first; a refusal fails before the phone's review")`, async (visit) => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const review = textReview(world.notes.owner, "calendar-create", {
+      type: "calendar_create", source: { sourceId: "local", sourceRevision: "1".repeat(64) },
+      fields: { title: "Dentist", description: "", location: "", start: "2026-12-07T12:00:00.000Z", end: "2026-12-07T13:00:00.000Z", timeZone: "UTC" },
+    });
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, true);
+    world.ask.nextReplyChunks = ["Review the new event."];
+    world.ask.nextActions = () => {
+      review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
+      return [reviewProposal(review.proposal.id)];
+    };
+    await sendTyped(alpha, area, "Add Dentist to my phone calendar.");
+    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
+    const grant = Promise.withResolvers<void>();
+    world.calendar.accessGate = grant.promise;
+    const asked = world.calendar.asked;
+    try {
+      await drawn(() => approveButtons()[0]?.click());
+      await vi.waitFor(() => expect(world.calendar.asked).toBe(asked + 1));
+      if (visit !== "stay") {
+        await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((shell) => shell.send({ type: "openView", view: "Notes" }))));
+        await until(alpha, area, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Notes");
+      }
+      if (visit === "return") {
+        await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((shell) => shell.send({ type: "goHome" }))));
+        await until(alpha, area, Conversation, (s) => s.context.showing.tag === "Home");
+      }
+    } finally {
+      grant.resolve();
+    }
+    await drawn(() => vi.waitFor(() => expect(review.receipts).toHaveLength(1)));
+    expect(world.calendar.reviewed).toEqual(visit === "stay" ? ["calendar_create calendar-create"] : []);
+    expect(review.receipts[0]).toMatchObject({ operationId: "calendar-create", outcome: visit === "stay" ? "applied" : "failed" });
+  });
+
   // spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
   it("withholds Legible text from Ask Alpha screen controls so screen_press never runs even with Ask before Alpha acts off", async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
@@ -185,7 +223,7 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     world.telephony.calls.push({ id: 1, number: "+14155550100", name: "Maya Chen", date: Date.now() - 60_000, type: "missed", seconds: 0 });
     world.telephony.texts.push({ id: 2, thread: 2, address: "+14155550122", box: "inbox", date: Date.now() - 60_000, body: "Lunch at noon?", read: false });
     const review = textReview(world.notes.owner, "voice-calls", { type: "calls_read_recent", window: "today" });
-    review.extraCapabilities.push("calls.recent-read.v1", "messages.recent-read.v1");
+    review.extraCapabilities.push("calls.recent-read.v1", "messages.recent-read.v1", "calendar.draft.v1");
     world.telephony.textReview = review;
     const { alpha, area } = await bootApp(world, false, false);
     await startVoice(alpha, area);
@@ -218,6 +256,53 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(4), { timeout: 10_000 }));
     expect(review.claims.slice(-2).toSorted()).toEqual(["both-calls", "both-texts"]);
     await until(alpha, area, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening" && s.mic === "On" && !s.reviewPending);
+
+    // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"; spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for": a new event asked for in Talk on Home opens Calendar's form beside Ask Alpha, Talk keeps listening, and Alpha's reply is spoken with no failed read shown.
+    const start = new Date();
+    start.setHours(17, 0, 0, 0);
+    nextProposal(review, "voice-event", { type: "calendar_create_local", fields: {
+      title: "test event", start: start.toISOString(), end: new Date(start.getTime() + 3_600_000).toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    } });
+    const beforeEvent = world.voice.spoken.length;
+    world.ask.nextReplyChunks = ["Opening a new event for test event."];
+    world.ask.nextActions = () => bindDirectRead(world, review);
+    await drawn(() => speak(world, "Create an event at 5pm today called test event"));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.trail.at(-1) === "Calendar");
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 4 && s.phase === "Listening" && s.mic === "On");
+    expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "voice-event", result: { kind: "calendar-draft", status: "opened" } }));
+    expect(world.voice.spoken.slice(beforeEvent).map((said) => said.text)).toContain("Opening a new event for test event.");
+    expect(document.body.textContent).not.toContain("Alpha couldn’t complete that read.");
+    expect(document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value).toBe("test event");
+  });
+
+  // spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
+  it("in Voice with Ask before Alpha acts off, reads the next event from the phone's own calendar with no card and no phone review, and speaks the read-completion answer", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false, now: 86_400_000 };
+    world.calendar.granted = true;
+    const review = textReview(world.notes.owner, "voice-next", { type: "calendar_read_next" });
+    review.completionReply = "Dentist is your next event.";
+    world.telephony.textReview = review;
+    const soon = world.now + 3_600_000;
+    world.calendar.phoneEvents.push(
+      { id: "p-later", calendarId: "local", title: "Dinner", begin: soon + 7_200_000, end: soon + 10_800_000, allDay: false, recurring: false },
+      { id: "p-next", calendarId: "local", title: "Dentist", begin: soon, end: soon + 1_800_000, allDay: false, recurring: false },
+      { id: "p-started", calendarId: "local", title: "Standup", begin: world.now - 600_000, end: soon, allDay: false, recurring: false },
+    );
+
+    const { alpha, area } = await bootApp(world, false, false);
+    await startVoice(alpha, area);
+    world.ask.nextReplyChunks = ["Checking your phone's calendar."];
+    world.ask.nextActions = () => bindDirectRead(world, review);
+    await drawn(() => speak(world, "What's next on my calendar?"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.phase === "Listening" && s.mic === "On" && !s.reviewPending);
+    await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(1), { timeout: 10_000 }));
+    expect(review.receipts).toMatchObject([{ outcome: "applied", operationId: "voice-next", result: { kind: "calendar_read_next" } }]);
+    expect(review.receipts[0]).toHaveProperty("result.event", {
+      title: "Dentist", start: new Date(soon).toISOString(), end: new Date(soon + 1_800_000).toISOString(),
+      allDay: false, timing: "upcoming", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    expect([approveButtons(), world.calendar.reviewed]).toEqual([[], []]);
+    expect(world.voice.spoken.map((said) => said.text)).toContain(review.completionReply);
   });
 
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"

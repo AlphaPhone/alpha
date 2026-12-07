@@ -2,6 +2,7 @@ package ai.alphacompute.nativeipc
 
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.AlphaThemeRegistry
+import ai.alphacompute.nativeui.theme.AlphaThemeSync
 import ai.alphacompute.themebridge.AlphaThemeBridge
 import ai.alphacompute.themebridge.AlphaThemeCatalog
 import android.content.Context
@@ -17,6 +18,7 @@ class AlphaThemeOverlayController(
     private val backend: OverlayBackend,
     private val prefs: SettingsPreferenceStore = InMemorySettingsPreferenceStore(),
     private val phase1Bridge: AlphaThemeBridge? = null,
+    private val onThemeChanged: (AlphaThemeMode) -> Unit = {},
 ) {
     companion object {
         const val KEY_THEME_MODE: String = SettingsPreferenceStore.KEY_THEME_MODE
@@ -32,6 +34,7 @@ class AlphaThemeOverlayController(
                 backend = AndroidReflectionOverlayBackend(appContext),
                 prefs = prefs,
                 phase1Bridge = bridge,
+                onThemeChanged = { AlphaThemeSync.notifyThemeChanged(appContext) },
             )
         }
     }
@@ -141,6 +144,7 @@ class AlphaThemeOverlayController(
             }
         }
         prefs.putString(KEY_THEME_MODE, mode.id)
+        onThemeChanged(mode)
         return currentState()
     }
 

@@ -352,7 +352,7 @@ describe("Files on a phone", () => {
     expect(listed()).toEqual(["lease.pdf", "beach.jpg"]);
     // spec/app/files/index.md, "The owner sets a filter of a kind and a text for the place showing, as a chip the owner sees and clears; only what matches both is shown"
     const nested = "Download/Archive";
-    const search = () => runtime.runSync(Browser.use((m) => m.get())).search;
+    const search = () => runtime.runSync(Effect.flatMap(Browser, (m) => m.get())).search;
     world.files.stored.push(
       { volume: "primary", path: nested, directory: true, mimeType: "", size: 0, modified: 9 },
       { volume: "primary", path: `${nested}/lease appendix.pdf`, directory: false, mimeType: "application/pdf", size: 1, modified: 9, indexed: false },
@@ -972,8 +972,8 @@ describe("Files on a phone", () => {
 
     const panel = () => until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
     const fromHome = async () => {
-      await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0 && s.assistant === "Bar");
-      await press("Open conversation");
+      await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
+      if (alpha.runtime.runSync(Effect.flatMap(Shell, (m) => m.get())).assistant !== "Sheet") await press("Open conversation");
       await panel();
     };
     const send = async (id: string, text: string, operation: typeof filter | typeof allPdfs | typeof openNotes | typeof firstShown) => {

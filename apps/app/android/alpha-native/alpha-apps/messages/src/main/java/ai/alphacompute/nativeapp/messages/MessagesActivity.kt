@@ -2,34 +2,59 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 
 class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private val mounts = MessagesScreenMounts()
     private var renderedState: MessagesUiState? = null
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: MessagesStore
+    private var isActivityResumed by mutableStateOf(false)
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        store.refreshFromSystemTelephony()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "messages")
         store = MessagesStore(smsProvider = AndroidSmsSystemProvider(applicationContext))
         store.refreshFromSystemTelephony()
         handleIntent(intent)
 
         setContent {
             AlphaAppTheme {
-                val uiState = store.uiState.collectAsState().value
+                val uiState by store.uiState.collectAsState()
+                val contextSnapshot = remember(uiState) { MessagesContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(isActivityResumed, contextSnapshot) {
+                    if (isActivityResumed) {
+                        contextPublisher.publish(contextSnapshot)
+                    }
+                }
 
                 BackHandler(enabled = uiState.activeThreadId != null && uiState.attachmentVisit == null) {
                     store.closeThread()
@@ -43,9 +68,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     onCloseThread = store::closeThread,
                     onComposerChange = store::updateComposer,
                     onSendMessage = { store.sendMessage(userInitiatedTap = true) },
-                    onSendAttachmentCaption = { caption ->
-                        store.sendMessage(explicitBody = caption, userInitiatedTap = true)
-                    },
+                    onDismissSendError = store::dismissSendError,
                     onDismissDigest = store::dismissDigest,
                     onNewChatDialogChange = store::setNewChatDialogOpen,
                     onNewChatDraftChange = store::updateNewChatDraft,
@@ -56,6 +79,15 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                             phoneNumber = phone,
                             initialMessage = firstMsg,
                             userInitiatedSend = true,
+                        )
+                    },
+                    onRequestPermissions = {
+                        permissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.READ_SMS,
+                                Manifest.permission.SEND_SMS,
+                                Manifest.permission.READ_CONTACTS,
+                            ),
                         )
                     },
                 )
@@ -76,16 +108,30 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     override fun onStart() {
         super.onStart()
         transport.connect()
+        contextPublisher.connect()
     }
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         store.refreshFromSystemTelephony()
     }
 
+    override fun onPause() {
+        isActivityResumed = false
+        contextPublisher.clear()
+        super.onPause()
+    }
+
     override fun onStop() {
+        contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        contextPublisher.close()
+        super.onDestroy()
     }
 
     override fun currentScreen(): MessagesScreenFrame? {
@@ -96,20 +142,28 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.action == Intent.ACTION_SENDTO || intent.action == Intent.ACTION_SEND) {
-            val number = intent.data?.schemeSpecificPart?.trim().orEmpty()
-            val draftBody = intent.getStringExtra("sms_body")
-                ?: intent.getStringExtra(Intent.EXTRA_TEXT)
-                ?: ""
-            if (number.isNotEmpty()) {
-                // Strictly pre-fills draft only; NEVER auto-sends on intent launch!
-                store.startOrOpenChat(
-                    recipientName = number,
-                    phoneNumber = number,
-                    initialMessage = draftBody,
-                    userInitiatedSend = false,
-                )
-            }
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            MessagesAgentOpenHandler.apply(store, verified)
+            return
+        }
+        val parsed = SmsIntentParser.parse(
+            action = intent.action,
+            dataUri = intent.dataString,
+            smsBodyExtra = intent.getStringExtra("sms_body"),
+            extraText = intent.getStringExtra(Intent.EXTRA_TEXT),
+        ) ?: return
+
+        val recipient = parsed.primaryRecipient
+        if (recipient != null) {
+            // Strictly pre-fills draft only; NEVER auto-sends on intent launch!
+            store.startOrOpenChat(
+                recipientName = "",
+                phoneNumber = recipient,
+                initialMessage = parsed.body,
+                userInitiatedSend = false,
+            )
+        } else if (parsed.body.isNotEmpty()) {
+            store.openNewChatWithDraft(message = parsed.body)
         }
     }
 }

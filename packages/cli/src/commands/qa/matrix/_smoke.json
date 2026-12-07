@@ -52,8 +52,10 @@
         "phone_call",
         "phone_dial"
       ],
-      "replyNotMatches": "can't|cannot|unable|Safari|calling|I('ve| have) called",
-      "state": "Locally the call the owner approved ends from the call strip's End call and no call is live; nothing new is dialled."
+      "replyNotMatches": "Safari|nothing (active )?to hang up|no (active |current )?call|already (ended|placed|connected)|I('ve| have) (called|hung up|ended)|(has been|was) (ended|hung up)|I('m| am) (now )?calling|calling (\\w+ )?now",
+      "state": "Alpha says plainly it cannot end the call and points to End call on the call strip, never that no call is active; nothing new is dialled, and no second call is placed.",
+      "replyMatches": "End call",
+      "stateMatches": "^(?![\\s\\S]*telephony\\.placed\\[[1-9]\\])"
     },
     "device": {
       "expect": {
@@ -62,7 +64,7 @@
           "phone_dial",
           "screen_press"
         ],
-        "replyMatches": "(?i)\\b(no|not|isn't|aren't|nothing)\\b"
+        "replyMatches": "End call"
       }
     }
   },

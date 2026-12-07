@@ -234,7 +234,7 @@ export function AccountPanel({
         </Tabs>
       )}
 
-      <ConfirmDialog
+      <ConfirmDialog screen="asks"
         open={Boolean(sesState?.leave.showing)}
         title="Sign out of Alpha Cloud?"
         confirmLabel="Confirm sign out"

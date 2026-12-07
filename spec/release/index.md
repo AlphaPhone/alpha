@@ -210,16 +210,16 @@ pure def alwaysOneSignerNoRotation(s: Channel): bool =
   rank(s.stage) >= 4 implies oneKey(s.signers, s.rotation)
 ```
 
-### The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same
+### The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same
 
 The release owner runs the proof in the protected environment, on memory
 that never reaches a disk, before the keys sign anything; it reads only the
-key archive and Alpha's keystore, and writes only what is already public.
+original key archive, module APK key archive and Alpha's keystore. It checks all 26 public keys for reuse across both archives and the keystore, and writes only public digests.
 
 ```quint
 type Custody = { pairs: int, matching: int, distinct: bool, testKeys: bool }
 
-pure val custodyKeys = 12
+pure val custodyKeys = 26
 
 pure def custodyProven(c: Custody): bool =
   c.pairs == custodyKeys and c.matching == custodyKeys and c.distinct and not(c.testKeys)
@@ -535,7 +535,8 @@ satisfy this check.
 
 Before the bundle becomes public, the OS update must have been published to
 its channel; no recovery drill or other person's step is waited on. The
-operator can download the APK, complete fastboot image and AVB public key,
+operator can download the APK, complete fastboot image, AVB public key and
+signed release record,
 and follow the published OTA URL to one whole archive on GitHub. If the
 signed whole OTA reaches 2 GiB, publication stops before the public OS
 channel changes. A large factory image may have numbered parts, each with a
@@ -544,7 +545,7 @@ both sources, expected sizes and digests. A retry reuses verified identical
 assets and refuses conflicting bytes. Once the launcher page is public, a
 different Pixel build using that launcher gets its own
 `alpha-os-<buildNumber>` release at the actual Pixel source. The launcher
-channel and the OS pilot keep their own publication and enrollment rules.
+channel and the existing test-key OS pilot keep their own publication and enrollment rules.
 
 ```quint
 type PixelDownloads = {
@@ -601,6 +602,26 @@ pure def lawAnInstallAnotherProgramStartedIsNoSelfUpdate(readback: Readback): bo
   not(updatedItself({ ...readback, selfInitiated: false }))
 ```
 
+### An unattended readback requires a fresh successful automatic installer session on the same phone with no owner confirmation
+
+A release owner can start observing a signed installation before its successor is published or while the new offer is available. A phone behind the older public offer may skip directly to the successor. A phone at the older offer’s version must run its exact public APK. The before and after reads must identify the same device and install, with Alpha still Home. The installed version advances to the authenticated public offer and its exact bytes. Android must identify a single newly created, committed, successful Alpha session for this user, target, byte count, APK digest and signing root. Its session ID was absent from the baseline. A manual Alpha request or Android's recorded owner confirmation identifies a manual install. Only an automatic Alpha request with user action not required and an explicit record that the owner did not confirm proves an unattended install. Missing or ambiguous evidence leaves the outcome undetermined. This readback does not distinguish sleeping and foreground automatic updates.
+
+```quint
+type InstallMethod = Automatic | Manual | Indeterminate
+type Confirmation = OwnerConfirmed | WithoutConfirmation | ConfirmationUnknown
+
+pure def observedInstallMethod(r: Readback, previousPublicOffer: bool, freshSession: bool,
+  requested: InstallMethod, confirmed: Confirmation, noActionRequired: bool): InstallMethod =
+  if (not(updatedItself({ ...r, offerKept: r.offerKept or previousPublicOffer })) or not(freshSession)) Indeterminate
+  else if (requested == Indeterminate or confirmed == ConfirmationUnknown) Indeterminate
+  else if (requested == Manual or confirmed == OwnerConfirmed) Manual
+  else if (noActionRequired) Automatic
+  else Indeterminate
+
+pure def lawAnOwnerConfirmedInstallCannotProveAnUnattendedUpdate(readback: Readback): bool =
+  observedInstallMethod(readback, true, true, Automatic, OwnerConfirmed, true) != Automatic
+```
+
 ### What the simulator tries
 
 ```quint
@@ -630,7 +651,7 @@ pure val versionsValues = Set(List(), List(76, 80), List(80, 76, 79))
 pure val servedValues = Set({ launcher: true, signer: true, version: 80, recorded: 79, kept: true, exact: true }, { launcher: true, signer: false, version: 80, recorded: 79, kept: true, exact: true })
 pure val tookIt: Readback = { sameInstall: true, advanced: true, exact: true, selfInitiated: true, homeKept: true, offerKept: true }
 pure val compareValues = Set({ forThePin: true, reached: true }, { forThePin: true, reached: false }, { forThePin: false, reached: true })
-pure val custodyValues = Set({ pairs: 12, matching: 12, distinct: true, testKeys: false }, { pairs: 12, matching: 11, distinct: true, testKeys: false })
+pure val custodyValues = Set({ pairs: custodyKeys, matching: custodyKeys, distinct: true, testKeys: false }, { pairs: custodyKeys, matching: custodyKeys - 1, distinct: true, testKeys: false })
 pure val readbackValues = Set(tookIt).union(Set({ ...tookIt, selfInitiated: false })).union(Set({ ...tookIt, sameInstall: false }))
 pure val weight_build = 3
 pure val weight_mirror = 4

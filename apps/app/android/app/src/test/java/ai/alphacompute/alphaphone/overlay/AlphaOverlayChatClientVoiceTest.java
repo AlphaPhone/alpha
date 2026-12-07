@@ -8,12 +8,16 @@ import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
 import android.app.Application;
+import android.app.KeyguardManager;
+import android.graphics.Rect;
+import android.view.WindowManager;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import java.io.ByteArrayInputStream;
@@ -41,12 +45,18 @@ import org.json.JSONException;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowChoreographer;
+import org.robolectric.shadows.ShadowKeyguardManager;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowSettings;
 import org.robolectric.shadows.ShadowSystemClock;
 
 /**
@@ -533,6 +543,279 @@ public final class AlphaOverlayChatClientVoiceTest {
             AlphaOverlayChatClient.resolveRecordingId(null, "from-start")
         );
         assertEquals("", AlphaOverlayChatClient.resolveRecordingId(null, null));
+    }
+
+    @Test
+    public void resolveAppLabelMapsStandardHomeLaunchersAndCapitalizesHiddenFallbacks() {
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+            assertEquals("Home", client.resolveAppLabel("com.google.android.apps.nexuslauncher"));
+            assertEquals("Home", client.resolveAppLabel("com.android.launcher3"));
+            assertEquals("Home", client.resolveAppLabel("com.android.launcher"));
+            assertEquals("Home", client.resolveAppLabel("  com.sec.android.app.launcher  "));
+            assertEquals("Hiddenapp", client.resolveAppLabel("com.example.hiddenapp"));
+            assertEquals("", client.resolveAppLabel(""));
+            assertEquals("", client.resolveAppLabel(null));
+        }
+    }
+
+    @Test
+    public void headlessOverlayQueuesPendingAssistExpandUntilAttachOrExpiry() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.expandFromAssist("widget", "Check weather", false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(controller.hasPendingExpand());
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(AlphaFloatingOverlayController.PENDING_EXPAND_TTL_MS));
+            assertFalse("A queued assist expand must expire when the overlay never attaches", controller.hasPendingExpand());
+
+            controller.expandFromAssist("widget", "Check weather", false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue("Assist expand before window attach should queue pending expand", controller.hasPendingExpand());
+            assertFalse(controller.isSheetExpanded());
+
+            controller.attachFallbackService(app);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse("Queued assist expand should flush immediately on overlay attach", controller.hasPendingExpand());
+            assertTrue("Overlay sheet should expand after flushing queued assist request", controller.isSheetExpanded());
+        } finally {
+            controller.detachFallbackService(app);
+            ShadowLooper.shadowMainLooper().idle();
+            ShadowSettings.setCanDrawOverlays(false);
+        }
+    }
+
+    @Test
+    public void floatingOverlayHidesOverNativeAssistantAndPhoneUseHud() {
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse(controller.isSensitiveHidden());
+
+            for (String nativePackage : List.of(
+                "ai.alphacompute.os.overlay",
+                "ai.alphacompute.os.settings",
+                "ai.alphacompute.native.assistant",
+                "ai.alphacompute.native.phone",
+                "ai.alphacompute.native.messages",
+                "ai.alphacompute.native.notes"
+            )) {
+                controller.onForegroundWindowChanged(nativePackage, "MainActivity", false, false);
+                ShadowLooper.shadowMainLooper().idle();
+                assertTrue("Expected overlay hidden over " + nativePackage, controller.isSensitiveHidden());
+            }
+
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse(controller.isSensitiveHidden());
+        } finally {
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            ShadowLooper.shadowMainLooper().idle();
+        }
+    }
+
+    @Test
+    public void floatingOverlaySuppressesRestingPillWhenNativeOverlayInstalledOrAccessibilityDisconnected() {
+        assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            true, true, true, false, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+        assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, false, true, false, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+        assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, true, false, false, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, true, true, false, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+        assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, true, true, true, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            true, false, false, false, false, AlphaFloatingOverlayController.Mode.SHEET
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            true, false, false, false, true, AlphaFloatingOverlayController.Mode.CONTROL_ACTIVE
+        ));
+        assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, true, true, false, false, AlphaFloatingOverlayController.Mode.HIDDEN
+        ));
+
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.attachFallbackService(app);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse(controller.isSheetExpanded());
+            assertFalse(controller.isRootVisible());
+
+            controller.expandFromAssist("widget", "Check status", false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+
+            controller.collapseToPill();
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse(controller.isSheetExpanded());
+            assertFalse(controller.isRootVisible());
+        } finally {
+            controller.detachFallbackService(app);
+            ShadowLooper.shadowMainLooper().idle();
+            ShadowSettings.setCanDrawOverlays(false);
+        }
+    }
+
+    @Test
+    public void floatingOverlayResolvePaletteRespectsAlphaThemeAndSystemDarkMode() {
+        AlphaFloatingOverlayController.OverlayPalette tokyoNight =
+            AlphaFloatingOverlayController.resolvePalette("tokyo-night", false);
+        assertTrue(tokyoNight.isDark());
+        assertEquals(0xFF1C2131, tokyoNight.surface());
+
+        for (String darkTheme : List.of("ink-dark", "gruvbox", "catppuccin", "everforest")) {
+            AlphaFloatingOverlayController.OverlayPalette palette =
+                AlphaFloatingOverlayController.resolvePalette(darkTheme, false);
+            assertTrue("Expected dark palette for " + darkTheme, palette.isDark());
+        }
+
+        AlphaFloatingOverlayController.OverlayPalette crispLight =
+            AlphaFloatingOverlayController.resolvePalette("crisp-light", true);
+        assertFalse(crispLight.isDark());
+        assertEquals(0xFFFFFFFF, crispLight.surface());
+
+        assertTrue(AlphaFloatingOverlayController.resolvePalette("material-you", true).isDark());
+        assertFalse(AlphaFloatingOverlayController.resolvePalette("material-you", false).isDark());
+        assertTrue(AlphaFloatingOverlayController.resolvePalette(null, true).isDark());
+        assertFalse(AlphaFloatingOverlayController.resolvePalette(null, false).isDark());
+    }
+
+    @Test
+    public void floatingOverlayCollapsesSheetOnSensitiveOrKeyguardAndMarksInvisibleWindowNotTouchable() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        KeyguardManager keyguard = app.getSystemService(KeyguardManager.class);
+        ShadowKeyguardManager shadowKeyguard = Shadows.shadowOf(keyguard);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.attachFallbackService(app);
+            drainOverlayFrame();
+
+            controller.expandFromAssist("widget", "Check status", false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            controller.onForegroundWindowChanged("com.x8bit.bitwarden", "VaultActivity", false, false);
+            drainOverlayFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertFalse(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags());
+
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            controller.expandFromAssist("widget", "Check status", false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+
+            shadowKeyguard.setKeyguardLocked(true);
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertFalse(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags());
+            shadowKeyguard.setKeyguardLocked(false);
+
+            controller.onControlStep("com.google.android.deskclock", "tap", true);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            Rect pillBounds = controller.rootScreenBounds();
+            controller.onDodgeCoordinates(pillBounds.centerX(), pillBounds.centerY(), 200L);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(250));
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            shadowKeyguard.setKeyguardLocked(true);
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+            assertTrue((controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+
+            shadowKeyguard.setKeyguardLocked(false);
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(1100));
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            controller.onControlState(false, "", "", 0, 0);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags());
+        } finally {
+            shadowKeyguard.setKeyguardLocked(false);
+            controller.onControlState(false, "", "", 0, 0);
+            controller.detachFallbackService(app);
+            drainOverlayFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    private static void drainOverlayFrame() {
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+    }
+
+    @Test
+    public void floatingOverlayPendingExpandSurvivesMidAttachVisibilityRefreshWhenAmbientPillSuppressed() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.expandFromAssist("widget", "Check weather", false);
+            ShadowLooper.shadowMainLooper().idle();
+            assertTrue(controller.hasPendingExpand());
+
+            controller.attachFallbackService(app);
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse(controller.hasPendingExpand());
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            controller.collapseToPill();
+            ShadowLooper.shadowMainLooper().idle();
+            assertFalse(controller.isSheetExpanded());
+            assertFalse(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags());
+
+            controller.ensureWindowAttached(true);
+            controller.applyVisibilityState();
+            assertTrue(controller.currentWindowFlags() != 0);
+            controller.collapseToPill();
+            controller.flushPendingExpandIfAttached();
+            assertFalse(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags());
+        } finally {
+            controller.detachFallbackService(app);
+            ShadowLooper.shadowMainLooper().idle();
+            ShadowSettings.setCanDrawOverlays(false);
+        }
     }
 
     private static Set<String> pluginMethodNames(Class<?> pluginClass) {

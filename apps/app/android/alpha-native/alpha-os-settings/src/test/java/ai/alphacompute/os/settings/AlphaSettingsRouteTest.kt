@@ -16,15 +16,19 @@ import org.junit.Test
 
 class AlphaSettingsRouteTest {
     @Test
-    fun routeNormalizationHandlesAllFiveNativeScreensAndFallback() {
+    fun routeNormalizationHandlesAllSixNativeScreensAndFallback() {
         assertEquals(AlphaSettingsRoute.HUB, AlphaSettingsRoute.normalize(null))
         assertEquals(AlphaSettingsRoute.HUB, AlphaSettingsRoute.normalize(""))
         assertEquals(AlphaSettingsRoute.HUB, AlphaSettingsRoute.normalize("unknown"))
         assertEquals(AlphaSettingsRoute.HUB, AlphaSettingsRoute.normalize("HUB"))
+        assertEquals(AlphaSettingsRoute.LOCAL_AI, AlphaSettingsRoute.normalize("local-ai"))
+        assertEquals(AlphaSettingsRoute.LOCAL_AI, AlphaSettingsRoute.normalize(" Local-AI "))
         assertEquals(AlphaSettingsRoute.PHONE_USE, AlphaSettingsRoute.normalize("phone-use"))
         assertEquals(AlphaSettingsRoute.NOTIFICATIONS, AlphaSettingsRoute.normalize("Notifications"))
         assertEquals(AlphaSettingsRoute.SANDBOXED_PLAY, AlphaSettingsRoute.normalize("sandboxed-play"))
         assertEquals(AlphaSettingsRoute.THEMES, AlphaSettingsRoute.normalize(" themes "))
+        assertEquals(AlphaSettingsRoute.LINUX_TERMINAL, AlphaSettingsRoute.normalize("linux-terminal"))
+        assertEquals(AlphaSettingsRoute.LINUX_TERMINAL, AlphaSettingsRoute.normalize(" Linux-Terminal "))
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -253,5 +257,35 @@ class AlphaSettingsRouteTest {
         val choices = requireNotNull(visit.frame()?.settingsChoices)
         assertEquals(listOf(true, false, true), NativeSettingsScreen.decode(panel, NativeSettingsScreen.encode(choices))?.map { it.selected() })
         assertNull(NativeSettingsScreen.decode(panel, arrayOf("+Private installed app fixture")))
+    }
+
+    @Test
+    fun localAiSectionParticipatesInHubAndDetailScreenActions() {
+        var route = AlphaSettingsRoute.HUB
+        val visit = SettingsHubVisit(
+            current = { route == AlphaSettingsRoute.HUB },
+            navigate = { section ->
+                route = section.route
+                true
+            },
+        )
+        visit.placed(SettingsHubSection.LOCAL_AI) { true }
+        val assistant = Any()
+        val actions = ScreenActions<Any, SettingsHubFrame>(SettingsHubFrame::describe)
+        val offer = requireNotNull(actions.offer(assistant, visit.frame()))
+        val localAiTarget = offer.targets.single { it.label == "Local AI" }
+        assertTrue(actions.perform(assistant, visit.frame(), localAiTarget.id, ScreenInput.Press))
+        assertEquals(AlphaSettingsRoute.LOCAL_AI, route)
+
+        val detailActions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+        val detailVisit = SettingsDetailVisit(SettingsHubSection.LOCAL_AI, current = { route == AlphaSettingsRoute.LOCAL_AI }) {
+            route = AlphaSettingsRoute.HUB
+            true
+        }
+        val detailOffer = requireNotNull(detailActions.offer(assistant, detailVisit.frame()))
+        assertEquals("settings-os-local-ai", detailOffer.layer)
+        assertEquals("Back", detailOffer.targets.single().label)
+        assertTrue(detailActions.perform(assistant, detailVisit.frame(), detailOffer.targets.single().id, ScreenInput.Press))
+        assertEquals(AlphaSettingsRoute.HUB, route)
     }
 }

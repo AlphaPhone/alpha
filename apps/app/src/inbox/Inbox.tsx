@@ -37,6 +37,7 @@ import { openInboxAccount } from "../account/profile.vibe";
 import { bindScreenFill, fillElement } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { shallow, useTimed } from "../runtime/ui.tsx";
+import { useStandaloneAppSurface } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import type { Cloud } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
@@ -369,6 +370,7 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
   const { state, can, send } = useMessage(runtime);
   const standalone = use(StandaloneView) === "Inbox";
   const readerRef = useRef<HTMLDivElement>(null);
+  const closeGuardRef = useRef<((current: MessageView) => boolean) | undefined>(undefined);
   const marking = useMarks(runtime);
   const changes = useTimed(runtime, useChanges);
   const remote = useRemote(runtime);
@@ -470,10 +472,9 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
     && (preview.kind !== "pdf" || preview.drawing.kind === "rendered") && can(closeAttachment)
     ? JSON.stringify([thinList.visit, messageVisitOf(state, card), state.attachment, file.partId, state.file.id, state.keep.id, pdf.drawing.ticket])
     : undefined;
-  let closeGuard: ((current: MessageView) => boolean) | undefined;
   const dismissAttachment = () => {
-    const guard = closeGuard;
-    closeGuard = undefined;
+    const guard = closeGuardRef.current;
+    closeGuardRef.current = undefined;
     if (guard !== undefined) void runtime.runPromiseExit(Effect.flatMap(Shown, (machine) => machine.send(closeAttachment, guard)));
     else if (can(closeAttachment)) void send(closeAttachment);
   };
@@ -498,7 +499,7 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
         && next.pdf.drawing.status === pdf.drawing.status && previews.read(next.file.id) === attachment;
       const readMessage = () => runtime.runSync(Effect.flatMap(Shown, (machine) => machine.get()));
       if (!current(readMessage())) return undefined;
-      closeGuard = current;
+      closeGuardRef.current = current;
       return (shown) => {
         const after = readMessage();
         return shown === reader && readerRef.current === reader && !sheet.isConnected
@@ -632,127 +633,62 @@ function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean
   return { lastPaneRef, openingRowRef, retainedListRef, listPaneRef, readerPaneRef };
 }
 
-/**
- * Inbox: the list of the account, folder and search chosen, saved on the phone while Gmail cannot be reached, and the
- * message opened from it, with the review and Undo of a change. Each control is offered exactly when its machine takes
- * its event.
- * @model spec/app/inbox/index.md
- */
-export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
-  const standalone = use(StandaloneView) === "Inbox";
-  const { state, cause, can, send } = useList(runtime);
-  const message = useMessage(runtime);
-  const changes = useTimed(runtime, useChanges);
-  const drafts = useDrafts(runtime, whole, besideTheLetter);
-  const shell = useShell(runtime, shellOf, shallow).state;
-  const canvas = useCanvas(runtime, canvasOf, shallow).state;
-  // spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it": as v119 45f6bed30 prototype/model.js:6415 drew Inbox's Back only off the launcher.
-  const firstPageBack = shell && (canvas.launcher ? shell.launcherBack : shell.back) ? () => void alpha.back() : undefined;
-  const remote = useRemote(runtime);
-  const [selection, setSelection] = useState<string>();
-  const [unopenedDraft, setUnopenedDraft] = useState<number>();
-  const composingNow = drafts.state?.open === true;
-  const openMessage = message.state?.account === state?.selected.account ? message.state?.message ?? 0 : 0;
-  const readerOpen = !composingNow && openMessage !== 0;
-  const split = readerOpen && canvas.split;
-  const covered = composingNow || (readerOpen && !split);
-  const { lastPaneRef, openingRowRef, retainedListRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
-  const actionsFor = useRowActions({ runtime, remote, openingRowRef, onUnopened: setUnopenedDraft, list: { can, send }, shown: message, changes });
-  const shownLetters = state === undefined ? noLetters : runtime.runSync(Mail).shown(state);
-  const rowActions = useMemo(() => new Map(shownLetters.map((letter) => [letter, actionsFor(letter)] as const)), [shownLetters, actionsFor]);
-  if (cause) return <Alert variant="destructive" className="m-4">Couldn't open Inbox</Alert>;
-  if (!state || !message.state || !drafts.state) return null;
-  const mail = runtime.runSync(Mail);
-  const retryAccess = can({ type: "checkAccess" })
-    ? () => void runtime.runPromise(Effect.flatMap(MailSignIn, (access) => access.retry()))
-    : undefined;
-  if (state.signedIn && !mail.ownerConfirmed()) {
-    const waiting = state.accounts.status !== "Failed";
-    return <InboxListScreen folder="incoming" rows={[]} search="" onSearchChange={() => undefined} loading={waiting}
-      state={waiting ? undefined : "failed"} onStateAction={retryAccess}
-      onBack={firstPageBack} />;
-  }
-  // spec/app/inbox/drafts.md, "A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told"
-  const onBegin = (beginning: Beginning) => {
-    const event = { type: "compose", kind: beginning.kind, account: beginning.account, others: 0, files: 0, mib: 0 } as const;
-    return beginning.account !== 0 && drafts.can({ ...event, replyTo: false, addressable: true, forwardable: false, policy: { files: 0, mib: 0 } }, "Owner")
-      ? () => void runtime.runPromise(begin(beginning))
-      : undefined;
-  };
-  const cards = (number: number) => mail.card(number);
+type InboxFolderGuard = { readonly folder: Folder; readonly current: (current: Mailbox) => boolean };
+
+function useInboxThinBindings({
+  runtime, mail, state, standaloneInbox, launcher, readerOpen, covered, selecting, reviewShowing,
+  searching, account, folder, listVisit, hiddenCount, canRefresh, canLoadMore, can, send, setSelection, retainedListRef,
+}: {
+  readonly runtime: Runtime;
+  readonly mail: Effect.Success<typeof Mail>;
+  readonly state: Mailbox;
+  readonly standaloneInbox: boolean;
+  readonly launcher: boolean;
+  readonly readerOpen: boolean;
+  readonly covered: boolean;
+  readonly selecting: boolean;
+  readonly reviewShowing: boolean;
+  readonly searching: boolean;
+  readonly account: number;
+  readonly folder: Folder;
+  readonly listVisit: string | undefined;
+  readonly hiddenCount: number;
+  readonly canRefresh: boolean;
+  readonly canLoadMore: boolean;
+  readonly can: ReturnType<typeof useList>["can"];
+  readonly send: ReturnType<typeof useList>["send"];
+  readonly setSelection: (value: string | undefined) => void;
+  readonly retainedListRef: RefObject<HTMLDivElement | null>;
+}) {
+  const refreshGuardRef = useRef<((current: Mailbox) => boolean) | undefined>(undefined);
+  const pagingGuardRef = useRef<((current: Mailbox) => boolean) | undefined>(undefined);
+  const folderGuardRef = useRef<InboxFolderGuard | undefined>(undefined);
   const refreshEvent = { type: "refresh" } as const;
-  let refreshGuard: ((current: Mailbox) => boolean) | undefined;
-  const refresh = can(refreshEvent) ? () => {
-    const guard = refreshGuard;
-    refreshGuard = undefined;
+  const nextPage = { type: "loadMore" } as const;
+  const refresh = canRefresh ? () => {
+    const guard = refreshGuardRef.current;
+    refreshGuardRef.current = undefined;
     if (guard === undefined) void send(refreshEvent);
     else void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(refreshEvent, guard)));
   } : undefined;
-  const retryList = refresh ?? retryAccess;
-  const route = shell?.route;
-  const signIn = route === undefined ? undefined : () => {
-    void runtime.runPromise(Effect.flatMap(MailSignIn, (access) => access.signIn(() => alpha.runtime.runFork(openInboxAccount(route)))));
+  const requestNextPage = () => {
+    const guard = pagingGuardRef.current;
+    pagingGuardRef.current = undefined;
+    if (guard !== undefined) void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(nextPage, guard)));
+    else if (canLoadMore) void send(nextPage);
   };
-  const connectGmail = route === undefined ? undefined : () => {
-    const popup = gmailAuthorizationWindow();
-    void runtime.runPromise(Effect.flatMap(MailSignIn, (access) => access.consent({ kind: "Connect", route }, popup)));
+  const selectFolder = (name: InboxFolder) => {
+    const event = { type: "chooseFolder", folder: folderOf[name] } as const;
+    const guard = folderGuardRef.current;
+    folderGuardRef.current = undefined;
+    if (!can(event)) return;
+    setSelection(undefined);
+    if (guard === undefined) void send(event);
+    else if (guard.folder === event.folder) void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(event, guard.current)));
   };
-  const addGoogleAccount = route === undefined || !state.signedIn || state.failure === "LeaseNeeded" || state.accounts.status !== "Loaded" || state.connected.length === 0 ? undefined : () => {
-    const popup = gmailAuthorizationWindow();
-    void runtime.runPromise(Effect.flatMap(MailSignIn, (access) => access.consent({ kind: "AddAccount", route }, popup)));
-  };
-  const reconnect = state.failure === "Revoked" ? connectGmail : signIn;
-  const hidden = new Set(changes.state ? aside(changes.state) : []);
-  const letters = shownLetters.filter(({ message: number }) => !hidden.has(number));
-  const { account, folder, query } = state.selected;
-  const draftsFolder = folder === "DraftsFolder";
-  const shelf = drafts.state.shelfSelection;
-  const selectingDrafts = draftsFolder && shelf.account === account && readable(state);
-  const startDrafts = { type: "startShelfSelection", account } as const;
-  const finishDrafts = { type: "endShelfSelection" } as const;
-  const reviewDrafts = { type: "reviewShelfDiscard" } as const;
-  const deleteDrafts = { type: "discardShelfSelection" } as const;
-  const folderKey = `${account}/${folder}`;
-  const searching = searchOpen(state); // spec/app/inbox/index.md, "Back from a search shows its folder without the search, before Back leaves Inbox"
-  const selecting = !draftsFolder && selection === folderKey && !searching && readable(state) && !state.saved && state.pages > 0;
-  const listVisit = standalone && !searching && !draftsFolder && account !== 0
-    ? listVisitOf(state, mail.generation(), mail.generation(account)) : undefined;
-  const chosenMessages = new Set(state.chosen);
-  const today = new Date(runtime.runSync(Effect.flatMap(Time, (time) => time.latest()))).toDateString();
-  const editable = draftsFolder && !selectingDrafts && !state.saved && readable(state);
-  const swipeable = !selecting && !draftsFolder && folder !== "Archived" && folder !== "Trashed";
-  const row = (letter: Letter): InboxListRow => {
-    const { message: number, card, draftId } = letter;
-    const actions = rowActions.get(letter) ?? actionsFor(letter);
-    const chosen = chosenMessages.has(number);
-    const toggle = chosen ? ({ type: "unchoose", message: number } as const) : ({ type: "choose", message: number } as const);
-    const archivable = swipeable && can({ type: "swipe", message: number }) && changes.can(changeOf(state, "Archive", [number], revisionOf(card)), "Owner");
-    return {
-      id: String(number),
-      sender: draftsFolder ? (card.to.length ? `Draft to ${card.to.join(", ")}` : "Draft (no recipients)")
-        : folder === "Sent" ? `To: ${card.to.length ? card.to.join(", ") : "(no recipients)"}` : senderName(card.from),
-      initial: draftsFolder ? "D" : folder === "Sent" ? (card.to[0] ?? "?").slice(0, 1).toUpperCase() : undefined,
-      subject: card.subject || "(no subject)", snippet: card.snippet,
-      time: arrived(card.receivedAt, today), unread: card.isUnread, attachment: showsAttachment(card.hasAttachments === true), chosen, selecting, current: openMessage === number,
-      onOpen: editable && draftId !== undefined ? actions.edit : !draftsFolder && openingOf(state, number, remote, message.can) ? actions.open : undefined,
-      onChosenChange: selecting && can(toggle) ? actions.choose : undefined,
-      onSwipe: archivable ? actions.swipe : undefined,
-    };
-  };
-  const chosenChange = (kind: Change) => {
-    const event = changeOf(state, kind, [...state.chosen], revisionOf(cards(state.chosen[0] ?? 0)));
-    return changes.can(event, "Owner") ? () => void changes.send(event, From.owner) : undefined;
-  };
-  const kind = letters.length === 0 ? emptyOf(state) : undefined;
-  const asksSignIn = kind === "signedOut" || kind === "leaseNeeded";
-  // spec/app/inbox/index.md, "Select all chooses every message the list shows, in one change"
-  const chooseAll = { type: "chooseAll", shown: letters.map((letter) => letter.message) } as const;
-  const canSearch = !draftsFolder && readable(state) && searchableIn(folder, state);
-  const canOpenSearch = canSearch || (asksSignIn && signIn !== undefined);
   const openSearch = { type: "openSearch" } as const;
   const closeSearch = { type: "closeSearch" } as const;
-  const clearSearch = { type: "clearSearch" } as const;
-  const searchVisit = standalone && !canvas.launcher && !readerOpen && !covered && !selecting && changes.state?.review.showing === false
+  const searchVisit = standaloneInbox && !launcher && !readerOpen && !covered && !selecting && !reviewShowing
     && localSearchReady(state) && can(searching ? closeSearch : openSearch)
     ? listVisitOf(state, mail.generation(), mail.generation(account)) : undefined;
   const searchIsCurrent = (open: boolean) => {
@@ -799,10 +735,10 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
         && input.dataset.alphaDraftRevision === String(revision + 1) && !button.hasAttribute("data-alpha-thin-control");
     }, searchVisit);
   };
-  const ordinaryFolderVisit = !canvas.launcher && !readerOpen && !covered && !selecting && changes.state?.review.showing === false
-    && hidden.size === 0 ? listVisit : undefined;
+  const ordinaryFolderVisit = !launcher && !readerOpen && !covered && !selecting && !reviewShowing
+    && hiddenCount === 0 ? listVisit : undefined;
   const folderReadVisit = freshFolderReady(state) ? ordinaryFolderVisit : undefined;
-  const failedListVisit = refresh !== undefined && retryableFolder(state) ? ordinaryFolderVisit : undefined;
+  const failedListVisit = canRefresh && retryableFolder(state) ? ordinaryFolderVisit : undefined;
   const owner = mail.generation(), generation = mail.generation(account), grant = mail.grant(account);
   const ownsFolder = (current: Mailbox, currentFolder: Folder) => grant !== undefined && mail.ownerConfirmed()
     && mail.generation() === owner && mail.generation(account) === generation && mail.grant(account) === grant
@@ -815,25 +751,30 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
     return current.total === 0 ? pane.querySelector("[data-inbox-empty]") !== null
       : list !== null && listedMessageNodes(list, mail.shown(current))?.length === current.total;
   };
+  const armRefresh = (current: (now: Mailbox) => boolean) => {
+    const machine = runtime.runSync(List);
+    const before = runtime.runSync(machine.get());
+    if (!current(before)) return undefined;
+    const ticket = readFirstPage(before).state.list.ticket;
+    refreshGuardRef.current = current;
+    return { machine, ticket };
+  };
   const bindListRetry: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || failedListVisit === undefined) return;
     return thinScreenDestination(button, () => {
       const pane = retainedListRef.current;
       const notice = button.closest("[data-inbox-list-error]");
       if (!pane || !notice || !pane.contains(notice)) return undefined;
-      const machine = runtime.runSync(List);
-      const before = runtime.runSync(machine.get());
-      const current = (now: Mailbox) => retainedListRef.current === pane && !pane.inert && pane.contains(button)
+      const armed = armRefresh((now) => retainedListRef.current === pane && !pane.inert && pane.contains(button)
         && pane.dataset.alphaThinReady === failedListVisit && ownsFolder(now, folder) && retryableFolder(now)
-        && listVisitOf(now, owner, generation) === failedListVisit && now.revision === state.revision;
-      if (!current(before)) return undefined;
-      const ticket = readFirstPage(before).state.list.ticket;
-      refreshGuard = current;
+        && listVisitOf(now, owner, generation) === failedListVisit && now.revision === state.revision);
+      if (!armed) return undefined;
       return (anchor) => anchor === pane && retainedListRef.current === pane && !pane.inert
-        && (!notice.isConnected || !notice.hasAttribute("data-inbox-list-error")) && firstPageShown(pane, runtime.runSync(machine.get()), folder, ticket);
+        && (!notice.isConnected || !notice.hasAttribute("data-inbox-list-error"))
+        && firstPageShown(pane, runtime.runSync(armed.machine.get()), folder, armed.ticket);
     }, failedListVisit, "read");
   };
-  const optionsVisit = folderReadVisit !== undefined && refresh !== undefined ? JSON.stringify([folderReadVisit, state.revision]) : undefined;
+  const optionsVisit = folderReadVisit !== undefined && canRefresh ? JSON.stringify([folderReadVisit, state.revision]) : undefined;
   const optionsCurrent = (pane: HTMLElement, trigger: HTMLButtonElement, current: Mailbox) => retainedListRef.current === pane && !pane.inert
     && pane.contains(trigger) && ownedFolder(current, folder) && listVisitOf(current, owner, generation) === folderReadVisit && current.revision === state.revision;
   const bindOptions: RefCallback<HTMLButtonElement> = (button) => {
@@ -852,25 +793,14 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       const button = pane?.querySelector<HTMLButtonElement>("button[aria-label='Mail options']");
       const menu = button && inboxOptionsOf(button);
       if (!pane || !button || !menu?.contains(item)) return undefined;
-      const machine = runtime.runSync(List);
-      const before = runtime.runSync(machine.get());
-      const current = (now: Mailbox) => optionsCurrent(pane, button, now);
-      if (!current(before)) return undefined;
-      const ticket = readFirstPage(before).state.list.ticket;
-      refreshGuard = current;
+      const armed = armRefresh((now) => optionsCurrent(pane, button, now));
+      if (!armed) return undefined;
       return (anchor) => anchor === pane && retainedListRef.current === pane && !pane.inert && pane.contains(button)
-        && !menu.isConnected && button.getAttribute("aria-expanded") === "false" && firstPageShown(pane, runtime.runSync(machine.get()), folder, ticket);
+        && !menu.isConnected && button.getAttribute("aria-expanded") === "false"
+        && firstPageShown(pane, runtime.runSync(armed.machine.get()), folder, armed.ticket);
     }, optionsVisit, "read");
   };
-  const nextPage = { type: "loadMore" } as const;
-  const pagingVisit = folderReadVisit !== undefined && can(nextPage) ? JSON.stringify([folderReadVisit, state.cursor, state.revision]) : undefined;
-  let pagingGuard: ((current: Mailbox) => boolean) | undefined;
-  const requestNextPage = () => {
-    const guard = pagingGuard;
-    pagingGuard = undefined;
-    if (guard !== undefined) void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(nextPage, guard)));
-    else if (can(nextPage)) void send(nextPage);
-  };
+  const pagingVisit = folderReadVisit !== undefined && canLoadMore ? JSON.stringify([folderReadVisit, state.cursor, state.revision]) : undefined;
   const bindNextPage: RefCallback<HTMLButtonElement> = (button) => {
     if (!button || pagingVisit === undefined) return;
     return thinScreenDestination(button, () => {
@@ -886,7 +816,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
         && listVisitOf(now, owner, generation) === listVisit && now.cursor === state.cursor && now.revision === state.revision;
       if (!original || original.length === 0 || !current(before)) return undefined;
       const ticket = loadMore(before).state.list.ticket;
-      pagingGuard = current;
+      pagingGuardRef.current = current;
       return (anchor) => {
         const after = runtime.runSync(machine.get());
         if (anchor !== pane || !sameFolder(after) || after.list.ticket !== ticket || !after.spent.includes(before.cursor)
@@ -896,16 +826,6 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
         return rows !== undefined && rows.length > original.length && original.every((row) => rows.includes(row));
       };
     }, pagingVisit, "read");
-  };
-  let folderGuard: { readonly folder: Folder; readonly current: (current: Mailbox) => boolean } | undefined;
-  const selectFolder = (name: InboxFolder) => {
-    const event = { type: "chooseFolder", folder: folderOf[name] } as const;
-    const guard = folderGuard;
-    folderGuard = undefined;
-    if (!can(event)) return;
-    setSelection(undefined);
-    if (guard === undefined) void send(event);
-    else if (guard.folder === event.folder) void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(event, guard.current)));
   };
   const bindFolder = (name: InboxFolder): RefCallback<HTMLButtonElement> | undefined => {
     const target = folderOf[name];
@@ -922,7 +842,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           && listVisitOf(now, owner, generation) === folderReadVisit && now.revision === state.revision;
         if (!current(before)) return undefined;
         const ticket = chooseFolder(before, target).state.list.ticket;
-        folderGuard = { folder: target, current };
+        folderGuardRef.current = { folder: target, current };
         return (anchor) => {
           const after = runtime.runSync(machine.get());
           return anchor === pane && mounted() && button.getAttribute("aria-pressed") === "true" && firstPageShown(pane, after, target, ticket);
@@ -930,23 +850,183 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       }, JSON.stringify([folderReadVisit, state.revision, target]), "read");
     };
   };
-  const clearSelection = () => {
-    for (const message of chosenMessages) void send({ type: "unchoose", message });
+  return {
+    refresh, requestNextPage, selectFolder,
+    searchVisit, bindSearchVisit, bindSearchForm, bindSearchClear,
+    folderReadVisit, failedListVisit, bindListRetry, optionsVisit, bindOptions, bindRefresh,
+    pagingVisit, bindNextPage, bindFolder,
   };
-  const finishSelection = () => {
-    setSelection(undefined);
-    clearSelection();
+}
+
+/**
+ * Inbox: the list of the account, folder and search chosen, saved on the phone while Gmail cannot be reached, and the
+ * message opened from it, with the review and Undo of a change. Each control is offered exactly when its machine takes
+ * its event.
+ * @model spec/app/inbox/index.md
+ */
+export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
+  const standaloneInbox = use(StandaloneView) === "Inbox";
+  const { state, cause, can, send } = useList(runtime);
+  const message = useMessage(runtime);
+  const changes = useTimed(runtime, useChanges);
+  const drafts = useDrafts(runtime, whole, besideTheLetter);
+  const shell = useShell(runtime, shellOf, shallow).state;
+  const canvas = useCanvas(runtime, canvasOf, shallow).state;
+  const standalone = useStandaloneAppSurface();
+  // spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it": as v119 45f6bed30 prototype/model.js:6415 drew Inbox's Back only off the launcher.
+  const firstPageBack = !standalone && shell && (canvas.launcher ? shell.launcherBack : shell.back) ? () => void alpha.back() : undefined;
+  const remote = useRemote(runtime);
+  const [selection, setSelection] = useState<string>();
+  const [unopenedDraft, setUnopenedDraft] = useState<number>();
+  const composingNow = drafts.state?.open === true;
+  const openMessage = message.state?.account === state?.selected.account ? message.state?.message ?? 0 : 0;
+  const readerOpen = !composingNow && openMessage !== 0;
+  const split = readerOpen && canvas.split;
+  const covered = composingNow || (readerOpen && !split);
+  const { lastPaneRef, openingRowRef, retainedListRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
+  const actionsFor = useRowActions({ runtime, remote, openingRowRef, onUnopened: setUnopenedDraft, list: { can, send }, shown: message, changes });
+  const shownLetters = state === undefined ? noLetters : runtime.runSync(Mail).shown(state);
+  const rowActions = useMemo(() => new Map(shownLetters.map((letter) => [letter, actionsFor(letter)] as const)), [shownLetters, actionsFor]);
+  if (cause) return <Alert variant="destructive" className="m-4">Couldn't open Inbox</Alert>;
+  if (!state || !message.state || !drafts.state) return null;
+  const mail = runtime.runSync(Mail);
+  const retryAccess = can({ type: "checkAccess" })
+    ? () => void runtime.runPromise(Effect.flatMap(MailSignIn, (access) => access.retry()))
+    : undefined;
+  if (state.signedIn && !mail.ownerConfirmed()) {
+    const waiting = state.accounts.status !== "Failed";
+    return <InboxListScreen folder="incoming" rows={[]} search="" onSearchChange={() => undefined} loading={waiting}
+      state={waiting ? undefined : "failed"} onStateAction={retryAccess}
+      onBack={firstPageBack} />;
+  }
+  return <InboxReady runtime={runtime} alpha={alpha} state={state} can={can} send={send} message={message} changes={changes}
+    drafts={drafts} draftsState={drafts.state} shell={shell} canvas={canvas} mail={mail} firstPageBack={firstPageBack}
+    retryAccess={retryAccess} standaloneInbox={standaloneInbox} remote={remote} selection={selection} setSelection={setSelection}
+    unopenedDraft={unopenedDraft} openMessage={openMessage} readerOpen={readerOpen} split={split} covered={covered}
+    composingNow={composingNow} lastPaneRef={lastPaneRef} retainedListRef={retainedListRef} listPaneRef={listPaneRef}
+    readerPaneRef={readerPaneRef} shownLetters={shownLetters} rowActions={rowActions} actionsFor={actionsFor} />;
+}
+
+function InboxReady({
+  runtime, alpha, state, can, send, message, changes, drafts, draftsState, shell, canvas, mail, firstPageBack, retryAccess,
+  standaloneInbox, remote, selection, setSelection, unopenedDraft, openMessage, readerOpen, split, covered, composingNow,
+  lastPaneRef, retainedListRef, listPaneRef, readerPaneRef, shownLetters, rowActions, actionsFor,
+}: InboxProps & {
+  readonly alpha: Alpha;
+  readonly state: Mailbox;
+  readonly can: ReturnType<typeof useList>["can"];
+  readonly send: ReturnType<typeof useList>["send"];
+  readonly message: ReturnType<typeof useMessage>;
+  readonly changes: ReturnType<typeof useChanges>;
+  readonly drafts: ReturnType<typeof useDrafts>;
+  readonly draftsState: Composer;
+  readonly shell: ReturnType<typeof shellOf>;
+  readonly canvas: ReturnType<typeof canvasOf>;
+  readonly mail: Effect.Success<typeof Mail>;
+  readonly firstPageBack: (() => void) | undefined;
+  readonly retryAccess: (() => void) | undefined;
+  readonly standaloneInbox: boolean;
+  readonly remote: boolean;
+  readonly selection: string | undefined;
+  readonly setSelection: (value: string | undefined) => void;
+  readonly unopenedDraft: number | undefined;
+  readonly openMessage: number;
+  readonly readerOpen: boolean;
+  readonly split: boolean;
+  readonly covered: boolean;
+  readonly composingNow: boolean;
+  readonly lastPaneRef: RefObject<"list" | "reader" | undefined>;
+  readonly retainedListRef: RefObject<HTMLDivElement | null>;
+  readonly listPaneRef: RefCallback<HTMLDivElement>;
+  readonly readerPaneRef: RefCallback<HTMLDivElement>;
+  readonly shownLetters: ReadonlyArray<Letter>;
+  readonly rowActions: ReadonlyMap<Letter, ReturnType<ReturnType<typeof useRowActions>>>;
+  readonly actionsFor: ReturnType<typeof useRowActions>;
+}) {
+  // spec/app/inbox/drafts.md, "A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told"
+  const onBegin = (beginning: Beginning) => {
+    const event = { type: "compose", kind: beginning.kind, account: beginning.account, others: 0, files: 0, mib: 0 } as const;
+    return beginning.account !== 0 && drafts.can({ ...event, replyTo: false, addressable: true, forwardable: false, policy: { files: 0, mib: 0 } }, "Owner")
+      ? () => void runtime.runPromise(begin(beginning))
+      : undefined;
   };
+  const cards = (number: number) => mail.card(number);
+  const canRefresh = can({ type: "refresh" });
+  const route = shell?.route;
+  const signIn = route === undefined ? undefined : () => void runtime.runPromise(Effect.flatMap(MailSignIn, (access) => access.signIn(() => alpha.runtime.runFork(openInboxAccount(route)))));
+  const connectGmail = route === undefined ? undefined : () => void runtime.runPromise(Effect.flatMap(MailSignIn, (access) => access.consent({ kind: "Connect", route }, gmailAuthorizationWindow())));
+  const addGoogleAccount = route === undefined || !state.signedIn || state.failure === "LeaseNeeded" || state.accounts.status !== "Loaded" || state.connected.length === 0 ? undefined : () => void runtime.runPromise(Effect.flatMap(MailSignIn, (access) => access.consent({ kind: "AddAccount", route }, gmailAuthorizationWindow())));
+  const reconnect = state.failure === "Revoked" ? connectGmail : signIn;
+  const hidden = new Set(changes.state ? aside(changes.state) : []);
+  const letters = shownLetters.filter(({ message: number }) => !hidden.has(number));
+  const { account, folder, query } = state.selected;
+  const draftsFolder = folder === "DraftsFolder";
+  const shelf = draftsState.shelfSelection;
+  const selectingDrafts = draftsFolder && shelf.account === account && readable(state);
+  const startDrafts = { type: "startShelfSelection", account } as const;
+  const finishDrafts = { type: "endShelfSelection" } as const;
+  const reviewDrafts = { type: "reviewShelfDiscard" } as const;
+  const deleteDrafts = { type: "discardShelfSelection" } as const;
+  const folderKey = `${account}/${folder}`;
+  const searching = searchOpen(state); // spec/app/inbox/index.md, "Back from a search shows its folder without the search, before Back leaves Inbox"
+  const selecting = !draftsFolder && selection === folderKey && !searching && readable(state) && !state.saved && state.pages > 0;
+  const listVisit = standaloneInbox && !searching && !draftsFolder && account !== 0
+    ? listVisitOf(state, mail.generation(), mail.generation(account)) : undefined;
+  const chosenMessages = new Set(state.chosen);
+  const today = new Date(runtime.runSync(Effect.flatMap(Time, (time) => time.latest()))).toDateString();
+  const editable = draftsFolder && !selectingDrafts && !state.saved && readable(state);
+  const swipeable = !selecting && !draftsFolder && folder !== "Archived" && folder !== "Trashed";
+  const row = (letter: Letter): InboxListRow => {
+    const { message: number, card, draftId } = letter;
+    const actions = rowActions.get(letter) ?? actionsFor(letter);
+    const chosen = chosenMessages.has(number);
+    const toggle = chosen ? ({ type: "unchoose", message: number } as const) : ({ type: "choose", message: number } as const);
+    const archivable = swipeable && can({ type: "swipe", message: number }) && changes.can(changeOf(state, "Archive", [number], revisionOf(card)), "Owner");
+    return {
+      id: String(number),
+      sender: draftsFolder ? (card.to.length ? `Draft to ${card.to.join(", ")}` : "Draft (no recipients)")
+        : folder === "Sent" ? `To: ${card.to.length ? card.to.join(", ") : "(no recipients)"}` : senderName(card.from),
+      initial: draftsFolder ? "D" : folder === "Sent" ? (card.to[0] ?? "?").slice(0, 1).toUpperCase() : undefined,
+      subject: card.subject || "(no subject)", snippet: card.snippet,
+      time: arrived(card.receivedAt, today), unread: card.isUnread, attachment: showsAttachment(card.hasAttachments === true), chosen, selecting, current: openMessage === number,
+      onOpen: editable && draftId !== undefined ? actions.edit : !draftsFolder && openingOf(state, number, remote, message.can) ? actions.open : undefined,
+      onChosenChange: selecting && can(toggle) ? actions.choose : undefined,
+      onSwipe: archivable ? actions.swipe : undefined,
+    };
+  };
+  const chosenChange = (kind: Change) => {
+    const event = changeOf(state, kind, [...state.chosen], revisionOf(cards(state.chosen[0] ?? 0)));
+    return changes.can(event, "Owner") ? () => void changes.send(event, From.owner) : undefined;
+  };
+  const kind = letters.length === 0 ? emptyOf(state) : undefined;
+  const asksSignIn = kind === "signedOut" || kind === "leaseNeeded";
+  // spec/app/inbox/index.md, "Select all chooses every message the list shows, in one change"
+  const chooseAll = { type: "chooseAll", shown: letters.map((letter) => letter.message) } as const;
+  const canSearch = !draftsFolder && readable(state) && searchableIn(folder, state);
+  const canOpenSearch = canSearch || (asksSignIn && signIn !== undefined);
+  const openSearch = { type: "openSearch" } as const;
+  const closeSearch = { type: "closeSearch" } as const;
+  const clearSearch = { type: "clearSearch" } as const;
+  const nextPage = { type: "loadMore" } as const;
+  const canLoadMore = can(nextPage);
+  const {
+    refresh, requestNextPage, selectFolder, searchVisit, bindSearchVisit, bindSearchForm, bindSearchClear,
+    folderReadVisit, failedListVisit, bindListRetry, optionsVisit, bindOptions, bindRefresh, pagingVisit, bindNextPage, bindFolder,
+  } = useInboxThinBindings({
+    runtime, mail, state, standaloneInbox, launcher: canvas.launcher, readerOpen, covered, selecting,
+    reviewShowing: changes.state?.review.showing !== false, searching, account, folder, listVisit,
+    hiddenCount: hidden.size, canRefresh, canLoadMore, can, send, setSelection, retainedListRef,
+  });
+  const retryList = canRefresh ? refresh : retryAccess;
+  const clearSelection = () => { for (const message of chosenMessages) void send({ type: "unchoose", message }); };
+  const finishSelection = () => { setSelection(undefined); clearSelection(); };
   const accounts = state.connected.map((linked) => ({ id: String(linked.account), email: mail.email(linked.account), grant: linked.grant }));
   const chooseAccount = (id: string) => {
     const event = { type: "chooseAccount", account: Number(id) } as const;
-    if (can(event)) {
-      setSelection(undefined);
-      void send(event);
-    }
+    if (can(event)) { setSelection(undefined); void send(event); }
   };
   // spec/app/inbox/shelf.md, "Story: Keep drafts set aside"
-  const composing = drafts.state;
+  const composing = draftsState;
   const localIds = composing.shelf.shelved.filter((id) => held(composing.shelf, id).account === account);
   const shelfPicks: ShelfPick[] = localIds.filter((id) => deletableShelfDraft(composing, account, id))
     .map((id) => ({ draft: id, revision: held(composing.shelf, id).revision }));
@@ -1054,7 +1134,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
         gmailCopy={shelf.picks.some(({ draft }) => held(composing.shelf, draft).gmail !== 0)}
         onDiscard={drafts.can(deleteDrafts, "Owner") ? () => void drafts.send(deleteDrafts, From.owner) : undefined}
         onKeep={() => void drafts.send({ type: "closeShelfReview" }, From.owner)} />
-      {draftsFolder && unopenedDraft === account && drafts.state.notice === "NotEditable" ? (
+      {draftsFolder && unopenedDraft === account && draftsState.notice === "NotEditable" ? (
         <InboxNotice kind="notEditable" onAction={() => {
           const email = mail.email(account);
           window.open(`https://mail.google.com/mail/?authuser=${encodeURIComponent(email)}#drafts`, "_blank", "noopener,noreferrer");

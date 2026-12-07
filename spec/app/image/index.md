@@ -146,12 +146,39 @@ owner gave it to. Holding the assistant role also lets the launcher draw
 over other apps. The accessibility service has no image default: Alpha
 switches it on itself once, during the phone's first boot, and never on a
 later boot, so neither cleared storage nor an image update turns it back on
-after the owner turned it off.
+after the owner turned it off. The one image whose Alpha Core is not its
+Home app is the suite image below, where Launcher3 holds Home and the core
+keeps every other access here.
 
 ```quint
 type Access = HomeHeld | AssistantHeld | DialerHeld | SmsHeld | AutofillHeld | ListenerAccessHeld | DndAccessHeld | PowerSaveHeld | ImageFeatureHeld
 
 pure val launcherAccess: List[Access] = List(HomeHeld, AssistantHeld, DialerHeld, SmsHeld, AutofillHeld, ListenerAccessHeld, DndAccessHeld, PowerSaveHeld, ImageFeatureHeld)
+```
+
+### A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused
+
+`pnpm aosp suite stage --with-launcher3` may stage an Alpha Core with no
+MAIN/HOME/DEFAULT activity. Launcher3 then holds Home, and the core keeps
+the assistant, dialer, SMS, Autofill, notification and Do Not Disturb
+access, the power-save exemption and the image feature, written and checked
+as for any launcher, and the suite manifest leaves Home out of the core's
+default roles. A headless core staged without `--with-launcher3` is
+refused, so no image is left without a Home app.
+
+```quint
+type CoreShape = HomeCore | HeadlessCore
+
+pure def coreAccess(core: CoreShape): List[Access] =
+  if (core == HeadlessCore) launcherAccess.select(a => a != HomeHeld) else launcherAccess
+
+pure def coreAdmitted(core: CoreShape, withLauncher3: bool): bool = core == HomeCore or withLauncher3
+
+pure def lawAnAdmittedImageHasAHomeApp(core: CoreShape, withLauncher3: bool): bool =
+  coreAdmitted(core, withLauncher3) implies (coreAccess(core).includes(HomeHeld) or withLauncher3)
+
+pure def lawAHeadlessCoreKeepsEveryAccessButHome(access: Access): bool =
+  coreAccess(HeadlessCore).includes(access) iff (launcherAccess.includes(access) and access != HomeHeld)
 ```
 
 ## Story: Let a handed-over phone update its launcher on its own
@@ -357,9 +384,9 @@ pure def lawAFallbackReadsOnlyTheJournal(command: OtaCommand): bool =
 
 ## Story: Sign Alpha's releases with one key
 
-> As Alpha's release owner, I want every Alpha APK and image signed by the
-> one key I enrolled, with no rotation, so that a phone takes an update only
-> from Alpha and a key never silently changes.
+> As Alpha's release owner, I want the launcher on the download page and
+> inside the Pixel image signed by the same enrolled application key, so the
+> phone can update Alpha across releases without rotating that key.
 
 ### Alpha signs with one release key and never rotates it: a signer record that still carries a rotation is refused
 

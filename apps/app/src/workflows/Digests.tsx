@@ -55,6 +55,27 @@ const formatDay = (value: string | number) => {
   return Number.isFinite(ms) ? shortDate.format(ms) : "";
 };
 
+function DigestResultView({ runtime, owner, result, notice, results, lease, canAskAbout }: {
+  readonly runtime: DigestsProps["runtime"];
+  readonly owner: number;
+  readonly result: number;
+  readonly notice: DigestNoticeIdentity | undefined;
+  readonly results: ReadonlyArray<Parameters<typeof sameDigestNoticeResult>[0] & Parameters<typeof digestQuestionExcerpt>[0] & Parameters<typeof digestSummaryText>[0] & { readonly cursor: number; readonly status: Parameters<typeof digestStatusLabel>[0]; readonly scheduledAt: string }>;
+  readonly lease: string | undefined;
+  readonly canAskAbout: boolean;
+}) {
+  const selected = results.find((entry) => entry.cursor === result && (notice === undefined || sameDigestNoticeResult(entry, notice)));
+  if (selected === undefined) return <EmptyState icon={<Sun />} title="Unavailable" />;
+  const canAsk = lease !== undefined && digestQuestionExcerpt(selected) !== undefined && canAskAbout;
+  return <section aria-label="Digest result" className="flex flex-col gap-4">
+    <p className="text-sm text-muted-foreground tabular-nums">{digestStatusLabel(selected.status)} · {formatAt(selected.scheduledAt)}</p>
+    <div className="rounded-tile bg-secondary p-4 whitespace-pre-wrap break-words">{digestSummaryText(selected)}</div>
+    {canAsk && <Button variant="secondary" className="self-start" onClick={() => void runtime.runPromiseExit(askAboutNativeDigest(owner, lease, selected))}>
+      <Sparkles aria-hidden />Ask Alpha
+    </Button>}
+  </section>;
+}
+
 /** Scheduled digests and the exact results already kept from the owner's agent. */
 export function Digests({ runtime, owner, result, panelRef, thin, notice, onResult }: DigestsProps) {
   const model = useMachine(runtime);
@@ -73,18 +94,8 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
   const home = digestSnapshot.view.owner === owner ? digestSnapshot.view : { owner: 0, loops: [], sources: [], results: [], partial: false, capable: false };
   const results = native.available ? nativeState?.rows ?? [] : home.results;
   if (result > 0) {
-    const selected = results.find((entry) => entry.cursor === result && (notice === undefined || sameDigestNoticeResult(entry, notice)));
-    if (selected === undefined) return <EmptyState icon={<Sun />} title="Unavailable" />;
-    const lease = nativeState?.lease;
-    const canAsk = lease !== undefined && digestQuestionExcerpt(selected) !== undefined
-      && delivery.can({ type: "askAbout", owner, result, retained: true });
-    return <section aria-label="Digest result" className="flex flex-col gap-4">
-      <p className="text-sm text-muted-foreground tabular-nums">{digestStatusLabel(selected.status)} · {formatAt(selected.scheduledAt)}</p>
-      <div className="rounded-tile bg-secondary p-4 whitespace-pre-wrap break-words">{digestSummaryText(selected)}</div>
-      {canAsk && <Button variant="secondary" className="self-start" onClick={() => void runtime.runPromiseExit(askAboutNativeDigest(owner, lease, selected))}>
-        <Sparkles aria-hidden />Ask Alpha
-      </Button>}
-    </section>;
+    return <DigestResultView runtime={runtime} owner={owner} result={result} notice={notice} results={results}
+      lease={nativeState?.lease} canAskAbout={delivery.can({ type: "askAbout", owner, result, retained: true })} />;
   }
   const unavailable = state.schedules.status === "Failed";
   const mode = delivery.state?.owner === owner &&
@@ -291,7 +302,7 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
         {model.can({ type: "letGoRunNow" }) && <Button variant="secondary" onClick={() => tell({ type: "letGoRunNow" })}>Allow another run</Button>}
       </div>
     )}
-    <ConfirmDialog open={state.review.showing}
+    <ConfirmDialog screen={state.proposed === "Remove" || state.proposed === "Pause" ? "asks" : "reviewed"} open={state.review.showing}
       title={state.proposed === "Create" ? "Schedule a digest?" : `${titles[state.proposed]} “${selection?.name ?? "Digest"}”?`}
       confirmLabel={titles[state.proposed]} destructive={state.proposed === "Remove"}
       onConfirm={() => tell({ type: "confirmChange" })} onCancel={() => tell({ type: "cancelReview" })}>

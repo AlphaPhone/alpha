@@ -1,14 +1,23 @@
 package ai.alphacompute.os.overlay.ipc
 
+import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.os.overlay.model.ActiveAppContext
+import ai.alphacompute.os.overlay.model.AntiSlopPolicy
+import ai.alphacompute.os.overlay.model.AssistToolReceipt
 import ai.alphacompute.os.overlay.model.ControlLadderTier
+import ai.alphacompute.os.overlay.model.DigestBundle
 import ai.alphacompute.os.overlay.model.ExecutionSurface
 import ai.alphacompute.os.overlay.model.HudLifecycleState
+import ai.alphacompute.os.overlay.model.NotificationDigestEntry
+import ai.alphacompute.os.overlay.model.NotificationPrivacyState
 import ai.alphacompute.os.overlay.model.PhoneUseHudState
+import ai.alphacompute.os.overlay.model.PhoneUseStep
+import ai.alphacompute.os.overlay.model.StepReadbackStatus
 import ai.alphacompute.os.overlay.model.TakeoverTrigger
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -34,14 +43,38 @@ object AlphaOverlayBrokerProtocol {
     const val CALLBACK_ON_RESPONSE: Int = 1 // IBinder.FIRST_CALL_TRANSACTION + 0
     const val CALLBACK_ON_ERROR: Int = 2 // IBinder.FIRST_CALL_TRANSACTION + 1
 
-    /** Resident agent HTTP-over-Binder endpoints for control and notifications. */
+    /** Resident agent HTTP-over-Binder endpoints for conversations, chat, control, and notifications. */
+    const val PATH_CONVERSATIONS: String = "/api/conversations"
+    const val PATH_CHAT: String = "/api/chat"
     const val PATH_CONTROL_STATE: String = "/api/alpha/control/state"
+    const val PATH_CONTROL_LEASE: String = "/api/alpha/control/lease"
     const val PATH_CONTROL_STOP: String = "/api/alpha/control/stop"
-    const val PATH_CONTROL_INTERRUPT: String = "/api/alpha-control/interrupt"
-    const val PATH_NOTIFICATIONS_STATUS: String = "/api/alpha/notifications/status"
+    const val DEFAULT_NOTIFICATIONS_LIMIT: Int = 32
+    const val PATH_NOTIFICATIONS_FEED: String =
+        "/api/notifications?nativeTransport=true&afterSequence=0&limit=$DEFAULT_NOTIFICATIONS_LIMIT"
 
     const val DEFAULT_STOP_REASON: String = "kill_switch"
+    const val DEFAULT_TIMEOUT_MS: Long = 2_000L
+    const val CHAT_TIMEOUT_MS: Long = 30_000L
     const val INLINE_BODY_LIMIT_BYTES: Int = 65_536
+    const val MAX_PFD_BODY_BYTES: Int = 16 * 1024 * 1024
+    const val MAX_METADATA_BYTES: Int = 64 * 1024
+
+    private val HIDDEN_FORMAT_CHARS_REGEX = Regex("\\p{Cf}")
+    private val ASCII_CONTROL_CHARS_REGEX = Regex("[\\u0000-\\u001F\\u007F]")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val RAW_ERROR_TOKEN_REGEX = Regex("^[A-Z][A-Z0-9_]{2,}$")
+    private const val MAX_DIGEST_SUMMARY_CHARS: Int = 220
+    internal const val MAX_SCAN_NOTIFICATIONS: Int = 256
+    internal const val MAX_DIGEST_ENTRIES: Int = 64
+
+    /** System host / shell / self packages that should never be surfaced as foreground reading targets. */
+    private val IGNORED_CONTEXT_PACKAGES: Set<String> = setOf(
+        "ai.alphacompute.os.overlay",
+        "com.android.shell",
+        "com.android.systemui",
+        "android",
+    )
 
     /** One framed `IAlphaAgentBroker.request(...)` call payload. */
     data class BrokerRequestFrame(
@@ -58,24 +91,373 @@ object AlphaOverlayBrokerProtocol {
     /** Parsed `/api/alpha/control/state` live snapshot from the resident agent. */
     data class BrokerControlSnapshot(
         val leaseActive: Boolean,
+        val leaseRevoked: Boolean = false,
+        val killed: Boolean = false,
+        val leaseId: Int = 0,
         val packageName: String,
         val usedOps: Int,
         val maxOps: Int,
+        val latestSnapId: Int = 0,
         val surface: ExecutionSurface,
         val displayId: Int,
         val tier: ControlLadderTier,
         val takeoverPaused: Boolean,
         val takeoverTrigger: TakeoverTrigger,
+        val needsReconcile: Boolean = false,
+        val steps: List<PhoneUseStep> = emptyList(),
+        val hasStepData: Boolean = false,
     )
 
-    /** Parsed `/api/alpha/notifications/status` live health snapshot from the resident agent. */
-    data class BrokerNotificationsStatus(
-        val llmMode: String,
-        val localReady: Boolean,
-        val freeRamMb: Int,
-        val digestCount: Int,
-        val redactedCount: Int,
+    /** Honest outcome for live control stop / takeover resume actions over Binder. */
+    sealed interface BrokerControlActionOutcome {
+        data class Accepted(val snapshot: BrokerControlSnapshot? = null) : BrokerControlActionOutcome
+        data class Unavailable(val reason: String) : BrokerControlActionOutcome
+        data class Rejected(val status: Int, val message: String) : BrokerControlActionOutcome
+    }
+
+    /** Honest outcome for live `/api/notifications` digest fetches over Binder. */
+    sealed interface BrokerNotificationsFeedOutcome {
+        data class Loaded(val entries: List<NotificationDigestEntry>) : BrokerNotificationsFeedOutcome
+        data class Unavailable(val reason: String) : BrokerNotificationsFeedOutcome
+        data class Failed(val status: Int, val message: String) : BrokerNotificationsFeedOutcome
+    }
+
+    /** Parsed `/api/chat` live reply from the resident agent. */
+    data class BrokerChatReply(
+        val text: String,
+        val receipts: List<AssistToolReceipt>,
     )
+
+    /** Honest outcome for a live `/api/chat` request over `IAlphaAgentBroker`. */
+    sealed interface BrokerChatOutcome {
+        data class Success(val reply: BrokerChatReply) : BrokerChatOutcome
+        data class Unavailable(val reason: String) : BrokerChatOutcome
+        data class Failed(val status: Int, val message: String) : BrokerChatOutcome
+    }
+
+    /** Normalized Share Sheet payload extracted from `ACTION_SEND` / `ACTION_SEND_MULTIPLE`. */
+    data class SharedPromptPayload(
+        val draftPrompt: String,
+        val attachments: List<String>,
+        val context: ActiveAppContext,
+    )
+
+    /** Unified image payload matching Alpha Photos-to-Chat `{ data, mimeType, name }` contract. */
+    data class OverlayImageAttachment(
+        val data: String,
+        val mimeType: String,
+        val name: String,
+    )
+
+    /** Builds a `GET /api/conversations` Binder frame to resolve the active Ask Alpha conversation. */
+    fun buildConversationListRequest(callId: String): BrokerRequestFrame = BrokerRequestFrame(
+        callId = callId,
+        method = "GET",
+        path = PATH_CONVERSATIONS,
+        inlineBody = null,
+        headersJson = defaultHeadersJson(),
+    )
+
+    /** Builds a `POST /api/conversations` Binder frame matching Core Ask Alpha conversation creation. */
+    fun buildConversationCreateRequest(
+        callId: String,
+        title: String = "Ask Alpha",
+    ): BrokerRequestFrame {
+        val payload = JSONObject().put("title", title.trim().ifEmpty { "Ask Alpha" }).toString()
+        return BrokerRequestFrame(
+            callId = callId,
+            method = "POST",
+            path = PATH_CONVERSATIONS,
+            inlineBody = payload.toByteArray(StandardCharsets.UTF_8),
+            headersJson = defaultHeadersJson(),
+        )
+    }
+
+    /**
+     * Builds a unified `POST /api/conversations/{id}/messages` Binder frame matching Alpha's
+     * Photos-to-Chat `{ text, images: [{ data, mimeType, name }], metadata }` vision contract.
+     */
+    fun buildConversationMessageRequest(
+        callId: String,
+        conversationId: String,
+        prompt: String,
+        activeContext: ActiveAppContext? = null,
+        images: List<OverlayImageAttachment> = emptyList(),
+        sharedAttachments: List<String> = emptyList(),
+    ): BrokerRequestFrame {
+        val safeId = java.net.URLEncoder.encode(conversationId.trim(), "UTF-8").replace("+", "%20")
+        val root = JSONObject().put("text", prompt.trim())
+        val validImages = images.filter { it.data.isNotBlank() && it.mimeType.isNotBlank() && it.name.isNotBlank() }
+        if (validImages.isNotEmpty()) {
+            val imageArray = JSONArray()
+            for (img in validImages) {
+                imageArray.put(
+                    JSONObject()
+                        .put("data", img.data)
+                        .put("mimeType", img.mimeType)
+                        .put("name", img.name),
+                )
+            }
+            root.put("images", imageArray)
+        }
+        val metadata = JSONObject().put("source", "os-overlay")
+        if (activeContext != null) {
+            if (activeContext.packageName.isNotBlank()) {
+                metadata.put("contextPackage", activeContext.packageName)
+            }
+            if (activeContext.appName.isNotBlank()) {
+                metadata.put("contextLabel", activeContext.appName)
+            }
+        }
+        val safeRefs = sharedAttachments
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("data:", ignoreCase = true) }
+            .distinct()
+        if (safeRefs.isNotEmpty()) {
+            val array = JSONArray()
+            safeRefs.forEach { array.put(it) }
+            metadata.put("attachments", array)
+            if (metadata.toString().toByteArray(StandardCharsets.UTF_8).size > MAX_METADATA_BYTES) {
+                metadata.remove("attachments")
+            }
+        }
+        root.put("metadata", metadata)
+        return BrokerRequestFrame(
+            callId = callId,
+            method = "POST",
+            path = "$PATH_CONVERSATIONS/$safeId/messages",
+            inlineBody = root.toString().toByteArray(StandardCharsets.UTF_8),
+            headersJson = defaultHeadersJson(),
+        )
+    }
+
+    /** Parses a conversation ID from `GET /api/conversations` or `POST /api/conversations` JSON. */
+    fun parseConversationId(rawJson: String): String? = runCatching {
+        val root = JSONObject(rawJson)
+        val created = root.optJSONObject("conversation")?.optString("id", "")?.trim().orEmpty()
+        if (created.isNotEmpty()) return@runCatching created
+        val list = root.optJSONArray("conversations")
+        if (list != null) {
+            for (i in 0 until list.length()) {
+                val id = list.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
+                if (id.isNotEmpty()) return@runCatching id
+            }
+        }
+        root.optString("id", "").trim().takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    /** Builds a `POST /api/chat` Binder frame for Ask Alpha (legacy fallback + unified image fields). */
+    fun buildChatRequest(
+        callId: String,
+        prompt: String,
+        activeContext: ActiveAppContext? = null,
+        sharedAttachments: List<String> = emptyList(),
+        images: List<OverlayImageAttachment> = emptyList(),
+    ): BrokerRequestFrame {
+        val root = JSONObject()
+            .put("message", prompt.trim())
+            .put("source", "os-overlay")
+        if (activeContext != null) {
+            if (activeContext.packageName.isNotBlank()) {
+                root.put("contextPackage", activeContext.packageName)
+            }
+            if (activeContext.appName.isNotBlank()) {
+                root.put("contextLabel", activeContext.appName)
+            }
+        }
+        val cleanAttachments = sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanAttachments.isNotEmpty()) {
+            val array = JSONArray()
+            cleanAttachments.forEach { array.put(it) }
+            root.put("attachments", array)
+        }
+        val validImages = images.filter { it.data.isNotBlank() && it.mimeType.isNotBlank() && it.name.isNotBlank() }
+        if (validImages.isNotEmpty()) {
+            val imageArray = JSONArray()
+            for (img in validImages) {
+                imageArray.put(
+                    JSONObject()
+                        .put("data", img.data)
+                        .put("mimeType", img.mimeType)
+                        .put("name", img.name),
+                )
+            }
+            root.put("images", imageArray)
+        }
+        return BrokerRequestFrame(
+            callId = callId,
+            method = "POST",
+            path = PATH_CHAT,
+            inlineBody = root.toString().toByteArray(StandardCharsets.UTF_8),
+            headersJson = defaultHeadersJson(),
+        )
+    }
+
+    /** Converts internal `IAlphaAgentBroker` error codes/messages into clean user-facing copy. */
+    fun formatBrokerErrorMessage(
+        errorCode: String?,
+        errorMessage: String?,
+        fallback: String,
+    ): String {
+        val codeNorm = errorCode.orEmpty().trim().uppercase(Locale.ROOT)
+        val msgRaw = errorMessage.orEmpty().trim()
+        val msgNorm = msgRaw.uppercase(Locale.ROOT)
+        val token = when {
+            codeNorm.isNotEmpty() -> codeNorm
+            else -> msgNorm
+        }
+        return when {
+            token == "NOTREADY" || token == "NOT_READY" || msgNorm == "NOT_READY" || msgNorm == "NOTREADY" ->
+                "Resident agent is starting up."
+            token == "BUSY" || msgNorm == "BUSY" ->
+                "Resident agent is busy. Try again shortly."
+            token == "RESTARTED" || msgNorm == "RESTARTED" ->
+                "Resident agent restarted. Try again shortly."
+            token == "ROUTEREFUSED" || token == "ROUTE_REFUSED" || msgNorm == "ROUTE_REFUSED" || msgNorm == "ROUTEREFUSED" ->
+                "This action is not permitted by Alpha Core."
+            token == "UNAUTHORIZED" || msgNorm == "UNAUTHORIZED" ->
+                "Alpha overlay is not authorized to reach Alpha Core."
+            token == "TOOLARGE" || token == "TOO_LARGE" || msgNorm == "TOO_LARGE" || msgNorm == "TOOLARGE" ->
+                "Request payload was too large."
+            token == "BROKEN" || msgNorm == "BROKEN" ->
+                "Connection to Alpha Core was interrupted."
+            msgRaw.isNotEmpty() && !RAW_ERROR_TOKEN_REGEX.matches(msgRaw) ->
+                msgRaw
+            else -> fallback
+        }
+    }
+
+    /** Parses a live `/api/conversations/{id}/messages` or `/api/chat` JSON payload safely. */
+    fun parseChatResponse(rawJson: String, nextSnapId: Int = 1): BrokerChatReply? = runCatching {
+        val root = JSONObject(rawJson)
+        val nestedReplyText = root.optJSONObject("reply")?.let { nested ->
+            firstNonBlank(nested.optString("fullText", ""), nested.optString("text", ""), nested.optString("content", ""))
+        }.orEmpty()
+        val rawReply = firstNonBlank(
+            root.optString("fullText", ""),
+            nestedReplyText,
+            if (root.opt("reply") is String) root.optString("reply", "") else "",
+            root.optString("text", ""),
+            root.optString("message", ""),
+            root.optString("content", ""),
+        )
+        val cleanReply = AntiSlopPolicy.stripCannedAckPrefix(rawReply)
+        val receipts = mutableListOf<AssistToolReceipt>()
+        val receiptsArray = root.optJSONArray("receipts")
+        var snapCursor = nextSnapId.coerceAtLeast(1)
+        if (receiptsArray != null) {
+            for (i in 0 until receiptsArray.length()) {
+                val item = receiptsArray.optJSONObject(i) ?: continue
+                val label = firstNonBlank(
+                    item.optString("toolLabel", ""),
+                    item.optString("title", ""),
+                    item.optString("tool", ""),
+                )
+                val detail = firstNonBlank(
+                    item.optString("detail", ""),
+                    item.optString("summary", ""),
+                )
+                if (label.isEmpty() && detail.isEmpty()) continue
+                val tier = parseLadderTier(
+                    firstNonBlank(item.optString("tier", ""), item.optString("executionTier", "")),
+                )
+                val snapId = item.optInt("readbackSnapId", snapCursor).coerceAtLeast(1)
+                snapCursor = maxOf(snapCursor, snapId) + 1
+                receipts += AssistToolReceipt(
+                    id = item.optString("id", "").ifBlank { "r-$snapId" },
+                    tier = tier,
+                    toolLabel = label.ifEmpty { tier.displayName },
+                    detail = detail,
+                    readbackSnapId = snapId,
+                    verified = item.optBoolean("verified", true),
+                )
+            }
+        }
+        if (receipts.isEmpty()) {
+            val toolTitle = firstNonBlank(root.optString("toolTitle", ""), root.optString("actionTitle", ""))
+            val toolSummary = firstNonBlank(root.optString("toolSummary", ""), root.optString("actionSummary", ""))
+            if (toolTitle.isNotEmpty() || toolSummary.isNotEmpty()) {
+                val tier = parseLadderTier(
+                    firstNonBlank(root.optString("executionTier", ""), root.optString("tier", "")),
+                )
+                val snapId = root.optInt("readbackSnapId", snapCursor).coerceAtLeast(1)
+                receipts += AssistToolReceipt(
+                    id = "r-$snapId",
+                    tier = tier,
+                    toolLabel = toolTitle.ifEmpty { tier.displayName },
+                    detail = toolSummary,
+                    readbackSnapId = snapId,
+                    verified = root.optBoolean("verified", true),
+                )
+            }
+        }
+        if (cleanReply.isEmpty() && receipts.isEmpty()) return null
+        BrokerChatReply(text = cleanReply, receipts = receipts)
+    }.getOrNull()
+
+    /** Extracts a Share Sheet draft and attachment list from `ACTION_SEND` / `ACTION_SEND_MULTIPLE`. */
+    fun extractSharedPrompt(
+        action: String?,
+        mimeType: String?,
+        subject: String?,
+        text: String?,
+        streamUris: List<String>,
+    ): SharedPromptPayload? {
+        if (action != "android.intent.action.SEND" && action != "android.intent.action.SEND_MULTIPLE") {
+            return null
+        }
+        val cleanSubject = subject?.trim().orEmpty()
+        val cleanText = text?.trim().orEmpty()
+        val cleanStreams = streamUris.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanSubject.isEmpty() && cleanText.isEmpty() && cleanStreams.isEmpty()) {
+            return null
+        }
+
+        val combinedText = when {
+            cleanSubject.isNotEmpty() && cleanText.isNotEmpty() && !cleanText.startsWith(cleanSubject) ->
+                "$cleanSubject\n$cleanText"
+            cleanText.isNotEmpty() -> cleanText
+            else -> cleanSubject
+        }
+
+        val normalizedMime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val isImage = normalizedMime.startsWith("image/")
+        val streamSummary = when {
+            cleanStreams.isEmpty() -> ""
+            cleanStreams.size == 1 -> {
+                val name = extractUriDisplayName(cleanStreams.first())
+                if (isImage) "Shared image: $name" else "Shared item: $name"
+            }
+            else -> {
+                val noun = if (isImage) "images" else "items"
+                "Shared ${cleanStreams.size} $noun"
+            }
+        }
+
+        val draft = when {
+            combinedText.isNotEmpty() && streamSummary.isNotEmpty() -> "$combinedText\n$streamSummary"
+            combinedText.isNotEmpty() -> combinedText
+            else -> streamSummary
+        }
+
+        val pillLabel = when {
+            cleanStreams.size > 1 -> if (isImage) "Shared ${cleanStreams.size} images" else "Shared ${cleanStreams.size} items"
+            cleanStreams.size == 1 -> if (isImage) "Shared image" else "Shared file"
+            else -> "Shared text"
+        }
+
+        return SharedPromptPayload(
+            draftPrompt = draft,
+            attachments = cleanStreams,
+            context = ActiveAppContext(
+                appName = pillLabel,
+                packageName = "",
+                pillLabel = pillLabel,
+                availableAppFunctions = 0,
+                usesAppFunctions = false,
+            ),
+        )
+    }
 
     /** Builds a `GET /api/alpha/control/state` Binder frame. */
     fun buildControlStateRequest(callId: String): BrokerRequestFrame = BrokerRequestFrame(
@@ -85,6 +467,18 @@ object AlphaOverlayBrokerProtocol {
         inlineBody = null,
         headersJson = defaultHeadersJson(),
     )
+
+    /** Builds a `POST /api/alpha/control/lease` owner resume-after-takeover Binder frame. */
+    fun buildControlResumeRequest(callId: String): BrokerRequestFrame {
+        val payload = JSONObject().put("resumeTakeover", true).toString()
+        return BrokerRequestFrame(
+            callId = callId,
+            method = "POST",
+            path = PATH_CONTROL_LEASE,
+            inlineBody = payload.toByteArray(StandardCharsets.UTF_8),
+            headersJson = defaultHeadersJson(),
+        )
+    }
 
     /** Builds a `POST /api/alpha/control/stop` kill-switch Binder frame. */
     fun buildControlStopRequest(
@@ -102,30 +496,20 @@ object AlphaOverlayBrokerProtocol {
         )
     }
 
-    /** Builds a companion `POST /api/alpha-control/interrupt` Binder frame. */
-    fun buildControlInterruptRequest(
+    /** Builds a read-only `GET /api/notifications?nativeTransport=true&afterSequence=0&limit=...` frame. */
+    fun buildNotificationsFeedRequest(
         callId: String,
-        reason: String = DEFAULT_STOP_REASON,
+        limit: Int = DEFAULT_NOTIFICATIONS_LIMIT,
     ): BrokerRequestFrame {
-        val safeReason = reason.trim().ifEmpty { DEFAULT_STOP_REASON }
-        val payload = JSONObject().put("reason", safeReason).toString()
+        val boundedLimit = limit.coerceIn(1, 128)
         return BrokerRequestFrame(
             callId = callId,
-            method = "POST",
-            path = PATH_CONTROL_INTERRUPT,
-            inlineBody = payload.toByteArray(StandardCharsets.UTF_8),
+            method = "GET",
+            path = "/api/notifications?nativeTransport=true&afterSequence=0&limit=$boundedLimit",
+            inlineBody = null,
             headersJson = defaultHeadersJson(),
         )
     }
-
-    /** Builds a `GET /api/alpha/notifications/status` Binder frame. */
-    fun buildNotificationsStatusRequest(callId: String): BrokerRequestFrame = BrokerRequestFrame(
-        callId = callId,
-        method = "GET",
-        path = PATH_NOTIFICATIONS_STATUS,
-        inlineBody = null,
-        headersJson = defaultHeadersJson(),
-    )
 
     /** Parses `/api/alpha/control/state` JSON safely (returns null on malformed payloads). */
     fun parseControlStateResponse(rawJson: String): BrokerControlSnapshot? = runCatching {
@@ -133,9 +517,13 @@ object AlphaOverlayBrokerProtocol {
         val lease = root.optJSONObject("lease")
         val status = lease?.optString("status", "").orEmpty()
         val leaseActive = status == "LeaseActive"
+        val leaseRevoked = status == "LeaseRevoked"
+        val killed = root.optBoolean("killed", false)
+        val leaseId = (lease?.optInt("leaseId", 0) ?: 0).coerceAtLeast(0)
         val packageName = lease?.optString("packageName", "").orEmpty().trim()
-        val usedOps = lease?.optInt("usedOps", 0) ?: 0
-        val maxOps = (lease?.optInt("maxOps", 6) ?: 6).coerceAtLeast(1)
+        val rawMaxOps = (lease?.optInt("maxOps", 0) ?: 0).coerceAtLeast(0)
+        val rawUsedOps = (lease?.optInt("usedOps", 0) ?: 0).coerceAtLeast(0)
+        val usedOps = if (rawMaxOps > 0) rawUsedOps.coerceIn(0, rawMaxOps) else rawUsedOps
         val rawMode = lease?.optString("mode", "").orEmpty()
         val surface = if (rawMode.equals("ModeVirtualDisplay", ignoreCase = true) ||
             rawMode.equals("virtual_display", ignoreCase = true)
@@ -158,40 +546,214 @@ object AlphaOverlayBrokerProtocol {
             "TierPrivileged" -> ControlLadderTier.CONTROL_BRIDGE_V2
             "TierAccessibility" -> ControlLadderTier.ACCESSIBILITY
             "AppFunctions" -> ControlLadderTier.APP_FUNCTIONS
+            "TierNone" -> ControlLadderTier.DIRECT_OS
             else -> if (surface == ExecutionSurface.VIRTUAL_DISPLAY) {
                 ControlLadderTier.CONTROL_BRIDGE_V2
             } else {
-                ControlLadderTier.APP_FUNCTIONS
+                ControlLadderTier.DIRECT_OS
             }
         }
 
-        val takeover = root.optJSONObject("takeover")
-        val takeoverPaused = takeover?.optBoolean("paused", false) ?: false
-        val takeoverTrigger = parseTakeoverTrigger(takeover?.optString("reason", "").orEmpty())
+        val rawTakeover = root.opt("takeover")
+        val takeoverPaused: Boolean
+        val takeoverTrigger: TakeoverTrigger
+        if (rawTakeover is JSONObject) {
+            takeoverPaused = rawTakeover.optBoolean("paused", false)
+            takeoverTrigger = parseTakeoverTrigger(rawTakeover.optString("reason", ""))
+        } else {
+            val takeoverStr = (rawTakeover as? String).orEmpty().trim()
+            takeoverPaused = takeoverStr.isNotEmpty() && !takeoverStr.equals("TakeoverNone", ignoreCase = true)
+            takeoverTrigger = parseTakeoverTrigger(takeoverStr)
+        }
+        val needsReconcile = root.optBoolean("needsReconcile", takeoverPaused)
+
+        val foregroundSnapId = root.optJSONObject("foreground")?.optInt("snapId", 0) ?: 0
+        val lastReadbackSnapId = root.optInt("lastReadbackSnapId", 0)
+        val latestSnapId = maxOf(foregroundSnapId, lastReadbackSnapId).coerceAtLeast(0)
+
+        val hasStepData = root.has("recentReceipts") || root.has("pending")
+        val steps = parseControlSteps(root, leaseId, tier, takeoverPaused)
 
         BrokerControlSnapshot(
             leaseActive = leaseActive,
+            leaseRevoked = leaseRevoked,
+            killed = killed,
+            leaseId = leaseId,
             packageName = packageName,
-            usedOps = usedOps.coerceIn(0, maxOps),
-            maxOps = maxOps,
+            usedOps = usedOps,
+            maxOps = rawMaxOps,
+            latestSnapId = latestSnapId,
             surface = if (takeoverPaused) ExecutionSurface.FOREGROUND else surface,
             displayId = if (takeoverPaused) PhoneUseHudState.FOREGROUND_DISPLAY_ID else displayId,
             tier = tier,
             takeoverPaused = takeoverPaused,
             takeoverTrigger = takeoverTrigger,
+            needsReconcile = needsReconcile,
+            steps = steps,
+            hasStepData = hasStepData,
         )
     }.getOrNull()
 
-    /** Parses `/api/alpha/notifications/status` JSON safely (returns null on malformed payloads). */
-    fun parseNotificationsStatusResponse(rawJson: String): BrokerNotificationsStatus? = runCatching {
+    /**
+     * Parses a live `GET /api/notifications?nativeTransport=true` payload and screens every unread
+     * notification fail-closed through [NotificationPrivacyFilter] before producing digest cards.
+     * Never exposes raw 2FA/OTP codes, credentials, financial alerts, or lockscreen-private text.
+     */
+    fun parseNotificationsFeedResponse(
+        rawJson: String,
+        nowMs: Long = System.currentTimeMillis(),
+        deviceLocked: Boolean = false,
+        userUnlocked: Boolean = true,
+        optedOutPackages: Set<String> = emptySet(),
+    ): List<NotificationDigestEntry>? = runCatching {
         val root = JSONObject(rawJson)
-        BrokerNotificationsStatus(
-            llmMode = root.optString("llmMode", "local"),
-            localReady = root.optBoolean("localReady", false),
-            freeRamMb = root.optInt("freeRamMb", 0),
-            digestCount = root.optInt("digestCount", 0),
-            redactedCount = root.optInt("redactedCount", 0),
-        )
+        val serviceStatus = root.optString("serviceStatus", "").trim()
+        if (serviceStatus.isNotEmpty() && !serviceStatus.equals("ready", ignoreCase = true)) {
+            return null
+        }
+        val array = root.optJSONArray("notifications") ?: return null
+        val clearGroups = LinkedHashMap<String, MutableClearGroup>()
+        val redactedEntries = mutableListOf<Pair<Long, NotificationDigestEntry>>()
+
+        val scanCount = minOf(array.length(), MAX_SCAN_NOTIFICATIONS)
+        for (index in 0 until scanCount) {
+            val item = array.optJSONObject(index) ?: continue
+            if (isNotificationRead(item)) continue
+            val expiresAt = item.optLong("expiresAt", 0L)
+            if (expiresAt > 0L && expiresAt <= nowMs) continue
+
+            val id = item.optString("id", "").trim().ifEmpty { "notice-$index" }
+            val data = item.optJSONObject("data")
+            val rawTitle = item.optString("title", "").trim()
+            val rawBody = firstNonBlank(
+                item.optString("body", ""),
+                item.optString("text", ""),
+                item.optString("summary", ""),
+            )
+            val rawBigText = item.optString("bigText", "").trim()
+            if (rawTitle.isEmpty() && rawBody.isEmpty() && rawBigText.isEmpty()) continue
+
+            val category = item.optString("category", "general").trim().lowercase(Locale.ROOT)
+            val packageName = firstNonBlank(
+                item.optString("packageName", ""),
+                data?.optString("packageName", "").orEmpty(),
+                data?.optString("sourcePackage", "").orEmpty(),
+            )
+            val appName = firstNonBlank(
+                item.optString("appName", ""),
+                data?.optString("appName", "").orEmpty(),
+                item.optString("source", ""),
+                humanizePackageName(packageName),
+                humanizeCategory(category),
+            )
+            val visibility = item.optInt("visibility", NotificationPrivacyFilter.VISIBILITY_PRIVATE)
+            val createdAtMs = item.optLong("createdAt", item.optLong("timestamp", 0L))
+            val sortKey = if (createdAtMs > 0L) createdAtMs else item.optLong("nativeSequence", index.toLong())
+            val timestampLabel = formatRelativeTimestamp(createdAtMs, nowMs)
+
+            val sensitivity = screenNotificationSensitivity(
+                packageName = packageName,
+                appName = appName,
+                title = rawTitle,
+                body = rawBody,
+                bigText = rawBigText,
+                category = category,
+                visibility = visibility,
+                deviceLocked = deviceLocked,
+                userUnlocked = userUnlocked,
+                optedOutPackages = optedOutPackages,
+            )
+
+            when (sensitivity) {
+                NotificationPrivacyFilter.Sensitivity.OPTED_OUT -> continue
+                NotificationPrivacyFilter.Sensitivity.OTP_CODE -> {
+                    val safeApp = safeRedactedAppName(appName)
+                    redactedEntries += sortKey to NotificationDigestEntry.redactedOtp(
+                        id = id,
+                        appName = safeApp,
+                        senderTitle = "Verification alert",
+                        timestampLabel = timestampLabel,
+                    )
+                }
+                NotificationPrivacyFilter.Sensitivity.CREDENTIAL -> {
+                    val safeApp = safeRedactedAppName(appName)
+                    redactedEntries += sortKey to NotificationDigestEntry.redactedCredential(
+                        id = id,
+                        appName = safeApp,
+                        senderTitle = "Credential alert",
+                        timestampLabel = timestampLabel,
+                    )
+                }
+                NotificationPrivacyFilter.Sensitivity.FINANCIAL -> {
+                    val safeApp = safeRedactedAppName(appName)
+                    redactedEntries += sortKey to NotificationDigestEntry.redactedFinancial(
+                        id = id,
+                        appName = safeApp,
+                        senderTitle = "Financial alert",
+                        timestampLabel = timestampLabel,
+                    )
+                }
+                NotificationPrivacyFilter.Sensitivity.LOCKSCREEN_PRIVATE -> {
+                    redactedEntries += sortKey to NotificationDigestEntry.redactedLockscreenPrivate(
+                        id = id,
+                        appName = safeRedactedAppName(appName),
+                        timestampLabel = timestampLabel,
+                    )
+                }
+                NotificationPrivacyFilter.Sensitivity.CLEAR -> {
+                    val bundle = mapCategoryToBundle(category)
+                    val threadTitle = cleanDisplayText(rawTitle).ifEmpty { appName }
+                    val summarySource = firstNonBlank(rawBody, rawBigText, rawTitle)
+                    val cleanSummary = truncateText(
+                        AntiSlopPolicy.stripCannedAckPrefix(cleanDisplayText(summarySource))
+                            .ifEmpty { cleanDisplayText(summarySource) },
+                        MAX_DIGEST_SUMMARY_CHARS,
+                    )
+                    val groupKey = item.optString("groupKey", "").trim()
+                    val dedupKey = "${bundle.name}|${appName.lowercase(Locale.ROOT)}|" +
+                        (groupKey.ifEmpty { threadTitle }).lowercase(Locale.ROOT)
+                    val existing = clearGroups[dedupKey]
+                    if (existing == null) {
+                        clearGroups[dedupKey] = MutableClearGroup(
+                            id = id,
+                            appName = appName,
+                            threadTitle = threadTitle,
+                            bundle = bundle,
+                            messageCount = 1,
+                            latestSummary = cleanSummary,
+                            latestTimestampLabel = timestampLabel,
+                            latestSortKey = sortKey,
+                        )
+                    } else {
+                        existing.messageCount += 1
+                        if (sortKey >= existing.latestSortKey) {
+                            existing.latestSortKey = sortKey
+                            existing.latestSummary = cleanSummary
+                            existing.latestTimestampLabel = timestampLabel
+                            if (threadTitle.isNotEmpty()) existing.threadTitle = threadTitle
+                        }
+                    }
+                }
+            }
+        }
+
+        val combined = mutableListOf<Pair<Long, NotificationDigestEntry>>()
+        combined += redactedEntries
+        for (group in clearGroups.values) {
+            combined += group.latestSortKey to NotificationDigestEntry(
+                id = group.id,
+                appName = group.appName,
+                threadTitle = group.threadTitle,
+                bundle = group.bundle,
+                messageCount = group.messageCount,
+                summaryText = group.latestSummary,
+                timestampLabel = group.latestTimestampLabel,
+                privacyState = NotificationPrivacyState.ON_DEVICE_SUMMARY,
+                sentToCloud = false,
+            )
+        }
+        combined.sortByDescending { it.first }
+        combined.take(MAX_DIGEST_ENTRIES).map { it.second }
     }.getOrNull()
 
     /** Applies a live resident-agent control snapshot cleanly onto [PhoneUseHudState]. */
@@ -200,16 +762,45 @@ object AlphaOverlayBrokerProtocol {
         snapshot: BrokerControlSnapshot,
         resolvedAppLabel: String? = null,
     ): PhoneUseHudState {
-        val targetAppName = resolvedAppLabel?.takeIf { it.isNotBlank() }
-            ?: humanizePackageName(snapshot.packageName).ifEmpty { current.targetAppName }
-        val targetPackage = snapshot.packageName.ifEmpty { current.targetPackage }
-
         val lifecycle = when {
             snapshot.takeoverPaused -> HudLifecycleState.PAUSED_FOR_TAKEOVER
             snapshot.leaseActive -> HudLifecycleState.RUNNING
-            else -> HudLifecycleState.STOPPED
+            snapshot.killed || snapshot.leaseRevoked -> HudLifecycleState.STOPPED
+            else -> HudLifecycleState.IDLE
         }
+
+        val targetPackage = if (lifecycle == HudLifecycleState.IDLE && snapshot.packageName.isEmpty()) {
+            ""
+        } else {
+            snapshot.packageName.ifEmpty { current.targetPackage }
+        }
+        val targetAppName = if (targetPackage.isEmpty()) {
+            ""
+        } else {
+            resolvedAppLabel?.takeIf { it.isNotBlank() }
+                ?: humanizePackageName(snapshot.packageName).ifEmpty { current.targetAppName }
+        }
+
+        val nextSteps = when {
+            snapshot.hasStepData -> snapshot.steps
+            lifecycle == HudLifecycleState.IDLE -> emptyList()
+            else -> current.steps
+        }
+        val isNewLease = snapshot.leaseId > 0 && snapshot.leaseId != current.sessionId
+        val nextSnapId = when {
+            lifecycle == HudLifecycleState.IDLE && snapshot.latestSnapId == 0 -> 0
+            isNewLease -> snapshot.latestSnapId
+            snapshot.latestSnapId > 0 -> maxOf(current.latestSnapId, snapshot.latestSnapId)
+            else -> current.latestSnapId
+        }
+        val nextSessionId = when {
+            snapshot.leaseId > 0 -> snapshot.leaseId
+            lifecycle == HudLifecycleState.IDLE -> 0
+            else -> current.sessionId
+        }
+
         return current.copy(
+            sessionId = nextSessionId,
             targetAppName = targetAppName,
             targetPackage = targetPackage,
             surface = snapshot.surface,
@@ -218,9 +809,14 @@ object AlphaOverlayBrokerProtocol {
             lifecycle = lifecycle,
             usedOps = snapshot.usedOps,
             maxOps = snapshot.maxOps,
-            reconciliationRequired = snapshot.takeoverPaused,
+            latestSnapId = nextSnapId,
+            reconciliationRequired = snapshot.needsReconcile,
             takeoverTrigger = if (snapshot.takeoverPaused) snapshot.takeoverTrigger else TakeoverTrigger.NONE,
             takeoverCardExpanded = snapshot.takeoverPaused,
+            ownerInControl = if (lifecycle == HudLifecycleState.PAUSED_FOR_TAKEOVER) current.ownerInControl else false,
+            steps = nextSteps,
+            brokerConnected = true,
+            actionError = null,
         )
     }
 
@@ -242,7 +838,7 @@ object AlphaOverlayBrokerProtocol {
                 return ActiveAppContext(
                     appName = host,
                     packageName = pkg,
-                    pillLabel = "Reading page · $host",
+                    pillLabel = "Reading page - $host",
                     availableAppFunctions = availableAppFunctions,
                     usesAppFunctions = availableAppFunctions > 0,
                 )
@@ -250,14 +846,14 @@ object AlphaOverlayBrokerProtocol {
         }
 
         val cleanPkg = packageName?.trim().orEmpty()
-        if (cleanPkg.isEmpty() || cleanPkg == "ai.alphacompute.os.overlay") return null
+        if (cleanPkg.isEmpty() || cleanPkg in IGNORED_CONTEXT_PACKAGES) return null
 
         val label = appLabel?.trim().orEmpty().ifEmpty { humanizePackageName(cleanPkg) }
         val usesFunctions = availableAppFunctions > 0
         val pillLabel = if (usesFunctions) {
-            "AppFunctions · $label ($availableAppFunctions)"
+            "AppFunctions - $label ($availableAppFunctions)"
         } else {
-            "Reading screen · $label"
+            "Reading screen - $label"
         }
         return ActiveAppContext(
             appName = label,
@@ -268,12 +864,254 @@ object AlphaOverlayBrokerProtocol {
         )
     }
 
+    private data class MutableClearGroup(
+        val id: String,
+        val appName: String,
+        var threadTitle: String,
+        val bundle: DigestBundle,
+        var messageCount: Int,
+        var latestSummary: String,
+        var latestTimestampLabel: String,
+        var latestSortKey: Long,
+    )
+
+    private fun screenNotificationSensitivity(
+        packageName: String,
+        appName: String,
+        title: String,
+        body: String,
+        bigText: String,
+        category: String,
+        visibility: Int,
+        deviceLocked: Boolean,
+        userUnlocked: Boolean,
+        optedOutPackages: Set<String>,
+    ): NotificationPrivacyFilter.Sensitivity {
+        val effectivePackage = packageName.ifBlank { CORE_PACKAGE }
+        val decision = NotificationPrivacyFilter.evaluate(
+            NotificationPrivacyFilter.NotificationInput(
+                effectivePackage,
+                title,
+                body,
+                bigText,
+                category,
+                visibility,
+                deviceLocked,
+                userUnlocked,
+            ),
+            optedOutPackages,
+        )
+        if (!decision.allowed) {
+            return decision.sensitivity
+        }
+        if (appName.isNotBlank()) {
+            val appPkgSensitivity = NotificationPrivacyFilter.classifyPackage(appName)
+            if (appPkgSensitivity != NotificationPrivacyFilter.Sensitivity.CLEAR) {
+                return appPkgSensitivity
+            }
+        }
+        val combined = listOf(appName, title, body, bigText)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (combined.isEmpty()) return NotificationPrivacyFilter.Sensitivity.CLEAR
+        val stripped = stripHiddenChars(combined)
+        val strippedSensitivity = NotificationPrivacyFilter.classifyText(stripped)
+        if (strippedSensitivity != NotificationPrivacyFilter.Sensitivity.CLEAR) {
+            return strippedSensitivity
+        }
+        val spaced = replaceHiddenCharsWithSpaces(combined)
+        val spacedSensitivity = NotificationPrivacyFilter.classifyText(spaced)
+        if (spacedSensitivity != NotificationPrivacyFilter.Sensitivity.CLEAR) {
+            return spacedSensitivity
+        }
+        return NotificationPrivacyFilter.Sensitivity.CLEAR
+    }
+
+    private fun stripHiddenChars(value: String): String =
+        HIDDEN_FORMAT_CHARS_REGEX.replace(ASCII_CONTROL_CHARS_REGEX.replace(value, " "), "")
+
+    private fun replaceHiddenCharsWithSpaces(value: String): String =
+        WHITESPACE_REGEX.replace(
+            HIDDEN_FORMAT_CHARS_REGEX.replace(ASCII_CONTROL_CHARS_REGEX.replace(value, " "), " "),
+            " ",
+        ).trim()
+
+    private fun cleanDisplayText(value: String): String =
+        WHITESPACE_REGEX.replace(
+            HIDDEN_FORMAT_CHARS_REGEX.replace(ASCII_CONTROL_CHARS_REGEX.replace(value, " "), ""),
+            " ",
+        ).trim()
+
+    private fun safeRedactedAppName(appName: String): String {
+        val cleaned = cleanDisplayText(appName)
+        if (cleaned.isEmpty()) return "Protected app"
+        if (NotificationPrivacyFilter.isSensitiveText(appName) ||
+            NotificationPrivacyFilter.isSensitiveText(cleaned) ||
+            AntiSlopPolicy.containsPotentialOtpCode(cleaned)
+        ) {
+            return "Protected app"
+        }
+        return cleaned
+    }
+
+    private fun isNotificationRead(item: JSONObject): Boolean {
+        if (!item.has("readAt") || item.isNull("readAt")) return false
+        val raw = item.opt("readAt")
+        return when (raw) {
+            is Number -> raw.toLong() > 0L
+            is String -> raw.trim().isNotEmpty()
+            is Boolean -> raw
+            else -> true
+        }
+    }
+
+    private fun mapCategoryToBundle(category: String): DigestBundle = when (category) {
+        "message", "msg", "chat", "agent" -> DigestBundle.CONVERSATIONS
+        "social" -> DigestBundle.SOCIAL
+        "news" -> DigestBundle.NEWS
+        "promo", "promotions" -> DigestBundle.PROMOTIONS
+        else -> DigestBundle.UPDATES
+    }
+
+    private fun humanizeCategory(category: String): String = when (category) {
+        "message", "msg" -> "Messages"
+        "reminder" -> "Reminders"
+        "workflow" -> "Workflows"
+        "approval" -> "Approvals"
+        "task" -> "Tasks"
+        "health" -> "Health"
+        "system" -> "System"
+        else -> "Alpha"
+    }
+
+    private fun formatRelativeTimestamp(createdAtMs: Long, nowMs: Long): String {
+        if (createdAtMs <= 0L) return "Recent"
+        val deltaMs = (nowMs - createdAtMs).coerceAtLeast(0L)
+        val minutes = deltaMs / 60_000L
+        return when {
+            minutes < 1L -> "Just now"
+            minutes < 60L -> "${minutes}m"
+            minutes < 1_440L -> "${minutes / 60L}h"
+            else -> "${minutes / 1_440L}d"
+        }
+    }
+
+    private fun truncateText(value: String, maxChars: Int): String {
+        if (value.length <= maxChars) return value
+        return value.take((maxChars - 3).coerceAtLeast(1)).trimEnd() + "..."
+    }
+
+    private fun parseControlSteps(
+        root: JSONObject,
+        leaseId: Int,
+        defaultTier: ControlLadderTier,
+        takeoverPaused: Boolean,
+    ): List<PhoneUseStep> {
+        val steps = mutableListOf<PhoneUseStep>()
+        val receipts = root.optJSONArray("recentReceipts")
+        if (receipts != null) {
+            for (index in 0 until receipts.length()) {
+                val item = receipts.optJSONObject(index) ?: continue
+                val itemLeaseId = item.optInt("leaseId", leaseId)
+                if (leaseId > 0 && itemLeaseId != leaseId) continue
+                val opId = item.optInt("opId", index + 1)
+                val boundSnapId = item.optInt("snapshotId", 0).coerceAtLeast(0)
+                val postSnapId = if (item.has("postSnapshotId") && !item.isNull("postSnapshotId")) {
+                    item.optInt("postSnapshotId", 0)
+                } else {
+                    null
+                }
+                val requiresSnapshot = boundSnapId > 0
+                val outcome = item.optString("outcome", "").trim().lowercase(Locale.ROOT)
+                val refusalCode = item.optString("refusalCode", "").trim()
+                val resultObj = item.optJSONObject("result")
+                val rawSummary = firstNonBlank(
+                    resultObj?.optString("summary", "").orEmpty(),
+                    resultObj?.optString("action", "").orEmpty(),
+                    resultObj?.optString("functionId", "").orEmpty(),
+                    if (refusalCode.isNotEmpty()) "Step #$opId refused ($refusalCode)" else "",
+                    "Step #$opId (${outcome.ifEmpty { "completed" }})",
+                )
+                val summary = AntiSlopPolicy.stripCannedAckPrefix(rawSummary).ifEmpty { "Step #$opId" }
+                val stepTier = if (resultObj != null && resultObj.optString("functionId", "").isNotBlank()) {
+                    ControlLadderTier.APP_FUNCTIONS
+                } else {
+                    defaultTier
+                }
+                val stepStatus = when (outcome) {
+                    "done" -> if (!requiresSnapshot || (postSnapId != null && postSnapId > boundSnapId)) {
+                        StepReadbackStatus.VERIFIED
+                    } else {
+                        StepReadbackStatus.BLOCKED_STALE_READBACK
+                    }
+                    "preempted" -> StepReadbackStatus.PAUSED_FOR_TAKEOVER
+                    "refused" -> StepReadbackStatus.BLOCKED_STALE_READBACK
+                    else -> StepReadbackStatus.PENDING
+                }
+                steps += PhoneUseStep(
+                    id = opId,
+                    tier = stepTier,
+                    summary = summary,
+                    boundSnapId = boundSnapId,
+                    readbackSnapId = postSnapId,
+                    requiresSnapshot = requiresSnapshot,
+                    status = stepStatus,
+                )
+            }
+        }
+
+        val pending = root.optJSONObject("pending")
+        if (pending != null) {
+            val opId = pending.optInt("opId", (steps.maxOfOrNull { it.id } ?: 0) + 1)
+            val boundSnapId = pending.optInt("boundSnapId", 0).coerceAtLeast(0)
+            val opObj = pending.optJSONObject("op")
+            val opType = opObj?.optString("type", "").orEmpty()
+            val stepTier = if (opType == "app_function_execute" || opType == "app_functions_discover") {
+                ControlLadderTier.APP_FUNCTIONS
+            } else {
+                defaultTier
+            }
+            steps += PhoneUseStep(
+                id = opId,
+                tier = stepTier,
+                summary = describePendingOp(opObj),
+                boundSnapId = boundSnapId,
+                readbackSnapId = null,
+                requiresSnapshot = boundSnapId > 0,
+                status = if (takeoverPaused) StepReadbackStatus.PAUSED_FOR_TAKEOVER else StepReadbackStatus.PENDING,
+            )
+        }
+        return steps
+    }
+
+    private fun describePendingOp(opObj: JSONObject?): String {
+        val type = opObj?.optString("type", "").orEmpty().trim()
+        return when (type) {
+            "ui_click" -> "Tap target control"
+            "ui_set_text" -> "Enter text in active field"
+            "ui_scroll" -> "Scroll ${opObj?.optString("direction", "screen").orEmpty().ifBlank { "screen" }}"
+            "ui_key_event" -> "Send ${opObj?.optString("keyCode", "key").orEmpty().ifBlank { "key" }} key"
+            "ui_gesture" -> "Perform ${opObj?.optString("kind", "touch").orEmpty().ifBlank { "touch" }} gesture"
+            "ui_global_action" -> "Run ${opObj?.optString("action", "system").orEmpty().ifBlank { "system" }} action"
+            "ui_read_tree" -> "Read screen hierarchy"
+            "ui_capture_screen" -> "Capture screen readback"
+            "app_launch_package" -> "Open ${humanizePackageName(opObj?.optString("packageName", "").orEmpty()).ifEmpty { "app" }}"
+            "app_open_url" -> "Open link in app"
+            "app_functions_discover" -> "Discover AppFunctions"
+            "app_function_execute" -> "Run ${opObj?.optString("functionId", "AppFunction").orEmpty().ifBlank { "AppFunction" }}"
+            "virtual_display_create" -> "Create VirtualDisplay session"
+            "virtual_display_launch" -> "Launch app on VirtualDisplay"
+            "virtual_display_release" -> "Release VirtualDisplay session"
+            else -> "Pending control action"
+        }
+    }
+
     private fun parseTakeoverTrigger(raw: String): TakeoverTrigger =
         when (raw.trim().lowercase(Locale.ROOT)) {
             "takeoverauth", "sign_in", "signin", "auth" -> TakeoverTrigger.SIGN_IN
             "takeoverpayment", "payment", "billing" -> TakeoverTrigger.PAYMENT
             "takeoverpermission", "permission" -> TakeoverTrigger.PERMISSION
-            "protected_screen", "secure" -> TakeoverTrigger.PROTECTED_SCREEN
+            "takeoverambiguous", "ambiguous", "protected_screen", "secure" -> TakeoverTrigger.PROTECTED_SCREEN
             else -> TakeoverTrigger.NONE
         }
 
@@ -284,6 +1122,25 @@ object AlphaOverlayBrokerProtocol {
         return segment.replaceFirstChar { ch ->
             if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
         }
+    }
+
+    private fun firstNonBlank(vararg values: String): String =
+        values.firstOrNull { it.trim().isNotEmpty() }?.trim().orEmpty()
+
+    private fun parseLadderTier(raw: String): ControlLadderTier {
+        val lower = raw.trim().lowercase(Locale.ROOT)
+        return when {
+            lower.contains("appfunction") || lower.contains("app_function") -> ControlLadderTier.APP_FUNCTIONS
+            lower.contains("access") -> ControlLadderTier.ACCESSIBILITY
+            lower.contains("bridge") || lower.contains("virtual") || lower.contains("privileged") -> ControlLadderTier.CONTROL_BRIDGE_V2
+            else -> ControlLadderTier.DIRECT_OS
+        }
+    }
+
+    private fun extractUriDisplayName(rawUri: String): String {
+        val stripped = rawUri.substringBefore('?').substringBefore('#').trimEnd('/')
+        val segment = stripped.substringAfterLast('/').trim()
+        return segment.ifEmpty { rawUri }
     }
 
     private fun defaultHeadersJson(): String =

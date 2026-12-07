@@ -191,6 +191,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : handleClose())}>
       <SheetContent
+        data-alpha-clock-sheet=""
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
         description={countdownText}
         data-alpha-thin-layer={savedVisit === undefined ? thinDraft : "clock-alarm-edit"}
@@ -319,7 +320,7 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs }: Alar
   if (alarmId !== undefined && alarmsState === undefined) {
     return (
       <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
-        <SheetContent title="Edit alarm">
+        <SheetContent data-alpha-clock-sheet="" title="Edit alarm">
           <div aria-busy className="py-6 text-center text-sm text-muted-foreground">Loading</div>
         </SheetContent>
       </Sheet>
@@ -331,6 +332,7 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs }: Alar
     return (
       <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
         <SheetContent
+          data-alpha-clock-sheet=""
           title="Alarm unavailable"
           actions={<Button variant="ghost" onClick={onClose}>Close</Button>}
         >

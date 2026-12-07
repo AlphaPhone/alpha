@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.model
 
-import java.util.Locale
+import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
+import ai.alphacompute.os.overlay.ipc.OverlayChatTransport
 
 /** Subtle foreground context surfaced in the top pill of the Ask Alpha bottom sheet. */
 data class ActiveAppContext(
@@ -21,89 +22,45 @@ data class AssistToolReceipt(
     val verified: Boolean = true,
 )
 
-/** One completed user-and-Alpha exchange with structured receipts and zero canned acks. */
+/** One user-and-Alpha exchange with structured receipts and honest error/pending status. */
 data class AssistTurn(
     val id: Int,
     val userPrompt: String,
     val receipts: List<AssistToolReceipt>,
     val answer: String,
+    val isPending: Boolean = false,
+    val isError: Boolean = false,
+    val attachments: List<ScreenshotAttachment> = emptyList(),
 )
 
 /** Immutable state for the pure native Ask Alpha System Bottom Sheet. */
 data class AssistSheetState(
-    val contexts: List<ActiveAppContext>,
-    val activeContextIndex: Int,
-    val turns: List<AssistTurn>,
-    val composerText: String,
-    val isVoiceListening: Boolean,
-    val nextSnapId: Int,
+    val contexts: List<ActiveAppContext> = emptyList(),
+    val activeContextIndex: Int = 0,
+    val turns: List<AssistTurn> = emptyList(),
+    val composerText: String = "",
+    val sharedAttachments: List<String> = emptyList(),
+    val attachedScreenshots: List<ScreenshotAttachment> = emptyList(),
+    val isVoiceListening: Boolean = false,
+    val isSending: Boolean = false,
+    val brokerConnected: Boolean = false,
+    val statusMessage: String? = null,
+    val nextSnapId: Int = 1,
 ) {
-    val activeContext: ActiveAppContext
-        get() = contexts[activeContextIndex.coerceIn(0, contexts.lastIndex)]
+    val activeContext: ActiveAppContext?
+        get() = contexts.getOrNull(activeContextIndex)
+
+    val canSendPrompt: Boolean
+        get() = !isSending && (composerText.isNotBlank() || attachedScreenshots.isNotEmpty())
 
     companion object {
-        val DEFAULT_CONTEXTS: List<ActiveAppContext> = listOf(
-            ActiveAppContext(
-                appName = "Android 17 AppFunctions",
-                packageName = "com.android.settings",
-                pillLabel = "Android 17 AppFunctions · 4 tools",
-                availableAppFunctions = 4,
-                usesAppFunctions = true,
-            ),
-            ActiveAppContext(
-                appName = "Settings",
-                packageName = "com.android.settings",
-                pillLabel = "Reading screen · Settings",
-                availableAppFunctions = 0,
-                usesAppFunctions = false,
-            ),
-            ActiveAppContext(
-                appName = "Firefox",
-                packageName = "org.mozilla.firefox",
-                pillLabel = "Reading screen · Firefox",
-                availableAppFunctions = 2,
-                usesAppFunctions = true,
-            ),
-        )
-
-        fun defaultState(): AssistSheetState = AssistSheetState(
-            contexts = DEFAULT_CONTEXTS,
-            activeContextIndex = 0,
-            turns = listOf(
-                AssistTurn(
-                    id = 1,
-                    userPrompt = "Dim display and turn on Do Not Disturb until 7 AM",
-                    receipts = listOf(
-                        AssistToolReceipt(
-                            id = "r-1",
-                            tier = ControlLadderTier.DIRECT_OS,
-                            toolLabel = "Direct OS · Display",
-                            detail = "Screen brightness set to 22%",
-                            readbackSnapId = 14,
-                            verified = true,
-                        ),
-                        AssistToolReceipt(
-                            id = "r-2",
-                            tier = ControlLadderTier.APP_FUNCTIONS,
-                            toolLabel = "AppFunction · Clock & Zen",
-                            detail = "Do Not Disturb scheduled until 07:00",
-                            readbackSnapId = 15,
-                            verified = true,
-                        ),
-                    ),
-                    answer = "Brightness is set to 22% and Do Not Disturb stays active until 7:00 AM.",
-                ),
-            ),
-            composerText = "",
-            isVoiceListening = false,
-            nextSnapId = 16,
-        )
+        fun defaultState(): AssistSheetState = AssistSheetState()
     }
 }
 
 /**
- * Pure reducer for Ask Alpha System Bottom Sheet interactions.
- * Guarantees zero canned acks and deterministic structured tool receipts for live input.
+ * Pure reducer for Ask Alpha System Bottom Sheet interactions backed by live `IAlphaAgentBroker`
+ * `/api/chat` replies. Never fabricates tool receipts or fake success answers when offline.
  */
 object AssistSheetReducer {
 
@@ -116,11 +73,17 @@ object AssistSheetReducer {
     fun setVoiceListening(state: AssistSheetState, listening: Boolean): AssistSheetState =
         state.copy(isVoiceListening = listening)
 
+    fun setBrokerConnected(state: AssistSheetState, connected: Boolean): AssistSheetState =
+        state.copy(
+            brokerConnected = connected,
+            statusMessage = if (connected) null else state.statusMessage,
+        )
+
     fun withLoadedTurns(state: AssistSheetState, persistedTurns: List<AssistTurn>): AssistSheetState {
         if (persistedTurns.isEmpty()) return state
         val maxReceiptSnap = persistedTurns
             .flatMap { it.receipts }
-            .maxOfOrNull { it.readbackSnapId } ?: 15
+            .maxOfOrNull { it.readbackSnapId } ?: 0
         return state.copy(
             turns = persistedTurns,
             nextSnapId = maxOf(state.nextSnapId, maxReceiptSnap + 1),
@@ -138,87 +101,184 @@ object AssistSheetReducer {
         )
     }
 
-    fun cycleContext(state: AssistSheetState): AssistSheetState =
-        state.copy(activeContextIndex = (state.activeContextIndex + 1) % state.contexts.size)
+    fun applySharedPayload(
+        state: AssistSheetState,
+        payload: AlphaOverlayBrokerProtocol.SharedPromptPayload,
+    ): AssistSheetState {
+        val withContext = withForegroundContext(state, payload.context)
+        return withContext.copy(
+            composerText = payload.draftPrompt,
+            sharedAttachments = payload.attachments,
+        )
+    }
 
-    fun submitPrompt(state: AssistSheetState, rawPrompt: String = state.composerText): AssistSheetState {
-        val prompt = rawPrompt.trim()
-        if (prompt.isEmpty()) return state
+    fun attachScreenshots(
+        state: AssistSheetState,
+        incoming: List<ScreenshotAttachment>,
+        draftText: String? = null,
+    ): AssistSheetState {
+        if (incoming.isEmpty() && draftText.isNullOrBlank()) return state
+        val existingBySource = state.attachedScreenshots.mapNotNull { it.sourceUri }.toMutableSet()
+        val combined = state.attachedScreenshots.toMutableList()
+        for (shot in incoming) {
+            if (shot.sourceUri != null && shot.sourceUri in existingBySource) continue
+            if (!ScreenshotAttachmentCodec.batchFits(combined, shot)) continue
+            combined += shot
+            if (shot.sourceUri != null) existingBySource += shot.sourceUri
+        }
+        val nextText = if (!draftText.isNullOrBlank()) draftText.trim() else state.composerText
+        return state.copy(
+            attachedScreenshots = combined,
+            composerText = nextText,
+        )
+    }
 
-        val lower = prompt.lowercase(Locale.ROOT)
-        val snapId = state.nextSnapId
-        val context = state.activeContext
+    fun removeScreenshot(state: AssistSheetState, attachmentId: String): AssistSheetState {
+        val filtered = state.attachedScreenshots.filterNot { it.id == attachmentId }
+        if (filtered.size == state.attachedScreenshots.size) return state
+        return state.copy(attachedScreenshots = filtered)
+    }
 
-        val (receipts, rawAnswer) = when {
-            lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("bluetooth") || lower.contains("brightness") -> {
-                val receipt = AssistToolReceipt(
-                    id = "r-$snapId",
-                    tier = ControlLadderTier.DIRECT_OS,
-                    toolLabel = "Direct OS · System Settings",
-                    detail = "Applied requested device toggle with verified state readback",
-                    readbackSnapId = snapId,
-                    verified = true,
+    fun clearScreenshots(state: AssistSheetState): AssistSheetState =
+        if (state.attachedScreenshots.isEmpty()) state else state.copy(attachedScreenshots = emptyList())
+
+    fun cycleContext(state: AssistSheetState): AssistSheetState {
+        if (state.contexts.size <= 1) return state
+        return state.copy(activeContextIndex = (state.activeContextIndex + 1) % state.contexts.size)
+    }
+
+    /** Appends a pending user turn and clears composer before invoking `POST /api/chat`. */
+    fun beginSubmission(
+        state: AssistSheetState,
+        rawPrompt: String = state.composerText,
+    ): Pair<AssistSheetState, Int>? {
+        if (state.isSending) return null
+        val trimmed = rawPrompt.trim()
+        val screenshots = state.attachedScreenshots
+        if (trimmed.isEmpty() && screenshots.isEmpty()) return null
+        val effectivePrompt = trimmed.ifEmpty {
+            ScreenshotAttachmentCodec.defaultPromptForAttachments(screenshots.size)
+        }
+        val nextId = (state.turns.maxOfOrNull { it.id } ?: 0) + 1
+        val pendingTurn = AssistTurn(
+            id = nextId,
+            userPrompt = effectivePrompt,
+            receipts = emptyList(),
+            answer = "",
+            isPending = true,
+            isError = false,
+            attachments = screenshots,
+        )
+        val nextState = state.copy(
+            turns = state.turns + pendingTurn,
+            composerText = "",
+            sharedAttachments = emptyList(),
+            attachedScreenshots = emptyList(),
+            isVoiceListening = false,
+            isSending = true,
+            statusMessage = null,
+        )
+        return nextState to nextId
+    }
+
+    /** Settles a pending turn with a live `/api/chat` response from Alpha Core. */
+    fun completeSubmission(
+        state: AssistSheetState,
+        turnId: Int,
+        reply: AlphaOverlayBrokerProtocol.BrokerChatReply,
+    ): AssistSheetState {
+        val cleanAnswer = AntiSlopPolicy.stripCannedAckPrefix(reply.text)
+        val maxSnap = reply.receipts.maxOfOrNull { it.readbackSnapId } ?: 0
+        val updatedTurns = state.turns.map { turn ->
+            if (turn.id == turnId) {
+                turn.copy(
+                    receipts = reply.receipts,
+                    answer = cleanAnswer,
+                    isPending = false,
+                    isError = false,
                 )
-                listOf(receipt) to "Device setting updated and verified."
-            }
-            lower.contains("message") || lower.contains("text") || lower.contains("reply") || lower.contains("call") -> {
-                val receipt = AssistToolReceipt(
-                    id = "r-$snapId",
-                    tier = ControlLadderTier.APP_FUNCTIONS,
-                    toolLabel = "AppFunction · Comms",
-                    detail = "Prepared structured draft via Android 17 AppFunction schema",
-                    readbackSnapId = snapId,
-                    verified = true,
-                )
-                listOf(receipt) to "Draft prepared in Messages for your review before sending."
-            }
-            lower.contains("summary") || lower.contains("notification") || lower.contains("digest") -> {
-                val receipt = AssistToolReceipt(
-                    id = "r-$snapId",
-                    tier = ControlLadderTier.DIRECT_OS,
-                    toolLabel = "Direct OS · Notification Digest",
-                    detail = "Grouped 3 active threads locally (1 2FA code redacted)",
-                    readbackSnapId = snapId,
-                    verified = true,
-                )
-                listOf(receipt) to "3 threads summarized locally; 1 bank 2FA notification stayed redacted on-device."
-            }
-            else -> {
-                val tier = if (context.usesAppFunctions) {
-                    ControlLadderTier.APP_FUNCTIONS
-                } else {
-                    ControlLadderTier.ACCESSIBILITY
-                }
-                val label = if (tier == ControlLadderTier.APP_FUNCTIONS) {
-                    "AppFunction · ${context.appName}"
-                } else {
-                    "Accessibility · ${context.appName}"
-                }
-                val receipt = AssistToolReceipt(
-                    id = "r-$snapId",
-                    tier = tier,
-                    toolLabel = label,
-                    detail = "Executed \"$prompt\" against active screen context",
-                    readbackSnapId = snapId,
-                    verified = true,
-                )
-                listOf(receipt) to "Completed against ${context.appName} with verified readback #$snapId."
+            } else {
+                turn
             }
         }
-
-        val cleanAnswer = AntiSlopPolicy.stripCannedAckPrefix(rawAnswer)
-        val turn = AssistTurn(
-            id = (state.turns.maxOfOrNull { it.id } ?: 0) + 1,
-            userPrompt = prompt,
-            receipts = receipts,
-            answer = cleanAnswer,
-        )
-
         return state.copy(
-            turns = state.turns + turn,
-            composerText = "",
-            isVoiceListening = false,
-            nextSnapId = snapId + 1,
+            turns = updatedTurns,
+            isSending = false,
+            statusMessage = null,
+            nextSnapId = maxOf(state.nextSnapId, maxSnap + 1),
         )
+    }
+
+    /** Settles a pending turn with an honest disconnected or error message, restoring screenshots for retry. */
+    fun failSubmission(
+        state: AssistSheetState,
+        turnId: Int,
+        errorMessage: String,
+    ): AssistSheetState {
+        val message = errorMessage.trim().ifEmpty { "Alpha Core is unavailable." }
+        var failedAttachments: List<ScreenshotAttachment> = emptyList()
+        val updatedTurns = state.turns.map { turn ->
+            if (turn.id == turnId) {
+                failedAttachments = turn.attachments
+                turn.copy(
+                    receipts = emptyList(),
+                    answer = message,
+                    isPending = false,
+                    isError = true,
+                )
+            } else {
+                turn
+            }
+        }
+        val restoredScreenshots = if (state.attachedScreenshots.isEmpty() && failedAttachments.isNotEmpty()) {
+            failedAttachments
+        } else {
+            state.attachedScreenshots
+        }
+        return state.copy(
+            turns = updatedTurns,
+            attachedScreenshots = restoredScreenshots,
+            isSending = false,
+            statusMessage = message,
+        )
+    }
+
+    /** Runs a full Ask Alpha chat turn over [transport], returning the settled state. */
+    suspend fun executeChatTurn(
+        state: AssistSheetState,
+        transport: OverlayChatTransport,
+        rawPrompt: String = state.composerText,
+    ): AssistSheetState {
+        val images = state.attachedScreenshots.map { it.toWireImage() }
+        val attachments = state.sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val activeContext = state.activeContext
+        val started = beginSubmission(state, rawPrompt) ?: return state
+        val (pendingState, turnId) = started
+        val prompt = pendingState.turns.lastOrNull { it.id == turnId }?.userPrompt ?: rawPrompt.trim()
+        return when (
+            val outcome = if (images.isNotEmpty()) {
+                transport.sendChat(
+                    prompt = prompt,
+                    activeContext = activeContext,
+                    sharedAttachments = attachments,
+                    images = images,
+                    nextSnapId = pendingState.nextSnapId,
+                )
+            } else {
+                transport.sendChat(
+                    prompt = prompt,
+                    activeContext = activeContext,
+                    sharedAttachments = attachments,
+                    nextSnapId = pendingState.nextSnapId,
+                )
+            }
+        ) {
+            is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success ->
+                completeSubmission(pendingState, turnId, outcome.reply)
+            is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable ->
+                failSubmission(pendingState, turnId, outcome.reason)
+            is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed ->
+                failSubmission(pendingState, turnId, outcome.message)
+        }
     }
 }

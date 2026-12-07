@@ -16,6 +16,7 @@ import assistant from "../src/assistant/index.tsx";
 import { MediaReview } from "../src/assistant/media-review.vibe";
 import type { Place } from "../src/areas.ts";
 import { CameraAssets, requestCapture, type CaptureAnswer } from "../src/camera/camera.vibe";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import camera from "../src/camera/index.tsx";
 import photosArea from "../src/photos/index.tsx";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, seen, underAct, until } from "./alpha.tsx";
@@ -154,6 +155,18 @@ describe("Camera on a phone", () => {
     await outcome(await begin("Swap the camera to front view", "Switch to front camera"));
     expect(world.camera.preview?.direction).toBe("front");
     expect(world.camera.zooms).toEqual([{ direction: "back", zoom: 2 }, { direction: "back", zoom: 1 }]);
+    // spec/app/camera/index.md, "The owner chooses the photo flash off, auto or on, each by its own control; the back lens lights video with a torch": the front lens says it has no flash, beside the switch to the back camera, and offers no flash control to press.
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["The front camera has no flash. Want me to switch to the back camera?"];
+    await send("Turn on the flash");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("The front camera has no flash."), { timeout: 10_000 });
+    await until(alpha, asking, Conversation, (s) => s.turn.reply === "Complete");
+    const seen = world.ask.metadata.at(-1) as { readonly screen?: { readonly text: string; readonly controls: ReadonlyArray<{ readonly label: string }> } } | undefined;
+    expect({
+      noFlash: seen?.screen?.text.includes("Front camera has no flash"),
+      controls: seen?.screen?.controls.map(({ label }) => label).filter((label) => label.startsWith("Flash") || label.startsWith("Switch to")),
+    }).toEqual({ noFlash: true, controls: ["Switch to back camera"] });
+    delete world.ask.metadata;
     await outcome(await begin("Swap the camera to back view", "Switch to back camera"));
     expect(world.camera.preview?.direction).toBe("back");
     await outcome(await begin("Switch to video mode", "Video mode"));
@@ -359,10 +372,10 @@ describe("Camera on a phone", () => {
       ...fixture, id: kind === "video" ? "m:a0b1-c2d3:v:1" : "m:a0b1-c2d3:i:1",
       name: "Different volume", owned: false, path: "https://localhost/_alpha_video_/other.mp4",
     });
-    world.photos.rows.push({
-      ...fixture, id: kind === "video" ? "m:external_primary:v:1" : "m:external_primary:i:1",
-      name: "Just captured", owned: true,
-    });
+    const captured = { ...fixture, id: kind === "video" ? "m:external_primary:v:1" : "m:external_primary:i:1", name: "Just captured", owned: true };
+    const saved = world.photos.rows.findIndex(({ id }) => id === captured.id);
+    if (saved === -1) world.photos.rows.push(captured);
+    else world.photos.rows.splice(saved, 1, { ...world.photos.rows[saved], ...captured });
 
     await press(`Open last ${kind}`);
     const photos = photosArea.runtime(alpha);
@@ -405,6 +418,9 @@ describe("Camera on a phone", () => {
     await press("Favorite");
     await until(alpha, library, Viewer, (state) => state.favourite);
     await until(alpha, library, Library, (state) => state.library.status === "Loaded" && state.job.done.length === 1 && state.cameraItem > 0);
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": unmarking a favourite is not consequential, as marking it is not
+    const unmark = seeScreen(document)?.controls.find(({ control }) => control.label === "Remove from favorites")?.control;
+    expect([unmark?.role, unmark?.consequence]).toEqual(["button", undefined]);
     await press("Remove from favorites");
     await until(alpha, library, Viewer, (state) => !state.favourite);
     expect(mutations).toEqual(["favorite", "unfavorite"]);

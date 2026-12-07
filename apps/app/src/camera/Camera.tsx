@@ -12,6 +12,7 @@ import { allows } from "../../gen/kit__permission.ts";
 import { CameraPort, type CameraMedia, type LensFacts, type Point } from "../platform/index.vibe";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { shallow, useTimed } from "../runtime/ui.tsx";
+import { useStandaloneAppSurface } from "../shell/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { drawsAppBack, type Shell } from "../../gen/app__shell.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
@@ -326,6 +327,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const { state, can: permits, send } = useTimed(runtime, useMachine);
   const shell = useShell(alpha.runtime, cameraShell, shallow).state;
   const launcher = useCanvas(alpha.runtime, launcherOf).state;
+  const standalone = useStandaloneAppSurface();
   const bind = useCallback((video: HTMLVideoElement | null) => {
     if (!video) return;
     void runtime.runPromiseExit(Effect.flatMap(CameraAssets, (assets) => assets.bind(video)));
@@ -422,7 +424,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       {sheet && <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-(--alpha-dock-clearance,0px) h-40 bg-linear-to-b from-transparent to-background/55" />}
 
       <header data-alpha-app-header="main" className="absolute inset-x-0 top-0 z-10 flex h-13 items-center px-2.5 portrait:top-[max(--spacing(11),var(--alpha-native-inset-top,0px),env(safe-area-inset-top))]">
-        {shell && (launcher ? shell.backOnLauncher : shell.back) && <button type="button" className={cn(headerButton, "rounded-lg")} aria-label="Back to apps" onClick={() => void alpha.back()}><ChevronLeft className="size-5.5" aria-hidden /></button>}
+        {!standalone && shell && (launcher ? shell.backOnLauncher : shell.back) && <button type="button" className={cn(headerButton, "rounded-lg")} aria-label="Back to apps" onClick={() => void alpha.back()}><ChevronLeft className="size-5.5" aria-hidden /></button>}
         <span className="flex-1" />
         {inProgress && (
           <span role="timer" aria-label="Recording" className="flex h-7.5 items-center gap-2 rounded-segment bg-background/75 px-3 text-sm font-semibold text-foreground tabular-nums">
@@ -440,6 +442,11 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         )}
         {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) &&
           <Lights video={video} choices={lights} busy={writingLight} bind={bindLight} />}
+        {lens !== undefined && !lens.flash && !inProgress && (
+          <span data-alpha-camera="no-flash" className="flex h-13 shrink-0 items-center gap-1.5 px-2.5 text-sm font-semibold text-foreground/70">
+            <ZapOff className="size-4.5" aria-hidden />{state.lens === "Front" ? "Front" : "Back"} camera has no flash
+          </span>
+        )}
       </header>
 
       {state.said !== "Quiet" && (

@@ -2,7 +2,7 @@
 import { Alert, AppHeader, Button, Chip, ConfirmDialog, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteBody, NoteChecklist, NoteEditor as NoteForm, type NoteEditorItem, NoteMenu, NoteRow, NoteTitle, Sheet, SheetContent, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { Copy, Download, Ellipsis, FileDown, Folder, FolderInput, ListChecks, Mail, Mic, Pin, Plus, Share2, Trash2 } from "lucide-react";
-import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type FormEvent, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import * as Notes from "../../gen/app__notes.ts";
 import { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
@@ -427,14 +427,14 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, captureNote
   const ordinarySavedNote = (state: Editor.Editor) => openSavedNote(state) && !state.failed && state.draft.sync === "Kept";
   const savedDraft = ordinarySavedNote(current) ? content.snapshot().draft : undefined;
   const heldDraft = savedDraft?.creation === creation && savedDraft.kind === kind && savedDraft.id !== "" ? savedDraft : undefined;
-  const readEditor = () => runtime.runSync(EditorMachine.use((machine) => machine.get()));
+  const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
   const exactEditor = () => {
     const latest = readEditor();
     return heldDraft !== undefined && ordinarySavedNote(latest) && latest.owner === current.owner && latest.note === current.note && latest.kind === kind
       && latest.ticket === current.ticket && latest.draft.base === current.draft.base && latest.draft.edits === current.draft.edits
       && content.snapshot().draft === heldDraft;
   };
-  const readActions = () => runtime.runSync(ActionsMachine.use((machine) => machine.get()));
+  const readActions = () => runtime.runSync(Effect.flatMap(ActionsMachine, (machine) => machine.get()));
   const noMenu = () => {
     const menuState = readActions();
     return moreRef.current?.getAttribute("aria-expanded") !== "true"
@@ -1423,7 +1423,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     return thinScreenDestination(button, () => {
       const shelf = button.closest('[data-alpha-subview="notes-list"][data-alpha-thin-layer="notes-list"]');
       if (!shelf) return undefined;
-      const read = () => runtime.runSync(NotesMachine.use((machine) => machine.get()));
+      const read = () => runtime.runSync(Effect.flatMap(NotesMachine, (machine) => machine.get()));
       const ready = (current: Notes.Notes) => Notes.readyForNew(current) && current.owner === state.owner && current.shelf === state.shelf
         && current.read.ticket === state.read.ticket && !Notes.writing(current) && !current.review.showing;
       const draws = (current: Notes.Notes) => {
@@ -1484,6 +1484,151 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     emptyActions={emptyActions}
   />;
 });
+
+function bindNotesSelection({ element, move, listRef, optionsRef, formRef, state, read, captureNotesReturn, selectionVisit, selectionLayer, draftWaiting }: {
+  readonly element: HTMLElement | null;
+  readonly move: "select" | "done";
+  readonly listRef: RefObject<HTMLElement | null>;
+  readonly optionsRef: RefObject<HTMLButtonElement | null>;
+  readonly formRef: RefObject<HTMLFormElement | null>;
+  readonly state: Notes.Notes;
+  readonly read: () => Notes.Notes;
+  readonly captureNotesReturn: CaptureNotesReturn;
+  readonly selectionVisit: string | undefined;
+  readonly selectionLayer: string | undefined;
+  readonly draftWaiting: boolean;
+}) {
+  if (!element || selectionVisit === undefined) return;
+  const opens = move === "select";
+  return thinScreenDestination(element, () => {
+    const shelf = listRef.current;
+    const options = optionsRef.current;
+    const menu = opens ? element.closest('[role="menu"][data-alpha-thin-layer="notes-options"]') : undefined;
+    const sameShelf = captureNotesReturn(state.owner);
+    const before = read();
+    if (!shelf || !sameShelf || before.shelf !== state.shelf || before.filter !== state.filter || before.read.ticket !== state.read.ticket
+      || before.read.status !== "Loaded" || !before.storage || before.review.showing || Notes.writing(before)
+      || formRef.current !== null || shelf.getAttribute("data-alpha-thin-layer") !== (opens ? "notes-list" : selectionLayer)) return undefined;
+    if (opens ? !options || !shelf.contains(options) || !menu?.id || options.getAttribute("aria-controls") !== menu.id
+      || options.getAttribute("aria-expanded") !== "true" || !Notes.canBeginSelection(before, draftWaiting, "Owner")
+      : !shelf.contains(element) || before !== state || before.selection !== "Picking" || !Notes.canBack(before)) return undefined;
+    const visibleRows = () => Array.from(shelf.querySelectorAll<HTMLButtonElement>("button[data-alpha-notes-row]"));
+    const rows = visibleRows();
+    const shown = Notes.shown(before);
+    const ordered = [...shown.filter((row) => row.pinned), ...shown.filter((row) => !row.pinned)];
+    const sameRows = (picked?: ReadonlySet<number>) => {
+      const current = visibleRows();
+      return current.length === rows.length && rows.every((row, index) => {
+        const number = ordered[index]?.id;
+        return number !== undefined && row === current[index]
+          && row.getAttribute("aria-pressed") === (picked ? String(picked.has(number)) : null);
+      });
+    };
+    if (rows.length === 0 || rows.length !== ordered.length || !rows.every((row, index) => noteRowNumbers.get(row) === ordered[index]?.id)
+      || !sameRows(opens ? undefined : new Set(before.selected))) return undefined;
+    return (anchor) => {
+      const after = read();
+      return sameShelf(anchor) && !element.isConnected && after.selected.length === 0
+        && after.selection === (opens ? "Picking" : "NoSelection") && sameRows(opens ? new Set(after.selected) : undefined)
+        && (opens ? !menu?.isConnected && shelf.querySelector('button[data-alpha-thin-control="notes-list"]') !== null
+          : optionsRef.current !== null && shelf.contains(optionsRef.current));
+    };
+  }, opens ? selectionVisit : state);
+}
+
+function bindNotesTrash({ item, runtime, listRef, state, writing, read }: {
+  readonly item: HTMLDivElement | null;
+  readonly runtime: Runtime;
+  readonly listRef: RefObject<HTMLElement | null>;
+  readonly state: Notes.Notes;
+  readonly writing: Editor.Editor;
+  readonly read: () => Notes.Notes;
+}) {
+  if (item === null) return;
+  return thinScreenDestination(item, () => {
+    const shelf = listRef.current;
+    const menu = item.closest('[role="menu"]');
+    const owner = read().owner;
+    const trashNow = () => runtime.runSync(Effect.flatMap(TrashMachine, (machine) => machine.get()));
+    const before = trashNow();
+    const sameShelf = () => {
+      const current = read();
+      return listRef.current === shelf && current.owner === owner && current.shelf === state.shelf && current.filter === state.filter;
+    };
+    if (!shelf?.isConnected || !menu?.isConnected || owner !== state.owner || before.owner !== owner
+      || !sameShelf() || !Trash.canShow(before, Editor.waiting(writing), "Owner")) return undefined;
+    return (anchor) => {
+      const after = trashNow();
+      return !menu.isConnected && sameShelf() && anchor.matches('[data-alpha-subview="notes-trash"]')
+        && after.owner === owner && after.showing && after.read.ticket === before.read.ticket + 1
+        && after.read.status === "Loaded" && after.opened === 0 && Trash.ready(after);
+    };
+  }, `${state.owner}/${state.shelf}/${state.filter}`, "read");
+}
+
+function renameSourceOf(draft: RenameFolder) {
+  return `${draft.owner}/${draft.shelf}/${draft.ticket}/${draft.folder.id}`;
+}
+
+function bindNotesRename({ item, listRef, optionsRef, formRef, read, rename }: {
+  readonly item: HTMLDivElement | null;
+  readonly listRef: RefObject<HTMLElement | null>;
+  readonly optionsRef: RefObject<HTMLButtonElement | null>;
+  readonly formRef: RefObject<HTMLFormElement | null>;
+  readonly read: () => Notes.Notes;
+  readonly rename: RenameFolder | undefined;
+}) {
+  if (!item || !rename) return;
+  return thinScreenDestination(item, () => {
+    const listElement = listRef.current;
+    const menu = item.closest('[role="menu"]');
+    const options = optionsRef.current;
+    if (!listElement || !menu?.isConnected || !options || !listElement.contains(options)
+      || options.getAttribute("aria-expanded") !== "true" || formRef.current !== null || !sameRenameFolder(read(), rename)) return undefined;
+    return (anchor) => listRef.current === listElement && listElement.contains(anchor) && anchor === formRef.current
+      && !menu.isConnected && optionsRef.current === options && sameRenameFolder(read(), rename)
+      && anchor.querySelector("input")?.value === rename.folder.name;
+  }, renameSourceOf(rename));
+}
+
+function bindNotesRenameName({ input, formRef, read, renameDraft, editFolderName }: {
+  readonly input: HTMLInputElement | null;
+  readonly formRef: RefObject<HTMLFormElement | null>;
+  readonly read: () => Notes.Notes;
+  readonly renameDraft: RenameFolder | undefined;
+  readonly editFolderName: (value: string) => void;
+}) {
+  if (!input || !renameDraft) return;
+  return bindScreenFill(input, (value) => {
+    const mounted = formRef.current;
+    if (!mounted?.contains(input) || value.length > input.maxLength || !sameRenameFolder(read(), renameDraft)) return undefined;
+    return {
+      apply: () => editFolderName(value),
+      confirmed: () => formRef.current === mounted && mounted.contains(input) && input.value === value && sameRenameFolder(read(), renameDraft),
+    };
+  });
+}
+
+function bindNotesRenameCancel({ button, listRef, optionsRef, formRef, read, renameDraft, renameRevision }: {
+  readonly button: HTMLButtonElement | null;
+  readonly listRef: RefObject<HTMLElement | null>;
+  readonly optionsRef: RefObject<HTMLButtonElement | null>;
+  readonly formRef: RefObject<HTMLFormElement | null>;
+  readonly read: () => Notes.Notes;
+  readonly renameDraft: RenameFolder | undefined;
+  readonly renameRevision: number;
+}) {
+  if (!button || !renameDraft) return;
+  return thinScreenDestination(button, () => {
+    const listElement = listRef.current;
+    const mounted = formRef.current;
+    const options = optionsRef.current;
+    if (!listElement || !mounted?.contains(button) || !listElement.contains(mounted) || !options
+      || !sameRenameFolder(read(), renameDraft)) return undefined;
+    return (anchor) => anchor === listElement && listRef.current === listElement && !mounted.isConnected
+      && optionsRef.current === options && listElement.contains(options) && sameRenameFolder(read(), renameDraft);
+  }, `${renameSourceOf(renameDraft)}/${renameRevision}`);
+}
 
 function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime: Runtime }) {
   const list = useNotes(runtime);
@@ -1685,18 +1830,18 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         && after.read.status === "Loaded" && after.opened === 0 && Trash.ready(after);
     } };
   };
-  let proposedTrash: ReturnType<typeof captureTrash>;
+  const proposedTrashRef = useRef<ReturnType<typeof captureTrash>>(undefined);
   const bindTrash = (item: HTMLDivElement | null) => {
     if (item === null) return;
     return thinScreenDestination(item, () => {
-      proposedTrash = captureTrash(item);
-      return proposedTrash?.confirmed;
+      proposedTrashRef.current = captureTrash(item);
+      return proposedTrashRef.current?.confirmed;
     }, openReadSource, "read");
   };
   const showTrash = (event: Event) => {
     const item = event.target;
-    const captured = proposedTrash ?? (item instanceof HTMLDivElement ? captureTrash(item) : undefined);
-    proposedTrash = undefined;
+    const captured = proposedTrashRef.current ?? (item instanceof HTMLDivElement ? captureTrash(item) : undefined);
+    proposedTrashRef.current = undefined;
     const opened = bin.send(openTrash, From.owner);
     if (!(item instanceof HTMLDivElement)) return;
     reportScreenPress(item, opened.then(async (result) => {
@@ -1751,7 +1896,6 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const rename = folder !== undefined && available ? { op: "RenameFolder", folder, owner: state.owner, shelf: state.shelf, ticket: state.read.ticket } as const : undefined;
   const canOfferRename = over === undefined && !draftWaiting && form === undefined && rename !== undefined && sameRenameFolder(state, rename);
   const renameDraft = over === undefined && !draftWaiting && form?.op === "RenameFolder" && sameRenameFolder(state, form) ? form : undefined;
-  const renameSource = (draft: RenameFolder) => `${draft.owner}/${draft.shelf}/${draft.ticket}/${draft.folder.id}`;
   const editFolderName = (value: string) => {
     setFolderName(value);
     if (form?.op === "RenameFolder") setRenameRevision((current) => current + 1);
@@ -1760,42 +1904,9 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
     setForm(undefined);
     optionsRef.current?.focus({ preventScroll: true });
   };
-  const bindRename = (item: HTMLDivElement | null) => {
-    if (!item || !canOfferRename) return;
-    return thinScreenDestination(item, () => {
-      const listElement = listRef.current;
-      const menu = item.closest('[role="menu"]');
-      const options = optionsRef.current;
-      if (!listElement || !menu?.isConnected || !options || !listElement.contains(options)
-        || options.getAttribute("aria-expanded") !== "true" || formRef.current !== null || !sameRenameFolder(read(), rename)) return undefined;
-      return (anchor) => listRef.current === listElement && listElement.contains(anchor) && anchor === formRef.current
-        && !menu.isConnected && optionsRef.current === options && sameRenameFolder(read(), rename)
-        && anchor.querySelector("input")?.value === rename.folder.name;
-    }, renameSource(rename));
-  };
-  const bindRenameName = (input: HTMLInputElement | null) => {
-    if (!input || !renameDraft) return;
-    return bindScreenFill(input, (value) => {
-      const mounted = formRef.current;
-      if (!mounted?.contains(input) || value.length > input.maxLength || !sameRenameFolder(read(), renameDraft)) return undefined;
-      return {
-        apply: () => editFolderName(value),
-        confirmed: () => formRef.current === mounted && mounted.contains(input) && input.value === value && sameRenameFolder(read(), renameDraft),
-      };
-    });
-  };
-  const bindRenameCancel = (button: HTMLButtonElement | null) => {
-    if (!button || !renameDraft) return;
-    return thinScreenDestination(button, () => {
-      const listElement = listRef.current;
-      const mounted = formRef.current;
-      const options = optionsRef.current;
-      if (!listElement || !mounted?.contains(button) || !listElement.contains(mounted) || !options
-        || !sameRenameFolder(read(), renameDraft)) return undefined;
-      return (anchor) => anchor === listElement && listRef.current === listElement && !mounted.isConnected
-        && optionsRef.current === options && listElement.contains(options) && sameRenameFolder(read(), renameDraft);
-    }, `${renameSource(renameDraft)}/${renameRevision}`);
-  };
+  const bindRename = (item: HTMLDivElement | null) => bindNotesRename({ item, listRef, optionsRef, formRef, read, rename: canOfferRename ? rename : undefined });
+  const bindRenameName = (input: HTMLInputElement | null) => bindNotesRenameName({ input, formRef, read, renameDraft, editFolderName });
+  const bindRenameCancel = (button: HTMLButtonElement | null) => bindNotesRenameCancel({ button, listRef, optionsRef, formRef, read, renameDraft, renameRevision });
   const canRemoveFolder = folder !== undefined && can(folderChange("RemoveFolder", folder.id, ""));
   const hiddenNote = !writing.showing && draftWaiting ? writing.note : undefined;
   const shownEmptyActions = !selecting && state.filter === 0
@@ -1882,7 +1993,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         selecting={selecting}
         exposeClear={over === undefined && form === undefined}
       />
-      <ConfirmDialog open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
+      <ConfirmDialog screen="asks" open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
         destructive confirmLabel="Delete" onCancel={closeSelection} onConfirm={() => void runtime.runPromise(deleteSelection())} />
     </section>
     </Under>

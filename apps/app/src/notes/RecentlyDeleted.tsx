@@ -197,7 +197,7 @@ export function RecentlyDeleted({ runtime, collection, captureNotesReturn }: {
     <Sheet open={reviewingRecording} onOpenChange={(open) => {
       if (!open && recovery.can(dismissRecording, "Owner")) void recovery.send(dismissRecording, From.owner);
     }}>
-      <SheetContent title="Delete the recording?" description="Recording deletion unconfirmed" data-screen-withheld=""
+      <SheetContent title="Delete the recording?" description="Recording deletion unconfirmed" data-screen-asks=""
         actions={<>
           <Button variant="secondary" size="lg" disabled={!recovery.can(keepRecording, "Owner")}
             onClick={() => void recovery.send(keepRecording, From.owner)}>Keep recording</Button>

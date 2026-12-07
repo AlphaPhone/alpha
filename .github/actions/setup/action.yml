@@ -7,6 +7,9 @@ inputs:
   verification:
     description: Set up the tools pnpm verify needs beyond Node and pnpm.
     default: "true"
+  test-receipts:
+    description: Install the pinned Quint evaluator used to fingerprint complete Vitest runs.
+    default: "false"
   cache-verification:
     description: Restore prior verification results. Nightly checks run fresh.
     default: "true"
@@ -55,7 +58,7 @@ runs:
       shell: bash
       run: |
         if [[ "${{ inputs.job }}" != app-test-* ]]; then
-          if ! command -v ffmpeg >/dev/null || ! command -v woff2_compress >/dev/null; then
+          if ! command -v ffmpeg >/dev/null || ! command -v woff2_decompress >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends ffmpeg woff2
           fi
@@ -399,20 +402,20 @@ runs:
         key: ${{ steps.pnpm-store.outputs.key }}
     - name: Read the pinned Quint evaluator version
       id: quint-evaluator
-      if: inputs.verification == 'true'
+      if: inputs.verification == 'true' || inputs.test-receipts == 'true'
       shell: bash
       run: |
         version=$(node -p "require('@informalsystems/quint/dist/src/rust/binaryManager.js').QUINT_EVALUATOR_VERSION")
         echo "version=$version" >> "$GITHUB_OUTPUT"
     - id: quint-cache
-      if: inputs.verification == 'true' && inputs.cache-verification == 'false'
+      if: steps.quint-evaluator.outputs.version != '' && (inputs.verification != 'true' || inputs.cache-verification == 'false')
       uses: actions/cache/restore@v6
       with:
         path: ~/.quint/rust-evaluator-${{ steps.quint-evaluator.outputs.version }}
         key: quint-evaluator-${{ runner.os }}-${{ runner.arch }}-${{ steps.quint-evaluator.outputs.version }}
     - name: Install Quint evaluator
       id: install-quint-evaluator
-      if: inputs.verification == 'true'
+      if: steps.quint-evaluator.outputs.version != ''
       env:
         EVALUATOR_VERSION: ${{ steps.quint-evaluator.outputs.version }}
         RESTORED_EVALUATORS: ${{ steps.install-workspace.outputs.evaluators }}
@@ -432,7 +435,7 @@ runs:
         fi
         "$evaluator_dir/quint_evaluator" --help
       shell: bash
-    - if: inputs.job == 'verify' && steps.quint-cache.outputs.cache-primary-key != '' && steps.quint-cache.outputs.cache-hit != 'true'
+    - if: (inputs.job == 'verify' || inputs.job == 'build-and-unit') && steps.quint-cache.outputs.cache-primary-key != '' && steps.quint-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: ~/.quint/rust-evaluator-${{ steps.quint-evaluator.outputs.version }}

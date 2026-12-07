@@ -6,7 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/agent";
-import { deviceOwner, deviceTurnPort } from "@elizaos/agent-host";
+import { deviceOwner, deviceTurnPort, turnNotes } from "@elizaos/agent-host";
 import { runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory } from "@elizaos/core";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
@@ -206,7 +206,8 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
     const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });
     const run = (name: string, parameters: Record<string, string | number | boolean | readonly string[]>, message = emptyMessage("")) =>
       plugin.actions!.find((action) => action.name === name)!.handler(makeFakeRuntime().runtime, message, emptyState, { parameters: parameters as never });
-    return { store, run, at: (ms: number) => { nowMs = ms; } };
+    const noteOf = (name: string) => turnNotes.get(plugin.actions!.find((action) => action.name === name)!)?.(makeFakeRuntime().runtime, emptyMessage(""));
+    return { store, run, noteOf, at: (ms: number) => { nowMs = ms; } };
   };
 
   it("reads repeat days in any case or short form, and refuses a day it cannot read without setting or changing anything", async () => {
@@ -272,6 +273,9 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
     const listed = await run("CLOCK_ALARM", { action: "list" });
     expect(listed?.text).toContain("7:30 AM idle, next rings Tue, Nov 24, 7:30 AM UTC");
     expect(listed?.text).toContain("6:00 AM idle, next rings Wed, Nov 25, 6:00 AM UTC");
+    const today = await run("CLOCK_ALARM", { action: "list", day: "today" });
+    const tomorrow = await run("CLOCK_ALARM", { action: "list", day: "tomorrow" });
+    expect([today?.text?.includes("7:30 AM idle"), today?.text?.includes("6:00 AM idle"), tomorrow?.text?.includes("7:30 AM idle"), tomorrow?.text?.includes("6:00 AM idle")]).toEqual([true, false, false, true]);
     const alarmsOff = await run("CLOCK_ALARM", { action: "disable_all" });
     const timersPaused = await run("CLOCK_TIMER", { action: "pause_all" });
     expect([alarmsOff?.text, timersPaused?.text, store.getClock().alarms.map(({ enabled }) => enabled), store.getClock().timers.map(({ status }) => status)])
@@ -281,17 +285,24 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
     const nothingLeft = await run("CLOCK_TIMER", { action: "cancel_all" });
     expect([alarmsGone?.text, timersGone?.text, nothingLeft?.text, store.getClock().alarms, store.getClock().timers])
       .toEqual(["Deleted 2 alarms: 6:00 AM, 7:30 AM.", "Cancelled 2 timers.", "There were no timers to cancel.", [], []]);
+    const restored = await run("CLOCK_ALARM", { action: "restore" });
+    const restoredAgain = await run("CLOCK_ALARM", { action: "restore" });
+    expect([restored?.text, restoredAgain?.success, store.getClock().alarms.map(({ hour, minute, enabled }) => ({ hour, minute, enabled }))])
+      .toEqual(["Restored the deleted alarms: 6:00 AM, off as it was; 7:30 AM, off as it was.", false, [{ hour: 6, minute: 0, enabled: false }, { hour: 7, minute: 30, enabled: false }]]);
   });
 
   it("snoozes or dismisses only an alarm that rings, matches a label among live timers only, and never reports a timer it could not keep", async () => {
-    const { store, run } = clockOf();
-    await run("CLOCK_ALARM", { action: "set", hour: 7, minute: 0, enabled: false });
+    const { store, run, noteOf } = clockOf();
+    await run("CLOCK_ALARM", { action: "set", hour: 7, minute: 0, enabled: false, label: "ring check" });
     const snoozedQuiet = await run("CLOCK_ALARM", { action: "snooze" });
     const dismissedQuiet = await run("CLOCK_ALARM", { action: "dismiss" });
+    expect([snoozedQuiet?.userFacingText, snoozedQuiet?.verifiedUserFacing]).toEqual(['The 7:00 AM "ring check" alarm is not ringing, so there is nothing to snooze.', true]);
     expect([snoozedQuiet?.success, dismissedQuiet?.success, store.getClock().alarms.map(({ enabled, phase }) => ({ enabled, phase }))]).toEqual([false, false, [{ enabled: false, phase: "idle" }]]);
     const seven = store.getClock().alarms[0]?.id ?? "";
+    expect(noteOf("CLOCK_ALARM")).toBeUndefined();
     store.updateAlarm(seven, { phase: "ringing", enabled: true, timeZone: "UTC" });
-    const snoozed = await run("CLOCK_ALARM", { action: "snooze", id: seven });
+    expect(noteOf("CLOCK_ALARM")).toContain(`the 7:00 AM "ring check" alarm [${seven}]`);
+    const snoozed = await run("CLOCK_ALARM", { action: "snooze", id: "ring check" });
     expect([snoozed?.success, store.getClock().alarms[0]?.phase]).toEqual([true, "snoozed"]);
     await run("CLOCK_ALARM", { action: "delete", id: seven });
 
@@ -1159,22 +1170,26 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(isBlockedTarget("com.android.permissioncontroller")).toBe(true);
     expect(isBlockedTarget("com.google.android.packageinstaller")).toBe(true);
     expect(isBlockedTarget("com.android.settings")).toBe(true);
-    expect(["ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay", "ai.alphacompute.os.settings"]
-      .every((packageName) => isBlockedTarget(packageName))).toBe(true);
+    const alwaysBlockedNative = new Set([
+      "ai.alphacompute.native.assistant",
+      "ai.alphacompute.os.overlay",
+      "ai.alphacompute.os.settings",
+    ]);
+    expect([...alwaysBlockedNative].every((packageName) => isBlockedTarget(packageName))).toBe(true);
     expect(isBlockedTarget("proton.android.pass")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.PurchaseActivity")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
     expect(isBlockedTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity")).toBe(false);
 
     const androidRoot = path.join(import.meta.dirname, "../../app/android");
-    const suite = JSON.parse(fs.readFileSync(path.join(androidRoot, "suite/apps.json"), "utf8")) as {
-      readonly apps: readonly { readonly applicationId: string; readonly allowedAgentRoutePrefixes: readonly string[] }[];
-    };
-    const reachesApprovals = suite.apps.map(({ applicationId, allowedAgentRoutePrefixes }) => ({
+    type SuiteEntry = { readonly applicationId: string; readonly allowedAgentRoutePrefixes: readonly string[] };
+    const suite = JSON.parse(fs.readFileSync(path.join(androidRoot, "suite/apps.json"), "utf8")) as { readonly apps: readonly SuiteEntry[]; readonly native: readonly SuiteEntry[] };
+    const packages = [...suite.apps, ...suite.native];
+    const reachesApprovals = packages.map(({ applicationId, allowedAgentRoutePrefixes }) => ({
       applicationId,
-      blocked: allowedAgentRoutePrefixes.includes("*") || allowedAgentRoutePrefixes.includes("/api/approvals"),
+      blocked: allowedAgentRoutePrefixes.includes("*") || allowedAgentRoutePrefixes.includes("/api/approvals") || alwaysBlockedNative.has(applicationId),
     }));
-    expect(suite.apps.map(({ applicationId }) => ({ applicationId, blocked: isBlockedTarget(applicationId) }))).toEqual(reachesApprovals);
+    expect(packages.map(({ applicationId }) => ({ applicationId, blocked: isBlockedTarget(applicationId) }))).toEqual(reachesApprovals);
 
     const javaPolicy = fs.readFileSync(path.join(androidRoot, "alpha-control/src/main/java/ai/alphacompute/control/AlphaControlPolicy.java"), "utf8");
     const javaBlocked = [...javaPolicy.matchAll(/blocked\.add\("([^"]+)"\);/g)].map((match) => match[1]);
@@ -1941,7 +1956,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             type: "function",
             function: {
               name: "PROPOSE_DEVICE_ACTION",
-              description: expect.stringContaining("exact label"),
+              description: expect.stringContaining("exact label") as string,
               parameters: proposalParameters,
             },
           },
@@ -1953,7 +1968,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           expect(content).toContain("controls: button Single column view");
           expect(messages).toEqual([{ role: "user", content: expect.stringMatching(
             /^Press Single column view[\s\S]*Current owner request:\nPress Single column view$/,
-          ) }]);
+          ) as string }]);
           expect(content.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS + 100);
         }
         expect(deliveredCalls).toMatchObject([

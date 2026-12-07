@@ -18,6 +18,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.Looper;
 import android.os.RemoteException;
 import android.os.UserManager;
@@ -219,9 +220,18 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                 call.reject("Alpha view is unavailable");
                 return;
             }
-            WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(activity.getWindow(), activity.getWindow().getDecorView());
-            bars.setAppearanceLightStatusBars(!dark);
-            bars.setAppearanceLightNavigationBars(!dark);
+            AlphaThinThemeSync.Palette curated = AlphaThinThemeSync.curatedPaletteForMode(
+                AlphaThinThemeSync.queryActiveThemeMode(activity)
+            );
+            boolean effectiveDark = AlphaThinThemeSync.effectiveSystemBarDark(curated, dark);
+            if (curated != null) {
+                var bridge = getBridge();
+                AlphaThinThemeSync.applyToWindow(activity, bridge == null ? null : bridge.getWebView(), curated, true);
+            } else {
+                WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(activity.getWindow(), activity.getWindow().getDecorView());
+                bars.setAppearanceLightStatusBars(!effectiveDark);
+                bars.setAppearanceLightNavigationBars(!effectiveDark);
+            }
             call.resolve();
         });
     }
@@ -499,6 +509,20 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                         call.resolve(new JSObject(raw));
                         return;
                     }
+                } catch (DeadObjectException dead) {
+                    invalidateBroker(broker);
+                    IAlphaPlatformBroker retry = connectBroker();
+                    if (retry != null) {
+                        try {
+                            String raw = retry.diagnosticsFactsJson();
+                            if (raw != null && !raw.isBlank()) {
+                                call.resolve(new JSObject(raw));
+                                return;
+                            }
+                        } catch (RemoteException | SecurityException | JSONException ignored) {
+                            if (ignored instanceof DeadObjectException) invalidateBroker(retry);
+                        }
+                    }
                 } catch (RemoteException | SecurityException | JSONException ignored) {
                 }
             }
@@ -538,6 +562,7 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                     call.reject("Agent consent could not be saved");
                 }
             } catch (RemoteException | SecurityException refused) {
+                if (refused instanceof DeadObjectException) invalidateBroker(broker);
                 call.reject("Agent consent could not be saved");
             }
         });
@@ -557,6 +582,7 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                 boolean opened = broker.openAlphaOverlay(entrySource, initialQuery, startVoice);
                 call.resolve(new JSObject().put("opened", opened));
             } catch (RemoteException | SecurityException refused) {
+                if (refused instanceof DeadObjectException) invalidateBroker(broker);
                 call.reject("AlphaCoreUnavailable", "AlphaCoreUnavailable");
             }
         });
@@ -585,6 +611,7 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                 boolean launched = broker.launchSiblingApp(targetPackage, uri, extrasJson);
                 call.resolve(new JSObject().put("launched", launched).put("targetPackage", targetPackage));
             } catch (RemoteException | SecurityException refused) {
+                if (refused instanceof DeadObjectException) invalidateBroker(broker);
                 call.reject("AlphaCoreUnavailable", "AlphaCoreUnavailable");
             }
         });

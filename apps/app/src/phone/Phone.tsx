@@ -143,7 +143,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
         {state.failedDial && <Banner variant="destructive" className="mx-4 mb-2">Couldn’t open dialer</Banner>}
         {state.unsureDial && <Banner variant="warn" className="mx-4 mb-2">Call status unconfirmed</Banner>}
         <TabsContent value="Recents" data-alpha-phone-recents="" className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", dockClearance)}>
-          {state.sought && dialer.filterLabel !== "" && <div className="px-4 pb-2"><Chip onClear={clearSearch} clearLabel={`Clear filter ${dialer.filterLabel}`}>{dialer.filterLabel}</Chip></div>}
+          {state.sought && dialer.filterLabel !== "" && <div className="px-4 pb-2"><Chip onClear={clearSearch} clearLabel={`Clear filter ${dialer.filterLabel}`} clearConsequence="none">{dialer.filterLabel}</Chip></div>}
           {state.recents.status === "Loading" && rows.length === 0 && <div className="flex justify-center p-5"><Spinner label="Reading recent calls" /></div>}
           {logNeeded(state) && state.recents.status !== "Loading" && (
             <EmptyState icon={<History />} title="Call log off">
@@ -156,7 +156,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
             </EmptyState>
           )}
           {noCalls(state) && <EmptyState icon={<History />} title={noMatchingCalls(state) ? "No matching calls" : state.chip === "MissedCalls" ? "No missed calls" : "No recent calls"} />}
-          {state.chip === "MissedCalls" && can({ type: "pickChip", chip: "AllCalls" }) && <div className="px-4 pb-2"><Chip clearLabel="Show all calls" onClear={() => void send({ type: "pickChip", chip: "AllCalls" })}>Missed</Chip></div>}
+          {state.chip === "MissedCalls" && can({ type: "pickChip", chip: "AllCalls" }) && <div className="px-4 pb-2"><Chip clearLabel="Show all calls" clearConsequence="none" onClear={() => void send({ type: "pickChip", chip: "AllCalls" })}>Missed</Chip></div>}
           {rows.length > 0 && <div role="group" aria-label="Recent calls" data-screen-withheld="">{rows.map((row, index) => <RecentRow key={row.id} row={row}
             date={shortWhen(row.date, now)} enabled={can({ type: "dialRecent", number: row.number })} call={dialRecent} first={index === 0} />)}</div>}
         </TabsContent>

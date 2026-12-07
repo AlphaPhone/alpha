@@ -64,6 +64,8 @@ export interface AskScene {
   nextDropsWith?: { readonly text: string; readonly untold: readonly string[] };
   /** The reply the agent stored for a dropped stream, which it replays to the resend under the dropped message's key. */
   resend?: { readonly text: string; readonly clientMessageId?: string };
+  /** The next streamed message is kept, its stream drops before any frame, and the resend under its key fails at the network, so whether it was answered is unknown; set to the message's key once it drops. */
+  nextLost?: true | string;
   /** The actions the next reply says it ran, made from the turn's metadata and the device capabilities the turn declared, as eliza's agent lists them on its done frame. */
   nextActions?: (metadata: unknown, capabilities: readonly string[]) => readonly unknown[];
   /** When set, emits a `reply_ready` frame before `done` and awaits this promise before emitting `done`. */
@@ -368,6 +370,10 @@ export function askRoutes(scene: AskScene): Route[] {
         scene.spokenFiles?.push({ channel: body.channelType, images: body.images });
         if (body.text !== body.text.trim()) return Response.json({ error: "invalid_message" }, { status: 400 });
         if (scene.knowsNoActionMode === true && JSON.stringify(body.metadata ?? {}).includes('"agentActionMode"')) return Response.json({ error: "VOICE_UI_CONTEXT_INVALID" }, { status: 400 });
+        if (found[2] === undefined && body.clientMessageId !== undefined && scene.nextLost === body.clientMessageId) {
+          scene.nextLost = undefined;
+          return Promise.reject(new TypeError("Failed to fetch"));
+        }
         const resent = found[2] === undefined && body.clientMessageId !== undefined && scene.resend?.clientMessageId === body.clientMessageId
           ? scene.resend : undefined;
         if (resent !== undefined) {
@@ -378,6 +384,10 @@ export function askRoutes(scene: AskScene): Route[] {
         keep("user", body.text);
         Object.assign(kept.messages.at(-1) ?? {}, { clientMessageId: body.clientMessageId });
         if (scene.holdPosts === "unanswered") return new Promise<Response>(() => undefined);
+        if (found[2] !== undefined && scene.nextLost === true) {
+          scene.nextLost = body.clientMessageId ?? "";
+          return new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } }), { headers: { "content-type": "text/event-stream" } });
+        }
         if (found[2] !== undefined && scene.nextDropsWith !== undefined) {
           const dropped = scene.nextDropsWith;
           scene.nextDropsWith = undefined;

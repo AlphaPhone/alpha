@@ -64,6 +64,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
 
   return (
     <Screen
+      data-alpha-clock-sheet=""
       title="New timer"
       detail
       data-alpha-thin-layer={saving ? undefined : "clock-timer-draft"}

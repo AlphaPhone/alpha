@@ -288,7 +288,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
             />
           </form>
         </FilesCard>
-        <FilesCard screen={privateFile ? "withheld" : undefined} open={detailsOpen} thinReadOnlyLayer={thinDetails}
+        <FilesCard screen={privateFile ? "withheld" : "reviewed"} open={detailsOpen} thinReadOnlyLayer={thinDetails}
           readOnlyScreen={thinDetails === undefined ? undefined : { label: "File details", ref: detailsRef }}
           onOpenChange={(open) => { if (!open) closeDetails(); }} title={name}>
           <dl aria-label="File details" data-screen-withheld="" className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-base">

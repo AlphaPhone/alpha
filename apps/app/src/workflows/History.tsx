@@ -1,6 +1,7 @@
 // spec/app/workflows/sheet.md, "Story: See a workflow's history"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"
 import type { WorkflowRun } from "@elizaos/plugin-workflow-client";
-import { use, useSyncExternalStore } from "react";
+import { Effect } from "effect";
+import { use, useRef, useSyncExternalStore } from "react";
 import { Alert, Button, Spinner, cn, focusRing } from "@repo/ui";
 import { Check, ChevronRight, CircleAlert, Clock, Minus, Play, Sparkles, Square, Volume2, VolumeX, X } from "lucide-react";
 import { type Event, type Sheet, canRefreshRun, maxPage, newerVersion, readMore, refreshRun } from "../../gen/app__workflows__sheet.ts";
@@ -138,6 +139,7 @@ export function History({ runtime, row, owner }: HistoryProps) {
   const definition = useWorkflow(runtime).state;
   const runs = useRuns(runtime).state;
   const approvals = useApprovals(runtime).state;
+  const retryGuardRef = useRef<((latest: Sheet) => boolean) | undefined>(undefined);
   const state = sheet.state;
   if (state === undefined || state.owner !== owner) return <Spinner aria-label="Reading runs" />;
   const opened = history.opened?.number === state.runId ? history.opened : undefined;
@@ -161,11 +163,10 @@ export function History({ runtime, row, owner }: HistoryProps) {
   const offersRetry = ordinaryHistory && state.status === "Done" && state.output.status === "Failed" && state.text === "NoOutput"
     && !opened && listedRun?.finished === true && state.speech.outcome !== "Sent" && !reviewInRun && sheet.can(retry);
   const runRevision = offersDone || offersRetry ? `${state.runId}/${state.output.ticket}` : undefined;
-  let retryGuard: ((latest: Sheet) => boolean) | undefined;
   const pressRetry = () => {
-    const current = retryGuard;
-    retryGuard = undefined;
-    if (sheet.can(retry)) void runtime.runPromiseExit(Machine.use((machine) => machine.send(retry, current)));
+    const current = retryGuardRef.current;
+    retryGuardRef.current = undefined;
+    if (sheet.can(retry)) void runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(retry, current)));
   };
   const bindRetry = (button: HTMLButtonElement | null) => {
     if (!button || !offersRetry || listedRun === undefined || runRevision === undefined) return undefined;
@@ -173,15 +174,15 @@ export function History({ runtime, row, owner }: HistoryProps) {
       const pane = button.closest("[data-alpha-thin-layer='workflows-run-details']");
       const failure = button.closest("[role='status']");
       if (!pane || !failure || pane.getAttribute("data-alpha-draft-revision") !== runRevision) return undefined;
-      const read = () => runtime.runSync(Machine.use((machine) => machine.get()));
+      const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
       const words = runtime.runSync(HistoryWordsPort);
       const sameRun = (latest: Sheet, current: typeof history) =>
         latest.owner === owner && latest.history.status === "Loaded" && latest.history.ticket === state.history.ticket
         && latest.shown === state.shown && latest.runId === state.runId && latest.status === "Done"
         && latest.version === state.version && latest.newest === state.newest && latest.speech.outcome !== "Sent"
         && current.owner === owner && current.row === row.number && current.all === history.all
-        && sameWorkflow(runtime.runSync(WorkflowMachine.use((machine) => machine.get())), runtime.runSync(RunsMachine.use((machine) => machine.get())))
-        && !reviewsRun(runtime.runSync(ApprovalsMachine.use((machine) => machine.get())), latest.runId);
+        && sameWorkflow(runtime.runSync(Effect.flatMap(WorkflowMachine, (machine) => machine.get())), runtime.runSync(Effect.flatMap(RunsMachine, (machine) => machine.get())))
+        && !reviewsRun(runtime.runSync(Effect.flatMap(ApprovalsMachine, (machine) => machine.get())), latest.runId);
       const current = (latest: Sheet) => {
         const shown = words.snapshot();
         return latest.output.status === "Failed" && latest.output.ticket === state.output.ticket && latest.text === "NoOutput"
@@ -191,7 +192,7 @@ export function History({ runtime, row, owner }: HistoryProps) {
       if (!current(before) || !canRefreshRun(before)) return undefined;
       const next = refreshRun(before).state.output.ticket;
       const expected = `${before.runId}/${next}`;
-      retryGuard = current;
+      retryGuardRef.current = current;
       return (arrived) => {
         const after = read();
         const shown = words.snapshot();
