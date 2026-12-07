@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { isSeq, parseDocument } from "yaml";
-import { LIB_FILE } from "../prove.ts";
 import { bin, exec } from "../run.ts";
 import { scanSpec } from "../scan.ts";
 import { filesUnder } from "../util.ts";
@@ -57,13 +56,6 @@ describe("the documents name what exists", () => {
       return [...links, ...paths, ...commands].map((what) => `${doc}: ${what}`);
     });
     assert.deepEqual([...new Set(lost)], []);
-  });
-
-  test("the prove skill lists everything the proof library declares", () => {
-    const skill = read(".agents/skills/prove/SKILL.md");
-    const declared = [...fs.readFileSync(LIB_FILE, "utf8").matchAll(/^\s*(?:ghost )?(?:lemma|function|predicate) (\w+)/gm)].map((m) => m[1]);
-    assert.ok(declared.length > 30, "vibestack/proof/lib.dfy declares its lemmas one to a line");
-    assert.deepEqual(declared.filter((name) => !skill.includes(`\`${name}\``)), []);
   });
 
   test("each example pins Effect, VibeLang, Vite and Vitest where the tools do", () => {

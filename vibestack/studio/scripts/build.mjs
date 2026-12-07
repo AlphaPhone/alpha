@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { promisify } from "node:util";
@@ -18,15 +19,14 @@ const scratchDir = path.join(studioDir, ".vibe", "server-build");
 const compiledOutDir = path.join(scratchDir, "out");
 const declarationsDir = path.join(scratchDir, "declarations");
 const buildTsconfig = path.join(scratchDir, "tsconfig.json");
+const requireFromStudio = createRequire(path.join(studioDir, "package.json"));
 
-function findBin(name) {
-  const exe = process.platform === "win32" ? `${name}.cmd` : name;
-  for (let dir = studioDir; ; dir = path.dirname(dir)) {
-    const candidate = path.join(dir, "node_modules", ".bin", exe);
-    if (fs.existsSync(candidate)) return candidate;
-    if (dir === path.dirname(dir)) break;
-  }
-  return exe;
+function resolveVibelangBin() {
+  const pkgPath = requireFromStudio.resolve("vibelang/package.json");
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+  const rel = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.vibelang;
+  if (!rel) throw new Error(`vibelang package at ${pkgPath} declares no bin entry`);
+  return path.resolve(path.dirname(pkgPath), rel);
 }
 
 fs.mkdirSync(distDir, { recursive: true });
@@ -86,7 +86,7 @@ if (!fs.existsSync(buildTsconfig) || fs.readFileSync(buildTsconfig, "utf8") !== 
   fs.writeFileSync(buildTsconfig, tsconfigText);
 }
 
-const { stdout, stderr } = await execFileAsync(findBin("vibelang"), ["-p", buildTsconfig], {
+const { stdout, stderr } = await execFileAsync(process.execPath, [resolveVibelangBin(), "-p", buildTsconfig], {
   cwd: studioDir,
   maxBuffer: 16 * 1024 * 1024,
 });
