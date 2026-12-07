@@ -213,6 +213,9 @@ public final class AlphaFloatingOverlayController implements
 
     record PillEntry(String token, PillAction action, long expires) {}
 
+    private record ComposerVisit(Object presentation, AlphaVoiceInteractionSession.CoreAssistVisit assist,
+                                 LinearLayout sheet, EditText field) {}
+
     private static final Object INSTANCE_LOCK = new Object();
     private static volatile AlphaFloatingOverlayController instance;
 
@@ -293,6 +296,7 @@ public final class AlphaFloatingOverlayController implements
     private Consumer<Boolean> pendingScreenReview;
     private Object screenFocusYield;
     private Mode mode = Mode.HIDDEN;
+    private Object sheetPresentation;
     private OverlayPalette activePalette = LIGHT_PALETTE;
     private boolean voiceListening;
     private volatile boolean seeScreenEnabled = true;
@@ -940,6 +944,7 @@ public final class AlphaFloatingOverlayController implements
         sendButton = null;
         activeAssistantBubble = null;
         mode = Mode.HIDDEN;
+        sheetPresentation = null;
     }
 
     private View buildRootHierarchy(Context hostContext) {
@@ -1384,14 +1389,12 @@ public final class AlphaFloatingOverlayController implements
         if (request.length() == separator) return true;
         if (request.charAt(separator) != ' ') return false;
         String literal = request.substring(separator + 1);
-        EditText composer = inputField;
-        View sheet = sheetCard;
-        var visit = coreAssistVisit;
-        if (literal.isBlank() || !composerCanBeFilled(composer, sheet, visit)
-            || !TextUtils.equals(composer.getText(), request)) return true;
+        var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
+        EditText composer = visit.field();
+        if (literal.isBlank() || !composerCanBeFilled(visit) || !TextUtils.equals(composer.getText(), request)) return true;
         var window = composer.getWindowToken();
         composer.setText(literal);
-        if (!composerCanBeFilled(composer, sheet, visit) || composer.getWindowToken() != window) return true;
+        if (!composerCanBeFilled(visit) || composer.getWindowToken() != window) return true;
         if (!TextUtils.equals(composer.getText(), literal)) {
             composer.setText(request);
             composer.setSelection(composer.length());
@@ -1403,10 +1406,14 @@ public final class AlphaFloatingOverlayController implements
         return true;
     }
 
-    private boolean composerCanBeFilled(EditText composer, View sheet, AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+    private boolean composerCanBeFilled(ComposerVisit visit) {
+        var composer = visit.field();
+        var sheet = visit.sheet();
+        var assist = visit.assist();
         return mode == Mode.SHEET && seeScreenEnabled && !turnInFlight && pendingScreenReview == null && screenFocusYield == null
             && pendingLeasePackage.isEmpty() && !keyguardHidden && !sensitiveHidden && !isDeviceLocked()
-            && visit != null && coreAssistVisit == visit && visit.open() && sheet == sheetCard && composer == inputField
+            && visit.presentation() != null && visit.presentation() == sheetPresentation
+            && assist == coreAssistVisit && (assist == null || assist.open()) && sheet == sheetCard && composer == inputField
             && shownOnSheet(sheet) && shownOnSheet(composer) && composer.isEnabled()
             && sheet.getWindowToken() != null && sheet.getWindowToken() == composer.getWindowToken();
     }
@@ -1483,6 +1490,7 @@ public final class AlphaFloatingOverlayController implements
         pendingTransientSurface = false;
         if (mode == Mode.SHEET && next != Mode.SHEET) endAssist();
         mode = next;
+        sheetPresentation = next == Mode.SHEET ? new Object() : null;
         if (pillContainer != null) {
             pillContainer.setVisibility(next == Mode.SHEET ? View.GONE : View.VISIBLE);
         }

@@ -828,6 +828,9 @@ composer with the literal value. It confirms only after reading that value
 back from the mounted composer. Turning off See screen, covering or retiring
 the sheet, or starting a review withholds the fill. The value remains a
 draft in the owner's field and the local confirmation does not repeat it.
+An ordinary Core sheet can fill its own field even when the app behind it
+cannot supply an Assist description. A retired Assist visit cannot carry a
+fill into a newly opened sheet.
 These local requests send no chat turn and read no app behind the sheet. The
 launcher and Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to

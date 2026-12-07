@@ -80,6 +80,17 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(staleCommand, composer.getText().toString());
             assertEquals(1, messages.getChildCount());
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+
+            callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.PILL));
+            callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
+            String fallbackLiteral = "Local draft while the app screen is hidden";
+            composer.setText("Fill Message Alpha with " + fallbackLiteral);
+            assertTrue(send.performClick());
+            assertEquals(fallbackLiteral, composer.getText().toString());
+            assertEquals(fallbackLiteral, watched.get());
+            assertEquals(2, messages.getChildCount());
+            assertEquals("Filled Message Alpha.", ((TextView) messages.getChildAt(1)).getText());
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
         }
     }
 }
