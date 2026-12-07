@@ -169,7 +169,8 @@ a viewer that says how to zoom, pan and browse.
 The owner opens an item Photos lists. The agent opens only an item listed
 in the Photos the owner is looking at, never from the lock screen and never
 while a change of the agent's waits for the owner; neither replaces an item
-being edited.
+being edited. When asked for the newest item, Photos opens the highest numbered
+item in the current grid that matches the requested media kind, if given.
 
 ```quint
 pure def reading(photo: int, v: Viewer): Done =
@@ -186,6 +187,9 @@ pure def canOpenItem(s: Viewer, photo: int, listed: bool, secure: bool, only: Se
 
 pure def openItem(s: Viewer, photo: int, listed: bool, secure: bool, only: Set[int], reviewing: bool, origin: ViewerOrigin, by: Actor): Done =
   reading(photo, { ...s, secure: secure, scope: if (secure) only else Set(), openedBy: by, origin: origin, listed: listed })
+
+pure def newestListed(matching: List[int]): int =
+  matching.foldl(0, (newest, photo) => if (photo > newest) photo else newest)
 
 pure def alwaysOpensOnlyWhatPhotosLists(s: Viewer): bool =
   (s.open != 0 implies s.listed) and ((s.open != 0 and s.openedBy == Agent) implies not(s.secure))

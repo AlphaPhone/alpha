@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.NavPolicyMode
 import ai.alphacompute.nativeipc.ThemesAndNavState
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
@@ -47,6 +48,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
+private const val MATERIAL_ROW = "dynamic_group"
+private const val CURATED_ROWS = "curated_grid"
+private const val NAVIGATION_ROWS = "nav_group"
+
 /**
  * Screen 5: Themes & Navigation - Android Wallpaper & Style inspired selector offering
  * Material You Dynamic Color + all 6 curated full-OS OKLCH theme packs (switching live!),
@@ -55,30 +60,39 @@ import androidx.compose.ui.unit.dp
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ThemesScreen(
+internal fun ThemesScreen(
     state: ThemesAndNavState,
     onBack: () -> Unit,
-    onSelectTheme: (AlphaThemeMode) -> Unit,
+    onSelectTheme: (AlphaThemeMode, Boolean) -> Boolean,
     onSelectNavMode: (NavPolicyMode) -> Unit,
+    choices: VisibleSettingsChoices,
 ) {
     val paletteRows = AlphaThemeRegistry.allCuratedPalettes.chunked(2)
 
+    @Composable
+    fun trackTheme(itemKey: String, mode: AlphaThemeMode): Modifier {
+        val select = VisibleSettingsChoices.Change.Select(true) { onSelectTheme(mode, true) }
+        return choices.track(itemKey, mode.displayName, state.activeThemeMode == mode, select.takeUnless { state.osOverlaysSupported })
+    }
+
     AndroidSettingsScaffold(
-        title = "Themes & navigation",
+        title = NativeSettingsScreen.Panel.THEMES.title,
         onNavigateBack = onBack,
+        listState = choices.listState,
     ) {
         item(key = "dynamic_header") {
             SettingsSectionHeader(title = "System dynamic color")
         }
 
-        item(key = "dynamic_group") {
+        item(key = MATERIAL_ROW) {
             SettingsCardGroup {
                 item {
                     SettingsRadioRow(
                         title = AlphaThemeMode.MaterialYou.displayName,
                         summary = AlphaThemeMode.MaterialYou.description,
                         selected = state.activeThemeMode == AlphaThemeMode.MaterialYou,
-                        onClick = { onSelectTheme(AlphaThemeMode.MaterialYou) },
+                        onClick = { onSelectTheme(AlphaThemeMode.MaterialYou, false) },
+                        titleModifier = trackTheme(MATERIAL_ROW, AlphaThemeMode.MaterialYou),
                         trailingContent = {
                             QuadrantSwatch(
                                 topLeft = MaterialTheme.colorScheme.primary,
@@ -96,7 +110,7 @@ fun ThemesScreen(
             SettingsSectionHeader(title = "Curated full-OS OKLCH packs")
         }
 
-        item(key = "curated_grid") {
+        item(key = CURATED_ROWS) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -110,8 +124,9 @@ fun ThemesScreen(
                             ThemePackCard(
                                 palette = palette,
                                 selected = state.activeThemeMode == palette.mode,
-                                onClick = { onSelectTheme(palette.mode) },
+                                onClick = { onSelectTheme(palette.mode, false) },
                                 modifier = Modifier.weight(1f),
+                                titleModifier = trackTheme(CURATED_ROWS, palette.mode),
                             )
                         }
                         if (rowPalettes.size == 1) {
@@ -184,7 +199,7 @@ fun ThemesScreen(
             SettingsSectionHeader(title = "System navigation")
         }
 
-        item(key = "nav_group") {
+        item(key = NAVIGATION_ROWS) {
             SettingsCardGroup {
                 NavPolicyMode.entries.forEach { navMode ->
                     item {
@@ -193,6 +208,7 @@ fun ThemesScreen(
                             summary = navMode.summary,
                             selected = state.activeNavMode == navMode,
                             onClick = { onSelectNavMode(navMode) },
+                            titleModifier = choices.track(NAVIGATION_ROWS, navMode.title, state.activeNavMode == navMode),
                         )
                     }
                 }
@@ -218,6 +234,7 @@ private fun ThemePackCard(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    titleModifier: Modifier = Modifier,
 ) {
     val cardColor = AlphaTheme.colors.cardSurface
     val border = if (selected) {
@@ -262,6 +279,7 @@ private fun ThemePackCard(
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = palette.mode.displayName,
+                    modifier = titleModifier,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,

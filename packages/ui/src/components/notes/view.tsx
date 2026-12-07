@@ -4,13 +4,17 @@ import { cn, focusRing } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
 
 export type NoteViewBackProps = {
-  backButtonProps?: Pick<ComponentProps<"button">, "ref"> & { readonly "data-alpha-thin-control": string };
+  backButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
+    readonly "data-alpha-thin-control"?: string;
+    readonly "data-screen-press-receipt"?: string;
+    readonly "data-screen-withheld"?: string;
+  };
 };
 
 type NoteViewFrameProps = Omit<ComponentProps<"section">, "title"> & NoteViewBackProps & {
   title: string;
   menu?: ReactNode;
-  onBack?: () => void;
+  onBack?: (button: HTMLButtonElement) => void;
   bodyClassName?: string;
 };
 
@@ -19,7 +23,8 @@ export function noteViewFrame({ title, menu, onBack, backButtonProps, bodyClassN
   return (
     <section aria-label={title} className={cn("absolute inset-0 z-10 flex flex-col bg-background", className)} {...props}>
       <div className="flex h-13 shrink-0 items-center gap-0.5 px-2">
-        <button {...backButtonProps} type="button" aria-label="Back to notes" onClick={onBack} className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full active:bg-accent")}><ChevronLeft aria-hidden className="size-5.5" /></button>
+        <button {...backButtonProps} type="button" aria-label="Back to notes" onClick={(event) => onBack?.(event.currentTarget)}
+          className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full active:bg-accent")}><ChevronLeft aria-hidden className="size-5.5" /></button>
         <div className="grow" />
         {menu}
       </div>

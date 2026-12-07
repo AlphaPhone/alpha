@@ -1,6 +1,6 @@
 // spec/app/workflows/list.md, "Story: Find a workflow": the words a row shows for when it runs.
 
-const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+export const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 
 /** One instant as every list row and run line words it ("Nov 25, 2026, 4:00 AM"), in the phone's zone. */
 export const instant = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -29,7 +29,7 @@ export function cadence(expression: string): string | undefined {
   if (weekday === "*") return `Every day at ${time}`;
   if (weekday === "1-5") return `Every weekday at ${time}`;
   if (weekday === "0,6") return `Every weekend at ${time}`;
-  if (/^[0-6]$/.test(weekday)) return `Every ${dayNames[Number(weekday)] ?? ""} at ${time}`;
+  if (/^[0-6]$/.test(weekday)) return `Every ${weekdayNames[Number(weekday)] ?? ""} at ${time}`;
   return undefined;
 }
 

@@ -11,7 +11,10 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
 import java.util.function.Consumer
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
@@ -21,6 +24,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     protected abstract fun currentScreen(): State?
     protected abstract fun describeScreen(state: State): ScreenSurface?
+    protected open fun screenDescription(state: State): Bundle? = null
 
     protected fun screenRendered(state: State?) {
         if (rendered !== state) screenActions.invalidate()
@@ -43,7 +47,8 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         val caller = screenActionCaller(cancellationSignal)
         val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
         val offer = if (caller == null || cancellationSignal.isCanceled) null else screenActions.offer(caller, state)
-        callback.accept(offer?.targets?.map { target -> screenDirectAction(offer, target) }.orEmpty())
+        val description = if (offer == null) null else state?.let(::screenDescription)
+        callback.accept(offer?.targets?.map { target -> screenDirectAction(offer, target, description) }.orEmpty())
     }
 
     final override fun onPerformDirectAction(
@@ -52,12 +57,19 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         cancellationSignal: CancellationSignal,
         resultListener: Consumer<Bundle>,
     ) {
-        val caller = screenActionCaller(cancellationSignal)
-        val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
-        val input = if (state == null) null else readScreenInput(arguments)
-        val applied = caller != null && state != null && input != null && !cancellationSignal.isCanceled &&
-            screenActions.perform(caller, state, actionId, input)
-        resultListener.accept(Bundle().apply { putString("status", if (applied) "applied" else "refused") })
+        lifecycleScope.launch {
+            val caller = screenActionCaller(cancellationSignal)
+            val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
+            val input = if (state == null) null else readScreenInput(arguments)
+            val applied = if (caller == null || state == null || input == null || cancellationSignal.isCanceled) false
+                else withTimeoutOrNull(3_000) { screenActions.perform(caller, state, actionId, input) }
+            val status = when {
+                applied == false -> "refused"
+                applied == true && screenActionCaller(cancellationSignal) === caller -> "applied"
+                else -> "unconfirmed"
+            }
+            resultListener.accept(Bundle().apply { putString("status", status) })
+        }
     }
 
     private fun screenActionCaller(cancellationSignal: CancellationSignal): VoiceInteractor? {
@@ -75,8 +87,9 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         return caller
     }
 
-    private fun screenDirectAction(offer: ScreenActions.Offer, target: ScreenActions.Target): DirectAction =
+    private fun screenDirectAction(offer: ScreenActions.Offer, target: ScreenActions.Target, description: Bundle?): DirectAction =
         DirectAction.Builder(target.id).setLocusId(LocusId(offer.layer)).setExtras(Bundle().apply {
+            if (description != null) putAll(description)
             putString("protocol", "ai.alphacompute.screen.v1")
             putString("view", offer.view)
             putString("layer", offer.layer)

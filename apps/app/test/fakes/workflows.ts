@@ -1,6 +1,6 @@
 import type { NotificationsNativePlugin, PendingNoticeTap } from "@elizaos/os-bridges";
 import { Effect } from "effect";
-import { type DigestResult, type WorkflowPhoneReview, workflowSha } from "@elizaos/plugin-workflow-client";
+import { type DigestResult, type PhoneWorkflowSpec, type WorkflowPhoneReview, workflowSha } from "@elizaos/plugin-workflow-client";
 import type { NativeDigestSnapshot } from "../../src/platform/hosted-digests.vibe";
 import { answered, type Faked, rejection } from "./phone.ts";
 import { type Route, readJsonBody } from "./routes.ts";
@@ -216,6 +216,7 @@ interface ScheduledTask {
 
 export interface WorkflowsScene {
   catalogGeneration?: 1;
+  generatedDraft?: PhoneWorkflowSpec;
   readonly prompts: Map<string, Prompt>;
   readonly tasks: ScheduledTask[];
   readonly taskActions: Array<{ taskId: string; verb: string }>;
@@ -457,11 +458,14 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
           return Response.json({ receipt: { mutationId: body.mutationId, workflowId, versionId } });
         });
       }
-      // spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"
-      if (url.pathname === "/api/workflow/phone/validate") {
+      // spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
+      const generating = url.pathname === "/api/workflow/phone/generate";
+      if (generating || url.pathname === "/api/workflow/phone/validate") {
         return readJsonBody(request).then(async (body) => {
           if (body.catalogRevision !== catalog.catalogRevision || body.compilerRevision !== catalog.compilerRevision) return Response.json({}, { status: 409 });
-          return Response.json({ spec: body.spec, specDigest: await digest(body.spec), catalogRevision: catalog.catalogRevision, compilerRevision: catalog.compilerRevision, active: false });
+          const spec = generating ? world.generatedDraft : body.spec;
+          if (generating && spec === undefined) return Response.json({}, { status: 422 });
+          return Response.json({ spec, specDigest: await digest(spec), catalogRevision: catalog.catalogRevision, compilerRevision: catalog.compilerRevision, active: false });
         });
       }
       if (url.pathname === "/api/workflow/phone/workflows") {

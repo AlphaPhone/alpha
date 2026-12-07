@@ -102,6 +102,18 @@ function carry(fx: Previous.Effect): Job<Previous.Event, NoteDevice | Agent | Pr
   return answer("read previous notes", listed(fx.ticket, fx.owner), { type: "listed", ticket: fx.ticket, ok: false, olds: [], binned: [] }, phone)
 }
 
+/** Waits for the same read accepted by Previous notes or for that visit to leave. */
+export effect function earlierReadLoaded(request: Previous.Effect): boolean!!(Previous.Machine) {
+  const machine = try Previous.Machine
+  const current = (state: Previous.Previous) => state.showing && state.owner === request.owner && state.asked === request.owner
+    && state.read.ticket === request.ticket
+  const ended = (state: Previous.Previous) => !current(state) || state.read.status !== "Loading"
+  const before = try machine.get()
+  const after = ended(before) ? before : Option.getOrUndefined(Option.flatten(try Effect.timeoutOption(
+    Stream.runHead(Stream.filter(machine.changes, ended)), "4 seconds")))
+  return after !== undefined && current(after) && after.read.status === "Loaded"
+}
+
 /** Read only from the device's previous Notes store, and start clean when ownership changes. */
 export effect function ownerEarlier(owner: number): void!!(Previous.Machine | NoteDevice | EarlierNotes) {
   const previous = try Previous.Machine

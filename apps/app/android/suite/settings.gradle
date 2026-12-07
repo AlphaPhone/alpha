@@ -30,6 +30,7 @@ def elizaAndroidModules = [
     'eliza-calendar': 'calendar',
     'eliza-contacts': 'contacts',
     'eliza-media': 'media',
+    'eliza-voice-io': 'voice-io',
     'eliza-browser-surface': 'browser-surface',
     'eliza-reminders': 'reminders',
     'eliza-messages': 'messages',

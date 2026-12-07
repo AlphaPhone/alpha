@@ -194,7 +194,40 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(turn.consumeActionReview(back));
         assertTrue(turn.consumeActionReview(done));
         assertFalse(turn.consumeActionReview(done));
-        assertEquals(List.of(false, true, true), results);
+        var add = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Add item"));
+        var addPreview = new AlphaNativeScreen.ReviewPreview(UUID.randomUUID().toString(), "Add checklist item", "Checklist “Groceries”. Item “Local peaches”.");
+        turn.prepared(addPreview);
+        turn.review(addPreview.title(), addPreview.detail(), null, results::add);
+        assertFalse(turn.consumeReview(addPreview.nonce()));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(add));
+        assertFalse(turn.consumeReview(UUID.randomUUID().toString()));
+        assertTrue(turn.consumeReview(addPreview.nonce()));
+        assertFalse(turn.consumeReview(addPreview.nonce()));
+        var format = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Turn into text"));
+        String formatDetail = format.draftReviewDetail("notes", "notes-checklist-draft");
+        assertEquals("Notes\n\nThis turns the checklist and pending item into text and can save the note automatically.", formatDetail);
+        turn.review(format.draftReviewTitle(), formatDetail, format, results::add);
+        assertFalse(turn.consumeActionReview(format));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(add));
+        assertTrue(turn.consumeActionReview(format));
+        assertFalse(turn.consumeActionReview(format));
+        var tick = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Check item 2"));
+        var untick = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Uncheck item 2"));
+        String tickDetail = tick.draftReviewDetail("notes", "notes-checklist-draft");
+        assertEquals("Notes\n\nThis changes the item’s checkmark and can save the checklist automatically.", tickDetail);
+        turn.review(tick.draftReviewTitle(), tickDetail, tick, results::add);
+        assertFalse(turn.consumeActionReview(tick));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(untick));
+        assertTrue(turn.consumeActionReview(tick));
+        assertFalse(turn.consumeActionReview(tick));
+        assertEquals(List.of(false, true, true, true, true, true), results);
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

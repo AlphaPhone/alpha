@@ -15,8 +15,10 @@ import type { Voicemail } from "../../gen/app__phone__voicemail.ts";
 import { useMachine as useVoicemail } from "../../gen/app__phone__voicemail.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell } from "../../gen/app__shell.ts";
+import { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
 import { contactChatActionsId } from "../assistant/contact-chat-id.ts";
 import { attachFromContact, searchFromContact } from "../assistant/contact-search.ts";
+import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { returnPhoneTab } from "../comms/index.vibe";
 import { PhoneTabs, telephonyHeader } from "../comms/ui.tsx";
 import { callerInitials, displayNumber } from "../comms/index.vibe";
@@ -50,6 +52,8 @@ const idleList = (state: ContactsState) => readable(state) && state.form === "Sh
 const ordinaryList = (state: ContactsState) => idleList(state) && state.list.status === "Loaded";
 const unfilteredGrantedList = (state: ContactsState) => idleList(state) && state.access.grant === "Granted"
   && !state.sought && state.chip === "Everyone";
+const returnsToKeptList = (state: ContactsState) => readable(state) && shown(state) && state.list.status === "Loaded"
+  && state.form === "Shut" && !state.brought && !state.confirming && !pending(state) && !uncertain(state);
 
 /** What Contacts counts, as the screens read it: told of each change. */
 function useBook(runtime: ContactsProps["runtime"]) {
@@ -189,6 +193,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
     }, listVisit);
   };
   const backVisit = standalone && !editing && cardVisit !== undefined ? listVisit : undefined;
+  const launcherCard = !standalone && !fromPhone && !editing && !state.brought;
   const contactLayer = contactVisit === undefined && backVisit === undefined ? undefined : state.form === "Changing" ? "contacts-edit" : "contacts-detail";
   const phoneTabs = !state.opened && fromPhone;
   const back = firstPageBack ? () => void alpha.back() : undefined;
@@ -237,7 +242,8 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
       data-alpha-thin-ready={state.opened || editing ? contactLayer && cardVisit : listVisit}
       data-alpha-contacts-list-loaded={standalone ? listLoaded : undefined} className="flex min-h-0 flex-1 flex-col">
       <Layers>
-        <Under covered={state.opened || editing} className={dockClearance}>
+        <Under covered={state.opened || editing}
+          data-alpha-contacts-kept-list={!standalone && !fromPhone && state.list.status === "Loaded" ? listVisit : undefined} className={dockClearance}>
           {!phoneTabs && header}
           {!state.opened && notices}
           {!state.opened && state.sought && query !== "" && (
@@ -275,7 +281,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
         </Under>
         {state.opened && <Over inert={editing} aria-hidden={editing || undefined}>
           <div className="flex flex-1 flex-col">{notices}<Card runtime={runtime} safe={safe} route={route}
-            contactVisit={contactLayer === "contacts-detail" ? contactVisit : undefined} backVisit={backVisit} /></div>
+            contactVisit={contactLayer === "contacts-detail" ? contactVisit : undefined} backVisit={backVisit} launcherCard={launcherCard} /></div>
         </Over>}
         {!fromPhone && editor}
       </Layers>
@@ -299,11 +305,43 @@ const MailGlyph = createLucideIcon({ name: "ContactMail", node: [["path", { key:
 const NotesGlyph = createLucideIcon({ name: "NotesGlyph", node: [["path", { key: "page", d: "M4 3h16v18H4zM8 7h8M8 11h8M8 15h5" }]] });
 
 /** One contact as the phone holds it now; compact while Alpha's sheet is open over it. */
-function Card({ runtime, safe, route, contactVisit, backVisit }: ContactsProps & { safe: boolean; route: number | undefined; contactVisit?: string; backVisit?: string }) {
+function Card({ runtime, safe, route, contactVisit, backVisit, launcherCard }: ContactsProps & {
+  safe: boolean; route: number | undefined; contactVisit?: string; backVisit?: string; launcherCard: boolean;
+}) {
   const { state, can, send } = useContacts(runtime, whole, outsideTheForm);
   const compact = useCommsDock(runtime).open;
-  const card = useStore(useBook(runtime), cardOf);
+  const book = useBook(runtime);
+  const card = useStore(book, cardOf);
   if (!state) return null;
+  const close = { type: "closeContact" } as const;
+  const launcherBack = launcherCard && route !== undefined && returnsToKeptList(state) && card?.id === state.contact;
+  const closeCard = (button: HTMLButtonElement) => {
+    if (!launcherBack) { void send(close); return; }
+    const page = button.closest("[data-alpha-shell-page]");
+    const detail = button.closest('[data-alpha-contacts-card-screen][data-state="open"]');
+    const list = page?.querySelector("[data-alpha-contacts-kept-list]");
+    if (!page || !detail || !list) { reportScreenPress(button, Promise.resolve(false)); return; }
+    const held = book.snapshot();
+    const visit = visitOfList(state);
+    const inSameList = (latest: ContactsState) => {
+      const shell = runtime.runSync(Effect.flatMap(ShellMachine, (machine) => machine.get()));
+      const kept = book.snapshot();
+      return shell.route === route && shell.trail.at(-1) === "Contacts" && shell.trail.at(-2) !== "Phone"
+        && shallow(latest.access, state.access) && latest.rows === state.rows && visitOfList(latest) === visit
+        && held.rows === kept.rows && held.rows.length === latest.rows && kept.sought === held.sought && kept.next === held.next
+        && page.contains(list) && list.getAttribute("data-alpha-contacts-kept-list") === visit;
+    };
+    const current = (latest: ContactsState) => returnsToKeptList(latest) && inSameList(latest)
+      && latest.contact === state.contact && latest.card.ticket === state.card.ticket && held.card === card && book.snapshot().card === card
+      && page.contains(detail) && detail.contains(button);
+    const moved = runtime.runPromiseExit(Effect.flatMap(ContactsMachine, (machine) => machine.send(close, current)));
+    reportScreenPress(button, moved.then((result) => Exit.isSuccess(result) && (() => {
+      const latest = runtime.runSync(Effect.flatMap(ContactsMachine, (machine) => machine.get()));
+      const seen = seeScreen(button.ownerDocument);
+      return !detail.isConnected && ordinaryList(latest) && inSameList(latest)
+        && !list.matches('[inert],[aria-hidden="true"]') && seen?.root === page;
+    })));
+  };
   const reach = (how: Reach, number: string) => {
     if (route === undefined) return;
     const request = { how, route, contact: state.contact, card: state.card.ticket, number };
@@ -316,12 +354,13 @@ function Card({ runtime, safe, route, contactVisit, backVisit }: ContactsProps &
   const showing = shown(state) && card !== undefined;
   const initials = card ? callerInitials(card.displayName) : "";
   return (
-    <div data-alpha-contact-detail="" data-alpha-compact={compact} className="flex flex-1 flex-col">
+    <div data-alpha-contact-detail="" data-alpha-contacts-card-screen={launcherCard ? "" : undefined}
+      data-state={launcherCard ? launcherBack ? "open" : "closed" : undefined} data-alpha-compact={compact} className="flex flex-1 flex-col">
       <div data-host-chrome="" className="mt-[var(--alpha-safe-top)] flex min-h-11 items-center gap-1 px-2">
         {can({ type: "returnBrought" }) ? <Button variant="ghost" size="icon" aria-label="Back to messages" onClick={() => void send({ type: "returnBrought" })}><ChevronLeft /></Button>
-          : can({ type: "closeContact" }) && <Button variant="ghost" size="icon" aria-label="Back to contacts"
+          : can(close) && <Button key={launcherBack ? state.card.ticket : undefined} variant="ghost" size="icon" aria-label="Back to contacts"
             data-alpha-thin-control={backVisit === undefined ? undefined : "contacts-list"} data-alpha-thin-ready={backVisit}
-            onClick={() => void send({ type: "closeContact" })}><ChevronLeft /></Button>}
+            data-screen-press-receipt={launcherBack ? "" : undefined} onClick={(event) => closeCard(event.currentTarget)}><ChevronLeft /></Button>}
         {compact && showing && <>
           <span aria-hidden className="mr-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-secondary font-display text-sm">{initials}</span>
           <h1 className="min-w-0 flex-1 truncate font-display text-xl font-light">{card.displayName}</h1>

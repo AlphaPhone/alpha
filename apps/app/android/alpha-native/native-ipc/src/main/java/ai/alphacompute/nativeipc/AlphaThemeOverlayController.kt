@@ -105,9 +105,11 @@ class AlphaThemeOverlayController(
      * When a curated OKLCH pack is selected and AOSP RRO overlays are present, delegates atomic
      * 4-target activation + rollback directly to Phase 1's [AlphaThemeBridge.applyTheme].
      */
-    fun selectTheme(mode: AlphaThemeMode): ThemesAndNavState {
-        val previous = currentState().activeThemeMode
-        val supported = backend.isSupported()
+    fun selectTheme(mode: AlphaThemeMode, localOnly: Boolean = false): ThemesAndNavState {
+        val current = currentState()
+        val supported = current.osOverlaysSupported
+        if (localOnly && supported) return current
+        val previous = current.activeThemeMode
         if (supported && mode.isCuratedPack) {
             val bridge = phase1Bridge
             if (bridge != null) {

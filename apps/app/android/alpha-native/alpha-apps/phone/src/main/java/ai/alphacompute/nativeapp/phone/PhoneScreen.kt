@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.outlined.CallMissed
 import androidx.compose.material.icons.automirrored.outlined.CallReceived
 import androidx.compose.material.icons.automirrored.outlined.Message
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.People
@@ -76,6 +77,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -95,6 +97,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,7 +111,9 @@ fun PhoneScreen(
     onSearchChange: (String) -> Unit,
     onToggleExpandRecent: (String) -> Unit,
     onEnrichRecent: (String) -> Unit,
-    onSelectContact: (ContactEntry?) -> Unit,
+    onSelectContact: (ContactEntry) -> Unit,
+    onCloseContactDetail: (Long) -> Unit,
+    onContactDetailDrawn: (Long, Boolean) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onNewContact: () -> Unit,
     onAddRecentToContacts: (String) -> Unit = {},
@@ -289,12 +295,14 @@ fun PhoneScreen(
         }
     }
 
-    uiState.selectedContact?.let { contact ->
+    uiState.contactDetail?.let { detail ->
+        val contact = detail.contact
         ContactDetailBottomSheet(
-            contact = contact,
+            detail = detail,
             onToggleFavorite = { onToggleFavorite(contact.id) },
             onCall = { onStartCall(contact.phoneNumber, contact.name) },
-            onDismiss = { onSelectContact(null) },
+            onDismiss = { onCloseContactDetail(detail.visit) },
+            onDrawn = onContactDetailDrawn,
         )
     }
 
@@ -989,11 +997,13 @@ private fun KeypadTab(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ContactDetailBottomSheet(
-    contact: ContactEntry,
+    detail: PhoneContactDetail,
     onToggleFavorite: () -> Unit,
     onCall: () -> Unit,
     onDismiss: () -> Unit,
+    onDrawn: (Long, Boolean) -> Unit,
 ) {
+    val contact = detail.contact
     val context = LocalContext.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1006,6 +1016,26 @@ private fun ContactDetailBottomSheet(
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            DisposableEffect(detail.visit) {
+                onDispose { onDrawn(detail.visit, false) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(CONTACT_DETAILS_TITLE, style = MaterialTheme.typography.titleMedium)
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.onGloballyPositioned { close ->
+                        val bounds = close.boundsInWindow()
+                        onDrawn(detail.visit, close.isAttached && !bounds.isEmpty &&
+                            bounds.width + 1 >= close.size.width && bounds.height + 1 >= close.size.height)
+                    },
+                ) {
+                    Icon(Icons.Outlined.Close, contentDescription = CLOSE_CONTACT_DETAILS_LABEL)
+                }
+            }
             ContactMonogramAvatar(name = contact.name, size = 68.dp)
             Spacer(modifier = Modifier.height(12.dp))
             Text(

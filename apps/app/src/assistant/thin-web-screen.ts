@@ -2,9 +2,9 @@
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
-import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenControlVisit, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDraftLayer, walletSectionsLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
-type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence"> & { readonly id?: string };
+type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
 type ReviewOffer = Pick<Offer, "layer" | "revision"> & { readonly controls: readonly { readonly id: string; readonly label: string }[] };
 type Outcome = "applied" | "refused" | "uncertain" | "pending";
@@ -13,7 +13,7 @@ type PrepareOutcome = Prepared | "pending" | "refused";
 type ReviewPlan = {
   readonly title: string;
   readonly detail: string;
-  readonly perform: (current: () => Promise<boolean>) => Promise<Exclude<Outcome, "pending">>;
+  readonly perform: (current: () => Promise<boolean>) => Promise<Exclude<Outcome, "pending"> | ((anchor: Element) => boolean)>;
 };
 type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<ReviewPlan | undefined> };
 type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean | (() => boolean)>;
@@ -23,10 +23,11 @@ type Destination = {
   readonly capture: DestinationReadback;
   readonly source?: string | object;
   readonly settlement?: "local-draft" | "read";
+  readonly alternateLayer?: string;
 };
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
-type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"] } | Press
+type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"]; readonly visit?: object } | Press
   | { readonly kind: "confirmation"; readonly binding: Confirmation };
 type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action; readonly ownerReview: boolean };
 type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SeenControl[] };
@@ -47,6 +48,8 @@ const notesScopeBoundary = `[${layerMarker}],[${descriptionMarker}],[${readiness
 const actionTurnLimitMillis = 180_000;
 const maxOfferBytes = 8_192;
 const maxControls = 60;
+const checklistItemLabel = /^Item(?: \((?:[2-9]|[1-9][0-9]{1,8})\))?$/u;
+const checklistTickLabel = /^(?:Check|Uncheck) item [1-9][0-9]{0,8}$/u;
 const reviews = new WeakMap<Element, ReviewBinding>();
 const confirmations = new WeakMap<Element, Confirmation>();
 const destinations = new WeakMap<Element, Destination>();
@@ -54,8 +57,9 @@ const destinations = new WeakMap<Element, Destination>();
 /** Binds the mounted destination to the control. An exact source keeps the binding current through an equivalent redraw. */
 export function thinScreenDestination(
   element: HTMLElement, capture: DestinationReadback, source?: Destination["source"], settlement?: Destination["settlement"],
+  alternateLayer?: Destination["alternateLayer"],
 ): () => void {
-  const binding = { capture, source, settlement };
+  const binding = { capture, source, settlement, alternateLayer };
   destinations.set(element, binding);
   return () => { if (destinations.get(element) === binding) destinations.delete(element); };
 }
@@ -86,7 +90,8 @@ export interface ThinWebScreenBridge {
 function shown(node: HTMLElement, view: string): Displayed | undefined {
   const seen = seeScreen(node.ownerDocument);
   const root = seen?.root;
-  if (!seen || !root || !node.contains(root)) return undefined;
+  if (!seen || !root || !node.contains(root)
+    || (view === "wallet" && seen.layer !== walletSectionsLayer && seen.layer !== walletPassDraftLayer)) return undefined;
   const anchor = root.hasAttribute(layerMarker) ? root : seen.layer === undefined ? Array.from(root.querySelectorAll(`[${layerMarker}]`))
     .filter((entry) => entry.closest("[hidden],[inert],[aria-hidden='true'],[data-state='closed']") === null
       && (entry.checkVisibility?.() ?? entry.getClientRects().length > 0)).at(-1) : undefined;
@@ -94,15 +99,21 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
   if (!anchor || !layer || !layer.startsWith(`${view}-`) || !/^[a-z][a-z0-9-]{0,79}$/u.test(layer)) return undefined;
   const visit = seen.layer === undefined ? undefined : layerVisit(root);
   if (seen.layer !== undefined && visit === undefined) return undefined;
-  const controls = seen.controls.filter(({ element, near }) => near && anchor.contains(element) && element.hasAttribute(controlMarker)
-    && !isScreenTargetProtected(element)).slice(0, maxControls);
+  const listbox = anchor.getAttribute("role") === "listbox" ? anchor.getBoundingClientRect() : undefined;
+  const controls = seen.controls.filter(({ element, near }) => {
+    if (!near || !anchor.contains(element) || !element.hasAttribute(controlMarker) || isScreenTargetProtected(element)) return false;
+    if (listbox === undefined) return true;
+    const box = element.getBoundingClientRect();
+    return box.left < listbox.right && box.right > listbox.left && box.top < listbox.bottom && box.bottom > listbox.top;
+  }).slice(0, maxControls);
   return { seen, anchor, layer, ...(visit === undefined ? {} : { visit }), controls };
 }
 
-function actionOf({ control, element }: SeenControl): Action | undefined {
-  if (screenControlRun(control, false) !== "ControlRunsNow") return undefined;
+function actionOf({ control, element }: SeenControl, ownerReview: boolean): Action | undefined {
+  if (screenObserveOnly(element) || screenControlRun(control, ownerReview) !== "ControlRunsNow") return undefined;
   if (control.role === "field") {
-    return element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill", value: control.value } : undefined;
+    const visit = screenControlVisit(element);
+    return visit !== false && element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill", value: control.value, visit } : undefined;
   }
   const binding = confirmations.get(element);
   if (binding !== undefined || cameraSettingOf(element) !== null) {
@@ -117,24 +128,28 @@ function actionOf({ control, element }: SeenControl): Action | undefined {
   return undefined;
 }
 
+function preparedConsequence(view: string, layer: string, label: string): "destructive" | "outward" {
+  return view === "workflows" && layer === "workflows-generated-draft" && label === "Use draft" ? "destructive" : "outward";
+}
+
 function sameAction(one: Action, other: Action): boolean {
   if (one.kind === "confirmation") return other.kind === one.kind && other.binding.witness === one.binding.witness;
   if (one.kind === "navigation") {
     if (other.kind !== one.kind || other.layer !== one.layer || other.witness !== one.witness) return false;
     const previous = one.destination;
     const current = other.destination;
-    if (previous?.settlement !== current?.settlement) return false;
+    if (previous?.settlement !== current?.settlement || previous?.alternateLayer !== current?.alternateLayer) return false;
     return previous?.source !== undefined || current?.source !== undefined
       ? previous?.source === current?.source
       : previous?.capture === current?.capture;
   }
   if (one.kind === "selection") return other.kind === one.kind && other.element === one.element && other.value === one.value;
-  return other.kind === one.kind && other.value === one.value;
+  return other.kind === one.kind && other.value === one.value && other.visit === one.visit;
 }
 
 function pressedOn(screen: Displayed, press: Press, from: Displayed): boolean {
   if (press.kind === "navigation") {
-    return screen.layer === press.layer && (press.witness === null
+    return (screen.layer === press.layer || screen.layer === press.destination?.alternateLayer) && (press.witness === null
       || (screen.anchor === from.anchor && screen.anchor.getAttribute(readinessMarker) === press.witness));
   }
   const current = screen.controls.find(({ element }) => element === press.element);
@@ -151,6 +166,11 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
 
 function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
   if (view === "notes" && (layer === "notes-editor" || layer === "notes-checklist-draft") && role === "button" && label === "Done") return "destructive";
+  if (view === "notes" && layer === "notes-checklist-draft" && role === "button"
+    && (label === "Back to notes" || label === "Turn into text")) return "destructive";
+  if (view === "notes" && layer === "notes-checklist-draft" && role === "field"
+    && (label === "Title" || checklistItemLabel.test(label))) return "outward";
+  if (view === "notes" && layer === "notes-checklist-draft" && role === "toggle" && checklistTickLabel.test(label)) return "destructive";
   if (view === "notes" && layer === "notes-editor") {
     if (role === "field" && (label === "Title" || label === "Note")) return "outward";
     if (role === "button" && label === "Back to notes") return "destructive";
@@ -204,7 +224,7 @@ function notesNeighborsChanged(shelf: Element, button: Element, record: Mutation
 export function exposeThinWebScreen(node: HTMLElement, view: string): (() => void) | undefined {
   const host = node.ownerDocument.defaultView;
   const wireView = view.toLowerCase();
-  if (!host || screenWithheld(wireView)) return undefined;
+  if (!host || (wireView !== "wallet" && screenWithheld(wireView))) return undefined;
   const surface: Window & { alphaThinScreen?: ThinWebScreenBridge } = host;
   const current = () => node.isConnected && node.dataset.alphaView === view && node.ownerDocument.visibilityState === "visible" ? shown(node, wireView) : undefined;
   let revision = 0;
@@ -249,8 +269,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
     return status(id);
   };
   observer.observe(node, { subtree: true, childList: true, attributes: true,
-    attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "data-alpha-draft", "data-alpha-draft-revision",
-      "data-alpha-sensitive", layerMarker, controlMarker, descriptionMarker, readinessMarker,
+    attributeFilter: ["aria-controls", "aria-disabled", "aria-expanded", "aria-hidden", "aria-selected", "data-alpha-draft", "data-alpha-draft-revision",
+      "data-alpha-sensitive", layerMarker, controlMarker, descriptionMarker, readinessMarker, "data-screen-observe-only",
       "data-screen-withheld", "data-screen-withheld-view", "data-state", "disabled", "hidden", "inert", "open", "placeholder"] });
   node.ownerDocument.addEventListener("visibilitychange", leave);
 
@@ -271,13 +291,15 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         const label = draftField ? "Message" : seen.control.label;
         const reviewed = draftField ? "destructive" : ownerDraftConsequence(wireView, displayed.layer, seen.control);
         const consequence = reviewed ?? seen.control.consequence;
-        const action = actionOf(seen);
+        const action = actionOf(seen, reviewed !== undefined);
         const id = action ? host.crypto.randomUUID() : undefined;
         if (action && id) handles.set(id, { seen, spot: screenSpot(displayed.seen, seen), action, ownerReview: reviewed !== undefined });
-        const binding = role === "button" && consequence === "outward" && screenControlRun(seen.control, true) === "ControlRunsNow"
+        const binding = role === "button" && consequence === preparedConsequence(wireView, displayed.layer, label)
+          && screenControlRun(seen.control, true) === "ControlRunsNow"
           ? reviews.get(seen.element) : undefined;
         if (binding) review.set(host.crypto.randomUUID(), { seen, binding });
         return { role, label, ...(disabled === undefined ? {} : { disabled }), ...(consequence === undefined ? {} : { consequence }),
+          ...(wireView === "wallet" && displayed.layer === walletSectionsLayer && seen.control.value === "selected" ? { value: "selected" } : {}),
           ...(id === undefined ? {} : { id }) };
       });
       const candidate: Offer = { protocol: "ai.alphacompute.screen.v1", view: wireView, layer: displayed.layer, revision: ++revision, controls };
@@ -287,7 +309,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       }
       const offer = controls.length > 0 || displayed.anchor.hasAttribute(descriptionMarker) ? candidate : undefined;
       const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
-        .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled && control.consequence === "outward"));
+        .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled
+          && control.consequence === preparedConsequence(wireView, displayed.layer, label)));
       const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
       const draft = Array.from(handles.values()).some(({ ownerReview }) => ownerReview) ? draftValues(displayed) : undefined;
       const notesOptions = displayed.layer === "notes-list" ? Array.from(handles).find(([, { seen, action, ownerReview }]) =>
@@ -306,7 +329,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       retire();
       const screen = current();
       const live = screen?.controls.find(({ element }) => element === target.seen.element);
-      const action = live && actionOf(live);
+      const action = live && actionOf(live, target.ownerReview);
       if (!screen || !live || !action || !sameVisit(screen, capture)
         || (isMessageComposer(wireView, screen.layer) && !composerControl(wireView, live))
         || (target.ownerReview && draftValues(screen) !== capture.draft)
@@ -317,7 +340,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         const hasLineFeedOrTab = /[\t\n]/u.test(value);
         if (hasLineFeedOrTab && !(live.element instanceof HTMLTextAreaElement)) return "refused";
         const owned = prepareOwnedScreenFill(live.element, value);
-        if (owned === null || (hasLineFeedOrTab && owned !== undefined)) return "refused";
+        if (owned === null || (hasLineFeedOrTab && owned !== undefined && (!owned.acceptsTab || value.includes("\n")))) return "refused";
         if (wireView === "messages" && target.ownerReview && !owned?.retainedField) return "refused";
         const fieldIsCurrent = (latest: Displayed) => sameVisit(latest, capture)
           && latest.controls.some(({ element }) => element === live.element);
@@ -347,7 +370,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         const press = (dispatch?: () => void) => {
           const latest = currentVisit();
           const control = latest?.controls.find(({ element }) => element === live.element);
-          const running = control && actionOf(control);
+          const running = control && actionOf(control, target.ownerReview);
           if (dispatched || !latest || !control || control.control.label !== live.control.label || !running
             || !sameAction(running, action) || screenSpot(latest.seen, control) !== target.spot) return false;
           dispatched = true;
@@ -390,7 +413,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         return !!screen && sameVisit(screen, capture)
           && reviews.get(target.seen.element)?.draft === target.binding.draft
           && screen.controls.some(({ element, control }) => element === target.seen.element && control.role === "button"
-            && control.label === target.seen.control.label && control.consequence === "outward"
+            && control.label === target.seen.control.label && control.consequence === preparedConsequence(wireView, screen.layer, control.label)
             && (!requireEnabled || screenControlRun(control, true) === "ControlRunsNow"));
       };
       if (!currentTarget()) return "refused";
@@ -414,7 +437,14 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const claimed: NonNullable<typeof settling> = { id: nonce, outcome: "pending" };
       settling = claimed;
       void pending.plan.perform(() => new Promise((resolve) => resolve(settling === claimed && pending.current(false)))).then(
-        (outcome) => { claimed.outcome = outcome; }, () => { claimed.outcome = "uncertain"; },
+        (outcome) => {
+          if (typeof outcome !== "function") {
+            claimed.outcome = outcome;
+          } else if (settling === claimed) {
+            settling = undefined;
+            confirmReadback(nonce, (latest) => outcome(latest.anchor), 4_000);
+          }
+        }, () => { claimed.outcome = "uncertain"; },
       );
       return "pending";
     },

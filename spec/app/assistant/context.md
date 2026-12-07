@@ -576,14 +576,39 @@ Done in a saved text note or checklist requires approval because closing
 can save changes. The approved action uses the editor's own Done button
 and confirms the return to the same Notes list. It does not report the
 outcome of a save.
+Add item on a saved checklist requires approval for the exact pending item.
+The checklist title and pending item appear on the local owner review card.
+The receipt confirms the new row and empty New item field in the same editor.
+The normal Notes writer reports any storage failure separately.
+Back to notes in the saved checklist also requires approval. It keeps the
+ordinary close behavior and confirms the return to that Notes list.
+Turn into text requires approval and confirms the same editor showing the
+converted text. The contents stay out of the screen description and the
+normal writer handles saving the new format.
+Turn into checklist uses the Notes APK’s local review of all resulting items
+and confirms that the same saved note editor draws them. The resident receives
+only the action label. If the complete result cannot be reviewed or the text
+draft changes, Ask Alpha does not convert it.
+The newly converted checklist can still be identified while its writer is
+busy. During that time Notes can withhold the edit controls and show only the
+fixed Checklist label.
+Filling Title on a saved checklist also needs approval for the exact
+replacement. The receipt checks the same Title field while the items stay
+in place. The title value stays out of screen descriptions.
+An approved fill of an existing checklist Item changes that row's text while
+keeping its tick and the neighboring rows. The Item labels distinguish the
+rows by order without carrying the previous text in the description.
+Check item and Uncheck item need approval for one row and confirm its visible
+checkmark. Their labels use the row’s position and keep its text on the phone.
 Note titles, contents, privately entered values, recording, linked
 editors, deletion, and review surfaces stay on the phone.
-In the current saved plain-text editor, Ask Alpha can press More and
-describe the fixed Note actions title. The menu's actions remain with
-the owner.
-When the owner opens Share from a saved note editor, Ask Alpha can
-describe Share and press Close share. Closing returns to the same Note
-actions menu and leaves the note and share destinations with the owner.
+In the current saved plain-text or checklist editor, Ask Alpha can press
+More, read the fixed Note actions title, and press Share note to open the
+local preview. Close share returns to the same mounted Note actions menu.
+The owner chooses the destination from the preview.
+In a saved voice note, Close share returns to the same voice note and its
+More control during or after playback. The action leaves playback and all
+share destinations with the owner.
 An owner-opened link note or idle voice note can offer More and Back to notes.
 More reports the fixed Note actions title while its choices stay with the
 owner. Back returns to the same loaded list. Neither action opens a link
@@ -592,6 +617,12 @@ Ask Alpha can see the fixed Voice note title and press Play recording or
 Stop recording playback for the current saved voice note. The receipt waits
 for the phone to confirm that the same recording has started or stopped and
 then for the note to display the corresponding Stop or Play control.
+When a saved voice note already has an unadded transcript, Ask Alpha can
+press Review transcript and Cancel whether the same recording is at rest or
+playing. The Notes APK shares the review title and Cancel. The receipt
+confirms the same note and staged transcript after dismissal, keeping the
+contents with the owner. Playback continues on the same request or finishes
+on its own.
 The packaged WebView Clock app can offer Add city from World Clock and
 Search cities from the open city picker. Filling the field filters the
 picker without adding a city or sharing the search value.
@@ -652,8 +683,43 @@ name, count or image.
 The native Alpha OS Settings hub offers its visible Phone Use & APK
 Control, Notification summaries, Sandboxed Google Play, and Themes &
 navigation links as navigation buttons. Each subpage offers Back once it
-is visible. A Phone Use profile review withholds the offer. Settings
-authorization stays at the owner surface.
+is visible. A Phone Use profile preview replaces the parent offer. Settings
+authorization stays at the owner surface. In Themes & navigation, Ask
+Alpha describes the fully visible choice labels and their drawn selection.
+Scrolling out of those labels or a selection change retires the earlier
+description. When the phone saves appearance locally, Ask Alpha can press
+one fully visible theme through its selector. The same mounted row must
+show the chosen theme before Alpha confirms the change. The owner handles
+system overlay and navigation policy changes and checks system overlay status.
+The native Notifications page describes the fully visible shade switches
+and summarization modes with their drawn state. Ask Alpha can press Smart
+bundles and confirms after the same switch shows the new setting. The
+owner controls summarization, model routing and per-app notification access.
+Phone Use reports its visible accessibility switch and execution display
+choices with their drawn state. Ask Alpha can open the visible **Preview
+diff for Focus Mode** or **Preview diff for Recording Mode** through the
+same handler as the owner's button. The phone confirms only when the
+matching preview heading is visible on the same Phone Use page. When that
+heading and **Cancel** are fully visible, Ask Alpha can name the heading and
+press **Cancel** for that exact opening through the owner's dismiss handler.
+It confirms after the preview clears on the same Phone Use visit and leaves
+the active profile and settings unchanged. The diff contents, Apply and
+restore stay with the owner. Sandboxed Play reports its visible install
+or removal controls and the state shown on the install button. These
+installation and removal controls stay with the owner. Ask Alpha can use
+Back from either uncovered page.
+Private setting values, package audit details and installation errors stay
+in native Settings.
+In native Messages, Attach opens the options on the current ordinary
+conversation. The options offer Close attachments. Alpha waits for the
+sheet to appear or for the same composer to return, with the unsent
+message intact. The options never offer an attachment send, expose
+conversation contents or bypass withholding for verification messages.
+When the owner opens native Phone contact details, Ask Alpha reports the
+fixed title and the visible Close contact details button. The press
+dismisses that exact sheet and confirms after the same search and tab
+return. Contact details and call and favorite controls stay with the
+owner.
 In packaged Files, Create on an open
 new-folder draft can prepare a review for the elected Alpha assistant. The
 card shows the owner the exact proposed name and parent. Its words and
@@ -744,8 +810,19 @@ screen is on and the sheet and foreground activity stay current. A pill tap
 that cannot open that session still opens ordinary chat. The same
 rule applies to native Phone navigation, search and new contact drafts. Core
 reads the offer when the owner sends and gives the resident the same
-view and revision in both the observation and the description. Closing
-the sheet or turning See screen off ends that permission. The launcher and
+view and revision in both the observation and the description. Opening the
+native sheet can start WebView engine preparation asynchronously on an owned
+view. The hidden screen worker opens when a live request needs it after the
+engine is ready. A request retired during startup cannot reach that worker.
+Closing
+the sheet or turning See screen off ends that permission. The complete
+owner request **Hide Ask Alpha** or **Press Hide Ask Alpha** uses the
+visible Hide control of the current floating sheet when it is idle and
+unlocked. It closes that sheet through the same handler as tapping Hide.
+**What controls are on the Ask Alpha sheet?** uses the current sheet's
+drawn header and composer to name their visible controls and the screen
+sharing setting. This local answer reads only those controls. Neither
+request sends a chat turn or reads the app behind the sheet. The launcher and
 Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
@@ -810,11 +887,21 @@ from input only while Ask Alpha stands over it is marked
 `data-screen-shown`, and `data-screen-lowers` only while that is Ask Alpha
 at full height). Home under Talk beside it in landscape is described as it
 draws, its controls disabled, since nothing a press does lowers Talk. A
-sensitive screen sends no
-description, and neither do Wallet, Passwords or Approvals, whatever they
-show: a turn from one of those views states its screen sensitive, as a
+sensitive screen sends no description. Passwords and Approvals withhold the
+view: a turn from one of those views states its screen sensitive, as a
 sensitive screen's turn does, so the agent is told the view is private and
-names nothing on it. When there is more than fits, the controls on the visible part of the
+names nothing on it. On the unobstructed Wallet page, the description is
+**Wallet sections**, the visible **Crypto** and **Passes & Cards** tabs and
+their selection. Ask Alpha can press the other tab using the page's own
+selection and confirms after that tab is drawn selected. On **Passes & Cards**,
+its enabled **Add pass** opens the ordinary manual **Add to Passes** sheet.
+Ask Alpha can press **Close add pass** or fill **Pass title** while that manual
+draft is pristine. A fill changes only the retained local input and refuses
+payment-card data. Close returns to the same Passes & Cards tab. The manual
+sheet describes only its fixed title and these controls. Wallet balances,
+addresses, pass contents, payment controls, file import, bank links, barcode,
+NFC, saving and the owner's other Wallet sheets stay outside the description.
+When there is more than fits, the controls on the visible part of the
 screen are kept first, then text is cut, and the description says it was
 cut; a very large page is read only up to a bound, and the description
 says so too.
@@ -839,7 +926,7 @@ and a photo's "Remove from
 favorites" only unmarks it, as "Favorite" marks it again.
 
 ```quint
-type ScreenView = OrdinaryView | HomeView | WithheldView
+type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | WithheldView
 
 pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
   observed and not(sensitive) and shown != WithheldView and peer.takes
@@ -916,6 +1003,9 @@ that names the control ("Press “Delete”") and where it stands (the layer,
 tab and heading in front, the group it sits in, and its fields and their
 contents). The control runs only after the owner approves and only while
 it stands where the card showed it.
+While the screen is current, when Core cannot match a pending screen review
+to a single proposal or prepare its approval card, it tells the owner that
+the card could not be shown and the screen action did not run.
 An Inbox draft field stays bound to the composer session, account and
 draft in front at the time of the request. An offered rewrite also stops
 if that draft's revision changes before approval.
@@ -934,7 +1024,7 @@ when it runs the step, and the model does not check it.
 
 ```quint
 pure def screenStepAllowed(sensitive: bool, shown: ScreenView, stillAsked: bool, explicitHomePress: bool): bool =
-  not(sensitive) and stillAsked and (shown == OrdinaryView or (shown == HomeView and explicitHomePress))
+  not(sensitive) and stillAsked and (shown == OrdinaryView or shown == WalletSections or shown == WalletPassDraft or (shown == HomeView and explicitHomePress))
 
 pure def lawOnlyTheOwnersNamedPressWorksOnHome(peer: Peer, explicitHomePress: bool): bool =
   (describesScreen(true, false, HomeView, peer) iff peer.takes)

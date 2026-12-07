@@ -318,7 +318,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             if (visit != null && component != null && !AlphaFloatingOverlayController.isPermissionController(component.getPackageName())) {
                 visit.admittedOwnedApp = ownedView != null || nativeScreen.isSignedOwnedActivity(component);
             }
-            if (ownedView != null) webViewPool.warmUp();
+            if (ownedView != null) webViewPool.prewarmCoreEngine();
             return;
         }
         String packageName = component == null ? null : component.getPackageName();

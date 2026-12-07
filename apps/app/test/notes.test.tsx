@@ -266,27 +266,23 @@ describe("Notes", () => {
     expect(row?.closest("ul")?.getAttribute("aria-label")).toBe("Recently deleted notes");
     expect(row?.getAttribute("aria-description")).toMatch(/^Deleted /);
     expect(button("Recover")).toBeUndefined();
-    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a row named by the owner's title is not consequential, the view's own Empty still is
-    const consequences = new Map(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence]));
-    expect([consequences.has(deleted.title), consequences.get(deleted.title), consequences.get("Empty Recently deleted"), consequences.has("Back to notes")]).toEqual([true, undefined, "destructive", true]);
+    expect(button("Empty Recently deleted")).toBeDefined();
+    // spec/app/notes/trash.md, "Story: Leave Recently deleted"
+    const observed = seeScreen(document);
+    expect(observed?.controls.map(({ control }) => control)).toEqual([{ role: "button", label: "Back to notes" }]);
+    expect(observed?.text).not.toContain(deleted.title);
 
     await press(deleted.title);
     await until(alpha, runtime, Trash, (state) => state.opened !== 0);
     const dialog = () => document.querySelector("[role=dialog]");
     expect(dialog()?.querySelector("h2")?.textContent).toBe(deleted.title);
     expect(dialog()?.querySelector("p")?.textContent).toMatch(/^Deleted /);
-    expect(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence, control.answers])).toEqual([
-      ["Delete now", "destructive", undefined],
-      ["Recover", undefined, undefined],
-    ]);
+    expect(seeScreen(document)).toMatchObject({ controls: [], text: "" });
 
     await press("Delete now");
     await until(alpha, runtime, Trash, (state) => state.question === "AskErase");
     expect(dialog()?.querySelector("h2")?.textContent).toBe(`Delete “${deleted.title}”?`);
-    expect(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence, control.answers])).toEqual([
-      ["Cancel", undefined, undefined],
-      ["Delete", "destructive", true],
-    ]);
+    expect(seeScreen(document)).toMatchObject({ controls: [], text: "" });
     await press("Cancel");
     await until(alpha, runtime, Trash, (state) => state.question === "NoQuestion" && state.opened !== 0);
     expect(dialog()?.querySelector("h2")?.textContent).toBe(deleted.title);

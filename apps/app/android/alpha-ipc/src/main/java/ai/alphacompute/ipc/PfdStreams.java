@@ -197,6 +197,15 @@ public final class PfdStreams {
         if (!shouldUsePfd(data)) {
             return new Payload(data, null);
         }
+        return pipe(data, pipeFactory, writerExecutor);
+    }
+
+    /** Opens a one-way pipe when the protocol always transfers data outside the Binder message. */
+    public static Payload pipe(byte[] data) throws IOException {
+        return pipe(data, PfdStreams::createAndroidPipe, PIPE_WRITERS);
+    }
+
+    private static Payload pipe(byte[] data, PipeFactory pipeFactory, Executor writerExecutor) throws IOException {
         PipeChannel pipe = pipeFactory.createPipe();
         if (pipe == null) {
             throw new IOException("Failed to create IPC pipe");

@@ -4,7 +4,7 @@ import java.util.UUID
 
 // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 sealed class ScreenControl(val label: String, val role: String) {
-    class Button(label: String, val press: () -> Boolean) : ScreenControl(label, "button")
+    class Button(label: String, val press: suspend () -> Boolean?) : ScreenControl(label, "button")
     class Field(label: String, val multiline: Boolean = false, val fill: (String) -> Boolean) : ScreenControl(label, "field")
 }
 
@@ -51,10 +51,10 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
         return offer
     }
 
-    fun perform(caller: Caller, state: State?, actionId: String, input: ScreenInput): Boolean {
+    suspend fun perform(caller: Caller, state: State?, actionId: String, input: ScreenInput): Boolean? {
         val current = live ?: return false
         if (current.caller !== caller || current.state !== state) return false
-        val run = when (val control = current.controlsById[actionId]) {
+        val run: (suspend () -> Boolean?) = when (val control = current.controlsById[actionId]) {
             is ScreenControl.Button -> control.press.takeIf { input == ScreenInput.Press }
             is ScreenControl.Field -> {
                 val value = (input as? ScreenInput.Fill)?.value ?: return false
@@ -62,7 +62,7 @@ class ScreenActions<Caller : Any, State : Any>(private val describe: (State) -> 
                     it == '\u2028' || it == '\u2029' ||
                         (it.isISOControl() && !(control.multiline && (it == '\t' || it == '\n')))
                 }) return false
-                val fill = { control.fill(value) }
+                val fill: suspend () -> Boolean = { control.fill(value) }
                 fill
             }
             null -> null

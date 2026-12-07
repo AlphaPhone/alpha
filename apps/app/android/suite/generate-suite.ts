@@ -369,7 +369,7 @@ const FLAVOR_PLUGIN_PROFILES: Readonly<Record<string, FlavorPluginProfile>> = {
     ],
   },
   notes: {
-    modules: [":eliza-media"],
+    modules: [":eliza-media", ":eliza-voice-io"],
     sourceDirs: ["src/plugins/notes/java"],
     pluginClasses: [
       "ai.alphacompute.thinapp.ThinNotesPlugin",

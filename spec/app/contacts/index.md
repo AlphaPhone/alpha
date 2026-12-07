@@ -405,9 +405,13 @@ pure def shown(s: Contacts): bool = s.opened and s.card.status == R::Loaded
 
 ### Closing the contact returns to the list
 
-On the standalone loaded contact, Ask Alpha can press Back to contacts to
-return to the same list and filter. The offer covers a read-only contact too,
-keeps its details private, and is withheld during a change or review.
+On a loaded contact in its own Contacts view in Launcher or the standalone
+app, Ask Alpha can press Back to contacts to return to the same list and
+filter. The offer covers a read-only contact too and is withheld during a
+change or review. The Launcher card description uses the fixed Contact
+details title and Back to contacts label. Names, addresses, numbers, notes
+and other card actions stay with the owner. The Launcher press settles when
+that card closes and its same kept list and filter are in front again.
 
 ```quint
 pure def canCloseContact(s: Contacts): bool = s.opened
