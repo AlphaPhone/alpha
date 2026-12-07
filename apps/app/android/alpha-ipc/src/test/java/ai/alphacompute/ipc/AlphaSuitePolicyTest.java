@@ -1095,6 +1095,18 @@ public final class AlphaSuitePolicyTest {
         assertEquals(handle, ThinNotesObservation.offer(files, scannerAction).controls().getFirst().id());
         assertNull(ThinNotesObservation.offer(files, scannerAction.replace("Searchable PDF", "Save PDF")));
         assertNull(ThinNotesObservation.offer(files, scannerAction.replace("\"button\"", "\"field\"")));
+        String correctPage = scannerAction.replace("Searchable PDF", "Correct page 20");
+        assertEquals(handle, ThinNotesObservation.offer(files, correctPage).controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, correctPage.replace("Correct page 20", "Correct page 21")));
+        assertNull(ThinNotesObservation.offer(files, correctPage.replace("files-scan-document", "files-options")));
+        String correction = correctPage.replace("files-scan-document", "files-scan-correction").replace("Correct page 20", "Cancel correction");
+        var correctionReview = ThinNotesObservation.offer(files, correction);
+        assertNotNull(correctionReview);
+        assertEquals("Correct page edges", correctionReview.publicTitle());
+        assertEquals(handle, correctionReview.controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, correction.replace("Cancel correction", "Top left corner")));
+        assertNull(ThinNotesObservation.offer(files, correction.replace("Cancel correction", "Apply")));
+        assertNull(ThinNotesObservation.offer(files, correction.replace("files-scan-correction", "files-options")));
         String searchable = details.replace("files-preview-details", "files-scan-searchable-review").replace("Close details", "Cancel searchable PDF");
         var review = ThinNotesObservation.offer(files, searchable);
         assertNotNull(review);

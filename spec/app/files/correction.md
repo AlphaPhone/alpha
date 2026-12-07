@@ -36,6 +36,13 @@ pure val revisionValues = Set(1, 2, 3)
 
 ### Opening a page asks the worker to find its edges, and each move of a corner, or trying again after a failure, is drawn again
 
+Ask Alpha can open Correct page for an exact visible page in the Files
+scanner when the owner can. It confirms that the editor for that page and
+outline revision opened. Only the editor's title and Cancel correction
+are offered there. Cancel returns to the same scanner and original page
+without applying the correction. Page images and outline coordinates stay
+in the owner’s view.
+
 ```quint
 pure def drawing(detect: bool, s: Correction): Moved =
   val edges = V::revise(V::dismiss(s.edges))

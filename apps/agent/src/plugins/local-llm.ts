@@ -795,6 +795,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["files-copy-to", "Copy to"],
     ["files-move-to", "Move to"],
     ["files-scan-document", "Scan document"],
+    ["files-scan-correction", "Correct page edges"],
     ["files-scan-text", "Scan text"],
     ["files-scan-searchable-review", "Review text"],
     ["files-destination-folder-draft", "New folder"],

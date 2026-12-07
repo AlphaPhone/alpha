@@ -3,11 +3,12 @@ import { Alert, Button, Input, Dialog, DialogContent, DialogTitle, DialogTrigger
 import { Effect, Exit, type Layer } from "effect";
 import { ArrowDown, ArrowUp, Camera, Crop, ImagePlus, Trash2 } from "lucide-react";
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { Machine as CorrectionMachine, type Correction } from "../../gen/app__files__correction.effect.vibe";
 import { useMachine as useCorrection } from "../../gen/app__files__correction.react.ts";
 import { useMachine } from "../../gen/app__files__scan.react.ts";
 import { pageLimit } from "../../gen/app__files__scanDraft.ts";
 import type { Page } from "../../gen/app__files__scanDraft.ts";
-import { canStartSearch, currentSearch, type Event, type Scan as Scanner } from "../../gen/app__files__scan.ts";
+import { canAdd, canStartSearch, currentSearch, type Event, type Scan as Scanner } from "../../gen/app__files__scan.ts";
 import { Machine } from "../../gen/app__files__scan.effect.vibe";
 import { bindScreenControlVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
@@ -16,7 +17,7 @@ import { scanNoteLimit } from "./entries.vibe";
 import { ScanCorrection } from "./ScanCorrection.tsx";
 import { ScanSearchable, searchableReviewLayer } from "./ScanSearchable.tsx";
 import { ScanAssets, addScanImage, editScanLine, noteContent, reviewCalendarEvent, type scan } from "./scan.vibe";
-import { scanActions, scanButton, scanDocumentLayer, scanPageVersions, scanPanel, scanPrimary, scanQuiet, scanText, scanTitle, type ScanLibraryReturn } from "./scan-dialog.ts";
+import { scanActions, scanButton, scanCorrectionLayer, scanDocumentLayer, scanPageVersions, scanPanel, scanPrimary, scanQuiet, scanText, scanTitle, type ScanCorrectionOrigin, type ScanLibraryReturn } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
 
 type Runtime = Layer.Success<typeof scan> | Resident;
@@ -107,12 +108,15 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
   const assetsShelf = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.version()));
   useSyncExternalStore(assetsShelf.subscribe, assetsShelf.snapshot, assetsShelf.snapshot);
   const scannerRef = useRef<HTMLDivElement>(null);
+  const correctionOrigin = useRef<ScanCorrectionOrigin | undefined>(undefined);
   const pageVersions = state === undefined ? "" : scanPageVersions(state.pages);
   const searchVisit = useMemo(() => ({ pageVersions, ticket: state?.search.ticket, origin: state?.origin, images: state?.images,
     attempt: state?.pdf.id, outcome: state?.pdf.outcome }),
   [pageVersions, state?.search.ticket, state?.origin, state?.images, state?.pdf.id, state?.pdf.outcome]);
   const closeVisit = useMemo(() => ({ ticket: state?.keeping.loading.ticket, images: state?.images, edits: state?.keeping.draft.edits }),
     [state?.keeping.loading.ticket, state?.images, state?.keeping.draft.edits]);
+  const correctionVisit = useMemo(() => ({ pageVersions, ticket: state?.keeping.loading.ticket, revision: correction.state?.edges.revision }),
+    [pageVersions, state?.keeping.loading.ticket, correction.state?.edges.revision]);
   if (!state?.open) return null;
   const allowed = (event: Event) => can(event, "Owner");
   const fire = (event: Event) => { if (allowed(event)) void send(event, From.owner); };
@@ -128,6 +132,7 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
   const canLoadDraft = allowed({ type: "askToResume" });
   const canDeleteDraft = allowed({ type: "discardDraft" });
   const searchable = allowed({ type: "startSearch" });
+  const offersCorrection = state.origin === "Document" && correction.state?.image === 0;
   const libraryReturn = showsEmptyDocument(state) && allowed(closeScanner) && returnToFiles?.current?.ticket === state.keeping.loading.ticket
     ? returnToFiles.current : undefined;
   const captureClose = (button: HTMLButtonElement) => {
@@ -202,6 +207,49 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
       return view?.root !== undefined && source.arrived(view.root);
     } : false));
   };
+  const captureCorrection = (button: HTMLButtonElement, image: number) => {
+    const parent = scannerRef.current;
+    const revision = correctionVisit.revision;
+    if (!offersCorrection || parent === null || revision === undefined) return undefined;
+    const readCorrection = () => runtime.runSync(Effect.flatMap(CorrectionMachine, (machine) => machine.get()));
+    const currentScan = () => {
+      const latest = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+      return scannerRef.current === parent && parent.isConnected && latest.open && latest.origin === "Document"
+        && latest.keeping.loading.ticket === correctionVisit.ticket && scanPageVersions(latest.pages) === pageVersions
+        && canAdd(latest, latest.images + 1, image, true, "Phone");
+    };
+    const current = (latest: Correction) => currentScan() && latest.image === 0 && latest.edges.revision === revision
+      && parent.contains(button) && seeScreen(button.ownerDocument)?.root === parent;
+    if (!current(readCorrection())) return undefined;
+    const origin: ScanCorrectionOrigin = { scanner: parent, image, revision: revision + 1, current: currentScan };
+    const arrived = (anchor: Element) => {
+      const latest = readCorrection();
+      return currentScan() && latest.image === image && latest.edges.revision === origin.revision
+        && anchor.matches(`[role="dialog"][data-alpha-thin-layer="${scanCorrectionLayer}"][data-alpha-scan-outline="${origin.revision}"]`);
+    };
+    return { current, arrived, origin };
+  };
+  const bindCorrection = (button: HTMLButtonElement | null, image: number) => {
+    if (!button || !offersCorrection) return;
+    const disposeVisit = bindScreenControlVisit(button, correctionVisit);
+    const disposeDestination = thinScreenDestination(button, () => captureCorrection(button, image)?.arrived, correctionVisit, "read");
+    return () => { disposeVisit(); disposeDestination(); };
+  };
+  const openCorrection = (button: HTMLButtonElement, image: number, trusted: boolean) => {
+    const source = captureCorrection(button, image);
+    const event = { type: "begin", image } as const;
+    if (source === undefined) {
+      if (trusted || !offersCorrection) void correction.send(event, From.owner);
+      else reportScreenPress(button, Promise.resolve(false));
+      return;
+    }
+    correctionOrigin.current = source.origin;
+    const result = runtime.runPromiseExit(Effect.flatMap(CorrectionMachine, (machine) => machine.send(event, From.owner, source.current)));
+    reportScreenPress(button, result.then((exit) => Exit.isSuccess(exit) ? () => {
+      const shown = seeScreen(button.ownerDocument);
+      return shown?.root !== undefined && source.arrived(shown.root);
+    } : false));
+  };
   const links = state.text.links.showing
     ? runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.words(state.text.linksOf.image, state.text.linksOf.edits)))?.links ?? []
     : [];
@@ -211,30 +259,30 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
     <>
     <Dialog open onOpenChange={(open) => { if (!open) fire(closeScanner); }}>
       <DialogContent ref={scannerRef} data-alpha-thin-layer={scannerLayer} data-alpha-scan-ticket={state.keeping.loading.ticket}
-        data-alpha-thin-describe="" aria-describedby={undefined} withAskAlpha={searchable || libraryReturn !== undefined}
+        data-alpha-thin-describe="" aria-describedby={undefined} withAskAlpha={searchable || libraryReturn !== undefined || (offersCorrection && state.pages.length > 0)}
         closeLabel={selectedImage ? "Cancel scan" : "Close document"} closeButtonProps={libraryReturn === undefined ? { "data-screen-withheld": "" } : {
           ref: bindClose, "data-alpha-thin-control": "files-library", "data-screen-press-receipt": "",
           onClick: (event) => { event.preventDefault(); closeDocument(event.currentTarget, event.isTrusted); },
         }}
         className={cn(scanPanel, "shrink-0 overflow-hidden bg-background text-foreground")}>
         <DialogTitle className={cn("shrink-0", scanTitle)}>{selectedImage ? "Scan text" : "Scan document"}</DialogTitle>
-        <div role="region" aria-label="Review details" data-screen-withheld="" className="min-h-0 space-y-4 overflow-y-auto overscroll-contain">
-          <p className="text-sm leading-details text-muted-foreground">
+        <div role="region" aria-label="Review details" data-screen-scrollport="" className="min-h-0 space-y-4 overflow-y-auto overscroll-contain">
+          <p data-screen-withheld="" className="text-sm leading-details text-muted-foreground">
             {selectedImage
               ? <span className="rounded-full bg-secondary px-2.5 py-0.5 text-meta font-semibold">On device</span>
               : state.pages.length === 0 ? "No pages" : `${state.pages.length}/${pageLimit} pages`}
           </p>
-          {state.keeping.broken && <Alert variant="destructive">Saved draft unreadable</Alert>}
+          {state.keeping.broken && <Alert data-screen-withheld="" variant="destructive">Saved draft unreadable</Alert>}
           {allowed({ type: "resume" }) && (
-            <div className="flex items-center justify-between rounded-tile bg-secondary p-3">
+            <div data-screen-withheld="" className="flex items-center justify-between rounded-tile bg-secondary p-3">
               <span>{review ? "Replace these pages with the saved draft?" : "Saved draft"}</span>
               <Button size="sm" onClick={() => fire({ type: "resume" })}>Resume draft</Button>
             </div>
           )}
-          {allowed({ type: "takeTheirs" }) && <Button variant="secondary" size="sm" onClick={() => fire({ type: "takeTheirs" })}>Read saved draft</Button>}
-          {allowed({ type: "keepMine" }) && <Button variant="secondary" size="sm" onClick={() => fire({ type: "keepMine" })}>Keep my pages</Button>}
+          {allowed({ type: "takeTheirs" }) && <Button data-screen-withheld="" variant="secondary" size="sm" onClick={() => fire({ type: "takeTheirs" })}>Read saved draft</Button>}
+          {allowed({ type: "keepMine" }) && <Button data-screen-withheld="" variant="secondary" size="sm" onClick={() => fire({ type: "keepMine" })}>Keep my pages</Button>}
           {ready && (
-            <div className="flex flex-wrap gap-2">
+            <div data-screen-withheld="" className="flex flex-wrap gap-2">
               <PickPage capture replacing={0} selected={selected} label="Capture new page">Capture page</PickPage>
               <PickPage capture={false} replacing={0} selected={selected} label="Add page">Add image</PickPage>
             </div>
@@ -255,7 +303,7 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
                 const earlier = { type: "swapPages", slot: at - 1, earlier: state.pages[at - 1]?.image ?? 0, later: image } as const;
                 const later = { type: "swapPages", slot: at, earlier: image, later: state.pages[at + 1]?.image ?? 0 } as const;
                 const reviewed = !blank && words !== undefined && (
-                  <details open={selectedImage || undefined}>
+                  <details data-screen-withheld="" open={selectedImage || undefined}>
                     <summary className={cn("cursor-pointer rounded-sm font-semibold", focusRing)}>{selectedImage ? "Scanned text" : "Review page text"}</summary>
                     {words.lines.length === 0 ? <p className="whitespace-pre-wrap">{words.text}</p> : words.lines.map((line, index) => (
                       <ScanLineInput
@@ -270,20 +318,25 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
                 );
                 return (
                   <li key={image} className={selectedImage ? "grid gap-4" : "grid gap-3 rounded-lg border border-border p-3"}>
-                    {!selectedImage && <h3 className="font-bold">Page {number}</h3>}
-                    {page !== undefined && <img src={page.uri} alt={selectedImage ? "Selected image" : `Document page ${number}`} className={selectedImage ? "h-40 w-full rounded-frame bg-secondary object-contain" : "h-32.5 w-full object-contain"} loading="lazy" />}
+                    {!selectedImage && <h3 data-screen-withheld="" className="font-bold">Page {number}</h3>}
+                    {page !== undefined && <img data-screen-withheld="" src={page.uri} alt={selectedImage ? "Selected image" : `Document page ${number}`} className={selectedImage ? "h-40 w-full rounded-frame bg-secondary object-contain" : "h-32.5 w-full object-contain"} loading="lazy" />}
                     <div className="flex flex-wrap gap-1 empty:hidden">
                       {!selectedImage && <>
-                        <Button variant="secondary" size="icon" className={pageAction} aria-label={`Move page ${number} earlier`} disabled={!allowed(earlier)} onClick={() => fire(earlier)}><ArrowUp /></Button>
-                        <Button variant="secondary" size="icon" className={pageAction} aria-label={`Move page ${number} later`} disabled={!allowed(later)} onClick={() => fire(later)}><ArrowDown /></Button>
+                        <Button data-screen-withheld="" variant="secondary" size="icon" className={pageAction} aria-label={`Move page ${number} earlier`} disabled={!allowed(earlier)} onClick={() => fire(earlier)}><ArrowUp /></Button>
+                        <Button data-screen-withheld="" variant="secondary" size="icon" className={pageAction} aria-label={`Move page ${number} later`} disabled={!allowed(later)} onClick={() => fire(later)}><ArrowDown /></Button>
                       </>}
-                      {!busy && replace && correction.can(begin, "Owner") && <Button variant="secondary" size="icon" className={pageAction} aria-label={`Correct page ${number}`} onClick={() => void correction.send(begin, From.owner)}><Crop /></Button>}
-                      {replace && <PickPage iconOnly capture={false} replacing={image} selected={selected} label={`Replace page ${number}`}><ImagePlus aria-hidden /></PickPage>}
-                      {replace && <PickPage iconOnly capture replacing={image} selected={selected} label={`Retake page ${number}`}><Camera aria-hidden /></PickPage>}
-                      {!selectedImage && allowed({ type: "remove", image }) && <Button variant="secondary" size="icon" className={pageAction} aria-label={`Remove page ${number}`} onClick={() => fire({ type: "remove", image })}><Trash2 /></Button>}
+                      {!busy && replace && correction.can(begin, "Owner") && <Button variant="secondary" size="icon" className={pageAction}
+                        aria-label={`Correct page ${number}`} data-alpha-thin-control={offersCorrection ? scanCorrectionLayer : undefined}
+                        data-screen-viewport-only="" data-screen-withheld={offersCorrection ? undefined : ""} data-screen-press-receipt={offersCorrection ? "" : undefined}
+                        ref={(button) => bindCorrection(button, image)} onClick={(event) => openCorrection(event.currentTarget, image, event.isTrusted)}><Crop /></Button>}
+                      {replace && <div data-screen-withheld="" className="contents">
+                        <PickPage iconOnly capture={false} replacing={image} selected={selected} label={`Replace page ${number}`}><ImagePlus aria-hidden /></PickPage>
+                        <PickPage iconOnly capture replacing={image} selected={selected} label={`Retake page ${number}`}><Camera aria-hidden /></PickPage>
+                      </div>}
+                      {!selectedImage && allowed({ type: "remove", image }) && <Button data-screen-withheld="" variant="secondary" size="icon" className={pageAction} aria-label={`Remove page ${number}`} onClick={() => fire({ type: "remove", image })}><Trash2 /></Button>}
                     </div>
                     {selectedImage && reviewed}
-                    <div className="flex flex-wrap items-center gap-2 empty:hidden">
+                    <div data-screen-withheld="" className="flex flex-wrap items-center gap-2 empty:hidden">
                       {allowed({ type: "showPages" }) && <Button variant="secondary" className={scanButton} onClick={() => fire({ type: "showPages" })}>Multi-page</Button>}
                       {allowed({ type: "keepPhoto", image }) && <Button variant="secondary" className={scanButton} onClick={() => fire({ type: "keepPhoto", image })}>Keep photo</Button>}
                       {reading && selectedImage ? <p role="status" className="text-sm text-muted-foreground">Reading text…</p> : allowed(read) && <Button variant="secondary" className={scanButton} loading={reading} onClick={() => fire(read)}>Read text</Button>}
@@ -292,33 +345,33 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
                       {allowed({ type: "suggestEvent", image }) && <Button variant="secondary" className={scanButton} loading={event?.status === "Loading"} onClick={() => fire({ type: "suggestEvent", image })}>Suggest event</Button>}
                     </div>
                     {suggestion !== undefined && event !== undefined && (
-                      <div className="grid gap-2 rounded-tile bg-secondary p-3">
+                      <div data-screen-withheld="" className="grid gap-2 rounded-tile bg-secondary p-3">
                         <strong>{suggestion.fields.title}</strong>
                         {suggestion.disclosures.map((detail) => <p key={detail} className="text-sm">{detail}</p>)}
                         <Button size="sm" onClick={() => void runtime.runPromiseExit(reviewCalendarEvent(event.ticket))}>Review in Calendar</Button>
                       </div>
                     )}
-                    {event?.status === "Loaded" && !suggestion && <p className="text-sm text-muted-foreground">No date found</p>}
-                    {blank && <p className="text-sm text-muted-foreground">No text found</p>}
+                    {event?.status === "Loaded" && !suggestion && <p data-screen-withheld="" className="text-sm text-muted-foreground">No date found</p>}
+                    {blank && <p data-screen-withheld="" className="text-sm text-muted-foreground">No text found</p>}
                     {!selectedImage && reviewed}
-                    {state.text.reading.status === "Failed" && state.text.read === image && <Alert variant="destructive">Couldn't read text</Alert>}
+                    {state.text.reading.status === "Failed" && state.text.read === image && <Alert data-screen-withheld="" variant="destructive">Couldn't read text</Alert>}
                   </li>
                 );
               })}
             </ol>
           )}
-          {state.problem !== "NoProblem" && <Alert variant="destructive">{state.problem === "TooLarge" ? "Document too large" : state.problem === "TooMuchText" ? "Too much text for PDF" : "Couldn't create PDF"}</Alert>}
-          {state.pdf.outcome === "Refused" && <Alert variant="destructive">PDF not saved</Alert>}
-          {unconfirmed && <Alert variant="destructive">PDF save unconfirmed</Alert>}
-          {state.text.note.outcome === "Unknown" && <Alert variant="destructive">Note save unconfirmed</Alert>}
+          {state.problem !== "NoProblem" && <Alert data-screen-withheld="" variant="destructive">{state.problem === "TooLarge" ? "Document too large" : state.problem === "TooMuchText" ? "Too much text for PDF" : "Couldn't create PDF"}</Alert>}
+          {state.pdf.outcome === "Refused" && <Alert data-screen-withheld="" variant="destructive">PDF not saved</Alert>}
+          {unconfirmed && <Alert data-screen-withheld="" variant="destructive">PDF save unconfirmed</Alert>}
+          {state.text.note.outcome === "Unknown" && <Alert data-screen-withheld="" variant="destructive">Note save unconfirmed</Alert>}
           {allowed({ type: "makeNote" }) && (
             <Dialog>
-              <DialogTrigger asChild><Button variant="secondary" className={cn(scanButton, "w-full")}>Make note</Button></DialogTrigger>
+              <DialogTrigger asChild><Button data-screen-withheld="" variant="secondary" className={cn(scanButton, "w-full")}>Make note</Button></DialogTrigger>
               <NoteReview runtime={runtime} pages={state.pages} save={() => fire({ type: "makeNote" })} />
             </Dialog>
           )}
           {(canSaveDraft || canLoadDraft || canDeleteDraft) && (
-            <details>
+            <details data-screen-withheld="">
               <summary className={cn("min-h-11 cursor-pointer content-center text-sm text-muted-foreground", focusRing)}>Draft options</summary>
               <div className="flex flex-wrap gap-2">
                 {canSaveDraft && <Button variant="secondary" size="sm" aria-label="Save document draft" onClick={() => fire({ type: "saveDraft" })}>Save draft</Button>}
@@ -348,7 +401,7 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
         )}
       </DialogContent>
     </Dialog>
-    <ScanCorrection runtime={runtime} />
+    <ScanCorrection runtime={runtime} origin={correctionOrigin} />
     {state.search.stage !== "SearchClosed" && <ScanSearchable key={state.search.ticket} runtime={runtime} state={state} scanner={scannerRef} layer={scannerLayer} />}
     <Dialog open={state.text.links.showing} onOpenChange={(open) => { if (!open) fire({ type: "closeLinks" }); }}>
       <DialogContent aria-describedby={undefined} closeLabel="Close links">

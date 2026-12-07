@@ -608,7 +608,7 @@ it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files to
   }
 }, 75_000);
 
-// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/correction.md, "Story: Correct a page's edges"
 it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a searchable PDF review in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
   await page.viewport(390, 844);
   const standalone = surface === "standalone Files";
@@ -628,6 +628,8 @@ it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a s
   const review = textReview(world.notes.owner, "cancel-searchable-pdf", { type: "screen_press", label: "Cancel searchable PDF" });
   const start = textReview(world.notes.owner, "open-searchable-pdf", { type: "screen_press", label: "Searchable PDF" });
   const edit = textReview(world.notes.owner, "fill-searchable-pdf-line", { type: "screen_fill", label: "Page 1 line 1", value: correction });
+  const openEdges = textReview(world.notes.owner, "correct-scanned-page", { type: "screen_press", label: "Correct page 1" });
+  const cancelEdges = textReview(world.notes.owner, "cancel-page-correction", { type: "screen_press", label: "Cancel correction" });
   world.telephony.textReview = start;
   const { alpha } = standalone
     ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
@@ -650,35 +652,80 @@ it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a s
     const draftBefore = await Effect.runPromise(readDraft());
     if (!draftBefore || draftBefore === "damaged") throw new Error("Resume did not keep the scan draft");
     const keptPage = scanner.getByRole("img", { name: "Document page 1", exact: true }).element();
+    const imageSource = keptPage.getAttribute("src");
+    if (imageSource === null) throw new Error("The retained document page has no image source");
     const storageBefore = [...world.files.stored];
     const openReview = () => scanner.getByRole("button", { name: "Searchable PDF", exact: true }).click();
     await expect.element(scanner.getByRole("button", { name: "Searchable PDF", exact: true })).toBeEnabled();
     const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
-    const ask = async (scope: typeof scanner, words: string, proposed: typeof review) => {
+    const ask = async (scope: typeof scanner, words: string, proposed: typeof review, reveal?: () => void) => {
       world.telephony.textReview = proposed;
       const dock = scope.getByRole("region", { name: "Ask Alpha", exact: true });
       await expect.element(dock).toBeVisible();
       const open = dock.getByRole("button", { name: "Open conversation" });
       if (open.query() !== null) await open.click();
+      reveal?.();
       await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(words);
       world.ask.metadata = [];
       world.ask.nextReplyChunks = ["Working on the scan."];
       world.ask.nextActions = () => bindDirect(world, proposed);
       await dock.getByRole("button", { name: "Send", exact: true }).click();
     };
+    const crop = scanner.getByRole("button", { name: "Correct page 1", exact: true });
+    const edges = page.getByRole("dialog", { name: "Correct page edges", exact: true });
+    const showCrop = () => crop.element().scrollIntoView({ block: "nearest" });
+    const nativeOffer = () => bridge?.read()?.offer;
+    const nativePress = async (label: string) => {
+      const id = nativeOffer()?.controls.find((control) => control.label === label)?.id ?? "";
+      expect(id).not.toBe("");
+      const result = bridge?.perform(id);
+      await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
+    };
+    await expect.element(crop).toBeVisible();
     if (standalone) {
-      const opened = bridge?.read()?.offer;
-      expect(opened).toMatchObject({ layer: "files-scan-document",
-        controls: [{ role: "button", label: "Searchable PDF", id: expect.any(String) as unknown }] });
-      const id = opened?.controls[0]?.id ?? "";
-      const receipt = bridge?.perform(id);
-      await expect.poll(() => receipt === "pending" ? bridge?.status(id) : receipt).toBe("applied");
+      showCrop();
+      await nativePress("Correct page 1");
+    } else {
+      await ask(scanner, "Press Correct page 1", openEdges, showCrop);
+      await deviceReceipts(alpha, openEdges).toEqual([expect.objectContaining({ outcome: "applied", operationId: "correct-scanned-page" })]);
+      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
+        expect.objectContaining({ label: "Correct page 1", role: "button" }),
+      ]) } });
+      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Document page|Private|Retake|Replace|Remove page/u);
+    }
+    await expect.element(edges).toBeVisible();
+    await expect.element(edges.getByRole("img", { name: "Page to correct", exact: true })).toHaveAttribute("src", imageSource);
+    if (standalone) {
+      const initial = nativeOffer();
+      expect(initial).toMatchObject({ layer: "files-scan-correction", controls: [
+        { role: "button", label: "Cancel correction", id: expect.any(String) },
+      ] });
+      await edges.getByRole("button", { name: "Rotate 0°", exact: true }).click();
+      await expect.element(edges.getByRole("button", { name: "Rotate 90°", exact: true })).toBeVisible();
+      expect(bridge?.perform(initial?.controls[0]?.id ?? "")).toBe("refused");
+      await nativePress("Cancel correction");
+    } else {
+      await ask(edges, "Press Cancel correction", cancelEdges);
+      await deviceReceipts(alpha, cancelEdges).toEqual([expect.objectContaining({ outcome: "applied", operationId: "cancel-page-correction" })]);
+      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Correct page edges", controls: [
+        expect.objectContaining({ label: "Cancel correction", role: "button" }),
+      ] } });
+      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Page to correct|corner|Rotate|Apply|blob:/u);
+    }
+    await expect.element(edges).not.toBeInTheDocument();
+    expect(scanner.element()).toBe(keptScanner);
+    expect(scanner.getByRole("img", { name: "Document page 1", exact: true }).element()).toBe(keptPage);
+    expect(await Effect.runPromise(readDraft())).toEqual(draftBefore);
+    if (standalone) {
+      showCrop();
+      expect(nativeOffer()?.controls.map(({ label }) => label)).toEqual(["Correct page 1", "Searchable PDF"]);
+      await nativePress("Searchable PDF");
     } else {
       await ask(scanner, "Press Searchable PDF", start);
       await deviceReceipts(alpha, start).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-searchable-pdf" })]);
-      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: [
+      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
         expect.objectContaining({ label: "Searchable PDF", role: "button" }),
-      ] } });
+      ]) } });
       expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private|Save PDF|Resume draft|Document page/u);
     }
     const dialog = page.getByRole("dialog", { name: "Review text", exact: true });
@@ -710,7 +757,8 @@ it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a s
       expect(id).not.toBe("");
       const started = bridge?.perform(id);
       await expect.poll(() => started === "pending" ? bridge?.status(id) : started).toBe("applied");
-      expect(offer()?.controls.map(({ label }) => label)).toEqual(["Searchable PDF"]);
+      showCrop();
+      expect(offer()?.controls.map(({ label }) => label)).toEqual(["Correct page 1", "Searchable PDF"]);
     } else {
       await ask(dialog, "Fill Page 1 line 1 with Updated line", edit);
       await deviceReceipts(alpha, edit).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-searchable-pdf-line" })]);

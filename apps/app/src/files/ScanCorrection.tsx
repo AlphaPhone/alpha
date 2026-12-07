@@ -1,18 +1,22 @@
 // spec/app/files/correction.md, "Story: Correct a page's edges"
 import { Alert, Button, Dialog, DialogContent, DialogTitle, cn, focusRing } from "@repo/ui";
 import type { ScanCorner, ScanCorners } from "@elizaos/plugin-files-client";
-import { Effect, type Layer } from "effect";
+import { Effect, Exit, type Layer } from "effect";
 import { RotateCw } from "lucide-react";
-import { useState, useSyncExternalStore, type PointerEvent } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type RefObject } from "react";
+import { Machine, type Correction } from "../../gen/app__files__correction.effect.vibe";
 import { useMachine } from "../../gen/app__files__correction.react.ts";
+import { bindScreenControlVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { ScanAssets, setScanOutline, type scan } from "./scan.vibe";
-import { scanButton, scanPanel, scanPrimary, scanTitle } from "./scan-dialog.ts";
+import { scanButton, scanCorrectionLayer, scanDocumentLayer, scanPanel, scanPrimary, scanTitle, type ScanCorrectionOrigin } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
 
 type Runtime = Layer.Success<typeof scan> | Resident;
 const names = ["Top left", "Top right", "Bottom right", "Bottom left"];
 const moves: Readonly<Record<string, readonly [number, number]>> = { ArrowUp: [0, -.01], ArrowDown: [0, .01], ArrowLeft: [-.01, 0], ArrowRight: [.01, 0] };
+const cancelCorrection = { type: "cancel" } as const;
 const moved = (values: ScanCorners, point: number, next: ScanCorner): ScanCorners =>
   [point === 0 ? next : values[0], point === 1 ? next : values[1], point === 2 ? next : values[2], point === 3 ? next : values[3]];
 const limited = (value: number) => Math.max(0, Math.min(1, value));
@@ -25,11 +29,14 @@ const unrotated = (nx: number, ny: number, turns: number): ScanCorner => {
 };
 
 /** The currently reviewed document crop, manipulable by touch or arrow keys. @model spec/app/files/correction.md */
-export function ScanCorrection({ runtime }: Pick<Shown<Runtime>, "runtime">) {
+export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtime"> & { readonly origin: RefObject<ScanCorrectionOrigin | undefined> }) {
   const { state, can, send } = useMachine(runtime);
   const assetsShelf = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.version()));
   useSyncExternalStore(assetsShelf.subscribe, assetsShelf.snapshot, assetsShelf.snapshot);
   const [drag, setDrag] = useState<{ image: number; point: number; corner: ScanCorner; box: DOMRect | undefined } | undefined>();
+  const dialog = useRef<HTMLDivElement>(null);
+  const started = origin.current;
+  const visit = useMemo(() => ({ started, revision: state?.edges.revision }), [started, state?.edges.revision]);
   if (!state?.image) return null;
   const image = state.image;
   const page = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.read(image)));
@@ -37,19 +44,60 @@ export function ScanCorrection({ runtime }: Pick<Shown<Runtime>, "runtime">) {
   const draft = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.outline(image)));
   const corners = drag?.image === image ? moved(draft.corners, drag.point, drag.corner) : draft.corners;
   const canMove = can({ type: "moveCorner" }, "Owner");
-  const canCancel = can({ type: "cancel" }, "Owner");
+  const canCancel = can(cancelCorrection, "Owner");
   const canRetry = can({ type: "tryAgain" }, "Owner");
   const apply = (next: typeof draft) => { if (canMove) void runtime.runPromiseExit(setScanOutline(image, next)); };
+  const offersCancel = canCancel && drag === undefined && started?.image === image && state.edges.revision >= started.revision;
+  const captureCancel = (button: HTMLButtonElement) => {
+    const layer = dialog.current;
+    if (!layer || !started || !offersCancel) return undefined;
+    const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+    const current = (latest: Correction) => origin.current === started && started.current() && dialog.current === layer
+      && latest.image === image && latest.edges.revision === visit.revision && layer.contains(button)
+      && seeScreen(button.ownerDocument)?.root === layer;
+    if (!current(read())) return undefined;
+    const arrived = (anchor: Element) => {
+      const latest = read();
+      return anchor === started.scanner && !layer.isConnected && started.current() && latest.image === 0 && latest.edges.revision === visit.revision;
+    };
+    return { current, arrived };
+  };
+  const bindCancel = (button: HTMLButtonElement | null) => {
+    if (button === null || !offersCancel) return;
+    const disposeVisit = bindScreenControlVisit(button, visit);
+    const disposeDestination = thinScreenDestination(button, () => captureCancel(button)?.arrived, visit, "read");
+    return () => { disposeVisit(); disposeDestination(); };
+  };
+  const cancel = (button?: HTMLButtonElement, trusted = true) => {
+    if (!canCancel) return;
+    const source = button === undefined ? undefined : captureCancel(button);
+    if (source === undefined && !trusted && button !== undefined) {
+      reportScreenPress(button, Promise.resolve(false));
+      return;
+    }
+    setDrag(undefined);
+    const result = runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(cancelCorrection, From.owner, source?.current)));
+    if (button !== undefined && source !== undefined) reportScreenPress(button, result.then((exit) => Exit.isSuccess(exit) ? () => {
+      const shown = seeScreen(button.ownerDocument);
+      return shown?.root !== undefined && source.arrived(shown.root);
+    } : false));
+  };
   const place = (event: PointerEvent<HTMLButtonElement>, box: DOMRect | undefined): ScanCorner | undefined => {
     if (!box?.width || !box.height) return undefined;
     return unrotated((event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height, draft.turns);
   };
   const widthDvh = page.width > 0 && page.height > 0 ? 55 * page.width / page.height : 55;
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && canCancel) { setDrag(undefined); void send({ type: "cancel" }, From.owner); } }}>
-      <DialogContent aria-describedby={undefined} closeLabel="Cancel correction" className={cn(scanPanel, "overflow-y-auto")}>
+    <Dialog open onOpenChange={(open) => { if (!open) cancel(); }}>
+      <DialogContent ref={dialog} aria-describedby={undefined} closeLabel="Cancel correction" withAskAlpha={offersCancel}
+        data-alpha-thin-layer={offersCancel ? scanCorrectionLayer : undefined} data-alpha-scan-outline={state.edges.revision}
+        data-screen-withheld={offersCancel ? undefined : ""} className={cn(scanPanel, "overflow-y-auto")}
+        closeButtonProps={offersCancel ? {
+          ref: bindCancel, "data-alpha-thin-control": scanDocumentLayer, "data-screen-press-receipt": "",
+          onClick: (event) => { event.preventDefault(); cancel(event.currentTarget, event.isTrusted); },
+        } : undefined}>
         <DialogTitle className={scanTitle}>Correct page edges</DialogTitle>
-        <div className="p-6">
+        <div data-screen-withheld="" className="p-6">
           <div
             className="relative mx-auto w-full max-w-md"
             style={{ width: `min(100%, ${widthDvh}dvh)`, transform: draft.turns === 0 ? undefined : `rotate(${draft.turns * 90}deg)` }}
@@ -98,8 +146,8 @@ export function ScanCorrection({ runtime }: Pick<Shown<Runtime>, "runtime">) {
             </div>
           </div>
         </div>
-        {state.failed && <Alert variant="destructive">Invalid crop area</Alert>}
-        <div className="flex flex-wrap justify-between gap-2">
+        {state.failed && <Alert data-screen-withheld="" variant="destructive">Invalid crop area</Alert>}
+        <div data-screen-withheld="" className="flex flex-wrap justify-between gap-2">
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" className={scanButton} disabled={!canMove} onClick={() => apply({ ...draft, turns: (draft.turns + 1) % 4 })}><RotateCw />Rotate {draft.turns * 90}°</Button>
             {canRetry && <Button variant="secondary" className={scanButton} onClick={() => void send({ type: "tryAgain" }, From.owner)}>Try again</Button>}
