@@ -367,7 +367,7 @@ it('Launcher Notes details (spec/app/notes/linkNote.md, "Story: Leave a link not
       await expect.element(warning).toBeVisible();
       await reply();
       expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", controls: [{ role: "button", label: "Cancel" }],
-        text: expect.stringContaining("Remove web source?") } });
+        text: expect.stringContaining("Remove web source?") as unknown } });
       expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toContain(title);
       await reply("Cancel", "cancel-launcher-link-source");
       await expect.element(warning).not.toBeInTheDocument();
@@ -436,7 +436,7 @@ it('Launcher recorder commands (spec/app/notes/recording.md, "Story: Record a vo
     world.notes.commandGate = acknowledgement.promise;
     try {
       await send(label, id);
-      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", controls: expect.arrayContaining([{ role: "button", label }]) } });
+      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", controls: expect.arrayContaining([{ role: "button", label }]) as unknown } });
       await expect.element(recorder.getByText(drawn, { exact: true })).toBeVisible();
       await later(alpha, 350);
       expect(world.notes.tape.state).toBe(before);
@@ -478,7 +478,7 @@ it('Launcher recorder commands (spec/app/notes/recording.md, "Story: Record a vo
   world.notes.tapeChanged();
   await send("Keep", "keep-launcher-tape");
   expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", controls: [{ role: "button", label: "Keep" }],
-    text: expect.stringContaining("Discard?") } });
+    text: expect.stringContaining("Discard?") as unknown } });
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "keep-launcher-tape", outcome: "applied" }));
   await expect.element(warning).not.toBeInTheDocument();
   expect(recorder.element()).toBe(retained);
@@ -508,7 +508,7 @@ it('Standalone recorder commands (spec/app/notes/recording.md, "Story: Record a 
   const retained = recorder.element();
   const tape = world.notes.tape.recordingId;
   const offer = read()?.offer;
-  expect(offer).toMatchObject({ layer: "notes-recording-active", controls: [{ role: "button", label: "Pause", id: expect.any(String) }] });
+  expect(offer).toMatchObject({ layer: "notes-recording-active", controls: [{ role: "button", label: "Pause", id: expect.any(String) as unknown }] });
   expect(JSON.stringify(offer)).not.toContain(tape);
   const id = offer?.controls[0]?.id ?? "";
   const acknowledgement = Promise.withResolvers<void>();
@@ -532,7 +532,7 @@ it('Standalone recorder commands (spec/app/notes/recording.md, "Story: Record a 
   await discard.click();
   await expect.element(warning.getByRole("button", { name: "Keep", exact: true })).toBeEnabled();
   const discardOffer = read()?.offer;
-  expect(discardOffer).toMatchObject({ layer: "notes-recording-discard-review", controls: [{ role: "button", label: "Keep", id: expect.any(String) }] });
+  expect(discardOffer).toMatchObject({ layer: "notes-recording-discard-review", controls: [{ role: "button", label: "Keep", id: expect.any(String) as unknown }] });
   const oldKeep = discardOffer?.controls[0]?.id ?? "";
   await userEvent.keyboard("{Escape}");
   await expect.element(warning).not.toBeInTheDocument();
@@ -861,21 +861,6 @@ async function openNotesOptionsMenu() {
   return { options, original };
 }
 
-async function verifyEditorActionsMenu(trigger: Element, more: ReturnType<typeof page.getByRole>, actions: ReturnType<typeof page.getByRole>, staleMoreId: string, openMenu: () => Promise<void>) {
-  await more.click();
-  await expect.element(actions).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(actions).not.toBeInTheDocument();
-  expect(host.alphaThinScreen?.perform(staleMoreId)).toBe("refused");
-  await openMenu();
-  await expect.element(actions).toBeVisible();
-  expect(actions.element().id).toBe(trigger.getAttribute("aria-controls"));
-  const shareNote = page.getByRole("menuitem", { name: "Share note", exact: true });
-  await expect.element(shareNote).toBeVisible();
-  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) as unknown });
-  return shareNote;
-}
-
 // spec/app/notes/previous.md, "Story: Look at the notes from before"
 it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
   onTestFinished(closeAll);
@@ -991,7 +976,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   const previous = page.getByRole("menuitem", { name: "Previous notes", exact: true });
   await expect.element(previous).toBeEnabled();
   const optionsOffer = read()?.offer;
-  expect(optionsOffer?.controls).toContainEqual({ id: expect.any(String), role: "button", label: "Previous notes" });
+  expect(optionsOffer?.controls).toContainEqual({ id: expect.any(String) as unknown, role: "button", label: "Previous notes" });
   expect(JSON.stringify(optionsOffer)).not.toMatch(/Private/u);
   const oldOpen = optionsOffer?.controls.find(({ label }) => label === "Previous notes")?.id ?? "";
   store.failing = false;
@@ -1007,7 +992,7 @@ it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leav
   await expect.element(page.getByRole("button", { name: "Try again", exact: true })).toBeEnabled();
   const failure = read()?.offer;
   expect(failure).toMatchObject({ layer: "notes-previous-failed", controls: [
-    { id: expect.any(String), role: "button", label: "Return to Notes" }, { id: expect.any(String), role: "button", label: "Try again" },
+    { id: expect.any(String) as unknown, role: "button", label: "Return to Notes" }, { id: expect.any(String) as unknown, role: "button", label: "Try again" },
   ] });
   expect(JSON.stringify(failure)).not.toMatch(/Private/u);
   const earlierRetry = failure?.controls[1]?.id ?? "";
@@ -1138,7 +1123,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await expect.element(remove).toBeVisible();
   expect(host.alphaThinScreen?.perform(beforeReview)).toBe("refused");
   const review = read()?.offer;
-  expect(review).toMatchObject({ layer: "notes-link-remove-review", controls: [{ id: expect.any(String), role: "button", label: "Cancel" }] });
+  expect(review).toMatchObject({ layer: "notes-link-remove-review", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Cancel" }] });
   expect(JSON.stringify(review)).not.toContain(linkTitle);
   const staleCancel = review?.controls[0]?.id ?? "";
   const originalPane = linkDetail.element();
@@ -1174,7 +1159,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await openVoiceShare();
   const shareOffer = read()?.offer;
   expect(shareOffer).toMatchObject({ layer: "notes-share", controls: [
-    { id: expect.any(String), role: "button", label: "Close share" },
+    { id: expect.any(String) as unknown, role: "button", label: "Close share" },
   ] });
   expect(JSON.stringify(shareOffer)).not.toMatch(/Design sync|Copy text|Email|Save file/i);
   const oldShare = shareOffer?.controls[0]?.id ?? "";
@@ -1218,7 +1203,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await openVoiceShare();
   const playingShare = read()?.offer;
   expect(playingShare).toMatchObject({ layer: "notes-share", controls: [
-    { id: expect.any(String), role: "button", label: "Close share" },
+    { id: expect.any(String) as unknown, role: "button", label: "Close share" },
   ] });
   await pressNamed("Close share");
   await expect.element(voiceShare).not.toBeInTheDocument();
@@ -1335,12 +1320,12 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   const reviewTranscript = page.getByRole("button", { name: "Review transcript", exact: true });
   const findReviewControl = (label: string) => read()?.offer?.controls.find((control) => control.label === label);
   const originalGenerate = findReviewControl("Generate transcript");
-  expect(originalGenerate).toMatchObject({ role: "button", id: expect.any(String) });
+  expect(originalGenerate).toMatchObject({ role: "button", id: expect.any(String) as unknown });
   await pressNamed("Generate transcript");
   await expect.element(cancelTranscription).toBeEnabled();
   await expect.poll(() => transcribedWindows).toEqual([0]);
   expect(read()?.offer).toMatchObject({ layer: "notes-voice-transcribing", controls: [
-    { id: expect.any(String), role: "button", label: "Cancel transcription" },
+    { id: expect.any(String) as unknown, role: "button", label: "Cancel transcription" },
   ] });
   expect(JSON.stringify(read())).not.toMatch(/private meeting|Private field recording|held-transcript/u);
   const oldTranscription = findReviewControl("Cancel transcription")?.id ?? "";
@@ -1361,7 +1346,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await expect.poll(() => world.notes.playing).toEqual({ audioId: reviewClip.audioId, noteId: reviewClip.noteId, offsetMs: 0 });
   const playingDuringRecognition = world.notes.playing;
   expect(read()?.offer).toMatchObject({ layer: "notes-voice-transcribing", controls: [
-    { id: expect.any(String), role: "button", label: "Cancel transcription" },
+    { id: expect.any(String) as unknown, role: "button", label: "Cancel transcription" },
   ] });
   await pressNamed("Cancel transcription");
   await expect.element(retryTranscript).toBeEnabled();
@@ -1409,7 +1394,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   retryTranscription.resolve(transcriptWords);
   await expect.element(reviewTranscript).toBeEnabled();
   const priorOpen = findReviewControl("Review transcript");
-  expect(priorOpen).toMatchObject({ role: "button", id: expect.any(String) });
+  expect(priorOpen).toMatchObject({ role: "button", id: expect.any(String) as unknown });
   const transcriptDialog = page.getByRole("dialog", { name: "Review transcript", exact: true });
   const cancelReview = transcriptDialog.getByRole("button", { name: "Cancel", exact: true });
   await reviewTranscript.click();
@@ -1417,7 +1402,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   const priorDialog = transcriptDialog.element();
   expect(host.alphaThinScreen?.perform(priorOpen?.id ?? "")).toBe("refused");
   const priorCancel = findReviewControl("Cancel");
-  expect(priorCancel).toMatchObject({ role: "button", id: expect.any(String) });
+  expect(priorCancel).toMatchObject({ role: "button", id: expect.any(String) as unknown });
   await cancelReview.click();
   await expect.element(transcriptDialog).not.toBeInTheDocument();
   await expect.element(reviewTranscript).toBeEnabled();
@@ -1427,7 +1412,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await expect.element(transcriptDialog.getByRole("button", { name: "Add to note", exact: true })).toBeEnabled();
   expect(host.alphaThinScreen?.perform(priorCancel?.id ?? "")).toBe("refused");
   expect(read()?.offer).toMatchObject({ layer: "notes-voice-transcript-review", controls: [
-    { id: expect.any(String), role: "button", label: "Cancel" },
+    { id: expect.any(String) as unknown, role: "button", label: "Cancel" },
   ] });
   const actualReview = seeScreen(document);
   expect(JSON.stringify(actualReview && describeScreen(actualReview, "notes", 1))).not.toContain(transcriptWords);
@@ -1446,8 +1431,8 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   await expect.element(reviewTranscript).toBeEnabled();
   expect(world.notes.playing).toEqual({ audioId: reviewClip.audioId, noteId: reviewClip.noteId, offsetMs: 0 });
   expect(read()?.offer).toMatchObject({ layer: "notes-voice-playback", controls: [
-    { id: expect.any(String), role: "button", label: "Stop recording playback" },
-    { id: expect.any(String), role: "button", label: "Review transcript" },
+    { id: expect.any(String) as unknown, role: "button", label: "Stop recording playback" },
+    { id: expect.any(String) as unknown, role: "button", label: "Review transcript" },
   ] });
   const playingReview = world.notes.playing;
   await pressNamed("Review transcript");
@@ -1616,7 +1601,7 @@ it('Opens and returns from Recently deleted with Ask Alpha (spec/app/notes/trash
   const confirmation = page.getByRole("dialog", { name: "Delete all?", exact: true });
   await expect.element(confirmation.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
   const review = read()?.offer;
-  expect(review).toMatchObject({ layer: "notes-trash-empty-review", controls: [{ role: "button", label: "Cancel", id: expect.any(String) }] });
+  expect(review).toMatchObject({ layer: "notes-trash-empty-review", controls: [{ role: "button", label: "Cancel", id: expect.any(String) as unknown }] });
   expect(JSON.stringify(review)).not.toMatch(/Private|Delete all/u);
   const retiredCancel = review?.controls[0]?.id ?? "";
   await userEvent.keyboard("{Escape}");
@@ -1820,7 +1805,7 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
     expect(host.alphaThinScreen?.perform(reviewId, undefined, true)).toBe("refused");
     expect(host.alphaThinScreen?.prepare(reviewId)).toBe("pending");
     await expect.poll(() => host.alphaThinScreen?.reviewStatus(reviewId)).toMatchObject({
-      status: "prepared", reviewTitle: "Turn note into checklist", reviewNonce: expect.any(String),
+      status: "prepared", reviewTitle: "Turn note into checklist", reviewNonce: expect.any(String) as unknown,
     });
     return host.alphaThinScreen?.reviewStatus(reviewId);
   };
@@ -1914,26 +1899,26 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const back = page.getByRole("button", { name: "Back to notes", exact: true });
   await expect.element(back).toBeEnabled();
   expect(offered()?.controls.find(({ label }) => label === "Back to notes")).toMatchObject({
-    id: expect.any(String), role: "button", consequence: "destructive",
+    id: expect.any(String) as unknown, role: "button", consequence: "destructive",
   });
   const format = page.getByRole("button", { name: "Turn into text", exact: true });
   await expect.element(format).toBeEnabled();
   expect(offered()?.controls.find(({ label }) => label === "Turn into text")).toMatchObject({
-    id: expect.any(String), role: "button", consequence: "destructive",
+    id: expect.any(String) as unknown, role: "button", consequence: "destructive",
   });
   await expect.element(title).toHaveValue("Groceries");
   expect(offered()?.controls.find(({ label }) => label === "Title")).toMatchObject({
-    id: expect.any(String), role: "field", consequence: "outward",
+    id: expect.any(String) as unknown, role: "field", consequence: "outward",
   });
   const existingRows = page.getByRole("textbox", { name: "Item", exact: true });
   await expect.element(existingRows.nth(1)).toBeEnabled();
   expect(offered()?.controls.find(({ label }) => label === "Item (2)")).toMatchObject({
-    id: expect.any(String), role: "field", consequence: "outward",
+    id: expect.any(String) as unknown, role: "field", consequence: "outward",
   });
   const checks = page.getByRole("checkbox");
   await expect.element(checks.nth(1)).toHaveAttribute("aria-checked", "false");
   expect(offered()?.controls.find(({ label }) => label === "Check item 2")).toMatchObject({
-    id: expect.any(String), role: "toggle", consequence: "destructive",
+    id: expect.any(String) as unknown, role: "toggle", consequence: "destructive",
   });
   expect(offered()).toMatchObject({
     layer: "notes-checklist-draft",
@@ -2011,7 +1996,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   const add = page.getByRole("button", { name: "Add item", exact: true });
   await expect.element(add).toBeEnabled();
   expect(read()?.reviewOffer?.controls.find(({ label }) => label === "Add item")).toMatchObject({
-    id: expect.any(String), label: "Add item",
+    id: expect.any(String) as unknown, label: "Add item",
   });
   expect(offered()?.controls.find(({ label }) => label === "Add item")).toEqual({ role: "button", label: "Add item", consequence: "outward" });
   const addHandle = () => read()?.reviewOffer?.controls.find(({ label }) => label === "Add item")?.id ?? "";

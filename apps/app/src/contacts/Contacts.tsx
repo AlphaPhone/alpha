@@ -324,7 +324,7 @@ function Card({ runtime, safe, route, contactVisit, backVisit, launcherCard }: C
     const held = book.snapshot();
     const visit = visitOfList(state);
     const inSameList = (latest: ContactsState) => {
-      const shell = runtime.runSync(ShellMachine.use((machine) => machine.get()));
+      const shell = runtime.runSync(Effect.flatMap(ShellMachine, (machine) => machine.get()));
       const kept = book.snapshot();
       return shell.route === route && shell.trail.at(-1) === "Contacts" && shell.trail.at(-2) !== "Phone"
         && shallow(latest.access, state.access) && latest.rows === state.rows && visitOfList(latest) === visit
@@ -334,9 +334,9 @@ function Card({ runtime, safe, route, contactVisit, backVisit, launcherCard }: C
     const current = (latest: ContactsState) => returnsToKeptList(latest) && inSameList(latest)
       && latest.contact === state.contact && latest.card.ticket === state.card.ticket && held.card === card && book.snapshot().card === card
       && page.contains(detail) && detail.contains(button);
-    const moved = runtime.runPromiseExit(ContactsMachine.use((machine) => machine.send(close, current)));
+    const moved = runtime.runPromiseExit(Effect.flatMap(ContactsMachine, (machine) => machine.send(close, current)));
     reportScreenPress(button, moved.then((result) => Exit.isSuccess(result) && (() => {
-      const latest = runtime.runSync(ContactsMachine.use((machine) => machine.get()));
+      const latest = runtime.runSync(Effect.flatMap(ContactsMachine, (machine) => machine.get()));
       const seen = seeScreen(button.ownerDocument);
       return !detail.isConnected && ordinaryList(latest) && inSameList(latest)
         && !list.matches('[inert],[aria-hidden="true"]') && seen?.root === page;

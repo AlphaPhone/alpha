@@ -1,6 +1,6 @@
 // spec/app/clock/world.md, "Story: Track times around the world"
 import { Button, Card, EmptyState, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, SearchField, Sheet, SheetContent, cn } from "@repo/ui";
-import { Exit, type ManagedRuntime } from "effect";
+import { Effect, Exit, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, Ellipsis, Globe, Moon, Plus, Sun, Trash2 } from "lucide-react";
 import { type RefObject, use, useDeferredValue, useMemo, useRef, useState } from "react";
 import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
@@ -79,7 +79,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
     const current = guardedCloseRef.current ?? receipt?.current;
     guardedCloseRef.current = undefined;
     if (!view.can(close)) return;
-    const moved = runtime.runPromiseExit(ClockViewMachine.use((machine) => machine.send(close, current)));
+    const moved = runtime.runPromiseExit(Effect.flatMap(ClockViewMachine, (machine) => machine.send(close, current)));
     if (button === undefined || standalone) { void moved; return; }
     reportScreenPress(button, moved.then((result) => receipt !== undefined && Exit.isSuccess(result) && (() => {
       const screen = seeScreen(button.ownerDocument);
@@ -99,9 +99,9 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
     const pane = returnWorld.current;
     const tabs = pane?.closest("[data-alpha-thin-layer='clock-world']");
     if (!sheet || !search || !pane || !tabs) return undefined;
-    const read = () => runtime.runSync(ClockViewMachine.use((machine) => machine.get()));
+    const read = () => runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
     const orderedCities = () => {
-      const current = runtime.runSync(WorldMachine.use((machine) => machine.get())).cities;
+      const current = runtime.runSync(Effect.flatMap(WorldMachine, (machine) => machine.get())).cities;
       return current.length === visit.cities.length && current.every((id, index) => id === visit.cities[index]);
     };
     const current = (clock: ClockView) => clock.tab === "World" && clock.sheet.tag === "AddCity"

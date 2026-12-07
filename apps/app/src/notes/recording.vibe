@@ -17,10 +17,8 @@ import { NoteDevice, type Tape, ownerDigest, noteDevice } from "../platform/inde
 import { ownerAt } from "../platform/index.vibe"
 import { Attempts, type SentBy } from "../runtime/index.vibe"
 import { type Job, answer, following, reacting, run, started, together } from "../runtime/index.vibe"
-import { createShelf } from "../runtime/index.vibe"
-import { shelfChanges } from "../runtime/shelf.vibe"
+import { From, createShelf, shelfChanges } from "../runtime/index.vibe"
 import { NoteContent, audioIdOf, numberOf } from "./content.vibe"
-import { From } from "../runtime/index.vibe"
 
 const phone = From.phone
 const takesKey = "alpha/notes/takes@1"

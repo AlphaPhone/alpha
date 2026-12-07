@@ -128,8 +128,8 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
     if (!detailsOpen || thinDetails === undefined || details === undefined || facts === undefined || !portal?.contains(button)
       || !preview?.isConnected || seeScreen(button.ownerDocument)?.root !== portal) return undefined;
     const sameFile = () => runtime.runSync(Effect.gen(function* () {
-      const current = yield* Machine.use((machine) => machine.get());
-      const recent = yield* RecentMachine.use((machine) => machine.get());
+      const current = yield* Effect.flatMap(Machine, (machine) => machine.get());
+      const recent = yield* Effect.flatMap(RecentMachine, (machine) => machine.get());
       const granted = yield* Effect.flatMap(Opened, (opened) => opened.grant(details.grant));
       return current.viewer === details.viewer && current.item === details.item && current.revision === details.revision
         && !current.secret && (current.kind !== "Text" || (loaded(current) && contentShelf.get().viewer === current.viewer))

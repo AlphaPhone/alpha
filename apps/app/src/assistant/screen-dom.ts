@@ -299,7 +299,7 @@ function consequenceOf(element: Element, role: Role, label: string): ScreenContr
   return address !== null && !(/^https?:$/.test(address.protocol) && address.origin === element.ownerDocument.location?.origin) ? "outward" : undefined;
 }
 
-function controlOf(element: Element, surface: VisibleSurface, asks: boolean): SeenControl | undefined {
+function controlOf(element: Element, surface: VisibleSurface, asks = false): SeenControl | undefined {
   const role = roleOf(element);
   if (role === undefined || !(element instanceof HTMLElement) || !rendered(element)) return undefined;
   const label = labelOf(element, role, surface);

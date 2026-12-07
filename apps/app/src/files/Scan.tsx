@@ -98,7 +98,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
   const correction = useCorrection(runtime);
   const assetsShelf = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.version()));
   useSyncExternalStore(assetsShelf.subscribe, assetsShelf.snapshot, assetsShelf.snapshot);
-  const scanner = useRef<HTMLDivElement>(null);
+  const scannerRef = useRef<HTMLDivElement>(null);
   const pageVersions = state === undefined ? "" : scanPageVersions(state.pages);
   const searchVisit = useMemo(() => ({ pageVersions, ticket: state?.search.ticket, origin: state?.origin, images: state?.images,
     attempt: state?.pdf.id, outcome: state?.pdf.outcome }),
@@ -119,11 +119,11 @@ export function Scan({ runtime }: Shown<Runtime>) {
   const canDeleteDraft = allowed({ type: "discardDraft" });
   const searchable = allowed({ type: "startSearch" });
   const captureSearch = (button: HTMLButtonElement) => {
-    const parent = scanner.current;
+    const parent = scannerRef.current;
     if (parent === null) return undefined;
-    const read = () => runtime.runSync(Machine.use((machine) => machine.get()));
+    const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
     const ticket = state.search.ticket + 1;
-    const sameScan = (latest: Scanner) => scanner.current === parent && parent.isConnected && latest.open
+    const sameScan = (latest: Scanner) => scannerRef.current === parent && parent.isConnected && latest.open
       && latest.origin === searchVisit.origin && latest.images === searchVisit.images && scanPageVersions(latest.pages) === pageVersions
       && latest.pdf.id === searchVisit.attempt && latest.pdf.outcome === searchVisit.outcome;
     const current = (latest: Scanner) => sameScan(latest) && latest.search.ticket === state.search.ticket
@@ -150,7 +150,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
       reportScreenPress(button, Promise.resolve(false));
       return;
     }
-    const result = runtime.runPromiseExit(Machine.use((machine) => machine.send({ type: "startSearch" }, From.owner, source.current)));
+    const result = runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send({ type: "startSearch" }, From.owner, source.current)));
     reportScreenPress(button, result.then((exit) => Exit.isSuccess(exit) ? () => {
       const view = seeScreen(button.ownerDocument);
       return view?.root !== undefined && source.arrived(view.root);
@@ -164,7 +164,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
   return (
     <>
     <Dialog open onOpenChange={(open) => { if (!open) fire({ type: "close" }); }}>
-      <DialogContent ref={scanner} data-alpha-thin-layer={scannerLayer} data-alpha-thin-describe="" aria-describedby={undefined} withAskAlpha={searchable}
+      <DialogContent ref={scannerRef} data-alpha-thin-layer={scannerLayer} data-alpha-thin-describe="" aria-describedby={undefined} withAskAlpha={searchable}
         closeLabel={selectedImage ? "Cancel scan" : "Close document"} closeButtonProps={{ "data-screen-withheld": "" }}
         className={cn(scanPanel, "shrink-0 overflow-hidden bg-background text-foreground")}>
         <DialogTitle className={cn("shrink-0", scanTitle)}>{selectedImage ? "Scan text" : "Scan document"}</DialogTitle>
@@ -299,7 +299,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
       </DialogContent>
     </Dialog>
     <ScanCorrection runtime={runtime} />
-    {state.search.stage !== "SearchClosed" && <ScanSearchable key={state.search.ticket} runtime={runtime} state={state} scanner={scanner} layer={scannerLayer} />}
+    {state.search.stage !== "SearchClosed" && <ScanSearchable key={state.search.ticket} runtime={runtime} state={state} scanner={scannerRef} layer={scannerLayer} />}
     <Dialog open={state.text.links.showing} onOpenChange={(open) => { if (!open) fire({ type: "closeLinks" }); }}>
       <DialogContent aria-describedby={undefined} closeLabel="Close links">
         <DialogTitle>Scanned links</DialogTitle>

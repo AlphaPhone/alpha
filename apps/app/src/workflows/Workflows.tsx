@@ -2,7 +2,7 @@
 import { Button, EmptyState, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Phone, Plus, Repeat, Sparkles, Sun, Workflow } from "lucide-react";
-import { type MouseEvent, memo, use, useCallback, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
 import { type Event, badge, canReadList, passes } from "../../gen/app__workflows__list.ts";
@@ -154,6 +154,59 @@ const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, wai
   );
 });
 
+function bindWorkflowsListRead({ button, source, readVisit, readListing, screenRef, proposedReadRef }: {
+  readonly button: HTMLButtonElement | null;
+  readonly source: RefreshSource;
+  readonly readVisit: string | undefined;
+  readonly readListing: () => NonNullable<ReturnType<typeof useMachine>["state"]>;
+  readonly screenRef: RefObject<HTMLDivElement | null>;
+  readonly proposedReadRef: RefObject<PendingListRead | undefined>;
+}) {
+  if (!button || readVisit === undefined) return;
+  return thinScreenDestination(button, () => {
+    const before = readListing();
+    const frame = screenRef.current;
+    const origin = source === "Filters"
+      ? button.closest("[role='dialog'][data-alpha-thin-layer='workflows-filters'][data-state='open']")
+      : button.closest("[data-alpha-workflows-read-failed]");
+    if (!frame || !origin || before.place.tag !== "ListingRows" || listReadVisit(before) !== readVisit
+      || (source === "Filters" ? !before.sheet : before.sheet || before.list.status !== "Failed" || !frame.contains(origin))) return undefined;
+    const proposed: PendingListRead = { source };
+    proposedReadRef.current = proposed;
+    return (anchor) => {
+      const after = readListing();
+      return anchor === frame && screenRef.current === frame && !origin.isConnected
+        && proposed.ticket !== undefined && after.list.ticket === proposed.ticket && after.list.status === "Loaded"
+        && after.place.tag === "ListingRows" && !after.sheet && after.owner === before.owner
+        && after.kind === before.kind && after.status === before.status
+        && frame.dataset.alphaWorkflowsRead === listReadVisit(after);
+    };
+  }, readVisit, "read");
+}
+
+function SignedOutAddOptions({ hasClock, showClock, onPhoneReminder }: {
+  readonly hasClock: boolean;
+  readonly showClock: (event: MouseEvent<HTMLButtonElement>) => void;
+  readonly onPhoneReminder: () => void;
+}) {
+  return (
+    <div className="mx-2 flex flex-col gap-1.5 pt-1">
+      <StatusDot status="off" label={remoteConnection} showLabel className="px-1 pb-1" />
+      {signedOutChoices.map(({ name, Icon }) => <ListRow key={name} className={addRow + " min-h-16.25"} title={name} leading={<Icon />} trailing={<ChevronRight aria-hidden className="size-4" />} asChild disabled><button type="button" disabled /></ListRow>)}
+      <ListRow className={addRow} title="Scheduled digest" leading={<Sun />} trailing={<ChevronRight aria-hidden className="size-4" />} asChild disabled><button type="button" disabled /></ListRow>
+      <ListRow className={addRow} title="Alarm" aria-label="Clock alarms" leading={<ClockIcon />} trailing={<ChevronRight aria-hidden className="size-4" />} disabled={!hasClock} aria-haspopup="dialog" onClick={showClock} />
+      <details className="group rounded-lg">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center text-sm text-muted-foreground">
+          <span className="group-open:hidden">More options</span>
+          <span className="hidden group-open:inline">Fewer options</span>
+        </summary>
+        <ListRow className={addRow} title="Steps" leading={<Workflow />} asChild disabled><button type="button" disabled /></ListRow>
+        <ListRow className={addRow} title="Phone reminder" leading={<Bell />} trailing={<ChevronRight aria-hidden />} onClick={onPhoneReminder} />
+      </details>
+    </div>
+  );
+}
+
 /** The owner's workflows, prompts, reminders and schedules, with the last filter choices kept while looking at a row. */
 export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const standalone = use(StandaloneView) === "Workflows";
@@ -166,6 +219,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const screenRef = useRef<HTMLDivElement>(null);
   const digestRef = useRef<HTMLElement>(null);
   const addRef = useRef<HTMLDivElement>(null);
+  const proposedReadRef = useRef<PendingListRead | undefined>(undefined);
   const digest = useDigestSchedules(runtime).state;
   const automations = useAutomations(runtime, selectAutomations, shallow).state;
   const workflowFiles = useWorkflow(runtime, selectWorkflowFiles).state;
@@ -219,36 +273,15 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const readVisit = standalone && state && listing && canReadList(state) ? listReadVisit(state) : undefined;
   const listPainted = standalone && state && listing && !state.sheet && state.list.status === "Loaded"
     && snapshot?.rows.length === state.count ? listReadVisit(state) : undefined;
-  let proposedRead: PendingListRead | undefined;
   const read = (source: RefreshSource) => {
-    const proposed = proposedRead?.source === source ? proposedRead : undefined;
-    proposedRead = undefined;
+    const proposed = proposedReadRef.current?.source === source ? proposedReadRef.current : undefined;
+    proposedReadRef.current = undefined;
     void runtime.runPromiseExit(refresh({ source, visit: proposed ? readVisit : undefined })).then((result) => {
       if (proposed && Exit.isSuccess(result)) proposed.ticket = result.value;
     });
   };
-  const bindListRead = (button: HTMLButtonElement | null, source: RefreshSource) => {
-    if (!button || readVisit === undefined) return;
-    return thinScreenDestination(button, () => {
-      const before = readListing();
-      const frame = screenRef.current;
-      const origin = source === "Filters"
-        ? button.closest("[role='dialog'][data-alpha-thin-layer='workflows-filters'][data-state='open']")
-        : button.closest("[data-alpha-workflows-read-failed]");
-      if (!frame || !origin || before.place.tag !== "ListingRows" || listReadVisit(before) !== readVisit
-        || (source === "Filters" ? !before.sheet : before.sheet || before.list.status !== "Failed" || !frame.contains(origin))) return undefined;
-      const proposed: PendingListRead = { source };
-      proposedRead = proposed;
-      return (anchor) => {
-        const after = readListing();
-        return anchor === frame && screenRef.current === frame && !origin.isConnected
-          && proposed.ticket !== undefined && after.list.ticket === proposed.ticket && after.list.status === "Loaded"
-          && after.place.tag === "ListingRows" && !after.sheet && after.owner === before.owner
-          && after.kind === before.kind && after.status === before.status
-          && frame.dataset.alphaWorkflowsRead === listReadVisit(after);
-      };
-    }, readVisit, "read");
-  };
+  const bindListRead = (button: HTMLButtonElement | null, source: RefreshSource) =>
+    bindWorkflowsListRead({ button, source, readVisit, readListing, screenRef, proposedReadRef });
   const readDigest = () => runtime.runSync(Effect.flatMap(DigestMachine, (machine) => machine.get()));
   const clockState = clock.state;
   const mayCloseClock = standalone && place?.tag === "ListingAdd" && !editingAutomation && !editingWorkflow
@@ -379,20 +412,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
           restoreFocus={() => filterOpenerRef.current?.focus()} />
       </>}
       {state?.owner === 0 && place?.tag === "ListingAdd" && (
-        <div className="mx-2 flex flex-col gap-1.5 pt-1">
-          <StatusDot status="off" label={remoteConnection} showLabel className="px-1 pb-1" />
-          {signedOutChoices.map(({ name, Icon }) => <ListRow key={name} className={addRow + " min-h-16.25"} title={name} leading={<Icon />} trailing={<ChevronRight aria-hidden className="size-4" />} asChild disabled><button type="button" disabled /></ListRow>)}
-          <ListRow className={addRow} title="Scheduled digest" leading={<Sun />} trailing={<ChevronRight aria-hidden className="size-4" />} asChild disabled><button type="button" disabled /></ListRow>
-          <ListRow className={addRow} title="Alarm" aria-label="Clock alarms" leading={<ClockIcon />} trailing={<ChevronRight aria-hidden className="size-4" />} disabled={!hasClock} aria-haspopup="dialog" onClick={showClock} />
-          <details className="group rounded-lg">
-            <summary className="flex min-h-11 cursor-pointer list-none items-center text-sm text-muted-foreground">
-              <span className="group-open:hidden">More options</span>
-              <span className="hidden group-open:inline">Fewer options</span>
-            </summary>
-            <ListRow className={addRow} title="Steps" leading={<Workflow />} asChild disabled><button type="button" disabled /></ListRow>
-            <ListRow className={addRow} title="Phone reminder" leading={<Bell />} trailing={<ChevronRight aria-hidden />} onClick={() => void runtime.runPromiseExit(newPhoneReminder())} />
-          </details>
-        </div>
+        <SignedOutAddOptions hasClock={hasClock} showClock={showClock} onPhoneReminder={() => void runtime.runPromiseExit(newPhoneReminder())} />
       )}
       {state !== undefined && state.owner > 0 && place?.tag === "ListingAdd" && <div ref={addRef} className={cn(inset, "gap-0.5")}>
         {!editingWorkflow && <Automation runtime={runtime} owner={state.owner} />}

@@ -39,6 +39,25 @@ const BARCODE_FORMATS: readonly { readonly format: BarcodeFormat; readonly label
  * quick-link while strictly refusing raw payment card numbers (PAN/CVV).
  * @model spec/app/wallet/passes.md
  */
+function bindWalletPassField(input: HTMLInputElement | null, readSheet: () => HTMLDivElement | null, limit: number, set: (value: string) => void) {
+  if (input === null) return undefined;
+  return bindScreenFill(input, (value) => {
+    const panel = readSheet();
+    if (!panel?.hasAttribute("data-alpha-wallet-safe-pass-draft") || !panel.contains(input) || input.value !== ""
+      || value.trim() === "" || value.length > limit || /[\p{Cc}\u2028\u2029]/u.test(value)
+      || containsPaymentCardData([value])) return undefined;
+    const peers = Array.from(panel.querySelectorAll<HTMLInputElement>("input[data-alpha-wallet-pass-field]"))
+      .filter((peer) => peer !== input).map((peer) => ({ peer, value: peer.value }));
+    if (peers.length !== walletPassDraftFields.length - 1) return undefined;
+    return {
+      apply: () => set(value),
+      confirmed: () => panel.isConnected && readSheet() === panel && panel.hasAttribute("data-alpha-wallet-safe-pass-draft")
+        && panel.contains(input) && input.value === value && peers.every((entry) => panel.contains(entry.peer) && entry.peer.value === entry.value),
+      retainedField: true,
+    };
+  });
+}
+
 export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: AddPassSheetProps) {
   const { can, send } = passing;
   const [mode, setMode] = useState<"import" | "manual" | "bank">(initialMode);
@@ -56,8 +75,8 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const sheet = useRef<HTMLDivElement>(null);
-  const closeButton = useRef<HTMLButtonElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const close = { type: "closeAdd" } as const;
   const manual = publicPasses && initialMode === "manual" && mode === "manual";
@@ -67,21 +86,21 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
     && !containsPaymentCardData([title, organization, subtitle]);
   const pristine = safeDraft && title === "" && organization === "" && subtitle === "";
   const closedToPasses = (element: HTMLButtonElement) => {
-    const panel = sheet.current;
+    const panel = sheetRef.current;
     const sections = walletSections(element.ownerDocument);
     if (!pristine || !can(close) || !panel?.contains(element) || sections === null || panel.getAttribute("data-state") !== "open") return undefined;
     return (anchor: Element) => anchor === sections && !panel.isConnected && sections.getAttribute("data-state") === "open"
       && sections.querySelector('[data-alpha-wallet-tab="PassesTab"][aria-selected="true"]') !== null;
   };
   const bindClose = (element: HTMLButtonElement | null) => {
-    closeButton.current = element;
+    closeButtonRef.current = element;
     if (element === null) return;
     const dispose = thinScreenDestination(element, () => closedToPasses(element), walletSections(element.ownerDocument) ?? undefined);
-    return () => { dispose(); if (closeButton.current === element) closeButton.current = null; };
+    return () => { dispose(); if (closeButtonRef.current === element) closeButtonRef.current = null; };
   };
   const onClose = () => {
     if (!can(close)) return;
-    const button = closeButton.current;
+    const button = closeButtonRef.current;
     const arrived = button === null ? undefined : closedToPasses(button);
     const closed = send(close);
     if (button === null || arrived === undefined) { void closed; return; }
@@ -90,32 +109,14 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
       return shown?.root !== undefined && arrived(shown.root);
     }));
   };
-  const passField = (label: typeof walletPassDraftFields[number], text: string, limit: number, set: (value: string) => void) => {
-    const editable = safeDraft && text === "";
-    return {
-      "data-alpha-wallet-pass-field": label,
-      "data-alpha-thin-control": editable ? "" : undefined,
-      "data-screen-value-withheld": "",
-      ref: editable ? (input: HTMLInputElement | null) => {
-        if (input === null) return undefined;
-        return bindScreenFill(input, (value) => {
-          const panel = sheet.current;
-          if (!panel?.hasAttribute("data-alpha-wallet-safe-pass-draft") || !panel.contains(input) || input.value !== ""
-            || value.trim() === "" || value.length > limit || /[\p{Cc}\u2028\u2029]/u.test(value)
-            || containsPaymentCardData([value])) return undefined;
-          const peers = Array.from(panel.querySelectorAll<HTMLInputElement>("input[data-alpha-wallet-pass-field]"))
-            .filter((peer) => peer !== input).map((peer) => ({ peer, value: peer.value }));
-          if (peers.length !== walletPassDraftFields.length - 1) return undefined;
-          return {
-            apply: () => set(value),
-            confirmed: () => panel.isConnected && sheet.current === panel && panel.hasAttribute("data-alpha-wallet-safe-pass-draft")
-              && panel.contains(input) && input.value === value && peers.every((entry) => panel.contains(entry.peer) && entry.peer.value === entry.value),
-            retainedField: true,
-          };
-        });
-      } : undefined,
-    };
-  };
+  const passFieldAttrs = (label: typeof walletPassDraftFields[number], text: string) => ({
+    "data-alpha-wallet-pass-field": label,
+    "data-alpha-thin-control": safeDraft && text === "" ? "" : undefined,
+    "data-screen-value-withheld": "",
+  });
+  const bindTitleField = (input: HTMLInputElement | null) => bindWalletPassField(input, () => sheetRef.current, passTextLimits.title, setTitle);
+  const bindOrganizationField = (input: HTMLInputElement | null) => bindWalletPassField(input, () => sheetRef.current, passTextLimits.organizationName, setOrganization);
+  const bindSubtitleField = (input: HTMLInputElement | null) => bindWalletPassField(input, () => sheetRef.current, passTextLimits.subtitle, setSubtitle);
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
@@ -156,7 +157,7 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent ref={sheet} title="Add to Passes" closeLabel="Close add pass" withAskAlpha={manual}
+      <SheetContent ref={sheetRef} title="Add to Passes" closeLabel="Close add pass" withAskAlpha={manual}
         data-alpha-thin-layer={manual ? walletPassDraftLayer : undefined} data-alpha-thin-describe={manual ? "" : undefined}
         data-alpha-wallet-safe-pass-draft={safeDraft ? "" : undefined}
         closeButtonProps={pristine ? { ref: bindClose, "data-alpha-thin-control": walletSectionsLayer, "data-screen-press-receipt": "" } : undefined}>
@@ -215,19 +216,19 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="wallet-pass-title">Pass title</Label>
                 <Input id="wallet-pass-title" aria-label="Pass title" value={title} onChange={(e) => setTitle(e.target.value)}
-                  {...passField("Pass title", title, passTextLimits.title, setTitle)}
+                  ref={safeDraft && title === "" ? bindTitleField : undefined} {...passFieldAttrs("Pass title", title)}
                   placeholder="e.g. Blue Bottle Rewards or SFO to NRT" />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="wallet-pass-org">Issuer</Label>
                   <Input id="wallet-pass-org" aria-label="Issuer" value={organization} onChange={(e) => setOrganization(e.target.value)}
-                    {...passField("Issuer", organization, passTextLimits.organizationName, setOrganization)} placeholder="e.g. United" />
+                    ref={safeDraft && organization === "" ? bindOrganizationField : undefined} {...passFieldAttrs("Issuer", organization)} placeholder="e.g. United" />
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="wallet-pass-subtitle">Subtitle</Label>
                   <Input id="wallet-pass-subtitle" aria-label="Subtitle" value={subtitle} onChange={(e) => setSubtitle(e.target.value)}
-                    {...passField("Subtitle", subtitle, passTextLimits.subtitle, setSubtitle)} placeholder="e.g. Gate G12 / Seat 4A" />
+                    ref={safeDraft && subtitle === "" ? bindSubtitleField : undefined} {...passFieldAttrs("Subtitle", subtitle)} placeholder="e.g. Gate G12 / Seat 4A" />
                 </div>
               </div>
               <div className="contents" data-screen-withheld="">

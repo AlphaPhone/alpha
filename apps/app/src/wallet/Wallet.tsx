@@ -177,7 +177,7 @@ function WalletSignIn({ alpha }: { alpha: Alpha }) {
  * @model spec/app/wallet/index.md
  */
 export function Wallet({ runtime, alpha }: WalletProps) {
-  const sectionTabs = useRef<HTMLDivElement>(null);
+  const sectionTabsRef = useRef<HTMLDivElement>(null);
   const ledger = useMachine(runtime);
   const sending = useTimed(runtime, useTransfer);
   const deck = usePasses(runtime);
@@ -199,7 +199,7 @@ export function Wallet({ runtime, alpha }: WalletProps) {
   return (
     <section data-alpha-wallet-root="" aria-label="Wallet" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-y-auto px-4 pt-2", dockClearance)}>
       <Tabs
-        ref={sectionTabs}
+        ref={sectionTabsRef}
         data-alpha-wallet-sections=""
         data-state={publicTabs ? "open" : "closed"}
         data-alpha-thin-layer={publicTabs ? walletSectionsLayer : undefined}
@@ -208,7 +208,7 @@ export function Wallet({ runtime, alpha }: WalletProps) {
           const tab = value === "passes" ? "PassesTab" : "CryptoTab";
           const next = { type: "switchTab", tab } as const;
           if (!passing.can(next)) return;
-          const shown = sectionTabs.current;
+          const shown = sectionTabsRef.current;
           const button = publicTabs ? shown?.querySelector<HTMLButtonElement>(`[data-alpha-wallet-tab="${tab}"]`) : undefined;
           const accepted = passing.send(next);
           if (button == null || shown == null) { void accepted; return; }

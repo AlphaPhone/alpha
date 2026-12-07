@@ -394,7 +394,7 @@ function calendarsVisit(state: View.Calendar): string | undefined {
 }
 
 function sameCalendarsVisit(runtime: CalendarProps["runtime"], root: Element, expected: string, overlay: View.Overlay) {
-  const latest = runtime.runSync(CalendarMachine.use((machine) => machine.get()));
+  const latest = runtime.runSync(Effect.flatMap(CalendarMachine, (machine) => machine.get()));
   return root.isConnected && root.getAttribute("data-alpha-thin-ready") === drawnCalendar(latest)
     && calendarsVisit(latest) === expected && latest.overlay === overlay;
 }
@@ -409,14 +409,14 @@ function reportCalendarPress(button: HTMLButtonElement, moved: Promise<unknown>,
   }));
 }
 
-function calendarsOpener(runtime: CalendarProps["runtime"], state: View.Calendar, dateButton: RefObject<HTMLButtonElement | null>,
+function calendarsOpener(runtime: CalendarProps["runtime"], state: View.Calendar, readDateButton: (() => HTMLButtonElement | null) | undefined,
   open: () => Promise<unknown>, month?: string) {
   const visit = calendarsVisit(state);
   const available = visit !== undefined && (month === undefined
     ? View.canOpenCalendars(state) : View.canCloseOverlay(state) && View.canOpenCalendars(View.closeOverlay(state)));
   const source = available ? JSON.stringify([visit, state.overlay, month]) : undefined;
   const destination = (button: HTMLButtonElement) => {
-    const root = dateButton.current?.closest(calendarRoot);
+    const root = (readDateButton?.() ?? button).closest(calendarRoot);
     const origin = month === undefined ? root : button.closest("[data-alpha-calendar-month]");
     if (visit === undefined || !root || !origin?.contains(button) || !sameCalendarsVisit(runtime, root, visit, state.overlay)
       || (month !== undefined && origin.getAttribute("data-alpha-thin-ready") !== month)) return undefined;
@@ -525,7 +525,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const pageCovered = open !== undefined || openedReminder !== undefined || editor?.shown === true;
   const thinDays = s.front && s.overlay === "NoOverlay" && !pageCovered && s.layout !== "Agenda";
   const returnDay = drawnCalendar(s);
-  const { key: calendarsKey, ...calendarsControl } = calendarsOpener(runtime, s, dateButtonRef, () =>
+  const { key: calendarsKey, ...calendarsControl } = calendarsOpener(runtime, s, undefined, () =>
     s.overlay === "CalendarsSheet" ? Promise.resolve() : view.send({ type: "openCalendars" }));
   const refresh = { type: "refresh" } as const;
   const retryVisit = thinDays && !largeAgenda && s.phone.status === "Failed" ? phoneDayReadVisit(s) : undefined;
@@ -872,7 +872,7 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
     await view.send({ type: "closeOverlay" });
     await view.send({ type: "openCalendars" });
   };
-  const { key: calendarsKey, ...calendarsControl } = calendarsOpener(runtime, s, dateButton, calendars, fromMonth);
+  const { key: calendarsKey, ...calendarsControl } = calendarsOpener(runtime, s, () => dateButton.current, calendars, fromMonth);
   const selected = s.layout === "Columns" ? "Timeline" : s.layout;
   return (
     <CalendarMonthPanel wide={s.wide} month={firstDate.getMonth()} year={year} closeLayer="calendar-day"
@@ -910,7 +910,7 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus, dateButton 
 function Calendars({ runtime, dateButton }: CalendarProps & { dateButton: RefObject<HTMLButtonElement | null> }) {
   const view = useView(runtime);
   const s = view.state;
-  const closeButton = useRef<HTMLButtonElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   if (!s) return null;
   const visit = s.overlay === "CalendarsSheet" ? calendarsVisit(s) : undefined;
   const destination = (button: HTMLButtonElement) => {
@@ -920,13 +920,13 @@ function Calendars({ runtime, dateButton }: CalendarProps & { dateButton: RefObj
     return (anchor: Element) => anchor === root && !sheet.isConnected && sameCalendarsVisit(runtime, root, visit, "NoOverlay");
   };
   const bind: RefCallback<HTMLButtonElement> = (button) => {
-    closeButton.current = button;
+    closeButtonRef.current = button;
     if (!button) return;
     const release = thinScreenDestination(button, () => destination(button), visit);
-    return () => { release(); if (closeButton.current === button) closeButton.current = null; };
+    return () => { release(); if (closeButtonRef.current === button) closeButtonRef.current = null; };
   };
   const close = () => {
-    const button = closeButton.current;
+    const button = closeButtonRef.current;
     const arrived = button === null ? undefined : destination(button);
     const moved = view.send({ type: "closeOverlay" });
     if (button === null) void moved;

@@ -72,16 +72,16 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
     offered: offersCancel, layer: itemLayer, source: detail,
     holds: (before: TrashState) => before.details === state.details && ordinaryList(closeItemDetails(before, "Owner")),
   };
-  const captureCancel = (button: HTMLButtonElement, event: Dismissal) => {
+  const captureCancel = (button: HTMLButtonElement, event: Dismissal, readTrash: () => HTMLElement | null, readList: () => HTMLDivElement | null) => {
     const scope = dismissalScope(event);
     const selector = `[role='dialog'][data-alpha-thin-layer='${scope.layer}']`;
     const dialog = button.closest(selector);
-    const trash = trashRef.current;
-    const list = listRef.current;
+    const trash = readTrash();
+    const list = readList();
     if (!scope.offered || !dialog || !trash || !list || !trash.contains(list)) return undefined;
     const rows = Array.from(list.children);
-    const read = () => runtime.runSync(Machine.use((machine) => machine.get()));
-    const sameListing = (current: TrashState) => trashRef.current === trash && listRef.current === list && trash.contains(list)
+    const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+    const sameListing = (current: TrashState) => readTrash() === trash && readList() === list && trash.contains(list)
       && list.children.length === rows.length && rows.every((row, index) => list.children[index] === row)
       && current.listing === state.listing && current.entries === state.entries && factsShelf.get() === facts;
     const current = (before: TrashState) => button.closest(selector) === dialog
@@ -93,20 +93,25 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
     };
     return { trash, current, arrived };
   };
-  const bindCancel = (event: Dismissal): RefCallback<HTMLButtonElement> => (button) => {
-    const scope = dismissalScope(event);
+  const bindCancelDetails: RefCallback<HTMLButtonElement> = (button) => {
+    const scope = dismissalScope(closeDetailsEvent);
     if (!button || !scope.offered) return;
-    return thinScreenDestination(button, () => captureCancel(button, event)?.arrived, scope.source);
+    return thinScreenDestination(button, () => captureCancel(button, closeDetailsEvent, () => trashRef.current, () => listRef.current)?.arrived, scope.source);
+  };
+  const bindCancelReview: RefCallback<HTMLButtonElement> = (button) => {
+    const scope = dismissalScope(closeReviewEvent);
+    if (!button || !scope.offered) return;
+    return thinScreenDestination(button, () => captureCancel(button, closeReviewEvent, () => trashRef.current, () => listRef.current)?.arrived, scope.source);
   };
   const dismiss = (event: Dismissal, button?: HTMLButtonElement) => {
     if (!owner(event)) return;
     const offered = dismissalScope(event).offered;
-    const press = button && offered ? captureCancel(button, event) : undefined;
+    const press = button && offered ? captureCancel(button, event, () => trashRef.current, () => listRef.current) : undefined;
     if (button && offered && press === undefined) {
       reportScreenPress(button, Promise.resolve(false));
       return;
     }
-    const answer = runtime.runPromiseExit(Machine.use((machine) => machine.send(event, From.owner, press?.current)));
+    const answer = runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(event, From.owner, press?.current)));
     if (button && press) reportScreenPress(button, answer.then((exit) => Exit.isSuccess(exit)
       ? () => seeScreen(button.ownerDocument)?.root?.contains(press.trash) === true && press.arrived(press.trash)
       : false));
@@ -179,7 +184,7 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
           {restore !== undefined && owner(restore) && <button type="button" data-screen-withheld="" className={filesCardConfirm} onClick={() => tell(restore)}>Restore</button>}
           {erase !== undefined && owner(erase) && <button type="button" data-screen-withheld="" className={cn(filesCardConfirm, "bg-secondary text-foreground")}
             onClick={() => { setAsked("chosen"); tell(erase); }}>Delete now</button>}
-          <button ref={bindCancel(closeDetailsEvent)} type="button" className={filesCardCancel} data-alpha-thin-control={offersCancel ? "files-trash" : undefined}
+          <button ref={bindCancelDetails} type="button" className={filesCardCancel} data-alpha-thin-control={offersCancel ? "files-trash" : undefined}
             data-screen-press-receipt={offersCancel ? "" : undefined} onClick={(event) => dismiss(closeDetailsEvent, event.currentTarget)}>Cancel</button>
         </div>
       </FilesCard>
@@ -189,7 +194,7 @@ export function Trash({ runtime, onBack, bindBack }: TrashProps) {
         consequence="destructive"
         readOnlyScreen={offersReviewCancel ? { label: review.publicTitle } : undefined}
         thinReadOnlyLayer={offersReviewCancel ? review.layer : undefined}
-        thinReadOnlyCancel={offersReviewCancel ? { destination: "files-trash", ref: bindCancel(closeReviewEvent),
+        thinReadOnlyCancel={offersReviewCancel ? { destination: "files-trash", ref: bindCancelReview,
           press: (button) => dismiss(closeReviewEvent, button) } : undefined}
         onOpenChange={(open) => { if (!open) dismiss(closeReviewEvent); }}
         title={review.title}

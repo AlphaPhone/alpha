@@ -26,6 +26,7 @@ export function Previous({ runtime, captureNotesReturn }: {
   const byNumber = useSyncExternalStore(notes.subscribe, notes.snapshot, notes.snapshot);
   const panelRef = useRef<HTMLElement>(null);
   const oldRef = useRef<HTMLElement>(null);
+  const proposedRetryRef = useRef<{ attempt: { request?: Parameters<typeof earlierReadLoaded>[0] }; owner: number; source: number; confirmed: (anchor: Element) => boolean } | undefined>(undefined);
   const state = machine.state;
   if (!state?.showing) return null;
   const send = (event: Event) => void machine.send(event, From.owner);
@@ -91,17 +92,16 @@ export function Previous({ runtime, captureNotesReturn }: {
         && panel.dataset.alphaPreviousRead === String(request.ticket);
     } };
   };
-  let proposedRetry: ReturnType<typeof captureRetry>;
   const bindRetry = (button: HTMLButtonElement | null) => {
     if (!button || !offersRetry) return;
     return thinScreenDestination(button, () => {
-      proposedRetry = captureRetry(button);
-      return proposedRetry?.confirmed;
+      proposedRetryRef.current = captureRetry(button);
+      return proposedRetryRef.current?.confirmed;
     }, `${state.owner}/${state.read.ticket}`, "read");
   };
   const tryAgain = (button: HTMLButtonElement) => {
-    const captured = proposedRetry ?? captureRetry(button);
-    proposedRetry = undefined;
+    const captured = proposedRetryRef.current ?? captureRetry(button);
+    proposedRetryRef.current = undefined;
     const moved = machine.send(retry, From.owner);
     reportScreenPress(button, moved.then(async (result) => {
       if (!Exit.isSuccess(result)) return false;

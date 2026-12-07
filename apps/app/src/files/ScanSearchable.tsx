@@ -1,6 +1,6 @@
 // spec/app/files/scan.md, "Searchable PDF reads only unread pages in order, then asks for a separate save"
 import { Alert, Button, Dialog, DialogContent, DialogTitle, Textarea, cn, focusRing } from "@repo/ui";
-import { Exit, type Layer } from "effect";
+import { Effect, Exit, type Layer } from "effect";
 import { X } from "lucide-react";
 import { useMemo, useState, type RefObject } from "react";
 import { Machine } from "../../gen/app__files__scan.effect.vibe";
@@ -28,8 +28,8 @@ function captureCancel(button: HTMLButtonElement, { state, scanner, layer }: Rev
   const dialog = button.closest(`[role='dialog'][data-alpha-thin-layer='${searchableReviewLayer}']`);
   const parent = scanner.current;
   if (dialog === null || parent === null) return undefined;
-  const read = () => runtime.runSync(Machine.use((machine) => machine.get()));
-  const pages = scanPageVersions(state.pages);
+  const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const pages = `${scanPageVersions(state.pages)}`;
   const { search, pdf } = state;
   const sameScan = (latest: Scan) => scanner.current === parent && parent.isConnected
     && parent.getAttribute("data-alpha-thin-layer") === layer && latest.open && latest.origin === state.origin
@@ -57,7 +57,7 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
   const saving = search.stage === "SearchSaving";
   const offersCancel = !saving && canCancelSearch(state, search.ticket, "Owner") && currentSearch(state, search.ticket);
   const visit = `${search.ticket}:${draft.revision}`;
-  const pages = scanPageVersions(state.pages);
+  const pages = `${scanPageVersions(state.pages)}`;
   const fillVisit = useMemo(() => ({ visit, pages }), [visit, pages]);
   const saveLabel = native() ? "Save" : "Download";
   const ready = search.stage === "SearchReview";
@@ -71,7 +71,7 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
       reportScreenPress(button, Promise.resolve(false));
       return;
     }
-    const result = runtime.runPromiseExit(Machine.use((machine) => machine.send({ type: "cancelSearch", ticket: search.ticket }, From.owner, witness?.current)));
+    const result = runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send({ type: "cancelSearch", ticket: search.ticket }, From.owner, witness?.current)));
     if (button && witness) reportScreenPress(button, result.then((exit) => Exit.isSuccess(exit) ? () => {
       const shown = seeScreen(button.ownerDocument);
       return shown?.root !== undefined && witness.arrived(shown.root);
@@ -85,7 +85,7 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
     if (!field || !offersCancel || !ready) return;
     const dialog = field.closest(`[role='dialog'][data-alpha-thin-layer='${searchableReviewLayer}']`);
     if (dialog === null) return;
-    const read = () => runtime.runSync(Machine.use((machine) => machine.get()));
+    const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
     const stillShows = (revision: number, value: string) => {
       const latest = read();
       const screen = seeScreen(field.ownerDocument);

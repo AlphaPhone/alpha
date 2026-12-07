@@ -147,6 +147,7 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const seconds = useSyncExternalStore(display.subscribe, secondsNow, secondsNow);
   const confirming = state?.ask === "AskDiscard";
   const restoreDiscardRef = useRef(false);
+  const proposedMotionRef = useRef<{ attempt: { applied: boolean }; confirmed: (anchor: Element) => boolean } | undefined>(undefined);
   const keepRef = useCallback((button: HTMLButtonElement | null) => {
     if (button === null) return;
     button.focus({ preventScroll: true });
@@ -204,35 +205,36 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
         && pane.querySelector('[role="status"]')?.textContent?.trim() === phaseFor(kind);
     } };
   };
-  let proposedMotion: ReturnType<typeof captureMotion>;
-  const motionProps = (kind: Motion) => ({
-    ref: offersMotion ? (button: HTMLButtonElement | null) => {
-      if (!button) return;
-      return thinScreenDestination(button, () => {
-        proposedMotion = captureMotion(button, kind);
-        return proposedMotion?.confirmed;
-      }, `${visit.owner}/${visit.take}/${visit.capture}/${kind}`, "read");
-    } : undefined,
+  const bindMotion = (button: HTMLButtonElement | null, kind: Motion) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      proposedMotionRef.current = captureMotion(button, kind);
+      return proposedMotionRef.current?.confirmed;
+    }, `${visit.owner}/${visit.take}/${visit.capture}/${kind}`, "read");
+  };
+  const bindPause = (button: HTMLButtonElement | null) => bindMotion(button, "pause");
+  const bindResume = (button: HTMLButtonElement | null) => bindMotion(button, "resume");
+  const onMotion = (event: MouseEvent<HTMLButtonElement>, kind: Motion) => {
+    const button = event.currentTarget;
+    const captured = proposedMotionRef.current ?? captureMotion(button, kind);
+    proposedMotionRef.current = undefined;
+    const moved = runtime.runPromise(control(kind, state.take, motionScope && !event.isTrusted ? visit : undefined));
+    reportScreenPress(button, moved.then((result) => {
+      if (result === false) return false;
+      if (captured) captured.attempt.applied = result === true;
+      return () => {
+        const root = seeScreen(button.ownerDocument)?.root;
+        const selector = `[data-alpha-thin-layer="${motionLayer}"]`;
+        const pane = root?.matches(selector) ? root : root?.querySelector(selector);
+        return pane != null && pane.getClientRects().length > 0 && captured?.confirmed(pane) === true;
+      };
+    }));
+  };
+  const motionAttrs = {
     "data-alpha-thin-control": offersMotion ? motionLayer : undefined,
     "data-screen-press-receipt": offersMotion ? "" : undefined,
     "data-screen-observe-only": offersMotion ? undefined : "",
-    onClick: (event: MouseEvent<HTMLButtonElement>) => {
-      const button = event.currentTarget;
-      const captured = proposedMotion ?? captureMotion(button, kind);
-      proposedMotion = undefined;
-      const moved = runtime.runPromise(control(kind, state.take, motionScope && !event.isTrusted ? visit : undefined));
-      reportScreenPress(button, moved.then((result) => {
-        if (result === false) return false;
-        if (captured) captured.attempt.applied = result === true;
-        return () => {
-          const root = seeScreen(button.ownerDocument)?.root;
-          const selector = `[data-alpha-thin-layer="${motionLayer}"]`;
-          const pane = root?.matches(selector) ? root : root?.querySelector(selector);
-          return pane != null && pane.getClientRects().length > 0 && captured?.confirmed(pane) === true;
-        };
-      }));
-    },
-  });
+  };
   const keepRecording = (button: HTMLButtonElement) => {
     const returned = captureKeep(runtime, button);
     const cancelled = recording.send(cancelDiscard, From.owner);
@@ -269,8 +271,8 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
     actions={<>
       {(active || paused || turning) && (
         active
-          ? <Button variant="secondary" className={actionClass} disabled={!can(pause)} {...motionProps("pause")}><Pause className="size-5" /> Pause</Button>
-          : <Button variant="secondary" className={actionClass} disabled={!can(resume)} {...motionProps("resume")}><Mic className="size-5" /> Resume</Button>
+          ? <Button ref={offersMotion ? bindPause : undefined} variant="secondary" className={actionClass} disabled={!can(pause)} {...motionAttrs} onClick={(event) => onMotion(event, "pause")}><Pause className="size-5" /> Pause</Button>
+          : <Button ref={offersMotion ? bindResume : undefined} variant="secondary" className={actionClass} disabled={!can(resume)} {...motionAttrs} onClick={(event) => onMotion(event, "resume")}><Mic className="size-5" /> Resume</Button>
       )}
       {can({ type: "lookUp" }) && <Button variant="secondary" className={actionClass} onClick={() => send({ type: "lookUp" })}>Check again</Button>}
       {canSave

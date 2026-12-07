@@ -302,7 +302,7 @@ it('Fills the same Wallet draft after an earlier screen press (spec/app/assistan
     await done("open");
     expect(draft).toBe("");
     send("read-new-room", "What can you see on this screen?", freshRoom);
-    await vi.waitFor(() => expect(replies.get("read-new-room")).toMatchObject({ kind: "finished", text: expect.stringContaining("Pass title") }), { timeout: 15_000 });
+    await vi.waitFor(() => expect(replies.get("read-new-room")).toMatchObject({ kind: "finished", text: expect.stringContaining("Pass title") as unknown }), { timeout: 15_000 });
     expect(traffic.get(streamOf(freshRoom))).toContain('"type":"done"');
     traffic.delete(streamOf(original));
     send("fill-same-room", fill, original);
