@@ -13,6 +13,8 @@ import * as Pages from "../gen/app__settings.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import type { Event as ShellEvent } from "../gen/app__shell.ts";
+import { Machine as Ledger } from "../gen/app__wallet.effect.vibe";
+import { Machine as Sending } from "../gen/app__wallet__transfer.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
 import { describeScreen, isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
@@ -20,7 +22,8 @@ import { screenAction, screenRunNow, screenShown, screenSpotNow, screenVisit } f
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
 import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { closeAll, drawn, later, open, underAct, until } from "./alpha.tsx";
+import wallet from "../src/wallet/index.tsx";
+import { closeAll, drawn, later, open, typeInto, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { submitTyped } from "./review-support.tsx";
@@ -34,7 +37,11 @@ afterEach(async () => {
 
 interface TurnSent {
   readonly observation?: { readonly view: string; readonly sensitive?: boolean };
-  readonly screen?: { readonly controls: ReadonlyArray<{ readonly label: string; readonly disabled?: true }> };
+  readonly screen?: {
+    readonly layer?: string;
+    readonly text?: string;
+    readonly controls: ReadonlyArray<{ readonly role?: string; readonly label: string; readonly value?: string; readonly disabled?: true }>;
+  };
 }
 
 const askMounts = (view: "Settings" | "Wallet"): Mount[] => [
@@ -47,7 +54,7 @@ const askMounts = (view: "Settings" | "Wallet"): Mount[] => [
 const toShell = (alpha: Alpha, event: ShellEvent) => drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (shell) => Effect.asVoid(shell.send(event)))));
 
 /** Alpha on an enrolled phone with Ask Alpha ready, `view` in front and Ask Alpha at `detent` over it. */
-async function askOver(world: ReturnType<typeof scene>, view: "Settings" | "Wallet", detent: "Sheet" | "Full") {
+async function askOver(world: ReturnType<typeof scene>, view: "Settings" | "Wallet", detent: "Bar" | "Sheet" | "Full") {
   const { alpha } = await open(world, askMounts(view));
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, Composer, (s) => s.slot === "Open");
@@ -55,7 +62,7 @@ async function askOver(world: ReturnType<typeof scene>, view: "Settings" | "Wall
   await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
   if (world.image) await until(alpha, alpha.runtime, Shell.Machine, (s) => s.image);
   await toShell(alpha, { type: "openView", view });
-  await toShell(alpha, { type: "raise", detent });
+  if (detent !== "Bar") await toShell(alpha, { type: "raise", detent });
   await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, view) && s.assistant === detent);
   return { alpha, runtime };
 }
@@ -551,15 +558,52 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "General");
   });
 
-  it('Wallet is private to the agent: a turn from Wallet states its screen sensitive and carries no description of it (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', async () => {
+  it('Wallet describes only its public section tabs and states private Wallet sheets sensitive with no description (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', async () => {
     const world = { ...scene(), phone: true };
-    const { alpha, runtime } = await askOver(world, "Wallet", "Sheet");
+    world.wallet.custody = "ready";
+    const { alpha, runtime } = await askOver(world, "Wallet", "Bar");
+    const walletRuntime = wallet.runtime(alpha);
+    await until(alpha, walletRuntime, Ledger, (s) => s.standing.status === "Loaded" && s.custody === "Ready" && s.holdings.status === "Loaded");
+    await toShell(alpha, { type: "raise", detent: "Sheet" });
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, "Wallet") && s.assistant === "Sheet");
+    const askInHost = async (text: string) => {
+      act(() => {
+        const box = document.querySelector<HTMLTextAreaElement>("[data-alpha-assistant-host] textarea[aria-label='Message Alpha']");
+        if (!box) throw new Error("no composer");
+        typeInto(box, text);
+      });
+      await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+      await drawn(() => {
+        const send = document.querySelector<HTMLButtonElement>("[data-alpha-assistant-host] button[aria-label='Send']");
+        if (!send) throw new Error("no send button");
+        send.click();
+      });
+    };
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["I can see the Wallet section tabs."];
+    await askInHost("What do you see on screen?");
+    await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));
+    const publicSent = world.ask.metadata?.[0] as TurnSent;
+    expect(publicSent.observation).toMatchObject({ view: "wallet", sensitive: false });
+    expect(publicSent.screen).toMatchObject({
+      layer: "wallet-sections",
+      text: "Wallet sections",
+      controls: [{ role: "tab", label: "Crypto", value: "selected" }, { role: "tab", label: "Passes & Cards" }],
+    });
+    expect(JSON.stringify(publicSent.screen)).not.toMatch(/ETH|SOL|Send|Receive|0x5290|7EcDhSYG/u);
+    await until(alpha, runtime, Conversation.Machine, (s) => s.turn.reply === "Complete");
+    await drawn(() => {
+      const send = [...document.querySelectorAll<HTMLButtonElement>("[data-alpha-wallet-root] button")].find((one) => one.textContent === "Send");
+      if (!send) throw new Error("no wallet send button");
+      send.click();
+    });
+    await until(alpha, walletRuntime, Sending, (s) => s.stage === "Writing");
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Wallet is private, so I can't see it."];
-    await submitTyped(alpha, runtime, "What do you see on screen?");
+    await askInHost("What do you see on Send?");
     await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));
-    const sent = world.ask.metadata?.[0] as TurnSent;
-    expect(sent.observation).toMatchObject({ view: "wallet", sensitive: true });
-    expect(sent.screen).toBeUndefined();
+    const privateSent = world.ask.metadata?.[0] as TurnSent;
+    expect(privateSent.observation).toMatchObject({ view: "wallet", sensitive: true });
+    expect(privateSent.screen).toBeUndefined();
   });
 });

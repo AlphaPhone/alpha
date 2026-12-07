@@ -10,8 +10,9 @@ import type { Event } from "../../gen/app__notes__recording.ts";
 import { useMachine as useVoice } from "../../gen/app__notes__voice.react.ts";
 import { NoteDevice } from "../platform/index.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
-import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { reportScreenPress } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { showsNotesLayer } from "./present.ts";
 import { RecordingDisplay, control, levelCount, sameTake, type RecorderVisit } from "./recording.vibe";
 import { From } from "../runtime/index.vibe";
 
@@ -222,12 +223,7 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
     reportScreenPress(button, moved.then((result) => {
       if (result === false) return false;
       if (captured) captured.attempt.applied = result === true;
-      return () => {
-        const root = seeScreen(button.ownerDocument)?.root;
-        const selector = `[data-alpha-thin-layer="${motionLayer}"]`;
-        const pane = root?.matches(selector) ? root : root?.querySelector(selector);
-        return pane != null && pane.getClientRects().length > 0 && captured?.confirmed(pane) === true;
-      };
+      return () => showsNotesLayer(button, motionLayer, captured?.confirmed);
     }));
   };
   const motionAttrs = {
@@ -238,12 +234,7 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const keepRecording = (button: HTMLButtonElement) => {
     const returned = captureKeep(runtime, button);
     const cancelled = recording.send(cancelDiscard, From.owner);
-    reportScreenPress(button, cancelled.then((result) => Exit.isSuccess(result) ? () => {
-      const root = seeScreen(button.ownerDocument)?.root;
-      const selector = `[data-alpha-thin-layer="${motionLayer}"]`;
-      const pane = root?.matches(selector) ? root : root?.querySelector(selector);
-      return pane != null && pane.getClientRects().length > 0 && returned?.(pane) === true;
-    } : false));
+    reportScreenPress(button, cancelled.then((result) => Exit.isSuccess(result) ? () => showsNotesLayer(button, motionLayer, returned) : false));
   };
 
   return <RecorderFrame seconds={seconds} levels={<TakeLevels runtime={runtime} owner={state.owner} take={state.take} measuring={measuring} />} status={status}

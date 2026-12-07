@@ -1,10 +1,10 @@
 lemma lawAPermissiveAlternativeIsNeverFlagged_ensures(alternatives: seq<seq<Family>>)
   ensures (lawAPermissiveAlternativeIsNeverFlagged(alternatives) == true)
 {
-  if [typed0_app__image__licences(Family.Permissive)] in alternatives {
+  if [Family.Permissive] in alternatives {
     var p := [Family.Permissive];
     assert p in alternatives;
-    var init := if ((0 <= 0) && (0 < |alternatives|)) then alternatives[0] else [typed0_app__image__licences(Family.UnknownFamily)];
+    var init := if ((0 <= 0) && (0 < |alternatives|)) then alternatives[0] else [Family.UnknownFamily];
     PermissiveWeightZero();
     ChosenWeightAtMost(init, alternatives, p);
     var best := chosenAlternative(alternatives);

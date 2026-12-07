@@ -1,6 +1,8 @@
 // spec/app/notes/index.md, "Pinned notes come first, then the rest, narrowed to the chosen folder"
 import { projectAuthoredNoteContent } from "@elizaos/plugin-notes-client";
 import type { StickyNote } from "@elizaos/plugin-notes-client";
+import { seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { audioIdOf, moment } from "./content.vibe";
 
 /** The title shown when listing or opening a note. */
@@ -71,4 +73,28 @@ export function dated(note: StickyNote, now: number): string {
   if (fmt.sameDay.format(at) === fmt.sameDay.format(now)) return fmt.time.format(at);
   if (at < now && now - at < 6 * 24 * 60 * 60 * 1000) return fmt.weekday.format(at);
   return (fmt.year.format(at) === fmt.year.format(now) ? fmt.recent : fmt.older).format(at);
+}
+
+/** Checks that the front screen shows the target Notes layer and satisfies its confirmation check. */
+export function showsNotesLayer(
+  element: HTMLElement,
+  layer: string,
+  confirmed?: (anchor: Element) => boolean,
+): boolean {
+  if (!confirmed) return false;
+  const root = seeScreen(element.ownerDocument)?.root;
+  const selector = `[data-alpha-thin-layer="${layer}"]`;
+  const anchor = root?.matches(selector) ? root : root?.querySelector(selector);
+  return anchor != null && anchor.getClientRects().length > 0 && confirmed(anchor);
+}
+
+/** Binds a thin-screen destination handler when the control is currently active. */
+export function bindNotesDestination(
+  button: HTMLButtonElement | null,
+  enabled: boolean,
+  capture: (button: HTMLButtonElement) => ((anchor: Element) => boolean) | undefined,
+  visit: string,
+): (() => void) | undefined {
+  if (!button || !enabled) return;
+  return thinScreenDestination(button, () => capture(button), visit);
 }
