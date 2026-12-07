@@ -577,6 +577,7 @@ public final class AlphaFloatingOverlayController implements
         finishScreenReview(false);
         hideSoftKeyboard();
         chatClient.onSheetCollapsed();
+        if (coreAssistVisit != null && coreAssistVisit.localAssistant()) sensitiveHidden = true;
         setMode(controlActive ? Mode.CONTROL_ACTIVE : Mode.PILL);
     }
 
@@ -613,12 +614,14 @@ public final class AlphaFloatingOverlayController implements
         boolean blockedTarget
     ) {
         boolean hasPackage = packageName != null && !packageName.isBlank();
-        boolean shouldHide = protectedScreen
-            || isPermissionController(packageName)
-            || (hasPackage && ALWAYS_HIDE_PACKAGES.contains(packageName));
+        boolean protectedWindow = protectedScreen || isPermissionController(packageName);
+        boolean hiddenAmbient = hasPackage && ALWAYS_HIDE_PACKAGES.contains(packageName);
         mainHandler.post(() -> {
             keyguardHidden = isDeviceLocked();
             foregroundConfirmed = hasPackage;
+            boolean ownerSheet = mode == Mode.SHEET && coreAssistVisit != null
+                && coreAssistVisit.currentLocalAssistant(packageName);
+            boolean shouldHide = protectedWindow || hiddenAmbient && !ownerSheet;
             sensitiveHidden = shouldHide;
             if (shouldHide && mode == Mode.SHEET) {
                 collapseSheet();

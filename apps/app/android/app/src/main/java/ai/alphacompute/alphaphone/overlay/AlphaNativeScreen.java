@@ -443,6 +443,11 @@ final class AlphaNativeScreen {
         return NATIVE_ASSISTANT.equals(component) && hasOwnerSignature(component);
     }
 
+    boolean currentLocalAssistant(String packageName) {
+        return NATIVE_ASSISTANT.getPackageName().equals(packageName) && current(foreground)
+            && foreground.app().localAssistant();
+    }
+
     void show(int showFlags) {
         close();
         if (Build.VERSION.SDK_INT < 33 || (showFlags & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0) return;

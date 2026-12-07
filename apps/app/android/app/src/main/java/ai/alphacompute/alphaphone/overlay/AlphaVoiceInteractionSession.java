@@ -287,6 +287,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             return localAssistant;
         }
 
+        boolean currentLocalAssistant(String packageName) {
+            return open() && localAssistant && nativeScreen.currentLocalAssistant(packageName);
+        }
+
         void localAssistantNavigation(AlphaNativeScreen.AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
             if (open() && localAssistant) nativeScreen.localAssistantNavigation(command, live, reply);
         }
