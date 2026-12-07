@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/
 import path from "node:path";
 import { defineCommand } from "../runner.ts";
 import { stableOsHosts, stableOsManifest as releaseManifestUrl } from "./pixel-stable.ts";
-import { pixelReleaseMapping, pixelReleaseMappingSha256, type PixelReleaseMapping } from "./pixel-release-mapping.ts";
+import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources, type PixelReleaseMapping, type PixelSigningSources } from "./pixel-release-mapping.ts";
 
 const releaseBucket = "alpha-aosp-lab-20261024-private-apks";
 const qualificationBucket = "alpha-aosp-lab-20261024-pixel-qualification";
@@ -262,6 +262,7 @@ type Guest = {
   readonly sdkCommit: string;
   readonly sourceLockSha256: string;
   readonly signerSha256: string;
+  readonly signingSources: PixelSigningSources;
 } & ({ readonly purpose: "release"; readonly enrollment?: UpdaterEnrollment } |
   { readonly purpose: "qualification"; readonly enrollment: UpdaterEnrollment });
 
@@ -296,6 +297,7 @@ async function readGuest(root: string, run: Run, checkout: string, independentSi
     throw new Error("The admitted Pixel product is absent from the signer checkout");
   }
   const app = path.join(root, alphaApp);
+  const signingSources = pixelSigningSources(await readJson(path.join(app, "aosp/signing/alpha-key-manifest.json"), "Pixel key manifest"));
   const release = await readJson(path.join(app, "aosp/pixel10a-release.json"), "Pixel release descriptor");
   const channel = await readJson(path.join(app, "aosp/pixel10a-ota-channel.json"), "Pixel channel");
   const stock = objectFrom(objectFrom(channel.recovery, "Pixel recovery").stockFactoryImage, "stock factory image");
@@ -312,7 +314,7 @@ async function readGuest(root: string, run: Run, checkout: string, independentSi
   if (objectFrom(release.signer, "Pixel release signer").applicationCertificateSha256 !== signerSha256) {
     throw new Error("Pixel release descriptor does not pin the enrolled launcher certificate");
   }
-  const base = { root, app, factory, sdkCommit, sourceLockSha256, signerSha256 };
+  const base = { root, app, factory, sdkCommit, sourceLockSha256, signerSha256, signingSources };
   const purpose = run.purpose;
   if (purpose === "release" && !existsSync(path.join(app, "aosp/pixel10a-enrollment.json"))) return { ...base, purpose };
   const admission = purpose === "qualification" ? "qualification-check" : "enrollment-check";
@@ -450,7 +452,7 @@ async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: str
   runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", staged, "--apk", apk, "--aosp-source", aospRoot,
     "--out", path.join(aospRoot, "out/target/product/stallion"), "--aapt2", path.join(aospRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
   await verifyUpdaterEnrollment(targetFiles, work, guest, run);
-  const mapping = pixelReleaseMapping(targetFiles);
+  const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
   const body: BuildReceipt = {
     schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
     buildAttempt: run.jobAttempt,
@@ -552,7 +554,7 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   const targetFiles = path.join(work, "target-files.zip");
   const productFile = path.join(work, "physical-product.json");
   await download(built.targetFiles, targetFiles);
-  const mapping = pixelReleaseMapping(targetFiles);
+  const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
   if (pixelReleaseMappingSha256(mapping) !== built.mappingSha256) throw new Error("Signing mapping differs from the reviewed build receipt");
   await download(built.product, productFile);
   await assertProductionStage(productFile, guest, built.launcherSha256);
