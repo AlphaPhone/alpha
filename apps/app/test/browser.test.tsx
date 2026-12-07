@@ -30,7 +30,7 @@ import home from "../src/home/index.tsx";
 import inbox from "../src/inbox/index.tsx";
 import { Offers } from "../src/inbox/suggestion.vibe";
 import { say } from "../src/notices/toasts.vibe";
-import { TabHost } from "../src/platform/browser.vibe";
+import { TabHost, hosted } from "../src/platform/browser.vibe";
 import { button, closeAll, drawn, fill, hardware, later, layOutNativePage, only, open, openOver, pick, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { prepared } from "./fakes/notes.ts";
@@ -1350,7 +1350,8 @@ describe("The Browser on a phone", () => {
   });
 
   it('Advances the find-in-page match indicator on Next match (spec/app/browser/address.md, "Story: Find in page")', async () => {
-    const { alpha, runtime } = await onBrowser();
+    layOutNativePage(new DOMRect(0, 52, 390, 680));
+    const { alpha, runtime, world } = await onBrowser();
     await until(alpha, runtime, Tabs, (s) => s.hydrated);
     await go("news.example/on-device-agents");
     const tab = selectedTab(runtime);
@@ -1363,6 +1364,22 @@ describe("The Browser on a phone", () => {
     expect(document.body.textContent).toContain(`1 of ${total}`);
     await press("Next match");
     await expect.poll(() => document.body.textContent).toContain(`2 of ${total}`);
+    const ready = page.runSync(Page.use((m) => m.get()));
+    const id = `tab${tab}`;
+    const host = runtime.runSync(Effect.map(TabHost, (one) => one));
+    await expect.poll(() => world.browser.shown?.id).toBe(id);
+    const navigation = host.session.info(id)?.navigation;
+    if (navigation === undefined) throw new Error("The Browser page has no current navigation");
+    const step = (ticket: number, index: number) => runtime.runPromise(hosted("stepFind", (plugin, session) => {
+      if (plugin.stepFind === undefined) throw new Error("The Browser host has no exact match step");
+      return plugin.stepFind({ session, id, navigation, ticket, index, count: total, forward: true });
+    }));
+    await drawn(async () => {
+      expect(await step(ready.find.ticket, 1)).toEqual({ applied: false });
+      expect(await step(ready.find.ticket + 1, 2)).toEqual({ applied: false });
+      expect(await step(ready.find.ticket, 2)).toEqual({ applied: true });
+    });
+    await expect.poll(() => document.body.textContent).toContain(`${(2 % total) + 1} of ${total}`);
   });
 
   it('Does not create a native tab when load is refused on a non-selected tab (spec/app/browser/index.md, "A tab gets its native tab when it is the one shown and loads a page, and loses it if Android cannot make one")', async () => {

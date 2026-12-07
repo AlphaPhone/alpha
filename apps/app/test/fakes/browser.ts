@@ -12,6 +12,16 @@ interface TabEvents {
   readingOverlay: Record<string, unknown>;
 }
 
+interface FindReport {
+  readonly session: string;
+  readonly navigation: string;
+  readonly ticket: number | undefined;
+  readonly address: string;
+  readonly index: number;
+  readonly count: number;
+  readonly ready: boolean;
+}
+
 /** One native tab of the fake tab host: its web view's history and what it shows. */
 interface Held {
   readonly id: string;
@@ -31,6 +41,7 @@ interface Held {
   match: number;
   findTicket: number | undefined;
   findNavigation: string | undefined;
+  findReport?: FindReport;
   /** Whether the tab currently requests the desktop site. */
   desktop: boolean;
 }
@@ -272,14 +283,22 @@ export function alphaBrowser(world: BrowserScene): Faked {
         ...(tab.elsewhere === "" ? {} : { elsewhereUrl: tab.elsewhere }),
       };
     };
-    const found = (tab: Held) => {
-      if (world.holdFindReply) return;
+    const found = async (tab: Held): Promise<boolean> => {
       const navigation = tab.findNavigation ?? String(tab.navigation);
       const ticket = tab.findTicket;
-      void Promise.resolve().then(() => {
-        if (!active) return;
-        emit("findResult", { session, id: tab.id, navigation, ...(ticket === undefined ? {} : { ticket }), index: tab.match, count: tab.matches, done: true });
-      });
+      const report: FindReport = { session, navigation, ticket, address: tab.history[tab.at] ?? "", index: tab.match, count: tab.matches, ready: false };
+      tab.findReport = report;
+      if (world.holdFindReply) return false;
+      await Promise.resolve();
+      if (!active || report.session !== session || world.tabs.get(tab.id) !== tab || tab.findReport !== report || report.address !== tab.history[tab.at]) return false;
+      emit("findResult", { session, id: tab.id, navigation, ...(ticket === undefined ? {} : { ticket }), index: report.index, count: report.count, done: true });
+      if (tab.findReport !== report) return false;
+      tab.findReport = { ...report, ready: true };
+      return true;
+    };
+    const moveFind = (tab: Held, forward: boolean) => {
+      if (tab.matches > 0) tab.match = ((tab.match - 1 + (forward ? 1 : -1) + tab.matches) % tab.matches) + 1;
+      return found(tab);
     };
     const told = (tab: Held) => {
       if (!active) return;
@@ -343,6 +362,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
       tab.elsewhere = "";
       tab.findTicket = undefined;
       tab.findNavigation = undefined;
+      delete tab.findReport;
       told(tab);
       draw();
       commit(tab, tab.navigation);
@@ -411,6 +431,8 @@ export function alphaBrowser(world: BrowserScene): Faked {
       },
       present: (options) => {
         world.calls.push("present");
+        const previous = world.shown === undefined ? undefined : world.tabs.get(world.shown.id);
+        if (previous !== undefined && previous.id !== options.id) delete previous.findReport;
         world.shown = options.id === null ? undefined : { id: options.id, x: options.x, y: options.y, width: options.width, height: options.height };
         world.layer = options.id !== null && "layer" in options && options.layer === "below-host" ? "below-host" : "above-host";
         world.hostRects = world.layer === "below-host" && "hostRects" in options && Array.isArray(options.hostRects) ? options.hostRects : [];
@@ -435,6 +457,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
         if (query === "") {
           tab.findTicket = undefined;
           tab.findNavigation = undefined;
+          delete tab.findReport;
           tab.matches = 0;
           tab.match = 0;
           return Promise.resolve(stateOf(tab));
@@ -443,20 +466,31 @@ export function alphaBrowser(world: BrowserScene): Faked {
         tab.findNavigation = navigation;
         tab.matches = text.split(query).length - 1;
         tab.match = tab.matches > 0 ? 1 : 0;
-        found(tab);
+        void found(tab);
         return Promise.resolve(stateOf(tab));
       },
       findNext: (options) => {
         const tab = held(options);
         if (tab.findTicket === undefined && tab.findNavigation === undefined) return Promise.resolve(stateOf(tab));
-        if (tab.matches > 0) tab.match = ((tab.match - 1 + (options.forward === false ? -1 : 1) + tab.matches) % tab.matches) + 1;
-        found(tab);
+        void moveFind(tab, options.forward !== false);
         return Promise.resolve(stateOf(tab));
+      },
+      stepFind: async (options) => {
+        if (!active) throw rejection("Browser closed");
+        const tab = options.session === session ? world.tabs.get(options.id) : undefined;
+        const shown = tab?.findReport;
+        if (tab === undefined || shown?.ready !== true || tab.private || !tab.committed || tab.loading || tab.error !== ""
+          || world.shown?.id !== tab.id || shown.session !== session || shown.address !== tab.history[tab.at] || shown.navigation !== String(tab.navigation)
+          || shown.navigation !== options.navigation || shown.ticket === undefined || shown.ticket !== options.ticket
+          || shown.count < 2 || shown.index !== options.index || shown.count !== options.count
+          || typeof options.forward !== "boolean" || world.holdFindReply) return { applied: false };
+        return { applied: await moveFind(tab, options.forward) };
       },
       clearFind: (options) => {
         const tab = held(options);
         tab.findTicket = undefined;
         tab.findNavigation = undefined;
+        delete tab.findReport;
         tab.matches = 0;
         tab.match = 0;
         emit("findResult", { session, id: tab.id, navigation: String(tab.navigation), cleared: true });
