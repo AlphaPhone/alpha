@@ -38,10 +38,11 @@ pure val revisionValues = Set(1, 2, 3)
 
 Ask Alpha can open Correct page for an exact visible page in the Files
 scanner when the owner can. It confirms that the editor for that page and
-outline revision opened. Only the editor's title and Cancel correction
-are offered there. Cancel returns to the same scanner and original page
-without applying the correction. Page images and outline coordinates stay
-in the owner’s view.
+outline revision opened. It can use the visible Rotate control on that
+draft and confirms the next quarter-turn when the same editor shows it.
+Cancel returns to the same scanner and original page without applying
+the correction. Page images and outline coordinates stay in the owner’s
+view.
 
 ```quint
 pure def drawing(detect: bool, s: Correction): Moved =

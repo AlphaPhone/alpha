@@ -1107,6 +1107,10 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, correction.replace("Cancel correction", "Top left corner")));
         assertNull(ThinNotesObservation.offer(files, correction.replace("Cancel correction", "Apply")));
         assertNull(ThinNotesObservation.offer(files, correction.replace("files-scan-correction", "files-options")));
+        String rotation = correction.replace("}]", "},{\"role\":\"button\",\"label\":\"Rotate 90°\",\"id\":\"b6f02767-5af6-4c56-8c31-4c483cec5859\"}]");
+        assertEquals(2, ThinNotesObservation.offer(files, rotation).controls().size());
+        assertNull(ThinNotesObservation.offer(files, rotation.replace("Rotate 90°", "Rotate 30°")));
+        assertNull(ThinNotesObservation.offer(files, rotation.replace("Cancel correction", "Rotate 180°")));
         String searchable = details.replace("files-preview-details", "files-scan-searchable-review").replace("Close details", "Cancel searchable PDF");
         var review = ThinNotesObservation.offer(files, searchable);
         assertNotNull(review);

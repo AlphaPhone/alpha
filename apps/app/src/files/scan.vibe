@@ -666,14 +666,19 @@ export const scanBack = effect {
 }
 
 /** Replace a corner after the owner has moved it, or change the quarter-turns of the reviewed correction. */
-export effect function setScanOutline(image: number, draft: ScanOutline) {
+export effect function setScanOutline(image: number, draft: ScanOutline, accepts?: (state: Correction.Correction, outline: ScanOutline) => boolean) {
   const held = try ScanAssets
   const model = try Correction.Machine
-  try Semaphore.withPermit(held.turn, effect {
+  return try Semaphore.withPermit(held.turn, effect {
     const state = try model.get()
-    if (state.image !== image || !Correction.canMoveCorner(state, "Owner")) return
+    const before = try held.outline(image)
+    const active = Effect.try(() => accepts?.(state, before) !== false) catch () => false
+    if (state.image !== image || !Correction.canMoveCorner(state, "Owner") || !active) return false
     try held.outline(image, draft)
-    try contained(model.send({ type: "moveCorner" }, From.owner), "showing the revised outline")
+    const current = accepts === undefined ? undefined : (latest: Correction.Correction) => accepts(latest, before)
+    const accepted = try contained(model.send({ type: "moveCorner" }, From.owner, current), "showing the revised outline")
+    if (!accepted && accepts !== undefined && (try held.outline(image)) === draft) try held.outline(image, before)
+    return accepted
   })
 }
 

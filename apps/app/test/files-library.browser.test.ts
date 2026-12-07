@@ -629,6 +629,7 @@ it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a s
   const start = textReview(world.notes.owner, "open-searchable-pdf", { type: "screen_press", label: "Searchable PDF" });
   const edit = textReview(world.notes.owner, "fill-searchable-pdf-line", { type: "screen_fill", label: "Page 1 line 1", value: correction });
   const openEdges = textReview(world.notes.owner, "correct-scanned-page", { type: "screen_press", label: "Correct page 1" });
+  const rotateEdge = textReview(world.notes.owner, "rotate-scanned-page", { type: "screen_press", label: "Rotate 0°" });
   const cancelEdges = textReview(world.notes.owner, "cancel-page-correction", { type: "screen_press", label: "Cancel correction" });
   world.telephony.textReview = start;
   const { alpha } = standalone
@@ -694,23 +695,31 @@ it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a s
       expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Document page|Private|Retake|Replace|Remove page/u);
     }
     await expect.element(edges).toBeVisible();
-    await expect.element(edges.getByRole("img", { name: "Page to correct", exact: true })).toHaveAttribute("src", imageSource);
+    const cropPreview = edges.getByRole("img", { name: "Page to correct", exact: true });
+    await expect.element(cropPreview).toHaveAttribute("src", imageSource);
     if (standalone) {
       const initial = nativeOffer();
       expect(initial).toMatchObject({ layer: "files-scan-correction", controls: [
+        { role: "button", label: "Rotate 0°", id: expect.any(String) },
         { role: "button", label: "Cancel correction", id: expect.any(String) },
       ] });
       await edges.getByRole("button", { name: "Rotate 0°", exact: true }).click();
       await expect.element(edges.getByRole("button", { name: "Rotate 90°", exact: true })).toBeVisible();
-      expect(bridge?.perform(initial?.controls[0]?.id ?? "")).toBe("refused");
+      expect(bridge?.perform(initial?.controls[1]?.id ?? "")).toBe("refused");
+      await nativePress("Rotate 90°");
+      await expect.poll(() => cropPreview.element().parentElement?.style.transform).toBe("rotate(180deg)");
       await nativePress("Cancel correction");
     } else {
+      await ask(edges, "Press Rotate 0°", rotateEdge);
+      await deviceReceipts(alpha, rotateEdge).toEqual([expect.objectContaining({ outcome: "applied", operationId: "rotate-scanned-page" })]);
+      await expect.poll(() => cropPreview.element().parentElement?.style.transform).toBe("rotate(90deg)");
       await ask(edges, "Press Cancel correction", cancelEdges);
       await deviceReceipts(alpha, cancelEdges).toEqual([expect.objectContaining({ outcome: "applied", operationId: "cancel-page-correction" })]);
       expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Correct page edges", controls: [
+        expect.objectContaining({ label: "Rotate 90°", role: "button" }),
         expect.objectContaining({ label: "Cancel correction", role: "button" }),
       ] } });
-      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Page to correct|corner|Rotate|Apply|blob:/u);
+      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Page to correct|corner|Apply|blob:/u);
     }
     await expect.element(edges).not.toBeInTheDocument();
     expect(scanner.element()).toBe(keptScanner);
