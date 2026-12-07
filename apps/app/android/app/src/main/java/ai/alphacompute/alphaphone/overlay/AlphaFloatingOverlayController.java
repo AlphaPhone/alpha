@@ -29,6 +29,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
@@ -69,6 +70,7 @@ public final class AlphaFloatingOverlayController implements
     AlphaOverlayChatClient.Listener {
 
     private static final String TAG = "AlphaFloatingOverlay";
+    private static final String LOCAL_COMPOSER_FILL = "Fill Message Alpha with";
     static final String NATIVE_OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String NATIVE_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     private static final Uri ACTIVE_THEME_URI = Uri.parse("content://ai.alphacompute.os.settings.theme/active");
@@ -1344,7 +1346,9 @@ public final class AlphaFloatingOverlayController implements
 
     private void submitCurrentInput(boolean speakReply) {
         if (inputField == null || turnInFlight) return;
-        String text = inputField.getText() == null ? "" : inputField.getText().toString().trim();
+        String request = inputField.getText() == null ? "" : inputField.getText().toString();
+        if (!speakReply && handleLocalComposerFill(request)) return;
+        String text = request.trim();
         if (text.isEmpty()) return;
         if (handleLocalSheetRequest(text)) return;
         turnInFlight = true;
@@ -1372,6 +1376,39 @@ public final class AlphaFloatingOverlayController implements
                 visit::hasAdmittedOwnedApp, visit::run,
                 () -> yieldScreenFocus(visit));
         chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes, core);
+    }
+
+    private boolean handleLocalComposerFill(String request) {
+        int separator = LOCAL_COMPOSER_FILL.length();
+        if (!request.regionMatches(true, 0, LOCAL_COMPOSER_FILL, 0, separator)) return false;
+        if (request.length() == separator) return true;
+        if (request.charAt(separator) != ' ') return false;
+        String literal = request.substring(separator + 1);
+        EditText composer = inputField;
+        View sheet = sheetCard;
+        var visit = coreAssistVisit;
+        if (literal.isBlank() || !composerCanBeFilled(composer, sheet, visit)
+            || !TextUtils.equals(composer.getText(), request)) return true;
+        var window = composer.getWindowToken();
+        composer.setText(literal);
+        if (!composerCanBeFilled(composer, sheet, visit) || composer.getWindowToken() != window) return true;
+        if (!TextUtils.equals(composer.getText(), literal)) {
+            composer.setText(request);
+            composer.setSelection(composer.length());
+            return true;
+        }
+        composer.setSelection(composer.length());
+        appendMessageBubble(false, "Filled Message Alpha.");
+        scrollToLatestMessage();
+        return true;
+    }
+
+    private boolean composerCanBeFilled(EditText composer, View sheet, AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+        return mode == Mode.SHEET && seeScreenEnabled && !turnInFlight && pendingScreenReview == null && screenFocusYield == null
+            && pendingLeasePackage.isEmpty() && !keyguardHidden && !sensitiveHidden && !isDeviceLocked()
+            && visit != null && coreAssistVisit == visit && visit.open() && sheet == sheetCard && composer == inputField
+            && shownOnSheet(sheet) && shownOnSheet(composer) && composer.isEnabled()
+            && sheet.getWindowToken() != null && sheet.getWindowToken() == composer.getWindowToken();
     }
 
     private boolean handleLocalSheetRequest(String request) {

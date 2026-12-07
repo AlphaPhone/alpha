@@ -821,9 +821,15 @@ visible Hide control of the current floating sheet when it is idle and
 unlocked. It closes that sheet through the same handler as tapping Hide.
 **What controls are on the Ask Alpha sheet?** uses the current sheet's
 drawn header and composer to name their visible controls and the screen
-sharing setting. This local answer reads only those controls. Neither
-request sends a chat turn or reads the app behind the sheet. The launcher and
-Core Assistants carry out proposed named controls through the phone's device
+sharing setting. This local answer reads only those controls. When the
+owner types **Fill Message Alpha with** and a value into the eligible Core
+sheet and submits it, the phone replaces that exact command in the same
+composer with the literal value. It confirms only after reading that value
+back from the mounted composer. Turning off See screen, covering or retiring
+the sheet, or starting a review withholds the fill. The value remains a
+draft in the owner's field and the local confirmation does not repeat it.
+These local requests send no chat turn and read no app behind the sheet. The
+launcher and Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
 settled outcome before the phone sends a receipt. Core reports that
