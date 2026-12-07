@@ -21,6 +21,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -73,10 +74,11 @@ public final class AlphaFloatingOverlayController implements
     private static final Uri ACTIVE_THEME_URI = Uri.parse("content://ai.alphacompute.os.settings.theme/active");
     private static final String COLUMN_THEME_MODE = "active_theme_mode";
     private static final int COLOR_SCRIM = 0x4D000000;
-    private static final int PILL_MARGIN_ABOVE_NAV_DP = 4;
-    private static final int PILL_SHADOW_INSET_H_DP = 10;
-    private static final int PILL_SHADOW_INSET_TOP_DP = 8;
-    private static final int PILL_SHADOW_INSET_BOTTOM_DP = 10;
+    private static final int PILL_MARGIN_ABOVE_NAV_DP = 14;
+    private static final int PILL_CONTROL_DP = 44;
+    private static final int PILL_INSET_DP = 5;
+    private static final int PILL_GAP_DP = 2;
+    private static final int PILL_RADIUS_DP = 30;
     private static final int FALLBACK_NAV_BAR_HEIGHT_DP = 24;
     private static final long KEYGUARD_POLL_MS = 1_000L;
     static final long PENDING_EXPAND_TTL_MS = 5_000L;
@@ -205,7 +207,9 @@ public final class AlphaFloatingOverlayController implements
         CONTROL_ACTIVE
     }
 
-    record PillEntry(String token, boolean startVoice, long expires) {}
+    enum PillAction { OPEN, TYPE, TALK }
+
+    record PillEntry(String token, PillAction action, long expires) {}
 
     private static final Object INSTANCE_LOCK = new Object();
     private static volatile AlphaFloatingOverlayController instance;
@@ -240,7 +244,7 @@ public final class AlphaFloatingOverlayController implements
 
     private record PendingExpand(
         String initialQuery,
-        boolean startVoice,
+        PillAction action,
         AlphaVoiceInteractionSession.CoreAssistVisit visit
     ) {}
 
@@ -257,6 +261,7 @@ public final class AlphaFloatingOverlayController implements
     private LinearLayout pillContainer;
     private TextView pillLabel;
     private View pillActiveDot;
+    private ImageButton pillTypeButton;
     private ImageButton pillMicButton;
     private TextView pillCancelButton;
 
@@ -370,7 +375,7 @@ public final class AlphaFloatingOverlayController implements
 
     /** Expands the Ask Alpha sheet from {@code ROLE_ASSISTANT}, voice trigger, or external assist gesture. */
     public void expandFromAssist(String entrySource, String initialQuery, boolean startVoice) {
-        expandFromAssist(initialQuery, startVoice, null);
+        expandFromAssist(initialQuery, startVoice ? PillAction.TALK : PillAction.TYPE, null);
     }
 
     private boolean pillVisible() {
@@ -393,26 +398,26 @@ public final class AlphaFloatingOverlayController implements
         pillEntry = null;
     }
 
-    private void openPill(boolean startVoice) {
+    private void openPill(PillAction action) {
         if (Build.VERSION.SDK_INT < 33 || !pillVisible()) {
-            expandFromAssist(null, startVoice, null);
+            expandFromAssist(null, action, null);
             return;
         }
-        PillEntry opening = new PillEntry(UUID.randomUUID().toString(), startVoice, SystemClock.uptimeMillis() + PILL_ASSIST_WAIT_MS);
+        PillEntry opening = new PillEntry(UUID.randomUUID().toString(), action, SystemClock.uptimeMillis() + PILL_ASSIST_WAIT_MS);
         pillEntry = opening;
         if (AlphaVoiceInteractionService.showFloatingScreen(appContext, opening.token())) {
             mainHandler.postAtTime(() -> {
                 if (pillEntry != opening) return;
                 cancelPillEntry();
-                if (pillVisible()) expandFromAssist(null, startVoice, null);
+                if (pillVisible()) expandFromAssist(null, action, null);
             }, opening.expires());
         } else {
             cancelPillEntry();
-            expandFromAssist(null, startVoice, null);
+            expandFromAssist(null, action, null);
         }
     }
 
-    void expandFromAssist(String initialQuery, boolean startVoice, AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+    void expandFromAssist(String initialQuery, PillAction action, AlphaVoiceInteractionSession.CoreAssistVisit visit) {
         mainHandler.post(() -> {
             if (visit != null && !visit.open()) return;
             clearPendingExpand();
@@ -438,14 +443,14 @@ public final class AlphaFloatingOverlayController implements
                     return;
                 }
                 coreAssistVisit = null;
-                queuePendingExpand(new PendingExpand(initialQuery, startVoice, visit));
+                queuePendingExpand(new PendingExpand(initialQuery, action, visit));
                 if (serviceComing && !AlphaFloatingOverlayService.start(appContext)
                     && AlphaAccessibilityService.live() == null) {
                     clearPendingExpand();
                 }
                 return;
             }
-            expandSheet(initialQuery, startVoice);
+            expandSheet(initialQuery, action);
         });
     }
 
@@ -489,7 +494,7 @@ public final class AlphaFloatingOverlayController implements
         sensitiveHidden = false;
         endAssist();
         coreAssistVisit = queued.visit();
-        expandSheet(queued.initialQuery(), queued.startVoice());
+        expandSheet(queued.initialQuery(), queued.action());
     }
 
     private void clearPendingExpand() {
@@ -755,7 +760,9 @@ public final class AlphaFloatingOverlayController implements
                 voiceStatusView.setVisibility(statusText == null || statusText.isEmpty() ? View.GONE : View.VISIBLE);
             }
             int tint = listening ? activePalette.danger() : activePalette.accent();
-            if (pillMicButton != null) pillMicButton.setImageTintList(ColorStateList.valueOf(tint));
+            if (pillMicButton != null) {
+                pillMicButton.setImageTintList(ColorStateList.valueOf(listening ? activePalette.danger() : activePalette.ink()));
+            }
             if (sheetMicButton != null) sheetMicButton.setImageTintList(ColorStateList.valueOf(tint));
         });
     }
@@ -764,7 +771,7 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(() -> {
             if (transcript == null || transcript.isBlank()) return;
             if (mode != Mode.SHEET) {
-                expandSheet(transcript, false);
+                expandSheet(transcript, PillAction.TYPE);
             } else if (inputField != null) {
                 inputField.setText(transcript);
                 inputField.setSelection(transcript.length());
@@ -909,6 +916,7 @@ public final class AlphaFloatingOverlayController implements
         pillContainer = null;
         pillLabel = null;
         pillActiveDot = null;
+        pillTypeButton = null;
         pillMicButton = null;
         pillCancelButton = null;
         sheetScrim = null;
@@ -974,12 +982,6 @@ public final class AlphaFloatingOverlayController implements
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
         );
-        pillLp.setMargins(
-            dp(PILL_SHADOW_INSET_H_DP),
-            dp(PILL_SHADOW_INSET_TOP_DP),
-            dp(PILL_SHADOW_INSET_H_DP),
-            dp(PILL_SHADOW_INSET_BOTTOM_DP)
-        );
         root.addView(pillContainer, pillLp);
 
         sheetScrim = buildSheetView(hostContext);
@@ -994,21 +996,24 @@ public final class AlphaFloatingOverlayController implements
     private LinearLayout buildPillView(Context hostContext) {
         LinearLayout pill = new LinearLayout(hostContext);
         pill.setId(R.id.alpha_floating_pill);
-        pill.setContentDescription("Ask Alpha");
+        pill.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setMinimumHeight(dp(48));
-        pill.setPadding(dp(14), dp(8), dp(10), dp(8));
-        pill.setElevation(dp(6));
-        pill.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(28)));
-        pill.setClickable(true);
-        pill.setOnClickListener(view -> openPill(false));
+        int inset = dp(PILL_INSET_DP);
+        pill.setPadding(inset, inset, inset, inset);
+        pill.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(PILL_RADIUS_DP)));
+        pill.setClipToOutline(true);
+        pill.setOnClickListener(view -> openPill(controlActive ? PillAction.TYPE : PillAction.OPEN));
 
-        ImageView mark = new ImageView(hostContext);
+        ImageButton mark = new ImageButton(hostContext);
+        mark.setContentDescription("Open conversation");
         mark.setImageResource(R.drawable.app_icon);
-        LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(dp(22), dp(22));
-        markLp.setMarginEnd(dp(8));
-        pill.addView(mark, markLp);
+        mark.setPadding(0, 0, 0, 0);
+        mark.setBackground(roundedRect(LIGHT_PALETTE.accent(), LIGHT_PALETTE.accent(), 0, dp(PILL_CONTROL_DP / 2)));
+        mark.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        mark.setClipToOutline(true);
+        mark.setOnClickListener(view -> openPill(controlActive ? PillAction.TYPE : PillAction.OPEN));
+        addPillControl(pill, mark, false);
 
         View activeDot = new View(hostContext);
         activeDot.setBackground(roundedRect(activePalette.accent(), activePalette.accent(), 0, dp(4)));
@@ -1019,7 +1024,7 @@ public final class AlphaFloatingOverlayController implements
         pillActiveDot = activeDot;
 
         TextView label = new TextView(hostContext);
-        label.setText("Ask Alpha");
+        label.setVisibility(View.GONE);
         label.setTextColor(activePalette.ink());
         label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         label.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1032,16 +1037,16 @@ public final class AlphaFloatingOverlayController implements
         pill.addView(label, labelLp);
         pillLabel = label;
 
-        ImageButton mic = new ImageButton(hostContext);
+        ImageButton type = pillControl(hostContext, "Type", R.drawable.alpha_overlay_keyboard);
+        type.setId(R.id.alpha_overlay_type);
+        type.setOnClickListener(view -> openPill(PillAction.TYPE));
+        addPillControl(pill, type, true);
+        pillTypeButton = type;
+
+        ImageButton mic = pillControl(hostContext, "Talk", R.drawable.alpha_widget_mic);
         mic.setId(R.id.alpha_overlay_mic);
-        mic.setContentDescription("Voice input");
-        mic.setImageResource(R.drawable.alpha_widget_mic);
-        mic.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
-        mic.setBackground(roundedRect(activePalette.accentTint(), activePalette.accentTint(), 0, dp(16)));
-        mic.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        mic.setPadding(dp(6), dp(6), dp(6), dp(6));
-        mic.setOnClickListener(view -> openPill(true));
-        pill.addView(mic, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        mic.setOnClickListener(view -> openPill(PillAction.TALK));
+        addPillControl(pill, mic, true);
         pillMicButton = mic;
 
         TextView cancel = new TextView(hostContext);
@@ -1063,6 +1068,31 @@ public final class AlphaFloatingOverlayController implements
         pill.addView(cancel, cancelLp);
         pillCancelButton = cancel;
         return pill;
+    }
+
+    private ImageButton pillControl(Context context, String label, int icon) {
+        ImageButton button = new ImageButton(context);
+        button.setContentDescription(label);
+        button.setImageResource(icon);
+        button.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int inset = dp(PILL_CONTROL_DP / 4);
+        button.setPadding(inset, inset, inset, inset);
+        stylePillControl(button, activePalette.ink());
+        return button;
+    }
+
+    private void stylePillControl(ImageButton button, int tint) {
+        int ink = activePalette.ink();
+        button.setImageTintList(ColorStateList.valueOf(tint));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf((ink & 0x00FFFFFF) | 0x20000000),
+            null, roundedRect(Color.WHITE, Color.WHITE, 0, dp(PILL_CONTROL_DP / 2))));
+    }
+
+    private void addPillControl(LinearLayout pill, ImageButton button, boolean gap) {
+        int size = dp(PILL_CONTROL_DP);
+        LinearLayout.LayoutParams control = new LinearLayout.LayoutParams(size, size);
+        if (gap) control.setMarginStart(dp(PILL_GAP_DP));
+        pill.addView(button, control);
     }
 
     private FrameLayout buildSheetView(Context hostContext) {
@@ -1290,11 +1320,11 @@ public final class AlphaFloatingOverlayController implements
         return scrim;
     }
 
-    private void expandSheet(String initialQuery, boolean startVoice) {
+    private void expandSheet(String initialQuery, PillAction action) {
         if (rootView == null) return;
         refreshThemePalette();
         capturedScreen = chatClient.captureUnderlyingScreen();
-        setMode(Mode.SHEET);
+        setMode(Mode.SHEET, action == PillAction.TYPE);
         updateSeeScreenChip();
         chatClient.onSheetVisible();
         chatClient.refreshControlState();
@@ -1302,12 +1332,14 @@ public final class AlphaFloatingOverlayController implements
             inputField.setText(initialQuery);
             inputField.setSelection(initialQuery.length());
         }
-        if (startVoice) {
-            chatClient.toggleVoiceInput();
-        } else if (inputField != null) {
+        if (action == PillAction.TYPE && inputField != null) {
             inputField.requestFocus();
             showSoftKeyboard(inputField);
+        } else if (sheetCard != null) {
+            sheetCard.setFocusableInTouchMode(true);
+            sheetCard.requestFocus();
         }
+        if (action == PillAction.TALK) chatClient.toggleVoiceInput();
     }
 
     private void submitCurrentInput(boolean speakReply) {
@@ -1407,6 +1439,10 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void setMode(Mode next) {
+        setMode(next, false);
+    }
+
+    private void setMode(Mode next, boolean showKeyboard) {
         pendingTransientSurface = false;
         if (mode == Mode.SHEET && next != Mode.SHEET) endAssist();
         mode = next;
@@ -1421,25 +1457,24 @@ public final class AlphaFloatingOverlayController implements
         } else {
             unregisterBackCallback();
         }
-        updateWindowParamsForCurrentMode();
+        updateWindowParamsForCurrentMode(showKeyboard);
         updatePillAppearance();
         applyVisibilityState();
     }
 
     private void updatePillAppearance() {
-        if (pillLabel == null || pillActiveDot == null || pillCancelButton == null || pillMicButton == null) return;
+        if (pillLabel == null || pillActiveDot == null || pillCancelButton == null || pillTypeButton == null || pillMicButton == null) return;
+        int progressVisibility = controlActive ? View.VISIBLE : View.GONE;
+        int inputVisibility = controlActive ? View.GONE : View.VISIBLE;
+        pillLabel.setVisibility(progressVisibility);
+        pillActiveDot.setVisibility(progressVisibility);
+        pillCancelButton.setVisibility(progressVisibility);
+        pillTypeButton.setVisibility(inputVisibility);
+        pillMicButton.setVisibility(inputVisibility);
         if (controlActive) {
             String target = controlAppLabel.isEmpty() ? "app" : controlAppLabel;
             String progress = controlMaxOps > 0 ? " (" + controlUsedOps + "/" + controlMaxOps + ")" : "";
             pillLabel.setText("Acting in " + target + progress);
-            pillActiveDot.setVisibility(View.VISIBLE);
-            pillCancelButton.setVisibility(View.VISIBLE);
-            pillMicButton.setVisibility(View.GONE);
-        } else {
-            pillLabel.setText("Ask Alpha");
-            pillActiveDot.setVisibility(View.GONE);
-            pillCancelButton.setVisibility(View.GONE);
-            pillMicButton.setVisibility(View.VISIBLE);
         }
     }
 
@@ -1513,7 +1548,7 @@ public final class AlphaFloatingOverlayController implements
     private void applyThemePalette() {
         OverlayPalette palette = activePalette;
         if (pillContainer != null) {
-            pillContainer.setBackground(roundedRect(palette.surface(), palette.border(), dp(1), dp(28)));
+            pillContainer.setBackground(roundedRect(palette.subtle(), palette.border(), dp(1), dp(PILL_RADIUS_DP)));
         }
         if (pillActiveDot != null) {
             pillActiveDot.setBackground(roundedRect(palette.accent(), palette.accent(), 0, dp(4)));
@@ -1522,9 +1557,11 @@ public final class AlphaFloatingOverlayController implements
             pillLabel.setTextColor(palette.ink());
         }
         int micTint = voiceListening ? palette.danger() : palette.accent();
+        if (pillTypeButton != null) {
+            stylePillControl(pillTypeButton, palette.ink());
+        }
         if (pillMicButton != null) {
-            pillMicButton.setImageTintList(ColorStateList.valueOf(micTint));
-            pillMicButton.setBackground(roundedRect(palette.accentTint(), palette.accentTint(), 0, dp(16)));
+            stylePillControl(pillMicButton, voiceListening ? palette.danger() : palette.ink());
         }
         if (pillCancelButton != null) {
             pillCancelButton.setTextColor(palette.danger());

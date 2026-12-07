@@ -148,17 +148,18 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             String token = AlphaVoiceInteractionService.floatingEntry(args);
             AlphaFloatingOverlayController.PillEntry pill = token == null ? null : controller.takePillEntry(token);
             if (token != null && pill == null) return;
-            String source = args == null ? "assist" : args.getString(AlphaVoiceInteractionService.EXTRA_ENTRY_SOURCE, "assist");
             String query = pill != null || args == null ? null : args.getString(AlphaVoiceInteractionService.EXTRA_INITIAL_QUERY);
-            boolean startVoice = pill != null ? pill.startVoice() : args != null && args.getBoolean(AlphaVoiceInteractionService.EXTRA_START_VOICE, false);
+            AlphaFloatingOverlayController.PillAction action = pill != null ? pill.action()
+                : args != null && args.getBoolean(AlphaVoiceInteractionService.EXTRA_START_VOICE, false)
+                    ? AlphaFloatingOverlayController.PillAction.TALK : AlphaFloatingOverlayController.PillAction.TYPE;
             AlphaFloatingOverlayService.start(getContext());
             if (Build.VERSION.SDK_INT >= 33 && (pill != null || (showFlags & SHOW_SOURCE_ASSIST_GESTURE) != 0)
                 && (showFlags & SHOW_WITH_ASSIST) != 0 && !isDeviceLocked()) {
                 nativeScreen.show(showFlags);
                 coreAssistVisit = new CoreAssistVisit();
-                controller.expandFromAssist(query, startVoice, coreAssistVisit);
+                controller.expandFromAssist(query, action, coreAssistVisit);
             } else {
-                controller.expandFromAssist(source, query, startVoice);
+                controller.expandFromAssist(query, action, null);
                 hide();
             }
             return;
