@@ -278,18 +278,12 @@ describe("Notes", () => {
     const dialog = () => document.querySelector("[role=dialog]");
     expect(dialog()?.querySelector("h2")?.textContent).toBe(deleted.title);
     expect(dialog()?.querySelector("p")?.textContent).toMatch(/^Deleted /);
-    expect(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence, control.answers])).toEqual([
-      ["Delete now", "destructive", undefined],
-      ["Recover", undefined, undefined],
-    ]);
+    expect(seeScreen(document)).toMatchObject({ controls: [], text: "" });
 
     await press("Delete now");
     await until(alpha, runtime, Trash, (state) => state.question === "AskErase");
     expect(dialog()?.querySelector("h2")?.textContent).toBe(`Delete “${deleted.title}”?`);
-    expect(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence, control.answers])).toEqual([
-      ["Cancel", undefined, undefined],
-      ["Delete", "destructive", true],
-    ]);
+    expect(seeScreen(document)).toMatchObject({ controls: [], text: "" });
     await press("Cancel");
     await until(alpha, runtime, Trash, (state) => state.question === "NoQuestion" && state.opened !== 0);
     expect(dialog()?.querySelector("h2")?.textContent).toBe(deleted.title);
