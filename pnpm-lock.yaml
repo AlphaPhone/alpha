@@ -635,6 +635,9 @@ importers:
       '@repo/design-system':
         specifier: workspace:*
         version: link:../design-system
+      effect:
+        specifier: 4.1.1
+        version: 4.1.1
       vibestack:
         specifier: workspace:*
         version: link:../..

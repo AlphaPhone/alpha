@@ -3,7 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { scheduler } from "node:timers/promises";
+import { sleepMs } from "../../lib/sleep.ts";
 import { type CliContext, type CommandResult, defineCommand } from "../../runner.ts";
 import { type Adb, adbFor, ALPHA_PACKAGE, isSerial, readySerials } from "../qa/device-adb.ts";
 import { list, record, text } from "../qa/device-data.ts";
@@ -83,7 +83,7 @@ async function consoleFor(adb: Adb, seconds: number, ctx: CliContext): Promise<C
   try {
     await devtools.call("Runtime.enable");
     await devtools.call("Log.enable");
-    await scheduler.wait(seconds * 1000);
+    await sleepMs(seconds * 1000);
   } finally {
     await devtools.close();
   }
@@ -144,7 +144,7 @@ async function web(adb: Adb, ctx: CliContext, watch: boolean): Promise<CommandRe
       ctx.io.writeOut(`${last.ok ? (last.lines ?? []).join("\n") : last.message}\nwatching ${String(sources.length)} source trees; Ctrl-C stops\n`);
       await new Promise<void>((resolve) => { wake = resolve; if (changed || stopped) resolve(); });
       if (stopped) return last;
-      await scheduler.wait(300);
+      await sleepMs(300);
       changed = false;
       last = await attempt();
     }
@@ -182,7 +182,7 @@ async function serve(adb: Adb, ctx: CliContext): Promise<CommandResult> {
         await stopped;
         return { ok: false, message: `The development server did not answer on port ${port} within 300 s; Alpha's page is unchanged.` };
       }
-      await scheduler.wait(1000);
+      await sleepMs(1000);
     }
     if (ended.exit !== undefined) return { ok: false, data: { serial: adb.serial, origin, exit: ended.exit }, message: `The development server exited ${String(ended.exit)} before it answered (is port ${port} taken?); Alpha's page is unchanged.` };
     const apkConfig = record(JSON.parse(await adb.shell(`unzip -p "$(pm path ${ALPHA_PACKAGE} | grep -m1 '/base\\.apk$' | cut -d: -f2)" assets/capacitor.config.json`)));

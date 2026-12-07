@@ -2239,6 +2239,15 @@ function createCodePlugin(root: string, settings: CodeSettings) {
   const codeDirectives = directivesFor(specDir)
   const withinFunction = (node: AstNode | undefined): boolean =>
     Boolean(node) && (/Function/.test(String(node?.type ?? "")) || withinFunction(node?.parent as AstNode | undefined))
+  const declarationNode = /(?:Declaration|Signature|PropertyDefinition|MethodDefinition|^Property|^TSEnumMember)$/
+  const onDeclaration = (context: any, comment: any): boolean => {
+    const start = context.sourceCode.getTokenAfter(comment)?.range[0]
+    if (start === undefined) return false
+    for (let node = context.sourceCode.getNodeByRangeIndex(start); node && node.range[0] === start; node = node.parent) {
+      if (declarationNode.test(String(node.type ?? ""))) return true
+    }
+    return false
+  }
   const documented = (context: any) => {
     if (settings.jsdoc) return true
     const rel = relativePosixPath(canonicalRoot, context.cwd, context.filename)
@@ -2247,7 +2256,7 @@ function createCodePlugin(root: string, settings: CodeSettings) {
   const isDocComment = (context: any, comment: any) =>
     documented(context) && comment.type === "Block" && String(comment.value).startsWith("*")
     && hasValidThrows(String(comment.value))
-    && !withinFunction(context.sourceCode.getNodeByRangeIndex(comment.range[0]))
+    && (settings.jsdoc ? onDeclaration(context, comment) : !withinFunction(context.sourceCode.getNodeByRangeIndex(comment.range[0])))
   const leftSchema = { type: "object", additionalProperties: { type: "integer", minimum: 1 } }
   const reportOptions = (context: any, node: AstNode, kind: "commented" | "scheduled") => {
     const given = context.options[0] as { jsdoc?: boolean; left?: Record<string, number> } | undefined

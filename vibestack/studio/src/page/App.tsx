@@ -132,7 +132,7 @@ export function App() {
       </div>
       {hasOverlay && (
         <ChunkErrorBoundary key={`${S.drawer}:${S.cmdOpen}:${publishing}:${discarding}:${S.reviewOpen}:${S.overwrite.length}`}>
-          <Suspense fallback={<div role="status" aria-label="Loading overlay" className="fixed inset-0 z-40 flex items-center justify-center bg-background/20"><Spinner label="Loading" /></div>}>
+          <Suspense fallback={<div role="status" aria-label="Loading overlay" className="fixed inset-0 z-sheet flex items-center justify-center bg-background/20"><Spinner label="Loading" /></div>}>
             <BuildOverlays publishing={publishing} setPublishing={setPublishing} discarding={discarding} setDiscarding={setDiscarding} />
           </Suspense>
         </ChunkErrorBoundary>

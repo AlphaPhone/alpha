@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
-import { scheduler } from "node:timers/promises";
+import { sleepMs } from "../../lib/sleep.ts";
 import { promisify } from "node:util";
 import { wavSamples } from "./voice-stimuli.ts";
 
@@ -74,7 +74,7 @@ export function takeHostAudio(volumePercent = 100): HostAudio {
         startedAtMs,
         stop: async () => {
           child.kill("SIGINT");
-          await Promise.race([exited, scheduler.wait(3000)]);
+          await Promise.race([exited, sleepMs(3000)]);
           if (child.exitCode === null) child.kill("SIGKILL");
           recorders.delete(child);
         },

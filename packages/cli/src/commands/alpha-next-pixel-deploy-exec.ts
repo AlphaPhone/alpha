@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import timersPromises from "node:timers/promises";
+import { sleepMs } from "../lib/sleep.ts";
 import type { CliContext, CommandResult } from "../runner.ts";
 import {
   extractPackageUid,
@@ -77,14 +77,14 @@ async function waitForDeviceBoot(adbPath: string, serial: string, timeoutMs = 18
     try {
       const bootDone = adbShell(adbPath, serial, "getprop sys.boot_completed", 10_000).trim();
       if (bootDone === "1") {
-        await timersPromises.scheduler.wait(2500);
+        await sleepMs(2500);
         return;
       }
     } catch {
-      await timersPromises.scheduler.wait(2000);
+      await sleepMs(2000);
       continue;
     }
-    await timersPromises.scheduler.wait(2000);
+    await sleepMs(2000);
   }
   throw new Error(`Timed out waiting for ${serial} sys.boot_completed=1`);
 }
@@ -110,7 +110,7 @@ function isProductWritable(adbPath: string, serial: string): boolean {
 
 async function ensureProductWritable(adbPath: string, serial: string): Promise<string> {
   adbRun(adbPath, serial, ["root"], 30_000);
-  await timersPromises.scheduler.wait(1500);
+  await sleepMs(1500);
   if (isProductWritable(adbPath, serial)) {
     return "alreadyWritable=true verityReboot=false overlayReboot=false";
   }
@@ -121,7 +121,7 @@ async function ensureProductWritable(adbPath: string, serial: string): Promise<s
     adbRun(adbPath, serial, ["reboot"], 30_000);
     await waitForDeviceBoot(adbPath, serial);
     adbRun(adbPath, serial, ["root"], 30_000);
-    await timersPromises.scheduler.wait(1500);
+    await sleepMs(1500);
     rebootedForVerity = true;
   }
   const remountOut = adbRun(adbPath, serial, ["remount"], 60_000);
@@ -130,7 +130,7 @@ async function ensureProductWritable(adbPath: string, serial: string): Promise<s
     adbRun(adbPath, serial, ["reboot"], 30_000);
     await waitForDeviceBoot(adbPath, serial);
     adbRun(adbPath, serial, ["root"], 30_000);
-    await timersPromises.scheduler.wait(1500);
+    await sleepMs(1500);
     adbRun(adbPath, serial, ["remount"], 60_000);
     rebootedForOverlay = true;
   }
@@ -215,7 +215,7 @@ async function deployCoreApkStage(
   adbRun(adbPath, serial, ["reboot"], 30_000);
   await waitForDeviceBoot(adbPath, serial);
   adbRun(adbPath, serial, ["root"], 30_000);
-  await timersPromises.scheduler.wait(1500);
+  await sleepMs(1500);
   const dumpAfter = adbShell(adbPath, serial, `dumpsys package ${CORE_PACKAGE}`);
   const installedAfter = parsePixelPackageSummary(dumpAfter);
   const certMatched = !localApks.coreCertSha256 || installedAfter.certSha256 === localApks.coreCertSha256;
@@ -349,7 +349,7 @@ async function runSingleSelfTestStage(
     const logs = adbRun(adbPath, serial, ["logcat", "-d", "-s", "AlphaLocalSelfTest:*"], 30_000);
     parsed = inspectLocalSelfTestLog(logs);
     if (parsed.completed) break;
-    await timersPromises.scheduler.wait(2500);
+    await sleepMs(2500);
   }
   return parsed;
 }
@@ -373,7 +373,7 @@ async function runOnDeviceSelfTest(
 
   try {
     adbShell(adbPath, serial, `am start -W -n ${CORE_PACKAGE}/.MainActivity || true`);
-    await timersPromises.scheduler.wait(2500);
+    await sleepMs(2500);
 
     const voice = await runSingleSelfTestStage(adbPath, serial, "voice", 60_000);
     const llm = await runSingleSelfTestStage(adbPath, serial, "llm", 240_000);
@@ -437,7 +437,7 @@ async function verifyAllThinAppsOnPixel(
       );
       verdict = inspectThinAppLaunchLog(logcat, thinPkg, coreUid, thinUid);
       if (verdict.passed || verdict.hasCrash) break;
-      await timersPromises.scheduler.wait(400);
+      await sleepMs(400);
     }
     if (verdict.ipc.distinctUids) distinctUids += 1;
     if (verdict.hasCrash) crashes += 1;
@@ -472,27 +472,27 @@ async function verifyControlAndCaptureScreenshots(
 }> {
   const shots: string[] = [];
   adbShell(adbPath, serial, "wm dismiss-keyguard && input keyevent KEYCODE_HOME");
-  await timersPromises.scheduler.wait(1500);
+  await sleepMs(1500);
   shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "home.png")));
 
   adbShell(adbPath, serial, "input swipe 540 1900 540 400 300");
-  await timersPromises.scheduler.wait(1200);
+  await sleepMs(1200);
   shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "home-swipe.png")));
   adbShell(adbPath, serial, "input keyevent KEYCODE_HOME");
 
   adbShell(adbPath, serial, "am start -W -n ai.alphacompute.notes/ai.alphacompute.thinapp.ThinAppActivity || true");
-  await timersPromises.scheduler.wait(4000);
+  await sleepMs(4000);
   shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "notes.png")));
 
   adbShell(adbPath, serial, "am start -W -n ai.alphacompute.settings/ai.alphacompute.thinapp.ThinAppActivity || true");
-  await timersPromises.scheduler.wait(4000);
+  await sleepMs(4000);
   shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "settings.png")));
 
   adbShell(adbPath, serial, "settings put secure accessibility_enabled 0 && settings delete secure enabled_accessibility_services");
-  await timersPromises.scheduler.wait(500);
+  await sleepMs(500);
   adbShell(adbPath, serial, "logcat -c");
   adbShell(adbPath, serial, `settings put secure enabled_accessibility_services ${ACCESSIBILITY_SERVICE_COMPONENT} && settings put secure accessibility_enabled 1`);
-  await timersPromises.scheduler.wait(1500);
+  await sleepMs(1500);
 
   const readControlLog = () => adbRun(
     adbPath,
@@ -502,12 +502,12 @@ async function verifyControlAndCaptureScreenshots(
   );
 
   adbShell(adbPath, serial, "am start -W -n org.mozilla.firefox/.App -a android.intent.action.VIEW -d https://example.com || am start -W -a android.intent.action.VIEW -d https://example.com");
-  await timersPromises.scheduler.wait(2000);
+  await sleepMs(2000);
   adbShell(adbPath, serial, "if dumpsys window displays | grep -qE 'permissioncontroller|RoleRequestActivity'; then input keyevent KEYCODE_BACK; sleep 1; am start -W -n org.mozilla.firefox/.App -a android.intent.action.VIEW -d https://example.com || true; fi");
   const browserDeadline = Date.now() + 8000;
   while (Date.now() < browserDeadline) {
     if (inspectControlTelemetry(readControlLog(), "org.mozilla.firefox").observedNodes > 0) break;
-    await timersPromises.scheduler.wait(600);
+    await sleepMs(600);
   }
   shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "firefox.png")));
 
@@ -517,7 +517,7 @@ async function verifyControlAndCaptureScreenshots(
   while (Date.now() < settingsDeadline) {
     controlCheck = inspectControlTelemetry(readControlLog(), "org.mozilla.firefox");
     if (controlCheck.passed) break;
-    await timersPromises.scheduler.wait(600);
+    await sleepMs(600);
   }
   shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "blocked-settings.png")));
 
@@ -548,7 +548,7 @@ export async function executePixelDeploy(options: {
   const backupPaths = resolveBackupPaths(device.installedCore.versionCode);
 
   adbRun(adbPath, serial, ["root"], 30_000);
-  await timersPromises.scheduler.wait(1000);
+  await sleepMs(1000);
 
   const hasUpdater = adbShell(adbPath, serial, `pm list packages ${SYSTEM_UPDATER_PACKAGE} || true`).includes(SYSTEM_UPDATER_PACKAGE);
   let updaterDisabled = false;
