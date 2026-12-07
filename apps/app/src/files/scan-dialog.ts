@@ -19,6 +19,17 @@ export type ScanCorrectionOrigin = {
   readonly current: () => boolean;
 };
 
+export const photoScanTextLayer = "photos-scan-text";
+export const photoScanReturnLayer = "photos-scan-return";
+export const searchableReviewLayer = "files-scan-searchable-review";
+export const photosSearchableReviewLayer = "photos-scan-searchable-review";
+
+export type ScanPhotosReturn = {
+  readonly grid: HTMLDivElement;
+  readonly layer: string;
+  readonly current: () => boolean;
+};
+
 /** The captured scanner pages, independent of generated snapshot object identity. */
 export function scanPageVersions(pages: Scan["pages"]): string {
   return pages.map(({ image, camera, text, blank, edits, links }) => [image, camera, text, blank, edits, links].join(":")).join("/");

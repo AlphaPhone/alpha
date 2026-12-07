@@ -26,6 +26,9 @@ public final class ThinNotesObservation {
     private static final Pattern READ_SCANNER_PAGE = Pattern.compile("Read text on page (?:[1-9]|1[0-9]|20)");
     private static final Pattern REVIEW_SCANNER_LINKS = Pattern.compile("Review links on page (?:[1-9]|1[0-9]|20)");
     private static final Pattern ROTATE_SCANNER_PAGE = Pattern.compile("Rotate (?:0|90|180|270)°");
+    private static final String PHOTO_SCAN_TEXT = "photos-scan-text";
+    private static final String PHOTO_SCAN_RETURN = "photos-scan-return";
+    private static final String PHOTO_SEARCHABLE_PDF = "photos-scan-searchable-review";
     private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
@@ -183,7 +186,7 @@ public final class ThinNotesObservation {
     public static boolean handlesFilesScan(Profile profile, String layer, String role, String label) {
         return navigatesFilesScanner(profile, layer, role, label)
             || profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
-            && (scannerLine(layer, role, label) || "button".equals(role) && (correctsScannerPage(layer, label)
+            && (scannerLine(profile, layer, role, label) || "button".equals(role) && (correctsScannerPage(layer, label)
                 || readsScannerPage(layer, label)
                 || reviewsScannerLinks(layer, label) || SCANNED_LINKS.equals(layer) && "Close links".equals(label)
                 || SCAN_CORRECTION.equals(layer) && scannerCorrectionButton(label)
@@ -212,8 +215,10 @@ public final class ThinNotesObservation {
         return "Cancel correction".equals(label) || "Try again".equals(label) || rotatesScannerPage(label);
     }
 
-    private static boolean scannerLine(String layer, String role, String label) {
-        return SEARCHABLE_PDF.equals(layer) && "field".equals(role) && label != null && SCAN_LINE_LABEL.matcher(label).matches();
+    private static boolean scannerLine(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "field".equals(role) && label != null
+            && SCAN_LINE_LABEL.matcher(label).matches() && (SEARCHABLE_PDF.equals(layer) && "files".equals(profile.app().id())
+                || PHOTO_SEARCHABLE_PDF.equals(layer) && "photos".equals(profile.app().id()));
     }
 
     public static boolean navigatesFilesScanner(Profile profile, String layer, String role, String label) {
@@ -381,6 +386,9 @@ public final class ThinNotesObservation {
             boolean photoSelectedItems = "photos-selected-items".equals(layer);
             boolean photoAlbumChooser = "photos-add-to-album".equals(layer);
             boolean photoCrop = "photos-crop".equals(layer);
+            boolean photoScanText = PHOTO_SCAN_TEXT.equals(layer);
+            boolean photoScanReturn = PHOTO_SCAN_RETURN.equals(layer);
+            boolean photoSearchableReview = PHOTO_SEARCHABLE_PDF.equals(layer);
             boolean inbox = "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean inboxList = "inbox-list".equals(layer);
             boolean inboxFailedList = "inbox-list-unreachable".equals(layer);
@@ -467,6 +475,9 @@ public final class ThinNotesObservation {
             if (photoSelectedItems && (!photos || controls.length() > 2)) return null;
             if ((photoName || photoRenameTools) && (!photos || controls.length() > 2)) return null;
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
+            if (photoScanText && (!photos || controls.length() > 3)) return null;
+            if (photoScanReturn && (!photos || controls.length() != 0)) return null;
+            if (photoSearchableReview && (!photos || controls.length() < 1)) return null;
             if (inboxList && !inbox) return null;
             if (inboxFailedList && (!inbox || controls.length() > 3)) return null;
             if ((inboxMessage || inboxAttachment || inboxOptions) && (!inbox || controls.length() != 1)) return null;
@@ -534,7 +545,9 @@ public final class ThinNotesObservation {
                 case "files-scan-document", "files-scan-text" -> scannerTitle;
                 case SCAN_CORRECTION -> "Correct page edges";
                 case SCANNED_LINKS -> "Scanned links";
-                case "files-scan-searchable-review" -> "Review text";
+                case SEARCHABLE_PDF, PHOTO_SEARCHABLE_PDF -> "Review text";
+                case PHOTO_SCAN_TEXT -> "Scan text";
+                case PHOTO_SCAN_RETURN -> "Photos";
                 case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
@@ -752,8 +765,8 @@ public final class ThinNotesObservation {
                     || (fileScanCorrection && (id == null || disabled || consequence != null
                         || !"button".equals(role) || !scannerCorrectionButton(label)))
                     || (fileScannedLinks && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close links".equals(label)))
-                    || (fileSearchableReview && (id == null || disabled || consequence != null
-                        || !(index == 0 ? "button".equals(role) && "Cancel searchable PDF".equals(label) : scannerLine(layer, role, label))))
+                    || ((fileSearchableReview || photoSearchableReview) && (id == null || disabled || consequence != null
+                        || !(index == 0 ? "button".equals(role) && "Cancel searchable PDF".equals(label) : scannerLine(profile, layer, role, label))))
                     || (fileDestinationFolderDraft && (id == null || disabled || consequence != null
                         || !(index == 0 && "field".equals(role) && "Name".equals(label) || index == 1 && "button".equals(role) && "Cancel".equals(label))))
                     || (files && ("Cancel selection".equals(label) || "Select all".equals(label)) && !fileSelection)
@@ -786,6 +799,9 @@ public final class ThinNotesObservation {
                     || (photoName && (id == null || !("field".equals(role) && "Album name".equals(label))
                         && !("button".equals(role) && "Cancel".equals(label))))
                     || (photoCrop && (id == null || !cropControl(role, label)))
+                    || (photoScanText && (id == null || disabled || consequence != null || !photoScanTextControl(role, label)))
+                    || (photos && photoScanTextControl(role, label) && !photoScanText)
+                    || (photos && "Cancel searchable PDF".equals(label) && !photoSearchableReview)
                     || ((photosApp || photoClip) && clipControlLayer != null
                         && (!photos || !clipControlLayer.equals(layer) || id == null || !"button".equals(role)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
@@ -1023,8 +1039,9 @@ public final class ThinNotesObservation {
         boolean startingPoint = maps(profile) && "maps-directions".equals(layer) && "field".equals(role) && "Starting point".equals(label);
         boolean recipientQuery = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "messages-new".equals(layer) && "field".equals(role) && "To".equals(label);
-        boolean scanLine = scannerLine(layer, role, label) && handlesFilesScan(profile, layer, role, label);
-        boolean lines = "field".equals(role) && !walletPassField && !SEARCHABLE_PDF.equals(layer) && !albumName && !startingPoint && !recipientQuery && !checklistItem && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
+        boolean scanLine = scannerLine(profile, layer, role, label);
+        if ((SEARCHABLE_PDF.equals(layer) || PHOTO_SEARCHABLE_PDF.equals(layer)) && !scanLine) return false;
+        boolean lines = "field".equals(role) && !walletPassField && !scanLine && !albumName && !startingPoint && !recipientQuery && !checklistItem && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
             && !readsTelegramList(profile, layer, role, label) && !"telegram-new-chat".equals(layer) && !"notes-folder-rename".equals(layer) && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
@@ -1040,6 +1057,10 @@ public final class ThinNotesObservation {
     private static boolean cropControl(String role, String label) {
         return ("button".equals(role) && ("Cancel crop".equals(label) || "Reset crop".equals(label)))
             || ("toggle".equals(role) && label != null && CROP_ASPECTS.contains(label));
+    }
+
+    private static boolean photoScanTextControl(String role, String label) {
+        return "button".equals(role) && ("Read text".equals(label) || "Cancel scan".equals(label) || "Searchable PDF".equals(label));
     }
 
     private static boolean telegramChatTools(String layer, String label) {
@@ -1063,6 +1084,9 @@ public final class ThinNotesObservation {
         }
         if (!"photos".equals(profile.app().id())) return false;
         if ("photos-crop".equals(layer)) return APP_ACTION.equals(profile.carrier()) && cropControl(role, label);
+        if (PHOTO_SCAN_TEXT.equals(layer)) return APP_ACTION.equals(profile.carrier()) && photoScanTextControl(role, label);
+        if (PHOTO_SEARCHABLE_PDF.equals(layer)) return APP_ACTION.equals(profile.carrier())
+            && "button".equals(role) && "Cancel searchable PDF".equals(label);
         if (APP_ACTION.equals(profile.carrier()) && "button".equals(role) && (
             (("photos-sections".equals(layer) || "photos-album-grid".equals(layer) || "photos-library-grid".equals(layer)) && "Photos tools".equals(label))
                 || ("photos-selection-tools".equals(layer) && "Select".equals(label))

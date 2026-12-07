@@ -11,27 +11,32 @@ import { native } from "../platform/index.vibe";
 import { From } from "../runtime/index.vibe";
 import type { Shown, Resident } from "../runtime/ui.tsx";
 import { ScanAssets, confirmSearch, searchWords, type SearchLine, type scan } from "./scan.vibe";
-import { scanActions, scanButton, scanPageVersions, scanPanel, scanPrimary, scanText, scanTitle } from "./scan-dialog.ts";
+import { photosSearchableReviewLayer, scanActions, scanButton, scanPageVersions, scanPanel, scanPrimary, scanText, scanTitle, searchableReviewLayer } from "./scan-dialog.ts";
 
 type Runtime = Layer.Success<typeof scan> | Resident;
-export const searchableReviewLayer = "files-scan-searchable-review";
 const saveProblems = {
   NoProblem: undefined,
   TooLarge: "Document too large",
   TooMuchText: "Couldn't add text",
   NotDrawn: "Couldn't create PDF",
 } satisfies Record<Scan["problem"], string | undefined>;
-type ReviewProps = { readonly state: Scan; readonly scanner: RefObject<HTMLDivElement | null>; readonly layer: string };
+type ReviewProps = {
+  readonly state: Scan;
+  readonly scanner: RefObject<HTMLDivElement | null>;
+  readonly layer: string;
+  readonly reviewLayer: typeof searchableReviewLayer | typeof photosSearchableReviewLayer;
+  readonly ownerCurrent?: () => boolean;
+};
 
-function captureCancel(button: HTMLButtonElement, { state, scanner, layer }: ReviewProps,
+function captureCancel(button: HTMLButtonElement, { state, scanner, layer, reviewLayer, ownerCurrent }: ReviewProps,
   runtime: Shown<Runtime>["runtime"]) {
-  const dialog = button.closest(`[role='dialog'][data-alpha-thin-layer='${searchableReviewLayer}']`);
+  const dialog = button.closest(`[role='dialog'][data-alpha-thin-layer='${reviewLayer}']`);
   const parent = scanner.current;
   if (dialog === null || parent === null) return undefined;
   const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
   const pages = `${scanPageVersions(state.pages)}`;
   const { search, pdf } = state;
-  const sameScan = (latest: Scan) => scanner.current === parent && parent.isConnected
+  const sameScan = (latest: Scan) => ownerCurrent?.() !== false && scanner.current === parent && parent.isConnected
     && parent.getAttribute("data-alpha-thin-layer") === layer && latest.open && latest.origin === state.origin
     && latest.images === state.images && scanPageVersions(latest.pages) === pages
     && latest.pdf.id === pdf.id && latest.pdf.outcome === pdf.outcome;
@@ -50,12 +55,12 @@ function captureCancel(button: HTMLButtonElement, { state, scanner, layer }: Rev
 
 /** One editable text-layer draft over the scan's exact current pages. */
 export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "runtime"> & ReviewProps) {
-  const { state, layer } = review;
+  const { state, layer, reviewLayer, ownerCurrent } = review;
   const { search } = state;
   const [draft, setDraft] = useState<{ readonly revision: number; readonly lines: ReadonlyMap<string, SearchLine> }>(() => ({ revision: 0, lines: new Map() }));
   const assets = runtime.runSync(ScanAssets);
   const saving = search.stage === "SearchSaving";
-  const offersCancel = !saving && canCancelSearch(state, search.ticket, "Owner") && currentSearch(state, search.ticket);
+  const offersCancel = ownerCurrent?.() !== false && !saving && canCancelSearch(state, search.ticket, "Owner") && currentSearch(state, search.ticket);
   const visit = `${search.ticket}:${draft.revision}`;
   const pages = `${scanPageVersions(state.pages)}`;
   const fillVisit = useMemo(() => ({ visit, pages }), [visit, pages]);
@@ -83,13 +88,13 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
   };
   const bindDraftLine = (field: HTMLTextAreaElement | null, before: string) => {
     if (!field || !offersCancel || !ready) return;
-    const dialog = field.closest(`[role='dialog'][data-alpha-thin-layer='${searchableReviewLayer}']`);
+    const dialog = field.closest(`[role='dialog'][data-alpha-thin-layer='${reviewLayer}']`);
     if (dialog === null) return;
     const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
     const stillShows = (revision: number, value: string) => {
       const latest = read();
       const screen = seeScreen(field.ownerDocument);
-      return latest.search.stage === "SearchReview" && currentSearch(latest, search.ticket)
+      return ownerCurrent?.() !== false && latest.search.stage === "SearchReview" && currentSearch(latest, search.ticket)
         && scanPageVersions(latest.pages) === pages && screen?.root === dialog
         && dialog.getAttribute("data-alpha-search-ticket") === String(search.ticket)
         && dialog.getAttribute("data-alpha-search-revision") === String(revision)
@@ -111,7 +116,7 @@ export function ScanSearchable({ runtime, ...review }: Pick<Shown<Runtime>, "run
   return (
     <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
       <DialogContent aria-label="Review searchable PDF" aria-describedby={undefined} withAskAlpha={offersCancel}
-        data-alpha-thin-layer={offersCancel ? searchableReviewLayer : undefined} data-screen-withheld={offersCancel ? undefined : ""}
+        data-alpha-thin-layer={offersCancel ? reviewLayer : undefined} data-screen-withheld={offersCancel ? undefined : ""}
         data-alpha-search-ticket={offersCancel ? search.ticket : undefined}
         data-alpha-search-revision={offersCancel ? draft.revision : undefined}
         className={cn(scanPanel, "inset-x-0 w-[calc(100%_-_38px)] max-w-[35rem] shrink-0 overflow-hidden bg-background text-foreground")}>

@@ -32,6 +32,19 @@ screen or a spinner.
 
 Dismissing the review returns to the same library. The image is only used in the [scan review](../files/scan.md) unless the owner explicitly saves something from it.
 
+Once the owner has picked an image, Ask Alpha sees the Scan text review.
+It can use its visible Read text or Cancel scan controls. Cancelling
+returns to the same Photos library or album, including an empty library.
+The chooser, filename, image and recognized words stay with the owner.
+Returning to Photos and delivering the chosen file can happen in either
+order. Photos reads the selected file once when the same view is in front.
+A routine refresh keeps that visit. Leaving Photos, locking the phone,
+or changing to another view or permission scope retires it.
+The Photos app carries the offline OCR worker and model. Ask Alpha can
+open Searchable PDF, fill its labeled text lines and cancel the review
+back to the same selected image. Filled values stay in the review until
+the owner keeps the text or saves a PDF.
+
 ```quint
 pure def photoImageScanAdmitted(ownerSelected: bool, onDevice: bool, explicitSave: bool): bool =
   ownerSelected and onDevice and not(explicitSave)
@@ -122,6 +135,17 @@ type Photos = {
 }
 
 type Done = { state: Photos, out: List[Effect] }
+
+pure def sameImageScanRoute(before: Photos, current: Photos): bool =
+  current.visible and not(current.secure) and not(current.locked)
+    and sameImageScanScope(before, current.access.grant, current.videos)
+    and current.tab == before.tab and current.album == before.album
+    and current.filter == before.filter and current.query == before.query and current.memory == before.memory
+    and not(current.selecting) and not(current.choosingImage) and current.shelf.dialog == AL::NoDialog and current.cameraAlbum == 0
+
+pure def sameImageScanScope(before: Photos, grant: P::Grant, videos: bool): bool =
+  (grant == before.access.grant or (before.access.grant == P::Unasked and grant == P::Denied))
+    and before.videos == (videos and P::allows({ ...before.access, grant: grant }))
 
 pure val initial: Photos = {
   access: P::unasked, videos: false, visible: true, secure: false, only: Set(),

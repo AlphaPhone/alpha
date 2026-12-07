@@ -3,6 +3,8 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type { ScanCorners, ScanEventProposal, ScanTextLine } from "@elizaos/plugin-files-client"
 import type { SelectionId } from "@elizaos/os-bridges"
 import * as PhotoLibrary from "../../gen/app__photos.effect.vibe"
+import * as PhotoTrash from "../../gen/app__photos__trash.effect.vibe"
+import * as PhotoViewer from "../../gen/app__photos__viewer.effect.vibe"
 import * as Recent from "../../gen/app__files__recent.effect.vibe"
 import * as Correction from "../../gen/app__files__correction.effect.vibe"
 import * as Scan from "../../gen/app__files__scan.effect.vibe"
@@ -14,7 +16,7 @@ import { Attempts, type SentBy } from "../runtime/index.vibe"
 import { Documents } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { PhotosPort, saveBrowserCapture } from "../platform/index.vibe"
-import { PhotoChooser } from "../photos/photos.vibe"
+import { PhotoChooser, imageScanScope } from "../photos/photos.vibe"
 import { say } from "../notices/index.vibe"
 import { answer, applying, contained, reacting, run, started, together, type Job } from "../runtime/index.vibe"
 import { createShelf, type Shelf } from "../runtime/index.vibe"
@@ -191,23 +193,41 @@ export effect function scanSelectedImage(blob: Blob) {
   const shell = try Shell
   const photos = try PhotoLibrary.Machine
   const device = try Device
-  const origin = try photos.get()
-  if (!(try (try PhotoChooser).finish()) || !origin.visible || origin.secure || !showing(try shell.get(), "Photos")) return
-  const accepted = try admitScanImage(blob)
-  if (accepted === undefined) return
-  const held = try ScanAssets
-  const model = try Scan.Machine
-  try Semaphore.withPermit(held.turn, effect {
-    const current = try photos.get()
-    const state = try model.get()
-    const frame = state.images + 1
-    if (!current.visible || current.secure || current.library.ticket !== origin.library.ticket
-      || !showing(try shell.get(), "Photos") || !(try device.showing()) || !Scan.canStartImage(state, frame, "Phone")) return
-    try held.hold(frame, accepted)
-    if (!(try contained(model.send({ type: "startImage", frame }, From.phone), "opening selected image text"))) {
-      try held.keep(new Set(state.pages.map((page) => page.image)))
+  const picker = try PhotoChooser
+  const visit = try picker.claim()
+  if (visit === undefined) return
+  try Effect.ensuring(effect {
+    const origin = visit.origin ?? (try photos.get())
+    const viewer = try PhotoViewer.Machine
+    const trash = try PhotoTrash.Machine
+    const current = effect {
+      return (try picker.owns(visit)) && showing(try shell.get(), "Photos")
+        && (try viewer.get()).open === 0 && !(try trash.get()).open
+        && PhotoLibrary.sameImageScanRoute(origin, try photos.get())
     }
-  })
+    const changes = Stream.merge(Stream.as(device.visible, undefined),
+      Stream.merge(Stream.as(shell.changes, undefined), Stream.as(photos.changes, undefined)))
+    const readiness = Stream.mapEffect(Stream.merge(Stream.succeed(undefined), changes), () => effect {
+      if (!(try current)) return false
+      return (try device.showing()) ? true : undefined
+    })
+    const ready = try Stream.runHead(Stream.filter(readiness, (showing) => showing !== undefined))
+    if (Option.getOrUndefined(ready) !== true) return
+    if (!(try imageScanScope(origin)) || !(try current) || !(try device.showing())) return
+    const accepted = try admitScanImage(blob)
+    if (accepted === undefined) return
+    const held = try ScanAssets
+    const model = try Scan.Machine
+    try Semaphore.withPermit(held.turn, effect {
+      const state = try model.get()
+      const frame = state.images + 1
+      if (!(try current) || !(try device.showing()) || !Scan.canStartImage(state, frame, "Phone")) return
+      try held.hold(frame, accepted)
+      if (!(try contained(model.send({ type: "startImage", frame }, From.phone), "opening selected image text"))) {
+        try held.keep(new Set(state.pages.map((page) => page.image)))
+      }
+    })
+  }, Effect.asVoid(picker.finish(visit)))
 }
 
 function failedLoad(ticket: number): Scan.Event {

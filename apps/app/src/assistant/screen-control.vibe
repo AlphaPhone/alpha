@@ -263,7 +263,7 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       const after = try conversation.get()
       if (after.context.revision !== visit.revision || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
       const place = visit.place
-      const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review']") === place.root) catch () => false
+      const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review'],[data-alpha-thin-layer='photos-scan-searchable-review']") === place.root) catch () => false
       if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview)) {
         const latest = seeScreen(target.element.ownerDocument)
         const inside = Effect.try(() => place.root.contains(target.element)) catch () => false

@@ -8,7 +8,7 @@ import { vibestackVite } from "vibestack/vite";
 import { type Plugin, defineConfig } from "vite";
 import { eliza } from "@repo/eliza-harness";
 import { fakePhone, fakes } from "./test/fakes/serve.ts";
-import { localOcrAssets } from "./scripts/ocr-assets.ts";
+import { localOcr } from "./scripts/ocr-assets.ts";
 import { type AlphaSurface, allowsPlace, needsLocalOcr, parseSurface } from "./src/surface.ts";
 
 /**
@@ -51,29 +51,6 @@ const guarded: Plugin = {
   apply: "build",
   transformIndexHtml: () => [{ tag: "meta", attrs: { "http-equiv": "Content-Security-Policy", content: policy(process.env.ELIZA_DEV_ALLOW_TEST_MOCKS === "1") }, injectTo: "head-prepend" }],
 };
-
-/** Camera and Files recognize text offline, from the worker, model and supported engine cores in this build. */
-function localOcr(surface: AlphaSurface): Plugin {
-  let cached: ReturnType<typeof localOcrAssets> | undefined;
-  const load = () => (cached ??= localOcrAssets());
-  return {
-    name: "alpha-local-ocr",
-    configureServer(server) {
-      server.middlewares.use((request, response, next) => {
-        const url = request.url ?? "";
-        if (!url.startsWith("/ocr/") || request.method !== "GET" && request.method !== "HEAD") return next();
-        const file = load().get(url.slice(5));
-        if (file === undefined) return next();
-        response.writeHead(200, { "Content-Type": file.type, "Content-Length": file.bytes.length, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache" });
-        response.end(request.method === "HEAD" ? undefined : file.bytes);
-      });
-    },
-    generateBundle() {
-      if (!needsLocalOcr(surface)) return;
-      for (const [name, file] of load()) this.emitFile({ type: "asset", fileName: `ocr/${name}`, source: file.bytes });
-    },
-  };
-}
 
 /**
  * The code every screen shares, each in one chunk: React, the primitives and icons the components are built on, and
@@ -124,7 +101,7 @@ export default defineConfig(({ mode }) => ({
       output: { codeSplitting: { groups: shared } },
     },
   },
-  plugins: [vibelang(), react(), tailwindcss(), ...vibestackVite(), guarded, localOcr(buildSurface), pruneSurfaceMounts(buildSurface), ...(faked ? [fakes(process.env.ALPHA_AGENT, process.env.ALPHA_FAKES === "phone")] : mode === "android" ? [] : [eliza(), ...(phoned ? [fakePhone()] : [])])],
+  plugins: [vibelang(), react(), tailwindcss(), ...vibestackVite(), guarded, localOcr(needsLocalOcr(buildSurface)), pruneSurfaceMounts(buildSurface), ...(faked ? [fakes(process.env.ALPHA_AGENT, process.env.ALPHA_FAKES === "phone")] : mode === "android" ? [] : [eliza(), ...(phoned ? [fakePhone()] : [])])],
   /** eliza's clients are linked from their own checkout, whose Effect and Capacitor are this one's versions: one copy of each in the page. */
   resolve: { dedupe: ["effect", "vibelang-runtime", "@capacitor/core"] },
   /** The explore stage builds pages under .cache while a dev server may be open: a build there is not a change to the page. */

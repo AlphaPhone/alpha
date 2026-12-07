@@ -3361,4 +3361,50 @@ public final class AlphaSuitePolicyTest {
         AlphaSuitePolicy parsed = AlphaSuitePolicy.fromJson(new String(Files.readAllBytes(registry), StandardCharsets.UTF_8));
         assertEquals(AlphaSuitePolicy.defaults().allRules(), parsed.allRules());
     }
+    @Test public void photosSelectedScanCarriesOnlyItsLocalControls() {
+        var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
+        String scan = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-scan-text","revision":8,
+             "controls":[{"role":"button","label":"Cancel scan","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Read text","id":"bdeca617-7afb-4242-905f-ca38754fbceb"}]}
+            """;
+        var visible = ThinNotesObservation.offer(photos, scan);
+        assertNotNull(visible);
+        assertEquals("Scan text", visible.publicTitle());
+        assertEquals(List.of("Cancel scan", "Read text"), visible.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, visible.layer(), "button", "Cancel scan"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, visible.layer(), "button", "Read text"));
+        String openReview = scan.replace("Read text", "Searchable PDF");
+        assertNotNull(ThinNotesObservation.offer(photos, openReview));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, visible.layer(), "button", "Searchable PDF"));
+        assertNull(ThinNotesObservation.offer(photos, scan.replace("Read text", "Save photo PDF")));
+        assertNull(ThinNotesObservation.offer(photos, scan.replace("Read text", "Cancel scan")));
+        assertNull(ThinNotesObservation.offer(photos, scan.replace("photos-scan-text", "files-scan-text")));
+        assertNull(ThinNotesObservation.offer(otherCarrier, scan));
+        String returned = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-scan-return","revision":9,"controls":[]}
+            """;
+        var library = ThinNotesObservation.offer(photos, returned);
+        assertNotNull(library);
+        assertEquals("Photos", library.publicTitle());
+        assertTrue(library.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(photos, scan.replace("photos-scan-text", "photos-scan-return")));
+        String review = scan.replace("photos-scan-text", "photos-scan-searchable-review")
+            .replace("Cancel scan", "Cancel searchable PDF").replace("\"button\",\"label\":\"Read text\"", "\"field\",\"label\":\"Page 1 line 1\"");
+        var searchable = ThinNotesObservation.offer(photos, review);
+        assertNotNull(searchable);
+        assertEquals("Review text", searchable.publicTitle());
+        assertEquals("Page 1 line 1", searchable.controls().getLast().label());
+        assertNull(searchable.controls().getLast().value());
+        assertTrue(ThinNotesObservation.acceptsInput(photos, searchable.layer(), "field", "Page 1 line 1", "One\tline"));
+        assertFalse(ThinNotesObservation.acceptsInput(photos, searchable.layer(), "field", "Page 1 line 1", "Two\nlines"));
+        assertFalse(ThinNotesObservation.acceptsInput(photos, searchable.layer(), "field", "Page 1 line 1", "x".repeat(4_001)));
+        assertFalse(ThinNotesObservation.acceptsInput(photos, "files-scan-searchable-review", "field", "Page 1 line 1", "One line"));
+        assertNull(ThinNotesObservation.offer(photos, review.replace("Page 1 line 1", "RAW OCR WORDS")));
+        assertNull(ThinNotesObservation.offer(photos, review.replace("photos-scan-searchable-review", "files-scan-searchable-review")));
+        assertNull(ThinNotesObservation.offer(otherCarrier, review));
+    }
+
 }

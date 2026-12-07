@@ -12,7 +12,7 @@ import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { Catalog } from "../src/photos/catalog.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { renderBrowserPhoto } from "../src/platform/index.vibe";
-import { button, closeAll, coverLifted, only, open, openOver, press, until } from "./alpha.tsx";
+import { button, closeAll, coverLifted, only, open, openOver, press, seen, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -86,6 +86,172 @@ async function viewing(name: string, launcher: boolean, world = { ...scene(), ph
 }
 
 const backAndTitle = () => [box(button("Back from photo")), box(viewer()?.querySelector("header h1")).left];
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/scan.md, "Story: Make the PDF, and keep the photo"
+it.each(["empty library", "no gallery access"] as const)('Cancel a selected image scan with %s (spec/app/photos/index.md, "Story: Scan text from a selected image")', async (source) => {
+  await page.viewport(412, 915);
+  const world = { ...scene(), phone: true };
+  world.photos.rows.splice(0);
+  let scopeReads = 0;
+  world.photos.onLibraryScope = () => { scopeReads += 1; };
+  const granted = source === "empty library";
+  if (granted) world.photos.access = { scope: "full", images: "full", videos: "full" };
+  const { alpha } = await openOver(fakeWorld(world), only("view:Photos", "notice"), { world, surface: { mode: "app", view: "Photos" } });
+  const runtime = photosArea.runtime(alpha);
+  if (granted) await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.tab === "Library");
+  const shelf = granted ? page.getByText("No photos", { exact: true }) : page.getByRole("button", { name: "Allow access", exact: true });
+  await expect.element(shelf).toBeVisible();
+  const library = document.querySelector('[data-alpha-subview="photos-list"]');
+  const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+  const canvas = new OffscreenCanvas(96, 48);
+  const paint = canvas.getContext("2d");
+  if (!paint) throw new Error("No canvas for the selected image");
+  paint.fillRect(0, 0, 96, 48);
+  const second = await new OffscreenCanvas(48, 96).convertToBlob({ type: "image/png" });
+  const imageName = "Private selected source.png";
+  const scan = page.getByRole("dialog", { name: "Scan text", exact: true });
+  const openChooser = async () => {
+    await page.getByRole("button", { name: "Photos tools", exact: true }).click();
+    const openPicker = page.getByRole("menuitem", { name: "Scan image text", exact: true });
+    await expect.element(openPicker).toBeVisible();
+    expect(JSON.stringify(bridge?.read()?.offer ?? null)).not.toContain("Scan image text");
+    const input = document.querySelector<HTMLInputElement>('section[aria-label="Photos"] input[type="file"]');
+    if (!input) throw new Error("The owner picker did not mount");
+    const picker = vi.spyOn(input, "click").mockImplementation(() => {});
+    try { await openPicker.click(); } finally { picker.mockRestore(); }
+    return input;
+  };
+  const deliver = (input: HTMLInputElement, image: Blob) => {
+    const picked = new DataTransfer();
+    picked.items.add(new File([image], imageName, { type: "image/png" }));
+    input.files = picked.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const choose = async (beforeForeground = false, imageCanvas = canvas) => {
+    const photo = await imageCanvas.convertToBlob({ type: "image/png" });
+    const input = await openChooser();
+    if (!granted) {
+      const before = scopeReads;
+      const read = runtime.runSync(Effect.flatMap(Library, (machine) => machine.get())).library.ticket;
+      await seen(false);
+      await expect.poll(() => scopeReads).toBeGreaterThan(before);
+      if (beforeForeground) {
+        deliver(input, photo);
+        deliver(input, second);
+        await expect.element(scan).not.toBeInTheDocument();
+      }
+      await seen(true);
+      await until(alpha, runtime, Library, (state) => state.library.ticket > read);
+    }
+    if (!beforeForeground) deliver(input, photo);
+    const preview = scan.getByRole("img", { name: "Selected image", exact: true });
+    await expect.element(preview, { timeout: 8_000 }).toBeVisible();
+    const image = preview.element();
+    if (!(image instanceof HTMLImageElement)) throw new Error("The selected image preview has no image element");
+    await expect.poll(() => [image.naturalWidth, image.naturalHeight]).toEqual([imageCanvas.width, imageCanvas.height]);
+  };
+  const offered = () => bridge?.read()?.offer;
+  const perform = async (label: string, value?: string) => {
+    const id = offered()?.controls.find((control) => control.label === label)?.id ?? "";
+    expect(id).not.toBe("");
+    const result = bridge?.perform(id, value);
+    await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
+    return id;
+  };
+  const cancel = async () => {
+    const offer = offered();
+    expect(offer).toMatchObject({ layer: "photos-scan-text", controls: expect.arrayContaining([
+      { role: "button", label: "Cancel scan", id: expect.any(String) },
+    ]) });
+    expect(JSON.stringify(offer)).not.toMatch(/Private selected source|Selected image|blob:|Save/u);
+    const id = await perform("Cancel scan");
+    await expect.element(scan).not.toBeInTheDocument();
+    await expect.element(shelf).toBeVisible();
+    expect(document.querySelector('[data-alpha-subview="photos-list"]')).toBe(library);
+    if (!granted) expect(offered()).toMatchObject({ layer: "photos-scan-return", controls: [] });
+    return id;
+  };
+  await choose();
+  const previous = await cancel();
+  if (!granted) {
+    const abandoned = await openChooser();
+    abandoned.dispatchEvent(new Event("cancel"));
+    deliver(abandoned, second);
+    await expect.element(scan).not.toBeInTheDocument();
+  }
+  const letters = new OffscreenCanvas(1_000, 300);
+  const sheet = letters.getContext("2d");
+  if (!sheet) throw new Error("No canvas for the text on the selected image");
+  sheet.fillStyle = "white";
+  sheet.fillRect(0, 0, 1000, 300);
+  sheet.fillStyle = "black";
+  sheet.font = "bold 90px sans-serif";
+  sheet.fillText("ALPHA SAMPLE", 60, 180);
+  await choose(!granted, letters);
+  expect(bridge?.perform(previous)).toBe("refused");
+  const selected = scan.getByRole("img", { name: "Selected image", exact: true }).element();
+  if (granted) {
+    await perform("Read text");
+    const line = scan.getByRole("textbox", { name: "Line 1", exact: true });
+    await expect.element(line).toBeVisible();
+    const recognized = line.element();
+    if (!(recognized instanceof HTMLInputElement)) throw new Error("Scan text did not render a text line");
+    expect(recognized.value).toMatch(/ALPHA|SAMPLE/u);
+    expect(JSON.stringify(offered())).not.toMatch(/ALPHA|SAMPLE|Line 1/u);
+  }
+  await expect.element(scan.getByRole("button", { name: "Searchable PDF", exact: true })).toBeEnabled();
+  await perform("Searchable PDF");
+  const review = page.getByRole("dialog", { name: "Review text", exact: true });
+  const label = "Page 1 line 1";
+  const text = review.getByRole("textbox", { name: label, exact: true });
+  await expect.element(text).toBeVisible();
+  const field = text.element();
+  if (!(field instanceof HTMLTextAreaElement)) throw new Error("Searchable PDF did not render a text line");
+  await expect.poll(() => field.value).toMatch(/ALPHA|SAMPLE/u);
+  const original = field.value;
+  field.scrollIntoView({ block: "nearest" });
+  expect(offered()).toMatchObject({ layer: "photos-scan-searchable-review", controls: [
+    { role: "button", label: "Cancel searchable PDF", id: expect.any(String) },
+    { role: "field", label, id: expect.any(String) },
+  ] });
+  expect(JSON.stringify(offered())).not.toMatch(/ALPHA|SAMPLE|Private|blob:|Save|Keep reviewed/u);
+  const value = "A private\tcorrected line";
+  const filled = await perform(label, value);
+  await expect.element(text).toHaveValue(value);
+  expect(JSON.stringify(offered())).not.toContain("corrected line");
+  await perform("Cancel searchable PDF");
+  await expect.element(review).not.toBeInTheDocument();
+  expect(scan.getByRole("img", { name: "Selected image", exact: true }).element()).toBe(selected);
+  await perform("Searchable PDF");
+  await expect.element(text).toHaveValue(original);
+  expect(bridge?.perform(filled, "Old visit")).toBe("refused");
+  await perform("Cancel searchable PDF");
+  await cancel();
+  if (granted) {
+    const returnedFile = await canvas.convertToBlob({ type: "image/png" });
+    const chooser = await openChooser();
+    const before = scopeReads;
+    await seen(false);
+    await expect.poll(() => scopeReads).toBeGreaterThan(before);
+    const permission = Promise.withResolvers<void>();
+    world.photos.beforeLibraryAccess = () => permission.promise;
+    world.photos.access = { scope: "denied", images: "denied", videos: "denied" };
+    try {
+      deliver(chooser, returnedFile);
+      await seen(true);
+      await page.getByRole("button", { name: "Photos tools", exact: true }).click();
+      await expect.element(page.getByRole("menuitem", { name: "Scan image text", exact: true })).toBeVisible();
+      await userEvent.keyboard("{Escape}");
+    } finally {
+      delete world.photos.beforeLibraryAccess;
+      permission.resolve();
+    }
+    await until(alpha, runtime, Library, (state) => state.access.grant === "Denied" && state.library.status === "Loaded");
+    await expect.element(scan).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Allow access", exact: true })).toBeVisible();
+  }
+  expect([world.photos.rows, world.photos.saves, world.photos.promptCount]).toEqual([[], [], 0]);
+});
 
 // spec/app/photos/index.md, "Story: Browse the library"
 it('Clear a filter from the current Photos Library (spec/app/photos/index.md, "Story: Browse the library")', async () => {

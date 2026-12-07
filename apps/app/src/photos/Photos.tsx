@@ -9,7 +9,7 @@ import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { canChooseAlbum, canCloseDialog, canEndSelect, canNarrow, canNewAlbum, canRenameAlbum, canStartSelect, chooseAlbum, chooserTakes, chooserTypes, closeAlbum, memoryShown, narrow, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
+import { canChooseAlbum, canCloseDialog, canEndSelect, canNarrow, canNewAlbum, canRenameAlbum, canStartSelect, chooseAlbum, chooserTakes, chooserTypes, closeAlbum, memoryShown, narrow, sameImageScanRoute, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
@@ -29,6 +29,7 @@ import type { trash } from "./trash.vibe";
 import type { viewer } from "./viewer.vibe";
 import type { Layer } from "effect";
 import { Scan } from "../files/Scan.tsx";
+import { photoScanReturnLayer, type ScanPhotosReturn } from "../files/scan-dialog.ts";
 import { scanSelectedImage, type imageScan } from "../files/scan.vibe";
 import { useMachine as useScan } from "../../gen/app__files__scan.react.ts";
 import { AppBack } from "../shell/ui.tsx";
@@ -40,6 +41,7 @@ import { PhotoGraphPanel } from "./PhotoGraphPanel.tsx";
 import { From } from "../runtime/index.vibe";
 
 type PhotosRuntime = Layer.Success<typeof agentPhotos> | Layer.Success<typeof library> | Layer.Success<typeof viewer> | Layer.Success<typeof trash> | Layer.Success<typeof imageScan> | Layer.Success<typeof memoryGraph> | Resident;
+type PickedFrom = ScanPhotosReturn & { readonly before: PhotosState };
 
 interface Tool {
   readonly icon: ReactNode;
@@ -719,18 +721,33 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const photoGraph = useMemoryGraph(runtime);
   const gridRef = useRef<HTMLDivElement>(null);
   const [origin, setOrigin] = useState<{ readonly grid: HTMLDivElement; readonly tab: Tab; readonly album: number }>();
+  const [scanReturn, setScanReturn] = useState<PickedFrom>();
   const scanInputRef = useRef<HTMLInputElement>(null);
+  const rememberScanReturn = useCallback((before: PhotosState) => {
+    const grid = gridRef.current;
+    setScanReturn(grid === null ? undefined : {
+      before, grid, layer: grid.dataset.alphaThinLayer ?? photoScanReturnLayer,
+      current: () => gridRef.current === grid && grid.isConnected && !grid.inert
+        && sameImageScanRoute(before, runtime.runSync(Effect.flatMap(PhotosMachine, (machine) => machine.get()))),
+    });
+  }, [runtime]);
+  const abandonScanPicker = useCallback(() => {
+    setScanReturn(undefined);
+    runtime.runSync(Effect.flatMap(PhotoChooser, (picker) => picker.finish()));
+  }, [runtime]);
   const scanPicker = useCallback((node: HTMLInputElement | null) => {
     scanInputRef.current = node;
     if (!node) return;
-    const cancel = () => { runtime.runSync(Effect.flatMap(PhotoChooser, (picker) => picker.finish())); };
-    node.addEventListener("cancel", cancel);
-    return () => node.removeEventListener("cancel", cancel);
-  }, [runtime]);
+    node.addEventListener("cancel", abandonScanPicker);
+    return () => node.removeEventListener("cancel", abandonScanPicker);
+  }, [abandonScanPicker]);
   const openScanPicker = useCallback(() => {
     const input = scanInputRef.current;
-    if (input && runtime.runSync(Effect.flatMap(PhotoChooser, (picker) => picker.begin()))) input.click();
-  }, [runtime]);
+    const before = runtime.runSync(Effect.flatMap(PhotosMachine, (machine) => machine.get()));
+    if (!input || !runtime.runSync(Effect.flatMap(PhotoChooser, (picker) => picker.begin(before)))) return;
+    rememberScanReturn(before);
+    input.click();
+  }, [rememberScanReturn, runtime]);
   const toolsRef = useRef<HTMLButtonElement>(null);
   const catalogShelf = useMemo(() => runtime.runSync(Effect.flatMap(Catalog, (catalog) => catalog.view())), [runtime]);
   const content = useStore(catalogShelf);
@@ -764,7 +781,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   </section>;
   return <PhotosReady runtime={runtime} alpha={alpha} standalone={standalone} library={library} trash={trash} viewer={viewer}
     fromCamera={fromCamera} agent={agent} scan={scan} photoGraph={photoGraph} gridRef={gridRef} origin={origin}
-    scanPicker={scanPicker} openScanPicker={openScanPicker} toolsRef={toolsRef} catalogShelf={catalogShelf} content={content}
+    scanPicker={scanPicker} openScanPicker={openScanPicker} abandonScanPicker={abandonScanPicker}
+    scanReturn={scanReturn} rememberScanReturn={rememberScanReturn} toolsRef={toolsRef} catalogShelf={catalogShelf} content={content}
     state={state} bin={bin} inTrash={inTrash} ids={ids} rows={rows} selection={selection} selected={selected}
     selectedSet={selectedSet} selectedVisit={selectedVisit} secure={secure} talk={talk} binTalk={binTalk}
     startSelect={startSelect} startWith={startWith} more={more} resize={resize} openFromGrid={openFromGrid} />;
@@ -772,7 +790,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
 
 function PhotosReady({
   runtime, alpha, standalone, library, trash, viewer, fromCamera, agent, scan, photoGraph, gridRef, origin,
-  scanPicker, openScanPicker, toolsRef, catalogShelf, content,
+  scanPicker, openScanPicker, abandonScanPicker, scanReturn, rememberScanReturn, toolsRef, catalogShelf, content,
   state, bin, inTrash, ids, rows, selection, selected, selectedSet, selectedVisit, secure, talk, binTalk,
   startSelect, startWith, more, resize, openFromGrid,
 }: PhotosProps & {
@@ -788,6 +806,9 @@ function PhotosReady({
   readonly origin: { readonly grid: HTMLDivElement; readonly tab: Tab; readonly album: number } | undefined;
   readonly scanPicker: RefCallback<HTMLInputElement>;
   readonly openScanPicker: () => void;
+  readonly abandonScanPicker: () => void;
+  readonly scanReturn: PickedFrom | undefined;
+  readonly rememberScanReturn: (state: PhotosState) => void;
   readonly toolsRef: RefObject<HTMLButtonElement | null>;
   readonly catalogShelf: { snapshot(): CatalogView };
   readonly content: CatalogView;
@@ -847,7 +868,7 @@ function PhotosReady({
   });
   const canScan = scan.state !== undefined && scan.can({ type: "startImage", frame: scan.state.images + 1 }, "Phone");
   if (!inTrash && opened === 0 && browser && owner(chooseImage)) {
-    menu.push({ label: "Choose image", icon: <Image />, run: () => talk(chooseImage) });
+    menu.push({ label: "Choose image", icon: <Image />, run: () => { rememberScanReturn(state); talk(chooseImage); } });
   }
   const scanFromMenu = !browser && !selection && !inTrash && opened === 0 && state.visible && !secure && canScan;
   const status = inTrash ? bin.read.status : state.library.status;
@@ -905,12 +926,16 @@ function PhotosReady({
             data-alpha-thin-control={nameAlbum ? albumTools?.draft : selectItems ? selectionLayers.selection : undefined}
             aria-label={ariaLabel} onSelect={run}>{icon}{label}</MenuItem>;
         })}
-        {scanFromMenu && <MenuItem onSelect={openScanPicker}><Image />Scan image text</MenuItem>}
+        {scanFromMenu && <MenuItem data-screen-withheld="" onSelect={openScanPicker}><Image />Scan image text</MenuItem>}
       </MenuContent></Menu>}
   </AppHeader>;
   const canConfirmForever = binOwner({ type: "confirmForever" });
   const latest = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   const gridLayer = gridShowing && rows.length > 0 ? photosGridLayer : undefined;
+  const retainedScan = opened === 0 && !inTrash && scanReturn !== undefined && sameImageScanRoute(scanReturn.before, state)
+    ? scanReturn : null;
+  const photosLayer = cancelStage === undefined ? albumLayer ?? gridLayer ?? sectionsLayer
+    ?? (clearFilterSurface ? photosGridLayer : scan.state?.open ? undefined : retainedScan?.layer) : selectionLayers[cancelStage];
   const gridBack = gridLayer && origin && index >= 0 && origin.tab === state.tab && origin.album === state.album
     ? {
       layer: gridLayer,
@@ -922,19 +947,19 @@ function PhotosReady({
     } : undefined;
   return (
     <section aria-label="Photos" className="relative flex min-h-0 flex-1 flex-col bg-background">
-      {!browser && <Input ref={scanPicker} type="file" accept={imageTypes} className="hidden" onChange={(event) => {
+      {!browser && <Input ref={scanPicker} data-screen-withheld="" type="file" accept={imageTypes} className="hidden" onChange={(event) => {
         const source = event.currentTarget.files?.[0];
         event.currentTarget.value = "";
         if (source) void runtime.runPromiseExit(scanSelectedImage(source));
-        else runtime.runSync(Effect.flatMap(PhotoChooser, (picker) => picker.finish()));
+        else abandonScanPicker();
       }} />}
       {browser && state.choosingImage && <ImageChoice key={state.imageChoice} runtime={runtime} choice={state.imageChoice} canScan={canScan}
         close={() => talk({ type: "closeImageChoice", choice: state.imageChoice })} focusTools={() => toolsRef.current?.focus({ preventScroll: true })} />}
-      <Scan runtime={runtime} alpha={alpha} />
+      <Scan runtime={runtime} alpha={alpha} returnToPhotos={retainedScan} />
       <div key={album ? `album-${state.album}` : "photos"} ref={gridRef} inert={opened !== 0} aria-hidden={opened !== 0 || undefined}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list"
-        data-alpha-thin-layer={cancelStage === undefined ? albumLayer ?? gridLayer ?? sectionsLayer ?? (clearFilterSurface ? photosGridLayer : undefined) : selectionLayers[cancelStage]}
-        data-alpha-thin-describe={albumLayer ? "" : undefined}
+        data-alpha-thin-layer={photosLayer}
+        data-alpha-thin-describe={albumLayer || photosLayer === photoScanReturnLayer ? "" : undefined}
         data-alpha-photos-unfiltered-read={clearFilterSurface && state.filter === "Everything" ? state.library.ticket : undefined}
         data-alpha-photos-return={gridLayer} data-alpha-photo-album={albumVisit}>
         {header}
