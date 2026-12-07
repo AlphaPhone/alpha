@@ -293,7 +293,7 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
       return linksOrigin.current === mountedLinks && anchor === mountedLinks.scanner && !layer.isConnected
         && mountedLinks.sameScan(latest) && !latest.text.links.showing;
     };
-    return { current, arrived };
+    return { current, arrived, origin: mountedLinks };
   };
   const bindLinks = (button: HTMLButtonElement | null, capture: (button: HTMLButtonElement) => { arrived: (anchor: Element) => boolean } | undefined) => {
     if (button === null) return;
@@ -308,9 +308,8 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
       else reportScreenPress(button, Promise.resolve(false));
       return;
     }
-    const opened = "origin" in source ? source.origin : undefined;
-    if (opened !== undefined) linksOrigin.current = opened;
-    const current = (latest: Scanner) => (opened === undefined || linksOrigin.current === opened) && source.current(latest);
+    if (event.type === "reviewLinks") linksOrigin.current = source.origin;
+    const current = (latest: Scanner) => linksOrigin.current === source.origin && source.current(latest);
     const result = runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(event, From.owner, current)));
     reportScreenPress(button, result.then((exit) => Exit.isSuccess(exit) ? () => {
       const shown = seeScreen(button.ownerDocument);
