@@ -64,21 +64,22 @@ it("Move between Home and the apps on an Alpha image, where a screen that throws
 });
 
 it.each([
-  { view: "Notes", waiting: "Notes unavailable", row: "Open Design sync" },
-  { view: "Workflows", waiting: "Agent disconnected", row: "Monthly statement" },
+  { view: "Notes", waiting: "Notes unavailable", row: /^Open Design sync$/u },
+  { view: "Workflows", waiting: "Agent disconnected", row: /^Monthly statement\b/u },
 ] as const)('Loads $view when the resident begins serving on the same view (spec/app/notes/index.md, "Story: See my notes"; spec/app/workflows/list.md, "Story: Find a workflow")', async ({ view, waiting, row }) => {
-  const world = { ...scene(), phone: true };
+  const world = { ...scene(), phone: true, residentAvailable: false };
   const { alpha } = await open(world, only("home", "view:Notes", "view:Workflows"));
   const resident = <A,>(use: (agent: Reached) => Effect.Effect<A, unknown>) => alpha.runtime.runPromise(Effect.flatMap(Agent, use));
   await vi.waitFor(() => expect(button(view)).toBeDefined());
-  await resident((agent) => agent.life.stop());
   await press(view);
   await vi.waitFor(() => {
     expect(document.body.textContent).toContain(waiting);
     expect(button(row)).toBeUndefined();
   });
-  expect((await resident((agent) => agent.life.status())).state).toBe("stopped");
-  await drawn(() => resident((agent) => agent.life.start()));
+  await drawn(async () => {
+    world.residentAvailable = true;
+    await resident((agent) => agent.life.start());
+  });
   await vi.waitFor(() => {
     expect(button(row)).toBeDefined();
     expect(document.body.textContent).not.toContain(waiting);
