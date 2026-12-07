@@ -798,7 +798,7 @@ async function exactScreenTool(
   if (command === undefined || !offersNamedScreenAction(proposals[0], command.type)) return undefined;
   const operation = turn.admit(command)?.operation;
   if (operation?.type !== command.type || operation.label !== command.label) return undefined;
-  const id = `${EXACT_SCREEN_CALL}${randomUUID()}`;
+  const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
   calls.set(turn, { id, operation });
   return {
     text: "", finishReason: "tool_calls",
