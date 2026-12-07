@@ -137,9 +137,9 @@ final class AlphaNativeScreen {
 
         @SuppressWarnings("deprecation")
         static Offer parse(Target target, List<DirectAction> actions, long generation) {
+            App app = target.app();
             int controlLimit = NATIVE_NOTES.equals(app.activity().getPackageName()) ? NATIVE_NOTES_CONTROL_LIMIT : 16;
             if (actions == null || actions.isEmpty() || actions.size() > controlLimit) return null;
-            App app = target.app();
             ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(app.activity());
             if (thin != null) return thinWeb(app, thin, actions, generation);
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
