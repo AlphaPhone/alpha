@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -55,6 +56,8 @@ public final class AlphaLocalInferenceHost {
     public static final int POOLING_LAST = 3;
     /** Maximum prompt token count eligible for MTP speculative decoding (strictly below native {@code n_batch = 512}). */
     public static final int MTP_MAX_SAFE_PROMPT_TOKENS = 500;
+    /** Non-MTP prefill chunk size matching native {@code n_batch = 512} for cooperative cancellation between batches. */
+    public static final int PREFILL_CHUNK_TOKENS = 512;
     /** Stable error code returned when live available RAM is below the headroom required to open a model context. */
     public static final String ERROR_INSUFFICIENT_MEMORY = "INSUFFICIENT_MEMORY";
     /** Minimum live available RAM in MiB required before opening a cold chat model context. */
@@ -95,8 +98,23 @@ public final class AlphaLocalInferenceHost {
         boolean coldLoad,
         int promptTokens,
         int completionTokens,
-        boolean mtpActive
+        boolean mtpActive,
+        int reusedPrefixTokens
     ) {
+        /** Creates generation metrics with zero reused KV prefix tokens. */
+        public GenerationMetrics(
+            long loadMs,
+            long generateMs,
+            long totalLatencyMs,
+            double tokensPerSecond,
+            boolean coldLoad,
+            int promptTokens,
+            int completionTokens,
+            boolean mtpActive
+        ) {
+            this(loadMs, generateMs, totalLatencyMs, tokensPerSecond, coldLoad, promptTokens, completionTokens, mtpActive, 0);
+        }
+
         /** Serializes these timing metrics to JSON. */
         public JSONObject toJson() throws JSONException {
             return new JSONObject()
@@ -107,7 +125,8 @@ public final class AlphaLocalInferenceHost {
                 .put("coldLoad", coldLoad)
                 .put("promptTokens", promptTokens)
                 .put("completionTokens", completionTokens)
-                .put("mtpActive", mtpActive);
+                .put("mtpActive", mtpActive)
+                .put("reusedPrefixTokens", reusedPrefixTokens);
         }
     }
 
@@ -220,6 +239,7 @@ public final class AlphaLocalInferenceHost {
     private String activeStreamDrafterPath;
     private int activeStreamMaxTokens;
     private float activeStreamTemperature;
+    private int[] activeStreamCachedTokens;
     private volatile int activeStreamContextTokens;
     private volatile boolean activeStreamMtp;
     private volatile GenerationMetrics lastGenerationMetrics;
@@ -651,20 +671,29 @@ public final class AlphaLocalInferenceHost {
                 ? candidateDrafterPath
                 : "";
             boolean mtpActive = !effectiveDrafterPath.isEmpty();
-            long stream = acquireOrResetStreamLocked(entry, bundlePath, effectiveDrafterPath, tokenCap, temperature);
-            if (activeStreamHandle == stream && !coldLoad && streamOpenedInLastAcquire) {
+            AcquiredStream acquired = acquireOrResetStreamLocked(
+                entry,
+                bundlePath,
+                effectiveDrafterPath,
+                tokenCap,
+                temperature,
+                promptTokens
+            );
+            long stream = acquired.handle;
+            int reusedPrefixTokens = acquired.keptPrefixTokens;
+            if (activeStreamHandle == stream && !coldLoad && acquired.openedFresh) {
                 coldLoad = true;
             }
             long loadEndNs = System.nanoTime();
             long loadMs = Math.max(0L, (loadEndNs - loadStartNs) / 1_000_000L);
             long generateStartNs = loadEndNs;
             try {
-                engine.prefill(stream, promptTokens);
+                boolean prefillCompleted = prefillPromptLocked(stream, promptTokens, reusedPrefixTokens, mtpActive, turn);
                 StringBuilder accumulated = new StringBuilder();
                 int emittedOffset = 0;
                 int produced = 0;
                 int maxStopLen = maxLength(stops);
-                while (produced < tokenCap && !turn.cancelled.get() && !Thread.currentThread().isInterrupted()) {
+                while (prefillCompleted && produced < tokenCap && !turn.cancelled.get() && !Thread.currentThread().isInterrupted()) {
                     int stepCap = Math.min(Math.min(DEFAULT_STEP_TOKENS, MAX_STEP_TOKENS), tokenCap - produced);
                     String stepJson = engine.nextStep(stream, stepCap);
                     if (stepJson == null || stepJson.isEmpty()) break;
@@ -693,7 +722,8 @@ public final class AlphaLocalInferenceHost {
                     }
                     if (done || nout <= 0) break;
                 }
-                if (deltaConsumer != null && accumulated.length() > emittedOffset && !turn.cancelled.get() && !Thread.currentThread().isInterrupted()) {
+                if (prefillCompleted && deltaConsumer != null && accumulated.length() > emittedOffset
+                    && !turn.cancelled.get() && !Thread.currentThread().isInterrupted()) {
                     deltaConsumer.onDelta(accumulated.substring(emittedOffset));
                 }
                 long generateEndNs = System.nanoTime();
@@ -708,7 +738,8 @@ public final class AlphaLocalInferenceHost {
                     coldLoad,
                     promptTokens.length,
                     produced,
-                    mtpActive
+                    mtpActive,
+                    reusedPrefixTokens
                 );
                 return AlphaLocalChatTemplate.parseOutput(family, accumulated.toString(), promptTokens.length, produced);
             } catch (JSONException malformedStep) {
@@ -888,7 +919,33 @@ public final class AlphaLocalInferenceHost {
         }
     }
 
-    private boolean streamOpenedInLastAcquire;
+    private static final class AcquiredStream {
+        final long handle;
+        final boolean openedFresh;
+        final int keptPrefixTokens;
+
+        AcquiredStream(long handle, boolean openedFresh, int keptPrefixTokens) {
+            this.handle = handle;
+            this.openedFresh = openedFresh;
+            this.keptPrefixTokens = keptPrefixTokens;
+        }
+    }
+
+    /**
+     * Computes the reusable KV prefix token count shared by {@code cached} and {@code next},
+     * always leaving at least one trailing token in {@code next} so final-position logits are refreshed.
+     */
+    static int commonPrefixLength(int[] cached, int[] next) {
+        if (cached == null || next == null || cached.length == 0 || next.length <= 1) {
+            return 0;
+        }
+        int maxKeep = Math.min(cached.length, next.length - 1);
+        int matched = 0;
+        while (matched < maxKeep && cached[matched] == next[matched]) {
+            matched++;
+        }
+        return matched;
+    }
 
     private static float normalizeStreamTemperature(float temperature) {
         if (!Float.isFinite(temperature) || temperature <= LOW_TEMPERATURE_SNAP_THRESHOLD) {
@@ -897,15 +954,46 @@ public final class AlphaLocalInferenceHost {
         return temperature;
     }
 
-    private long acquireOrResetStreamLocked(
+    private boolean prefillPromptLocked(
+        long stream,
+        int[] promptTokens,
+        int startOffset,
+        boolean mtpActive,
+        TextTurn turn
+    ) {
+        if (mtpActive) {
+            if (turn.cancelled.get() || Thread.currentThread().isInterrupted()) {
+                return false;
+            }
+            engine.prefill(stream, promptTokens);
+            activeStreamCachedTokens = null;
+            return true;
+        }
+        int offset = Math.max(0, startOffset);
+        while (offset < promptTokens.length) {
+            if (turn.cancelled.get() || Thread.currentThread().isInterrupted()) {
+                return false;
+            }
+            int chunkEnd = Math.min(promptTokens.length, offset + PREFILL_CHUNK_TOKENS);
+            int[] chunk = (offset == 0 && chunkEnd == promptTokens.length)
+                ? promptTokens
+                : Arrays.copyOfRange(promptTokens, offset, chunkEnd);
+            engine.prefill(stream, chunk);
+            offset = chunkEnd;
+            activeStreamCachedTokens = Arrays.copyOf(promptTokens, offset);
+        }
+        return true;
+    }
+
+    private AcquiredStream acquireOrResetStreamLocked(
         AlphaLocalLlmCatalog.ModelEntry entry,
         String bundlePath,
         String drafterPath,
         int tokenCap,
-        float temperature
+        float temperature,
+        int[] promptTokens
     )
         throws IOException {
-        streamOpenedInLastAcquire = false;
         float normalizedTemp = normalizeStreamTemperature(temperature);
         int targetContextTokens = resolveContextTokens(entry);
         boolean matches = activeStreamHandle != 0L
@@ -915,9 +1003,24 @@ public final class AlphaLocalInferenceHost {
             && activeStreamContextTokens == targetContextTokens
             && Math.abs(activeStreamTemperature - normalizedTemp) <= LOW_TEMPERATURE_SNAP_THRESHOLD;
         if (matches) {
+            int desiredKeep = drafterPath.isEmpty()
+                ? commonPrefixLength(activeStreamCachedTokens, promptTokens)
+                : 0;
+            if (desiredKeep > 0) {
+                int kept = -1;
+                try {
+                    kept = engine.resetStreamKeep(activeStreamHandle, desiredKeep);
+                } catch (RuntimeException ignored) {
+                }
+                if (kept >= 0 && kept <= desiredKeep) {
+                    activeStreamCachedTokens = kept > 0 ? Arrays.copyOf(promptTokens, kept) : null;
+                    return new AcquiredStream(activeStreamHandle, false, kept);
+                }
+            }
+            activeStreamCachedTokens = null;
             try {
                 if (engine.tryResetStream(activeStreamHandle)) {
-                    return activeStreamHandle;
+                    return new AcquiredStream(activeStreamHandle, false, 0);
                 }
             } catch (RuntimeException ignored) {
             }
@@ -936,10 +1039,10 @@ public final class AlphaLocalInferenceHost {
         activeStreamDrafterPath = drafterPath;
         activeStreamMaxTokens = streamCapacity;
         activeStreamTemperature = normalizedTemp;
+        activeStreamCachedTokens = null;
         activeStreamContextTokens = targetContextTokens;
         activeStreamMtp = !drafterPath.isEmpty();
-        streamOpenedInLastAcquire = true;
-        return opened;
+        return new AcquiredStream(opened, true, 0);
     }
 
     private void acceptLoop() {
@@ -1050,7 +1153,8 @@ public final class AlphaLocalInferenceHost {
                     .put("totalLatencyMs", metrics.totalLatencyMs())
                     .put("tokensPerSecond", Math.round(metrics.tokensPerSecond() * 100.0d) / 100.0d)
                     .put("coldLoad", metrics.coldLoad())
-                    .put("mtpActive", metrics.mtpActive());
+                    .put("mtpActive", metrics.mtpActive())
+                    .put("reusedPrefixTokens", metrics.reusedPrefixTokens());
             }
             if (stream) {
                 reply.put("event", "done");
@@ -1132,6 +1236,7 @@ public final class AlphaLocalInferenceHost {
         activeStreamDrafterPath = null;
         activeStreamMaxTokens = 0;
         activeStreamTemperature = 0f;
+        activeStreamCachedTokens = null;
         activeStreamContextTokens = 0;
         activeStreamMtp = false;
     }
