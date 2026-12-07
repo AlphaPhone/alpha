@@ -28,6 +28,8 @@ const scanLinksLayer = "files-scan-links";
 
 type ScanLinksOrigin = {
   readonly scanner: HTMLDivElement;
+  readonly button: HTMLButtonElement;
+  readonly visit: object;
   readonly sameScan: (latest: Scanner) => boolean;
   readonly showsReview: (latest: Scanner) => boolean;
 };
@@ -273,13 +275,14 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
     const sameScan = (latest: Scanner) => scannerRef.current === parent && parent.isConnected && latest.open && latest.origin === "Document"
       && latest.keeping.loading.ticket === linksVisit.ticket && scanPageVersions(latest.pages) === pageVersions
       && latest.text.links.revision === linksVisit.revision && latest.text.opening.id === state.text.opening.id;
-    const origin: ScanLinksOrigin = { scanner: parent, sameScan, showsReview: (latest) => sameScan(latest)
+    const origin: ScanLinksOrigin = { scanner: parent, button, visit: linksVisit, sameScan, showsReview: (latest) => sameScan(latest)
       && latest.text.links.showing && latest.text.links.shown === linksVisit.revision
       && latest.text.linksOf.image === page.image && latest.text.linksOf.edits === page.edits };
     const current = (latest: Scanner) => sameScan(latest) && canReviewLinks(latest, image, "Owner")
       && parent.contains(button) && seeScreen(button.ownerDocument)?.root === parent;
     if (!current(readScan())) return undefined;
-    const arrived = (anchor: Element) => linksOrigin.current === origin && origin.showsReview(readScan()) && anchor === linksDialog.current;
+    const arrived = (anchor: Element) => linksOrigin.current?.button === button && linksOrigin.current.visit === linksVisit
+      && origin.showsReview(readScan()) && anchor === linksDialog.current;
     return { current, arrived, origin };
   };
   const captureCloseLinks = (button: HTMLButtonElement) => {
