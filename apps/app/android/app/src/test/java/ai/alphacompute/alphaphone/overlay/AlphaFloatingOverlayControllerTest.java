@@ -12,6 +12,7 @@ import static org.robolectric.util.ReflectionHelpers.getField;
 import static org.robolectric.util.ReflectionHelpers.setField;
 
 import android.app.Activity;
+import android.app.Application;
 import android.content.Context;
 import android.os.Looper;
 import android.text.Editable;
@@ -35,7 +36,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, sdk = 35)
+@Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
     @Test public void keepsTheLiteralInTheMountedComposerWithoutStartingATurn() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
