@@ -608,7 +608,7 @@ it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files to
   }
 }, 75_000);
 
-// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/correction.md, "Story: Correct a page's edges"; spec/app/files/scanText.md, "Story: Use the text on my pages"
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/correction.md, "Story: Correct a page's edges"; spec/app/files/scanText.md, "Story: Use the text on my pages"; spec/app/files/scan.md, "Story: Read and correct the text on a page"
 it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
   await page.viewport(390, 844);
   const standalone = surface === "standalone Files";
@@ -635,6 +635,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
   const cancelEdges = textReview(world.notes.owner, "cancel-page-correction", { type: "screen_press", label: "Cancel correction" });
   const openLinks = textReview(world.notes.owner, "open-scanned-links", { type: "screen_press", label: "Review links on page 1" });
   const closeLinks = textReview(world.notes.owner, "close-scanned-links", { type: "screen_press", label: "Close links" });
+  const recognizePage = textReview(world.notes.owner, "read-exact-scan-page", { type: "screen_press", label: "Read text on page 2" });
   world.telephony.textReview = start;
   const { alpha } = standalone
     ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
@@ -859,6 +860,32 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
     await dialog.getByRole("button", { name: "Cancel searchable PDF", exact: true }).click();
     await expect.element(dialog).not.toBeInTheDocument();
     expect(await Effect.runPromise(readDraft())).toMatchObject({ revision: draftBefore.revision, pages: [{ words: { text: retained } }] });
+    const input = scanner.getByLabelText("Add page", { exact: true }).element();
+    if (!(input instanceof HTMLInputElement)) throw new Error("The scanner has no page picker input");
+    choose(input, new File([await scannedPage(75)], "additional-scan.png", { type: "image/png" }));
+    const otherPage = scanner.getByRole("img", { name: "Document page 2", exact: true });
+    await expect.element(otherPage).toBeVisible();
+    const otherRow = otherPage.element().closest("li");
+    expect(otherRow?.getAttribute("data-alpha-scan-reading")).toBeNull();
+    const read = "Read text on page 2";
+    const readButton = scanner.getByRole("button", { name: read, exact: true });
+    const showRead = () => readButton.element().scrollIntoView({ block: "nearest" });
+    if (standalone) {
+      showRead();
+      const previous = nativeOffer()?.controls.find(({ label }) => label === read)?.id;
+      await nativePress(read);
+      expect(bridge?.perform(previous ?? "")).toBe("refused");
+    } else {
+      await ask(scanner, `Press ${read}`, recognizePage, showRead);
+      await deviceReceipts(alpha, recognizePage).toEqual([expect.objectContaining({ outcome: "applied", operationId: "read-exact-scan-page" })]);
+      expect(seenMetadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
+        expect.objectContaining({ role: "button", label: read }),
+      ]) } });
+      expect(JSON.stringify(seenMetadata.at(-1))).not.toMatch(/Document page|Private|blob:/u);
+    }
+    expect(otherPage.element().closest("li")).toBe(otherRow);
+    expect(otherRow?.getAttribute("data-alpha-scan-reading")).toMatch(/^[1-9][0-9]*$/u);
+    expect(keptPage.closest("li")?.hasAttribute("data-alpha-scan-reading")).toBe(false);
   } finally {
     await closeAll();
     const held = await Effect.runPromise(readDraft());

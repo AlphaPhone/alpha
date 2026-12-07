@@ -2739,14 +2739,14 @@ export const files: AreaFlows = {
         await page.locator('input[aria-label="Add page"]').setInputFiles(letter);
         await scanner.getByRole("img", { name: "Document page 1" }).waitFor();
         failing = true;
-        await press("Read text");
+        await press("Read text on page 1");
         await page.getByText("Text could not be read.").waitFor({ timeout: 70_000 });
         await page.getByText("Text could not be read.").scrollIntoViewIfNeeded();
         await shot("the page's text could not be read");
         failing = false;
         let read = () => {};
         reading = new Promise<void>((resolve) => { read = resolve; });
-        await press("Read text");
+        await press("Read text on page 1");
         await page.waitForTimeout(800);
         await shot("the page's text being read");
         await tap(page, "Remove page 1");
@@ -2756,7 +2756,7 @@ export const files: AreaFlows = {
         reading = undefined;
         await page.waitForTimeout(4000);
         await shot("the page removed while it was read: its answer goes to no page");
-        await press("Read text");
+        await press("Read text on page 1");
         await scanner.getByRole("button", { name: "Copy text" }).last().waitFor({ timeout: 70_000 });
         await scanner.getByRole("button", { name: "Copy text" }).last().scrollIntoViewIfNeeded();
         await shot("a poster's text read");
@@ -2818,7 +2818,7 @@ export const files: AreaFlows = {
         await menu(page, "Files tools", "Scan document");
         await page.locator('input[aria-label="Add page"]').setInputFiles(letter);
         await page.waitForTimeout(1500);
-        await press("Read text");
+        await press("Read text on page 1");
         await scanner.getByRole("button", { name: "Copy text" }).last().waitFor({ timeout: 70_000 });
         await press("Review links on page 1");
         await page.getByText("No links found").waitFor();
@@ -2830,7 +2830,7 @@ export const files: AreaFlows = {
         await shot("no event found on the page");
         await page.locator('input[aria-label="Add page"]').setInputFiles(white);
         await page.waitForTimeout(1500);
-        await press("Read text");
+        await press("Read text on page 2");
         await page.getByText("No text found").waitFor({ timeout: 70_000 });
         await page.getByText("No text found").scrollIntoViewIfNeeded();
         await shot("a blank page: no text found");

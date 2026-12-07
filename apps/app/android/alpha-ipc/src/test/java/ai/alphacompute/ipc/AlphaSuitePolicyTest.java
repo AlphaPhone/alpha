@@ -1099,6 +1099,11 @@ public final class AlphaSuitePolicyTest {
         assertEquals(handle, ThinNotesObservation.offer(files, correctPage).controls().getFirst().id());
         assertNull(ThinNotesObservation.offer(files, correctPage.replace("Correct page 20", "Correct page 21")));
         assertNull(ThinNotesObservation.offer(files, correctPage.replace("files-scan-document", "files-options")));
+        String recognizePage = scannerAction.replace("Searchable PDF", "Read text on page 20");
+        assertEquals(handle, ThinNotesObservation.offer(files, recognizePage).controls().getFirst().id());
+        assertNull(ThinNotesObservation.offer(files, recognizePage.replace("page 20", "page 21")));
+        assertNull(ThinNotesObservation.offer(files, recognizePage.replace("files-scan-document", "files-scan-text")));
+        assertNull(ThinNotesObservation.offer(files, recognizePage.replace("\"button\"", "\"field\"")));
         String correction = correctPage.replace("files-scan-document", "files-scan-correction").replace("Correct page 20", "Cancel correction");
         var correctionReview = ThinNotesObservation.offer(files, correction);
         assertNotNull(correctionReview);

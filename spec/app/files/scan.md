@@ -299,6 +299,9 @@ pure def sometimesLoadingOverPagesAwaitsConfirmation(s: Scan): bool = V::canConf
 
 A page taken again, corrected or removed meanwhile gets no text. The
 reading finds text and the links in it, finds none, or fails.
+Ask Alpha can press Read text on page N for an exact visible Files scan
+page and confirms the new reading request shown on that page. The page
+image, the words it finds and the link destinations stay in the scan.
 
 ```quint
 pure def clamp(links: int): int = if (links > K::linkLimit) K::linkLimit else if (links < 0) 0 else links

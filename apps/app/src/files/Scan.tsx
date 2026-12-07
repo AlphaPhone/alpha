@@ -8,7 +8,7 @@ import { useMachine as useCorrection } from "../../gen/app__files__correction.re
 import { useMachine } from "../../gen/app__files__scan.react.ts";
 import { pageLimit } from "../../gen/app__files__scanDraft.ts";
 import type { Page } from "../../gen/app__files__scanDraft.ts";
-import { canAdd, canReviewLinks, canStartSearch, currentSearch, type Event, type Scan as Scanner } from "../../gen/app__files__scan.ts";
+import { canAdd, canRecognize, canReviewLinks, canStartSearch, currentSearch, type Event, type Scan as Scanner } from "../../gen/app__files__scan.ts";
 import { Machine } from "../../gen/app__files__scan.effect.vibe";
 import { bindScreenControlVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
@@ -131,6 +131,8 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
     [pageVersions, state?.keeping.loading.ticket, correction.state?.edges.revision]);
   const linksVisit = useMemo(() => ({ pageVersions, ticket: state?.keeping.loading.ticket, revision: state?.text.links.revision,
     showing: state?.text.links.showing }), [pageVersions, state?.keeping.loading.ticket, state?.text.links.revision, state?.text.links.showing]);
+  const readingVisit = useMemo(() => ({ ticket: state?.keeping.loading.ticket, reading: state?.text.reading.ticket, pageVersions }),
+    [state?.keeping.loading.ticket, state?.text.reading.ticket, pageVersions]);
   if (!state?.open) return null;
   const allowed = (event: Event) => can(event, "Owner");
   const fire = (event: Event) => { if (allowed(event)) void send(event, From.owner); };
@@ -138,6 +140,7 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
     void runtime.runPromiseExit(addScanImage(image, replacing, camera));
   };
   const selectedImage = state.origin === "SelectedImage";
+  const documentScan = state.origin === "Document";
   const scannerLayer = selectedImage ? "files-scan-text" : scanDocumentLayer;
   const review = state.keeping.overwrite.showing;
   const ready = can({ type: "add", frame: state.images + 1, replacing: 0, camera: false }, "Phone");
@@ -146,7 +149,7 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
   const canLoadDraft = allowed({ type: "askToResume" });
   const canDeleteDraft = allowed({ type: "discardDraft" });
   const searchable = allowed({ type: "startSearch" });
-  const offersCorrection = state.origin === "Document" && correction.state?.image === 0;
+  const offersCorrection = documentScan && correction.state?.image === 0;
   const libraryReturn = showsEmptyDocument(state) && allowed(closeScanner) && returnToFiles?.current?.ticket === state.keeping.loading.ticket
     ? returnToFiles.current : undefined;
   const captureClose = (button: HTMLButtonElement) => {
@@ -264,14 +267,13 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
       return shown?.root !== undefined && source.arrived(shown.root);
     } : false));
   };
-  const canOfferLinks = state.origin === "Document";
   const mountedLinks = linksOrigin.current;
   const offerCloseLinks = allowed(closeLinks) && mountedLinks?.showsReview(state) === true;
   const readScan = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
   const captureOpenLinks = (button: HTMLButtonElement, image: number) => {
     const parent = scannerRef.current;
     const page = state.pages.find((candidate) => candidate.image === image);
-    if (!canOfferLinks || parent === null || page === undefined) return undefined;
+    if (!documentScan || parent === null || page === undefined) return undefined;
     const sameScan = (latest: Scanner) => scannerRef.current === parent && parent.isConnected && latest.open && latest.origin === "Document"
       && latest.keeping.loading.ticket === linksVisit.ticket && scanPageVersions(latest.pages) === pageVersions
       && latest.text.links.revision === linksVisit.revision && latest.text.opening.id === state.text.opening.id;
@@ -298,10 +300,11 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
     };
     return { current, arrived, origin: mountedLinks };
   };
-  const bindLinks = (button: HTMLButtonElement | null, capture: (button: HTMLButtonElement) => { arrived: (anchor: Element) => boolean } | undefined) => {
+  const bindScannerPress = (button: HTMLButtonElement | null, visit: object,
+    capture: (button: HTMLButtonElement) => { arrived: (anchor: Element) => boolean } | undefined) => {
     if (button === null) return;
-    const disposeVisit = bindScreenControlVisit(button, linksVisit);
-    const disposeDestination = thinScreenDestination(button, () => capture(button)?.arrived, linksVisit, "read");
+    const disposeVisit = bindScreenControlVisit(button, visit);
+    const disposeDestination = thinScreenDestination(button, () => capture(button)?.arrived, visit, "read");
     return () => { disposeVisit(); disposeDestination(); };
   };
   const pressLinks = (button: HTMLButtonElement, trusted: boolean, event: Extract<Event, { type: "reviewLinks" | "closeLinks" }>) => {
@@ -319,6 +322,39 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
       return shown?.root !== undefined && source.arrived(shown.root);
     } : false));
   };
+  const captureReading = (button: HTMLButtonElement, image: number) => {
+    const parent = scannerRef.current;
+    const row = button.closest("li");
+    if (!documentScan || parent === null || row === null) return undefined;
+    const pageOrder = state.pages.map((page) => page.image).join(":");
+    const next = state.text.reading.ticket + 1;
+    const sameScan = (latest: Scanner) => scannerRef.current === parent && parent.contains(row) && latest.open && latest.origin === "Document"
+      && latest.keeping.loading.ticket === readingVisit.ticket && latest.pages.map((page) => page.image).join(":") === pageOrder;
+    const current = (latest: Scanner) => sameScan(latest) && latest.text.reading.ticket === readingVisit.reading
+      && scanPageVersions(latest.pages) === pageVersions && canRecognize(latest, image, "Owner")
+      && row.contains(button) && !button.disabled && seeScreen(button.ownerDocument)?.root === parent;
+    if (!current(readScan())) return undefined;
+    const arrived = (anchor: Element) => {
+      const latest = readScan();
+      return anchor === parent && sameScan(latest) && latest.text.read === image && latest.text.reading.ticket === next
+        && row.getAttribute("data-alpha-scan-reading") === String(next);
+    };
+    return { current, arrived };
+  };
+  const readPage = (button: HTMLButtonElement, image: number, trusted: boolean) => {
+    const event = { type: "recognize", image } as const;
+    const source = captureReading(button, image);
+    if (source === undefined) {
+      if (trusted) fire(event);
+      else reportScreenPress(button, Promise.resolve(false));
+      return;
+    }
+    const result = runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(event, From.owner, source.current)));
+    reportScreenPress(button, result.then((exit) => Exit.isSuccess(exit) ? () => {
+      const shown = seeScreen(button.ownerDocument);
+      return shown?.root !== undefined && source.arrived(shown.root);
+    } : false));
+  };
   const links = state.text.links.showing
     ? runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.words(state.text.linksOf.image, state.text.linksOf.edits)))?.links ?? []
     : [];
@@ -329,7 +365,8 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
     <Dialog open onOpenChange={(open) => { if (!open) fire(closeScanner); }}>
       <DialogContent ref={scannerRef} data-alpha-thin-layer={scannerLayer} data-alpha-scan-ticket={state.keeping.loading.ticket}
         data-alpha-thin-describe="" aria-describedby={undefined} withAskAlpha={searchable || libraryReturn !== undefined
-          || (offersCorrection && state.pages.length > 0) || (canOfferLinks && state.pages.some(({ image }) => allowed({ type: "reviewLinks", image })))}
+          || (offersCorrection && state.pages.length > 0) || (documentScan && state.pages.some(({ image }) => allowed({ type: "reviewLinks", image })
+            || allowed({ type: "recognize", image })))}
         closeLabel={selectedImage ? "Cancel scan" : "Close document"} closeButtonProps={libraryReturn === undefined ? { "data-screen-withheld": "" } : {
           ref: bindClose, "data-alpha-thin-control": "files-library", "data-screen-press-receipt": "",
           onClick: (event) => { event.preventDefault(); closeDocument(event.currentTarget, event.isTrusted); },
@@ -365,6 +402,7 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
                 const begin = { type: "begin", image } as const;
                 const read = { type: "recognize", image } as const;
                 const reading = state.text.reading.status === "Loading" && state.text.read === image;
+                const offerReading = documentScan && !reading;
                 const event = state.text.eventOf.image === image && state.text.eventOf.edits === edits ? state.text.event : undefined;
                 const suggestion = event !== undefined && state.text.found ? runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.event(event.ticket))) : undefined;
                 const replace = can({ type: "add", frame: state.images + 1, replacing: image, camera: true }, "Phone");
@@ -388,7 +426,8 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
                   </details>
                 );
                 return (
-                  <li key={image} className={selectedImage ? "grid gap-4" : "grid gap-3 rounded-lg border border-border p-3"}>
+                  <li key={image} data-alpha-scan-reading={state.text.read === image ? state.text.reading.ticket : undefined}
+                    className={selectedImage ? "grid gap-4" : "grid gap-3 rounded-lg border border-border p-3"}>
                     {!selectedImage && <h3 data-screen-withheld="" className="font-bold">Page {number}</h3>}
                     {page !== undefined && <img data-screen-withheld="" src={page.uri} alt={selectedImage ? "Selected image" : `Document page ${number}`} className={selectedImage ? "h-40 w-full rounded-frame bg-secondary object-contain" : "h-32.5 w-full object-contain"} loading="lazy" />}
                     <div className="flex flex-wrap gap-1 empty:hidden">
@@ -410,15 +449,20 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
                     <div className="flex flex-wrap items-center gap-2 empty:hidden">
                       {allowed({ type: "showPages" }) && <Button data-screen-withheld="" variant="secondary" className={scanButton} onClick={() => fire({ type: "showPages" })}>Multi-page</Button>}
                       {allowed({ type: "keepPhoto", image }) && <Button data-screen-withheld="" variant="secondary" className={scanButton} onClick={() => fire({ type: "keepPhoto", image })}>Keep photo</Button>}
-                      {reading && selectedImage ? <p data-screen-withheld="" role="status" className="text-sm text-muted-foreground">Reading text…</p> : allowed(read) && <Button data-screen-withheld="" variant="secondary" className={scanButton} loading={reading} onClick={() => fire(read)}>Read text</Button>}
+                      {reading && selectedImage ? <p data-screen-withheld="" role="status" className="text-sm text-muted-foreground">Reading text…</p> : allowed(read) && <Button
+                        ref={offerReading ? (button) => bindScannerPress(button, readingVisit, (target) => captureReading(target, image)) : undefined}
+                        aria-label={documentScan ? `Read text on page ${number}` : undefined} data-screen-viewport-only=""
+                        data-alpha-thin-control={offerReading ? scanDocumentLayer : undefined} data-screen-press-receipt={offerReading ? "" : undefined}
+                        data-screen-withheld={offerReading ? undefined : ""} variant="secondary" className={scanButton} loading={reading}
+                        onClick={(event) => documentScan ? readPage(event.currentTarget, image, event.isTrusted) : fire(read)}>Read text</Button>}
                       {allowed({ type: "copyText", image }) && <Button data-screen-withheld="" variant="secondary" className={scanButton} onClick={() => fire({ type: "copyText", image })}>Copy text</Button>}
-                      {allowed(reviewLinks) && <Button aria-label={canOfferLinks ? `Review links on page ${number}` : undefined}
-                        data-alpha-thin-control={canOfferLinks ? scanLinksLayer : undefined}
-                        data-screen-withheld={canOfferLinks ? undefined : ""} data-screen-viewport-only=""
-                        data-screen-press-receipt={canOfferLinks ? "" : undefined}
-                        ref={canOfferLinks ? (button) => bindLinks(button, (target) => captureOpenLinks(target, image)) : undefined}
+                      {allowed(reviewLinks) && <Button aria-label={documentScan ? `Review links on page ${number}` : undefined}
+                        data-alpha-thin-control={documentScan ? scanLinksLayer : undefined}
+                        data-screen-withheld={documentScan ? undefined : ""} data-screen-viewport-only=""
+                        data-screen-press-receipt={documentScan ? "" : undefined}
+                        ref={documentScan ? (button) => bindScannerPress(button, linksVisit, (target) => captureOpenLinks(target, image)) : undefined}
                         variant="secondary" className={scanButton}
-                        onClick={(event) => canOfferLinks ? pressLinks(event.currentTarget, event.isTrusted, reviewLinks) : fire(reviewLinks)}>Review links</Button>}
+                        onClick={(event) => documentScan ? pressLinks(event.currentTarget, event.isTrusted, reviewLinks) : fire(reviewLinks)}>Review links</Button>}
                       {allowed({ type: "suggestEvent", image }) && <Button data-screen-withheld="" variant="secondary" className={scanButton} loading={event?.status === "Loading"} onClick={() => fire({ type: "suggestEvent", image })}>Suggest event</Button>}
                     </div>
                     {suggestion !== undefined && event !== undefined && (
@@ -484,7 +528,7 @@ export function Scan({ runtime, returnToFiles }: Shown<Runtime> & { readonly ret
       <DialogContent ref={linksDialog} aria-describedby={undefined} closeLabel="Close links" withAskAlpha={offerCloseLinks}
         data-alpha-thin-layer={offerCloseLinks ? scanLinksLayer : undefined} data-screen-withheld={offerCloseLinks ? undefined : ""}
         closeButtonProps={offerCloseLinks ? {
-          ref: (button) => bindLinks(button, captureCloseLinks), "data-alpha-thin-control": scannerLayer, "data-screen-press-receipt": "",
+          ref: (button) => bindScannerPress(button, linksVisit, captureCloseLinks), "data-alpha-thin-control": scannerLayer, "data-screen-press-receipt": "",
           onClick: (event) => { event.preventDefault(); pressLinks(event.currentTarget, event.isTrusted, closeLinks); },
         } : undefined}>
         <DialogTitle>Scanned links</DialogTitle>
