@@ -15,6 +15,10 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
@@ -64,6 +68,66 @@ class AssistantStateTest {
         val transport = ResilientAlphaAgentTransport(probe = probe)
         transport.connect()
         return AssistantStore(transport, persistence, voiceBridge)
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun localNavigationWaitsForTheActualDestinationAndKeepsTheSameDraft() = runTest {
+        val store = createStore()
+        store.startNewThread()
+        store.updateComposer("Private unsent fixture")
+        val threadId = store.uiState.value.activeThreadId
+        var panel = AssistantPanel.CHAT
+        lateinit var actions: ScreenActions<Any, AssistantNavigationFrame>
+        lateinit var navigation: AssistantScreenNavigation
+        var rendered: AssistantNavigationFrame? = null
+        navigation = AssistantScreenNavigation({ store.uiState.value }) { frame ->
+            if (rendered !== frame) actions.invalidate()
+            rendered = frame
+        }
+        actions = ScreenActions(navigation::describe)
+        val owner = Any()
+        fun offer() = actions.offer(owner, navigation.current())
+        suspend fun press(id: String) = actions.perform(owner, navigation.current(), id, ScreenInput.Press)
+        val navigate: suspend (AssistantNavigationControl) -> Unit = { control ->
+            if (control == AssistantNavigationControl.OPEN_RUNTIME || control == AssistantNavigationControl.CLOSE_RUNTIME) {
+                store.setRuntimeSheetOpen(control == AssistantNavigationControl.OPEN_RUNTIME)
+            }
+            panel = control.to
+            navigation.current()
+        }
+        fun commit() = navigation.committed(store.uiState.value, { panel }, navigate)
+        navigation.placed(AssistantNavigationControl.OPEN_THREADS) { true }
+        navigation.placed(AssistantNavigationControl.OPEN_RUNTIME) { true }
+        commit()
+
+        val chat = requireNotNull(offer())
+        assertEquals(listOf("Threads", "Runtime status"), chat.targets.map { it.label })
+        val drawerReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(chat.targets[0].id) }
+        assertFalse(drawerReceipt.isCompleted)
+        assertNull(offer())
+        navigation.placed(AssistantNavigationControl.CLOSE_THREADS) { true }
+        assertTrue(drawerReceipt.await() == true)
+        val drawer = requireNotNull(offer())
+        assertEquals("assistant-threads" to "Close threads", drawer.layer to drawer.targets.single().label)
+        assertFalse(press(chat.targets[1].id) == true)
+        assertTrue(press(drawer.targets.single().id) == true)
+
+        val reopenedChat = requireNotNull(offer())
+        val runtimeReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(reopenedChat.targets[1].id) }
+        commit()
+        assertFalse(runtimeReceipt.isCompleted)
+        navigation.placed(AssistantNavigationControl.CLOSE_RUNTIME) { true }
+        assertTrue(runtimeReceipt.await() == true)
+        val runtime = requireNotNull(offer())
+        assertEquals("assistant-runtime" to "Close runtime status", runtime.layer to runtime.targets.single().label)
+        val returnReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(runtime.targets.single().id) }
+        commit()
+        assertFalse(returnReceipt.isCompleted)
+        navigation.removed(AssistantNavigationControl.CLOSE_RUNTIME)
+        assertTrue(returnReceipt.await() == true)
+        assertEquals(threadId to "Private unsent fixture", store.uiState.value.let { it.activeThreadId to it.composerText })
+        assertTrue(store.uiState.value.activeThread?.turns.orEmpty().isEmpty())
     }
 
     @Test

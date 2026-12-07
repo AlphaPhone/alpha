@@ -852,8 +852,16 @@ draft in the owner's field and the local confirmation does not repeat it.
 An ordinary Core sheet can fill its own field even when the app behind it
 cannot supply an Assist description. A retired Assist visit cannot carry a
 fill into a newly opened sheet.
-These local requests send no chat turn and read no app behind the sheet. The
-launcher and Core Assistants carry out proposed named controls through the phone's device
+These local sheet requests send no chat turn and read no app behind the sheet.
+When the signed standalone Assistant is in front and See screen is on, an
+explicit request can name its current public navigation controls locally.
+**Press Threads** opens its actual drawer and **Press Close threads**
+returns to the same conversation. **Press Runtime status** opens its
+actual status sheet and **Press Close runtime status** returns to the same
+conversation. Each receipt waits for the destination to be drawn. The
+resident receives no turn from these requests. Conversation titles and
+contents, drafts, attachments, status values and send controls stay private.
+The launcher and Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
 settled outcome before the phone sends a receipt. Core reports that

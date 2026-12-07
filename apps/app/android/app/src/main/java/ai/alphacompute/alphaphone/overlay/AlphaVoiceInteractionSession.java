@@ -51,6 +51,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -272,6 +273,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
 
     final class CoreAssistVisit {
         private volatile boolean admittedOwnedApp;
+        private boolean localAssistant;
 
         boolean open() {
             return coreAssistVisit == this;
@@ -279,6 +281,14 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
 
         boolean hasAdmittedOwnedApp() {
             return admittedOwnedApp;
+        }
+
+        boolean localAssistant() {
+            return localAssistant;
+        }
+
+        void localAssistantNavigation(AlphaNativeScreen.AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
+            if (open() && localAssistant) nativeScreen.localAssistantNavigation(command, live, reply);
         }
 
         void describe(Consumer<AlphaNativeScreen.Description> reply) {
@@ -318,13 +328,14 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
             if (visit != null && component != null && !AlphaFloatingOverlayController.isPermissionController(component.getPackageName())) {
                 visit.admittedOwnedApp = ownedView != null || nativeScreen.isSignedOwnedActivity(component);
+                visit.localAssistant = nativeScreen.isSignedLocalAssistant(component);
             }
-            if (ownedView != null) webViewPool.prewarmCoreEngine();
+            if (ownedView != null && visit != null && !visit.localAssistant()) webViewPool.prewarmCoreEngine();
             return;
         }
         String packageName = component == null ? null : component.getPackageName();
         if (AlphaNativeScreen.isOwnedScreenPackage(packageName)) {
-            if (ownedView != null && component != null) {
+            if (ownedView != null && component != null && !nativeScreen.isSignedLocalAssistant(component)) {
                 JSONObject owned = new JSONObject();
                 try {
                     owned.put("view", ownedView).put("packageName", packageName)

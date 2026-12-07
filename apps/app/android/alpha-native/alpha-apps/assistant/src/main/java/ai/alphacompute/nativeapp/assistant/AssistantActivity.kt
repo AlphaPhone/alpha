@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
@@ -12,7 +13,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
@@ -27,12 +27,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class AssistantActivity : ComponentActivity() {
+class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var database: AlphaAssistantDatabase
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var store: AssistantStore
+    private val navigation = AssistantScreenNavigation({ store.uiState.value }, ::screenRendered)
     private var screenshotDecodeJob: Job? = null
     private var isActivityResumed by mutableStateOf(false)
 
@@ -78,6 +79,7 @@ class AssistantActivity : ComponentActivity() {
                 AssistantScreen(
                     uiState = uiState,
                     connectionState = connectionState,
+                    navigation = navigation,
                     onSelectThread = store::selectThread,
                     onNewThread = store::startNewThread,
                     onComposerChange = store::updateComposer,
@@ -100,6 +102,10 @@ class AssistantActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun currentScreen() = navigation.current()
+
+    override fun describeScreen(state: AssistantNavigationFrame) = navigation.describe(state)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

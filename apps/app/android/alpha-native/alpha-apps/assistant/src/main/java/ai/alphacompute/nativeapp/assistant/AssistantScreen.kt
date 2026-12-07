@@ -60,6 +60,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
@@ -82,6 +83,8 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -90,7 +93,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,7 +106,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,9 +121,10 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AssistantScreen(
+internal fun AssistantScreen(
     uiState: AssistantUiState,
     connectionState: AgentConnectionState,
+    navigation: AssistantScreenNavigation,
     onSelectThread: (String) -> Unit,
     onNewThread: () -> Unit,
     onComposerChange: (String) -> Unit,
@@ -127,10 +138,34 @@ fun AssistantScreen(
     onRetryLastPrompt: (() -> Unit)? = null,
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val runtimeSheetState = if (uiState.isRuntimeSheetOpen) rememberModalBottomSheetState(skipPartiallyExpanded = true) else null
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val activeTurns = uiState.activeThread?.turns.orEmpty()
     val effectiveModelLabel = connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
+    val navigate: suspend (AssistantNavigationControl) -> Unit = { control ->
+        when (control) {
+            AssistantNavigationControl.OPEN_THREADS -> drawerState.open()
+            AssistantNavigationControl.CLOSE_THREADS -> drawerState.close()
+            AssistantNavigationControl.OPEN_RUNTIME -> onRuntimeSheetOpenChange(true)
+            AssistantNavigationControl.CLOSE_RUNTIME -> onRuntimeSheetOpenChange(false)
+        }
+    }
+    val drawerSettled = !drawerState.isAnimationRunning && drawerState.targetValue == drawerState.currentValue
+    val drawerPosition = drawerState.currentOffset
+    val runtimeExpanded = runtimeSheetState != null && runtimeSheetState.currentValue == SheetValue.Expanded &&
+        runtimeSheetState.targetValue == SheetValue.Expanded
+    SideEffect {
+        navigation.committed(uiState, {
+            when {
+                !drawerSettled -> null
+                runtimeSheetState != null -> AssistantPanel.RUNTIME.takeIf { runtimeExpanded }
+                drawerState.isOpen && drawerPosition == 0f -> AssistantPanel.THREADS
+                drawerState.isClosed && navigation.drawerWidth > 0 && drawerPosition == -navigation.drawerWidth.toFloat() -> AssistantPanel.CHAT
+                else -> null
+            }
+        }, navigate)
+    }
 
     LaunchedEffect(activeTurns.size, uiState.isSending, uiState.lastError, uiState.activeThreadId) {
         val extraCount = (if (uiState.isSending) 1 else 0) + (if (uiState.lastError != null && !uiState.isSending) 1 else 0)
@@ -141,7 +176,7 @@ fun AssistantScreen(
     }
 
     BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
+        scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
     }
 
     ModalNavigationDrawer(
@@ -149,6 +184,7 @@ fun AssistantScreen(
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.onSizeChanged { navigation.drawerMeasured(it.width) },
             ) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Row(
@@ -163,20 +199,29 @@ fun AssistantScreen(
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    FilledTonalButton(
-                        onClick = {
-                            onNewThread()
-                            scope.launch { drawerState.close() }
-                        },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("New", style = MaterialTheme.typography.labelLarge)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalButton(
+                            onClick = {
+                                onNewThread()
+                                scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("New", style = MaterialTheme.typography.labelLarge)
+                        }
+                        val close = AssistantNavigationControl.CLOSE_THREADS
+                        IconButton(
+                            onClick = { scope.launch { navigate(close) } },
+                            modifier = Modifier.assistantControl(navigation, close),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = close.label)
+                        }
                     }
                 }
                 HorizontalDivider(
@@ -217,7 +262,7 @@ fun AssistantScreen(
                             selected = thread.id == uiState.activeThreadId,
                             onClick = {
                                 onSelectThread(thread.id)
-                                scope.launch { drawerState.close() }
+                                scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
                             },
                             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
                         )
@@ -236,10 +281,14 @@ fun AssistantScreen(
                         scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     ),
                     navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                        val threads = AssistantNavigationControl.OPEN_THREADS
+                        IconButton(
+                            onClick = { scope.launch { navigate(threads) } },
+                            modifier = Modifier.assistantControl(navigation, threads),
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Menu,
-                                contentDescription = "Threads",
+                                contentDescription = threads.label,
                             )
                         }
                     },
@@ -253,12 +302,15 @@ fun AssistantScreen(
                                 style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
                             )
+                            val runtime = AssistantNavigationControl.OPEN_RUNTIME
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable { onRuntimeSheetOpenChange(true) },
+                                    .clickable { scope.launch { navigate(runtime) } }
+                                    .semantics { contentDescription = runtime.label }
+                                    .assistantControl(navigation, runtime),
                             ) {
                                 Text(
                                     text = effectiveModelLabel,
@@ -439,11 +491,13 @@ fun AssistantScreen(
         )
     }
 
-    if (uiState.isRuntimeSheetOpen) {
+    if (runtimeSheetState != null) {
         RuntimeInfoBottomSheet(
             connectionState = connectionState,
             modelLabel = effectiveModelLabel,
-            onDismiss = { onRuntimeSheetOpenChange(false) },
+            sheetState = runtimeSheetState,
+            navigation = navigation,
+            onDismiss = { scope.launch { navigate(AssistantNavigationControl.CLOSE_RUNTIME) } },
         )
     }
 }
@@ -904,10 +958,17 @@ private fun VoiceCaptureBottomSheet(
 private fun RuntimeInfoBottomSheet(
     connectionState: AgentConnectionState,
     modelLabel: String,
+    sheetState: SheetState,
+    navigation: AssistantScreenNavigation,
     onDismiss: () -> Unit,
 ) {
+    val close = AssistantNavigationControl.CLOSE_RUNTIME
+    DisposableEffect(navigation) {
+        onDispose { navigation.removed(close) }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
@@ -926,7 +987,7 @@ private fun RuntimeInfoBottomSheet(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                 )
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = modelLabel,
                         style = MaterialTheme.typography.titleMedium,
@@ -941,6 +1002,12 @@ private fun RuntimeInfoBottomSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.assistantControl(navigation, close),
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = close.label)
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -958,3 +1025,12 @@ private fun RuntimeInfoBottomSheet(
         }
     }
 }
+
+private fun Modifier.assistantControl(navigation: AssistantScreenNavigation, control: AssistantNavigationControl): Modifier =
+    onGloballyPositioned { coordinates ->
+        navigation.placed(control) {
+            coordinates.isAttached && coordinates.boundsInRoot().let {
+                it.width >= coordinates.size.width && it.height >= coordinates.size.height
+            }
+        }
+    }

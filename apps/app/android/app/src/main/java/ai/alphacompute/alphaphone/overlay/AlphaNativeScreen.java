@@ -46,6 +46,8 @@ final class AlphaNativeScreen {
         + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS + 2_000;
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
     private static final int MAX_FIELD_LENGTH = 4_000;
+    private static final ComponentName NATIVE_ASSISTANT = new ComponentName("ai.alphacompute.native.assistant",
+        "ai.alphacompute.nativeapp.assistant.AssistantActivity");
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
     private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
     private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
@@ -55,6 +57,33 @@ final class AlphaNativeScreen {
 
     private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
         String view() { return name.toLowerCase(Locale.ROOT); }
+        boolean localAssistant() { return NATIVE_ASSISTANT.equals(activity); }
+    }
+
+    enum AssistantCommand {
+        READ("", null),
+        THREADS("assistant-chat", "Threads"),
+        CLOSE_THREADS("assistant-threads", "Close threads"),
+        RUNTIME("assistant-chat", "Runtime status"),
+        CLOSE_RUNTIME("assistant-runtime", "Close runtime status");
+
+        private final String layer;
+        private final Control control;
+
+        AssistantCommand(String layer, String label) {
+            this.layer = layer;
+            this.control = label == null ? null : new Control("button", label);
+        }
+
+        static AssistantCommand parse(String request) {
+            if ("What controls are on the Assistant app?".equalsIgnoreCase(request)
+                || "What controls are on this screen?".equalsIgnoreCase(request)
+                || "What controls are on this screen".equalsIgnoreCase(request)) return READ;
+            for (AssistantCommand command : values()) {
+                if (command.control != null && ("Press " + command.control.label()).equalsIgnoreCase(request)) return command;
+            }
+            return null;
+        }
     }
 
     private static final Control PHONE_RECENTS = new Control("button", "Recents");
@@ -63,6 +92,10 @@ final class AlphaNativeScreen {
     private static final Control PHONE_KEYPAD = new Control("button", "Keypad");
     private static final Control PHONE_SEARCH = new Control("field", "Search contacts & places");
     private static final List<App> APPS = List.of(
+        new App(NATIVE_ASSISTANT, "Assistant", Map.of(
+            AssistantCommand.THREADS.layer, Set.of(AssistantCommand.THREADS.control, AssistantCommand.RUNTIME.control),
+            AssistantCommand.CLOSE_THREADS.layer, Set.of(AssistantCommand.CLOSE_THREADS.control),
+            AssistantCommand.CLOSE_RUNTIME.layer, Set.of(AssistantCommand.CLOSE_RUNTIME.control))),
         new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
             "Notes", Map.of(
                 "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"),
@@ -406,6 +439,10 @@ final class AlphaNativeScreen {
         return component != null && appAt(component) != null && hasOwnerSignature(component);
     }
 
+    boolean isSignedLocalAssistant(ComponentName component) {
+        return NATIVE_ASSISTANT.equals(component) && hasOwnerSignature(component);
+    }
+
     void show(int showFlags) {
         close();
         if (Build.VERSION.SDK_INT < 33 || (showFlags & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0) return;
@@ -468,7 +505,7 @@ final class AlphaNativeScreen {
 
     void read(Consumer<JSONObject> reply) {
         Target target = foreground;
-        if (!current(target) || cancelRead != null || cancelAction != null) {
+        if (!current(target) || target.app().localAssistant() || cancelRead != null || cancelAction != null) {
             reply.accept(new JSONObject());
             return;
         }
@@ -490,7 +527,7 @@ final class AlphaNativeScreen {
     /** Captures the current app-owned screen fresh for one typed or dictated turn. */
     void describe(Consumer<Description> reply) {
         Target target = foreground;
-        if (!current(target) || cancelRead != null || cancelAction != null) {
+        if (!current(target) || target.app().localAssistant() || cancelRead != null || cancelAction != null) {
             reply.accept(null);
             return;
         }
@@ -513,6 +550,46 @@ final class AlphaNativeScreen {
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
+        });
+    }
+
+    void localAssistantNavigation(AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
+        Target target = foreground;
+        String unseen = "I couldn’t see the Assistant app’s current navigation controls.";
+        if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant()
+            || cancelRead != null || cancelAction != null) {
+            reply.accept(unseen);
+            return;
+        }
+        invalidateOffer();
+        requestOffer(target, offer -> {
+            if (!live.getAsBoolean()) return;
+            if (offer == null || !current(target)) {
+                reply.accept(unseen);
+                return;
+            }
+            if (command == AssistantCommand.READ) {
+                var controls = offer.actions().keySet().stream().map(Control::label).toList();
+                reply.accept("The Assistant app shows " + String.join(", ", controls) + ".");
+                return;
+            }
+            OfferedAction action = command.layer.equals(offer.layer()) ? offer.actions().get(command.control) : null;
+            if (action == null || action.action() == null) {
+                reply.accept("That control isn’t available on the Assistant app’s current screen.");
+                return;
+            }
+            Runnable unknown = () -> {
+                if (live.getAsBoolean()) reply.accept("Alpha could not confirm the Assistant navigation.");
+            };
+            dispatch(action.action(), new Bundle(), CALL_TIMEOUT_MS, result -> {
+                if (!live.getAsBoolean()) return;
+                if (!current(target)) {
+                    unknown.run();
+                    return;
+                }
+                completeAction(result, applied -> reply.accept(applied ? "Done."
+                    : "Alpha couldn’t start that Assistant navigation."), unknown);
+            }, unknown);
         });
     }
 

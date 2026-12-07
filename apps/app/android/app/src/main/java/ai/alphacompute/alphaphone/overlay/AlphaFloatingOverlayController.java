@@ -1375,6 +1375,7 @@ public final class AlphaFloatingOverlayController implements
             if (handleLocalComposerFill(request)) return;
         }
         if (handleLocalSheetRequest(text, !speakReply)) return;
+        if (handleLocalAssistantNavigation(text, speakReply)) return;
         turnInFlight = true;
         inputField.setText("");
         appendMessageBubble(true, text);
@@ -1400,6 +1401,32 @@ public final class AlphaFloatingOverlayController implements
                 visit::hasAdmittedOwnedApp, visit::run,
                 () -> yieldScreenFocus(visit));
         chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes, core);
+    }
+
+    private boolean handleLocalAssistantNavigation(String request, boolean speakReply) {
+        var assist = coreAssistVisit;
+        if (assist == null || !assist.localAssistant()) return false;
+        var command = AlphaNativeScreen.AssistantCommand.parse(request);
+        if (command == null) return false;
+        var visit = new ComposerVisit(sheetPresentation, assist, sheetCard, inputField);
+        if (!currentComposer(visit)) return true;
+        visit.field().setText("");
+        appendMessageBubble(true, request);
+        if (!seeScreenEnabled) {
+            showLocalAssistantReply("Turn on See screen to use the app’s controls.", speakReply);
+            return true;
+        }
+        long revision = composerRevision;
+        assist.localAssistantNavigation(command,
+            () -> currentComposer(visit) && seeScreenEnabled && revision == composerRevision,
+            text -> showLocalAssistantReply(text, speakReply));
+        return true;
+    }
+
+    private void showLocalAssistantReply(String text, boolean speakReply) {
+        appendMessageBubble(false, text);
+        scrollToLatestMessage();
+        if (speakReply) chatClient.speakText(text);
     }
 
     private boolean handleLocalComposerFill(String request) {
