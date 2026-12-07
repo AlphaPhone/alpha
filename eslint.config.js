@@ -96,8 +96,8 @@ export default vibestackConfig({
           { type: "package", pattern: ["packages/*", "apps/*"], capture: ["name"] },
           { type: "studio", pattern: "vibestack/studio" },
           { type: "tool", pattern: "vibestack" },
-          { type: "script", pattern: "scripts/**", partialMatch: false },
-          { type: "root-test", pattern: "test/**", partialMatch: false },
+          { type: "script", pattern: "scripts", partialMatch: false },
+          { type: "root-test", pattern: "test", partialMatch: false },
         ],
       },
       rules: {
@@ -118,7 +118,7 @@ export default vibestackConfig({
       },
     },
     { files: ["apps/app/public/voice/**/*.js"], languageOptions: { globals: { AudioWorkletProcessor: "readonly", registerProcessor: "readonly", sampleRate: "readonly" } } },
-    { ignores: ["**/test/**", "vibestack/selftest.ts", "vibestack/selftests/*.ts"], rules: { "max-lines-per-function": ["error", { max: 250, skipBlankLines: true, skipComments: true }] } },
+    { files: ["vibestack/selftest.ts", "vibestack/selftests/*.ts"], rules: { "max-lines-per-function": "off" } },
     {
       files: ["vibestack/**"],
       ignores: ["**/*.tsx"],
