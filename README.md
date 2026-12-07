@@ -28,10 +28,13 @@ on Effect, and the interface in React on one design system.
 The on-device agent, the Android device package and the hosted services
 are the open-source [elizaOS](https://github.com/elizaOS/eliza) packages on
 its `develop` branch, eliza's Vibestack line, at a pinned commit.
-The `c5369c0487c9` pin trial completed `pnpm eliza`. Alpha's
-`pnpm --filter @repo/agent build` then stopped in `LoadPlugins` with
-`ModuleRefused` for the assembled route list. This branch uses the verified
-`93394ef80e80` pin.
+`eliza.lock.json` records the current pin. The `b106ad2ed046` qualification
+on the resident compatibility branch completed `pnpm eliza`, then
+`pnpm --filter @repo/agent build` stopped in `LoadPlugins` with
+`ModuleRefused` for the assembled route list. That revision declares four
+Inbox parameter routes with `:id`. The resident accepts `{id}` in route
+segments. The pin stays at `32593d70b1b8` here while the newer bundle is
+qualified.
 
 ## Setup and checks
 
@@ -486,6 +489,20 @@ With the receipt recovery in Files from `775f27aa4a` and the same Core,
 Ask Alpha applied **Smallest first** and then **Newest first**. Core
 confirmed both, and the renderer showed the same two files in each chosen
 order before returning to the original order.
+With signed Core from `81289d1a81` and Files from `77b56d20e2`,
+**Press Scan document** from **Files tools** opened the empty scanner and
+**Press Close document** returned to the same library in one conversation.
+Core confirmed both presses. In a follow-up scan with a synthetic image,
+**Press Read text on page 1** reached the scanner. OCR returned an error,
+and an Android WebView GET to `/ocr/eng.traineddata.gz` returned HTTP 404.
+Files contained only the uncompressed asset at that path without `.gz`.
+Current packaging restores the gzip filename for Files and Photos. This
+Android run establishes navigation and dispatch, with OCR completion still
+to verify against that packaging.
+With Core from `81289d1a81` and Calendar from `a63be0e143`, **Press
+Calendars** and **Press Close calendars** both returned **Done.** in the
+same conversation. The Calendar activity returned to the same Week and
+selected date in the Android 35 lab.
 With Core and Photos from `fba2c26ee6`, **Crop** opened the decoded test
 image and **Cancel crop** returned to the same original preview. Core
 confirmed both actions. With the same Core and Clock from `1faa737179`,
