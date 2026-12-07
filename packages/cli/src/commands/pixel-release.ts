@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream, existsSync, openAsBlob } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineCommand } from "../runner.ts";
 import { stableOsHosts, stableOsManifest as releaseManifestUrl } from "./pixel-stable.ts";
@@ -221,25 +221,149 @@ async function download(input: StoredArtifact, dest: string) {
   }
 }
 
-async function upload(file: string, bucket: ArtifactBucket, object: string, verifiedSha256?: string): Promise<StoredArtifact> {
-  const body = await openAsBlob(file);
-  const local = { bytes: body.size, sha256: verifiedSha256 ?? await digest(file) };
-  const url = new URL(`https://storage.googleapis.com/upload/storage/v1/b/${bucket}/o`);
-  url.search = new URLSearchParams({ name: object, uploadType: "resumable", ifGenerationMatch: "0" }).toString();
-  const start = await fetch(url, { method: "POST", redirect: "error", headers: {
-    ...await storageAuthorization(), "X-Upload-Content-Length": String(body.size), "Content-Length": "0",
-  } });
+const uploadChunkGranularity = 256 * 1024;
+export const PIXEL_UPLOAD_CHUNK_BYTES = 64 * 1024 * 1024;
+
+async function responseSnippet(response: Response): Promise<string> {
+  try {
+    const text = (await response.text()).replace(/\s+/g, " ").trim().slice(0, 200);
+    return text ? ` (${text})` : "";
+  } catch {
+    return "";
+  }
+}
+
+async function readChunk(
+  handle: Awaited<ReturnType<typeof open>>,
+  buffer: Uint8Array<ArrayBuffer>,
+  offset: number,
+  length: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  let filled = 0;
+  while (filled < length) {
+    const { bytesRead } = await handle.read(buffer, filled, length - filled, offset + filled);
+    if (bytesRead === 0) throw new Error("Upload source truncated before expected size");
+    filled += bytesRead;
+  }
+  return buffer.subarray(0, length);
+}
+
+export async function uploadResumableFile(options: {
+  readonly file: string;
+  readonly bucket: string;
+  readonly object: string;
+  readonly verifiedSha256?: string;
+  readonly authorization: () => Promise<Record<string, string>>;
+  readonly fetchImpl?: typeof fetch;
+  readonly chunkBytes?: number;
+}): Promise<{
+  readonly bucket: string;
+  readonly object: string;
+  readonly generation: string;
+  readonly bytes: number;
+  readonly sha256: string;
+}> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const chunkBytes = options.chunkBytes ?? PIXEL_UPLOAD_CHUNK_BYTES;
+  if (!Number.isSafeInteger(chunkBytes) || chunkBytes < uploadChunkGranularity || chunkBytes % uploadChunkGranularity !== 0) {
+    throw new Error(`Resumable upload chunk size must be a positive multiple of ${uploadChunkGranularity} bytes`);
+  }
+  const total = (await stat(options.file)).size;
+  const local = { bytes: total, sha256: options.verifiedSha256 ?? await digest(options.file) };
+  const url = new URL(`https://storage.googleapis.com/upload/storage/v1/b/${options.bucket}/o`);
+  url.search = new URLSearchParams({ name: options.object, uploadType: "resumable", ifGenerationMatch: "0" }).toString();
+  const start = await fetchImpl(url, {
+    method: "POST",
+    redirect: "error",
+    headers: {
+      ...await options.authorization(),
+      "X-Upload-Content-Length": String(total),
+      "Content-Length": "0",
+    },
+  });
   const location = start.headers.get("location");
   if (!start.ok || !location || new URL(location).origin !== url.origin) {
-    throw new Error(`Private create-only upload refused (${start.status}): ${object}`);
+    const detail = await responseSnippet(start);
+    throw new Error(`Private create-only upload refused (${start.status}): ${options.object}${detail}`);
   }
-  const uploaded = await fetch(location, { method: "PUT", redirect: "error", body });
-  if (!uploaded.ok) throw new Error(`Private object upload failed (${uploaded.status}): ${object}`);
+  await start.body?.cancel();
+  let uploaded: Response;
+  if (total === 0) {
+    uploaded = await fetchImpl(location, {
+      method: "PUT",
+      redirect: "error",
+      headers: { "Content-Length": "0", "Content-Range": "bytes */0" },
+      body: new Uint8Array(0),
+    });
+    if (!uploaded.ok) {
+      const detail = await responseSnippet(uploaded);
+      throw new Error(`Private object upload failed (${uploaded.status}): ${options.object}${detail}`);
+    }
+  } else {
+    const handle = await open(options.file, "r");
+    try {
+      const scratch = new Uint8Array(Math.min(total, chunkBytes));
+      let offset = 0;
+      let completed: Response | undefined;
+      while (offset < total) {
+        const end = Math.min(offset + chunkBytes, total);
+        const chunk = await readChunk(handle, scratch, offset, end - offset);
+        const response = await fetchImpl(location, {
+          method: "PUT",
+          redirect: "error",
+          headers: {
+            "Content-Length": String(chunk.byteLength),
+            "Content-Range": `bytes ${offset}-${end - 1}/${total}`,
+          },
+          body: chunk,
+        });
+        if (end < total) {
+          if (response.status !== 308) {
+            const detail = await responseSnippet(response);
+            throw new Error(`Private object upload failed (${response.status}): ${options.object}${detail}`);
+          }
+          await response.body?.cancel();
+          const range = response.headers.get("range");
+          if (range) {
+            const match = /^bytes=0-([0-9]+)$/.exec(range.trim());
+            const nextOffset = match ? Number(match[1]) + 1 : -1;
+            if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset || nextOffset > end) {
+              throw new Error(`Private object upload returned invalid Range header (${range}): ${options.object}`);
+            }
+            offset = nextOffset;
+          } else {
+            offset = end;
+          }
+        } else {
+          if (!response.ok) {
+            const detail = await responseSnippet(response);
+            throw new Error(`Private object upload failed (${response.status}): ${options.object}${detail}`);
+          }
+          completed = response;
+          offset = end;
+        }
+      }
+      if (!completed) throw new Error(`Private object upload ended without metadata: ${options.object}`);
+      uploaded = completed;
+    } finally {
+      await handle.close();
+    }
+  }
   const metadata = objectFrom(await uploaded.json(), "stored object metadata");
-  if (metadata.bucket !== bucket || metadata.name !== object || String(metadata.size) !== String(local.bytes)) {
-    throw new Error(`Stored object differs from the uploaded artifact: ${object}`);
+  if (metadata.bucket !== options.bucket || metadata.name !== options.object || String(metadata.size) !== String(local.bytes)) {
+    throw new Error(`Stored object differs from the uploaded artifact: ${options.object}`);
   }
-  return { bucket, object, generation: stringFrom(metadata.generation, positiveId, "stored object generation"), ...local };
+  return {
+    bucket: options.bucket,
+    object: options.object,
+    generation: stringFrom(metadata.generation, positiveId, "stored object generation"),
+    ...local,
+  };
+}
+
+async function upload(file: string, bucket: ArtifactBucket, object: string, verifiedSha256?: string): Promise<StoredArtifact> {
+  const stored = await uploadResumableFile({ file, bucket, object, verifiedSha256, authorization: storageAuthorization });
+  return { ...stored, bucket };
 }
 
 async function receipt<T>(location: string, bucket: ArtifactBucket, object: string, body: T) {
