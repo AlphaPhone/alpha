@@ -577,22 +577,13 @@ object PhoneContextBuilder {
                 ),
             )
         }
-        val selectedContact = state.contactDetail?.contact
-        if (selectedContact != null) {
-            val safeContactName = selectedContact.name
-                .trim()
-                .takeIf { it.isNotEmpty() && !looksLikePhoneNumber(it) }
-                ?: "Contact"
+        if (state.contactDetail != null) {
             return ForegroundContextSnapshot(
                 view = "phone",
-                route = "/phone/contacts/${selectedContact.id}",
+                route = "/phone/contacts",
                 screen = "contact_detail",
-                focusedEntityId = selectedContact.id,
-                summary = safeContactName,
+                summary = CONTACT_DETAILS_TITLE,
                 sensitive = false,
-                metadata = mapOf(
-                    "favorite" to selectedContact.isFavorite.toString(),
-                ),
             )
         }
         val tabKey = state.selectedTab.name.lowercase(Locale.ROOT)

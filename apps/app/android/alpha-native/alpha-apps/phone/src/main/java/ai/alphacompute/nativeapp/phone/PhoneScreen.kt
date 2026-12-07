@@ -999,13 +999,13 @@ private fun KeypadTab(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 private fun LayoutCoordinates.fullyVisible(): Boolean {
     if (!isAttached) return false
     val bounds = boundsInWindow()
     return !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ContactDetailBottomSheet(
     detail: PhoneContactDetail,

@@ -186,6 +186,10 @@ class PhoneLogicTest {
         val opening = async { perform(expanded.id(matched), ScreenInput.Press) }
         val opened = requireNotNull(store.uiState.first { it.contactDetail != null }.contactDetail)
         assertEquals(existing, opened.contact)
+        val published = PhoneContextBuilder.fromState(store.uiState.value)
+        assertEquals("Contact details", published.summary)
+        val publishedWire = published.toBoundedSnapshotJson()
+        assertTrue(listOf(existing.name, existing.id, existing.phoneNumber, "favorite").none(publishedWire::contains))
         assertNull(offer())
         assertFalse(opening.isCompleted)
         mounts.contactDetail(opened.visit + 1, true)
