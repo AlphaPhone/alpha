@@ -83,9 +83,6 @@ public final class AlphaOverlayChatClientVoiceTest {
             listeningStates.add(listening);
             statusTexts.add(statusText);
         }
-        @Override public void onVoiceTranscript(String transcript) {
-            transcripts.add(transcript);
-        }
         @Override public void onLeaseRequested(String packageName, String appLabel) {}
         @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
     }
@@ -374,8 +371,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         });
 
         try {
-            client.toggleVoiceInput();
-            client.toggleVoiceInput();
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.toggleVoiceInput(listener.transcripts::add);
 
             assertEquals(
                 List.of(
@@ -436,11 +433,11 @@ public final class AlphaOverlayChatClientVoiceTest {
         });
 
         try {
-            client.toggleVoiceInput();
-            client.toggleVoiceInput();
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.toggleVoiceInput(listener.transcripts::add);
             nextTranscript.set("Good morning. AI is changing everything.");
-            client.toggleVoiceInput();
-            client.toggleVoiceInput();
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.toggleVoiceInput(listener.transcripts::add);
 
             assertEquals(
                 List.of(
@@ -455,23 +452,27 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
-    public void sheetCollapseCancelsActiveRecordingWithoutTranscribing() {
+    public void sheetCollapseRetiresBothActiveRecordingAndPendingRecognition() throws JSONException {
         List<String> calls = new ArrayList<>();
+        List<Consumer<JSONObject>> recordingStarts = new ArrayList<>();
+        List<Consumer<JSONObject>> recognized = new ArrayList<>();
+        List<String> recordingIds = new ArrayList<>();
         RecordingListener listener = new RecordingListener();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
             calls.add(plugin + "." + method);
-            if ("startRecording".equals(method)) {
-                try {
-                    resolve.accept(new JSONObject().put("recordingId", "rec-1"));
-                } catch (JSONException impossible) {
-                    throw new AssertionError(impossible);
+            switch (method) {
+                case "startRecording" -> recordingStarts.add(resolve);
+                case "stopRecording" -> resolve.accept(new JSONObject());
+                case "transcribeLocalRecording" -> {
+                    recordingIds.add(options.optString("recordingId"));
+                    recognized.add(resolve);
                 }
             }
             return true;
         });
 
         try {
-            client.toggleVoiceInput();
+            client.toggleVoiceInput(listener.transcripts::add);
             client.onSheetCollapsed();
 
             assertEquals(
@@ -481,6 +482,25 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertTrue(listener.transcripts.isEmpty());
             assertFalse(listener.listeningStates.get(listener.listeningStates.size() - 1));
             assertEquals("", listener.statusTexts.get(listener.statusTexts.size() - 1));
+
+            client.toggleVoiceInput(listener.transcripts::add);
+            recordingStarts.get(1).accept(new JSONObject().put("recordingId", "old-capture"));
+            client.toggleVoiceInput(listener.transcripts::add);
+            client.onSheetCollapsed();
+            assertEquals("AlphaVoiceCloud.cancel", calls.get(calls.size() - 1));
+
+            client.toggleVoiceInput(listener.transcripts::add);
+            recordingStarts.get(2).accept(new JSONObject().put("recordingId", "current-capture"));
+            recordingStarts.get(0).accept(new JSONObject().put("recordingId", "late-start"));
+            recognized.get(0).accept(new JSONObject().put("text", "late transcript"));
+            assertTrue(listener.transcripts.isEmpty());
+            assertEquals("Listening...", listener.statusTexts.get(listener.statusTexts.size() - 1));
+            client.toggleVoiceInput(listener.transcripts::add);
+            assertEquals(List.of("old-capture", "current-capture"), recordingIds);
+
+            recognized.get(1).accept(new JSONObject().put("text", "current transcript"));
+            recognized.get(1).accept(new JSONObject().put("text", "duplicate transcript"));
+            assertEquals(List.of("current transcript"), listener.transcripts);
         } finally {
             client.close();
         }

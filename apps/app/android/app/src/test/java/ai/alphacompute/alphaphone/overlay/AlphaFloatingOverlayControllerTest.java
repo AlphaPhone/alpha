@@ -21,7 +21,11 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import ai.alphacompute.alphaphone.R;
+import java.util.ArrayList;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -105,16 +109,60 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(protectedCommand, composer.getText().toString());
             assertEquals(3, messages.getChildCount());
 
-            overlay.onVoiceTranscript("Press See screen");
-            shadowOf(Looper.getMainLooper()).idle();
-            assertEquals("Press See screen", composer.getText().toString());
-            assertEquals("Screen off", sharing.getText());
-            assertEquals(3, messages.getChildCount());
+            AlphaOverlayChatClient initialClient = getField(overlay, "chatClient");
+            initialClient.close();
+            var recognized = new ArrayList<Consumer<JSONObject>>();
+            try (var speech = new AlphaOverlayChatClient(host, overlay, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "startRecording", "stopRecording" -> resolve.accept(new JSONObject(Map.of("recordingId", id)));
+                    case "transcribeLocalRecording" -> recognized.add(resolve);
+                }
+                return true;
+            })) {
+                setField(overlay, "chatClient", speech);
+                View mic = getField(overlay, "sheetMicButton");
+                View hide = getField(overlay, "hideSheetControl");
+                composer.setText("");
+                assertTrue(mic.performClick());
+                assertTrue(mic.performClick());
+                recognized.get(0).accept(new JSONObject(Map.of("text", "Press See screen")));
+                assertEquals("Press See screen", composer.getText().toString());
+                assertEquals("Screen off", sharing.getText());
+                assertEquals(3, messages.getChildCount());
 
-            assertTrue(send.performClick());
-            assertEquals("See screen", sharing.getText());
-            assertEquals("See screen is on.", ((TextView) messages.getChildAt(3)).getText());
-            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+                assertTrue(send.performClick());
+                assertEquals("See screen", sharing.getText());
+                assertEquals("See screen is on.", ((TextView) messages.getChildAt(3)).getText());
+
+                assertTrue(mic.performClick());
+                assertTrue(mic.performClick());
+                assertTrue(hide.performClick());
+                assertFalse(composer.isShown());
+                recognized.get(1).accept(new JSONObject(Map.of("text", "old transcript")));
+                assertFalse(composer.isShown());
+                assertEquals(4, messages.getChildCount());
+
+                View talk = root.findViewById(R.id.alpha_overlay_mic);
+                assertTrue(talk.performClick());
+                shadowOf(Looper.getMainLooper()).idle();
+                assertTrue(composer.isShown());
+                assertTrue(mic.performClick());
+                recognized.get(1).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
+                assertTrue(composer.isShown());
+                assertEquals("", composer.getText().toString());
+
+                recognized.get(2).accept(new JSONObject(Map.of("text", "What controls are on the Ask Alpha sheet?")));
+                assertTrue(((TextView) messages.getChildAt(5)).getText().toString().contains("Message Alpha"));
+                assertEquals("", composer.getText().toString());
+                assertTrue(mic.performClick());
+                assertTrue(mic.performClick());
+                composer.setText("Typed draft");
+                recognized.get(3).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
+                assertTrue(composer.isShown());
+                assertEquals("Typed draft", composer.getText().toString());
+                assertEquals(6, messages.getChildCount());
+                assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            }
         }
     }
 }

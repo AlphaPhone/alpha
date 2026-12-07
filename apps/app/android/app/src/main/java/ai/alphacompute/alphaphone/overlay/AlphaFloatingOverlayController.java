@@ -28,8 +28,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
@@ -299,6 +301,7 @@ public final class AlphaFloatingOverlayController implements
     private Object sheetPresentation;
     private OverlayPalette activePalette = LIGHT_PALETTE;
     private boolean voiceListening;
+    private long composerRevision;
     private volatile boolean seeScreenEnabled = true;
     private boolean keyguardHidden;
     private boolean sensitiveHidden;
@@ -553,6 +556,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void endAssist() {
         cancelPillEntry();
+        chatClient.retireVoiceCapture();
         if (screenFocusYield != null) {
             screenFocusYield = null;
             updateWindowParamsForCurrentMode(false);
@@ -770,19 +774,6 @@ public final class AlphaFloatingOverlayController implements
                 pillMicButton.setImageTintList(ColorStateList.valueOf(listening ? activePalette.danger() : activePalette.ink()));
             }
             if (sheetMicButton != null) sheetMicButton.setImageTintList(ColorStateList.valueOf(tint));
-        });
-    }
-
-    @Override public void onVoiceTranscript(String transcript) {
-        mainHandler.post(() -> {
-            if (transcript == null || transcript.isBlank()) return;
-            if (mode != Mode.SHEET) {
-                expandSheet(transcript, PillAction.TYPE);
-            } else if (inputField != null) {
-                inputField.setText(transcript);
-                inputField.setSelection(transcript.length());
-            }
-            submitCurrentInput(true);
         });
     }
 
@@ -1280,6 +1271,11 @@ public final class AlphaFloatingOverlayController implements
             }
             return false;
         });
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { composerRevision++; }
+            @Override public void afterTextChanged(Editable text) {}
+        });
         composer.addView(input, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         inputField = input;
 
@@ -1290,7 +1286,7 @@ public final class AlphaFloatingOverlayController implements
         mic.setBackgroundColor(Color.TRANSPARENT);
         mic.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         mic.setPadding(dp(6), dp(6), dp(6), dp(6));
-        mic.setOnClickListener(view -> chatClient.toggleVoiceInput());
+        mic.setOnClickListener(view -> toggleCurrentVoice());
         composer.addView(mic, new LinearLayout.LayoutParams(dp(36), dp(36)));
         sheetMicButton = mic;
 
@@ -1346,15 +1342,33 @@ public final class AlphaFloatingOverlayController implements
             sheetCard.setFocusableInTouchMode(true);
             sheetCard.requestFocus();
         }
-        if (action == PillAction.TALK) chatClient.toggleVoiceInput();
+        if (action == PillAction.TALK) toggleCurrentVoice();
+    }
+
+    private void toggleCurrentVoice() {
+        var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
+        if (!currentComposer(visit)) return;
+        EditText composer = visit.field();
+        var window = composer.getWindowToken();
+        long revision = composerRevision;
+        chatClient.toggleVoiceInput(transcript -> {
+            if (!currentComposer(visit) || composer.getWindowToken() != window
+                || composerRevision != revision || composer.length() != 0) return;
+            composer.setText(transcript);
+            composer.setSelection(composer.length());
+            submitCurrentInput(true);
+        });
     }
 
     private void submitCurrentInput(boolean speakReply) {
         if (inputField == null || turnInFlight) return;
         String request = inputField.getText() == null ? "" : inputField.getText().toString();
-        if (!speakReply && handleLocalComposerFill(request)) return;
         String text = request.trim();
         if (text.isEmpty()) return;
+        if (!speakReply) {
+            chatClient.retireVoiceCapture();
+            if (handleLocalComposerFill(request)) return;
+        }
         if (handleLocalSheetRequest(text, !speakReply)) return;
         turnInFlight = true;
         inputField.setText("");

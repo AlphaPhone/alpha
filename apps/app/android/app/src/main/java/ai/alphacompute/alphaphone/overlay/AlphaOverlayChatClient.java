@@ -17,6 +17,8 @@ import ai.eliza.os.agent.ChannelPolicy.OutcomeKind;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.view.Display;
 import java.io.IOException;
@@ -86,13 +88,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     record CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp,
         Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus) {}
 
-    /** Callback receiving streamed assistant replies, voice transcripts, and control state updates. */
+    private static final class VoiceCapture {
+        final Consumer<String> deliver;
+        String recordingId = "";
+        String transcriptionId;
+        boolean recording = true;
+
+        VoiceCapture(Consumer<String> deliver) { this.deliver = deliver; }
+    }
+
+    /** Callback receiving streamed assistant replies, microphone state, and control state updates. */
     public interface Listener {
         void onAssistantDelta(String accumulatedText);
         void onAssistantDone(String finalText, boolean spoken);
         void onAssistantError(String message);
         void onVoiceState(boolean listening, String statusText);
-        void onVoiceTranscript(String transcript);
         void onLeaseRequested(String packageName, String appLabel);
         void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps);
         default void onScreenReview(String title, String detail, Consumer<Boolean> choose) { choose.accept(false); }
@@ -142,15 +152,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicReference<AgentChannel.Call> activeCall = new AtomicReference<>();
     private final AtomicReference<AlphaCoreScreenTurn> activeCoreTurn = new AtomicReference<>();
     private final AtomicReference<String> latestSpeechRequest = new AtomicReference<>();
-    private final AtomicBoolean listening = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Object speechLock = new Object();
+    private final Handler voiceHandler = new Handler(Looper.getMainLooper());
 
     private final SpeechDispatch speechDispatchOverride;
     private AlphaCoreSpeechHost speechHost;
     private volatile String conversationId = "";
     private volatile String conversationRoom = "";
-    private volatile String activeRecordingId = "";
+    private VoiceCapture voiceCapture;
 
     public AlphaOverlayChatClient(Context context, Listener listener) {
         this(context, listener, null);
@@ -235,13 +245,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     /** Toggles push-to-talk voice dictation through headless {@link AlphaCoreSpeechHost}. */
-    public void toggleVoiceInput() {
+    void toggleVoiceInput(Consumer<String> deliver) {
         if (closed.get()) return;
-        if (listening.get()) {
-            stopVoiceCapture();
-        } else {
-            startVoiceCapture();
+        VoiceCapture capture = voiceCapture;
+        if (capture != null && capture.recording) {
+            stopVoiceCapture(capture);
+            return;
         }
+        retireVoiceCapture();
+        startVoiceCapture(new VoiceCapture(deliver));
     }
 
     /** Grants an owner-approved device-control lease for {@code packageName}. */
@@ -343,9 +355,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     /** Notifies the underlying speech host when the overlay sheet collapses. */
     public void onSheetCollapsed() {
-        if (listening.get()) {
-            cancelVoiceCapture();
-        }
+        retireVoiceCapture();
         synchronized (speechLock) {
             if (speechHost != null) speechHost.onOverlayHide();
         }
@@ -353,8 +363,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
-        listening.set(false);
-        activeRecordingId = "";
+        onVoiceThread(() -> voiceCapture = null);
         cancelActiveTurn();
         synchronized (speechLock) {
             if (speechHost != null) {
@@ -766,14 +775,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private AlphaCoreSpeechHost ensureSpeechHost() {
         synchronized (speechLock) {
             if (speechHost == null) {
-                speechHost = new AlphaCoreSpeechHost(appContext, (pluginName, eventName, data) -> {
-                    if ("transcript".equals(eventName) && data != null) {
-                        String text = SpokenDomainNormalizer.normalize(data.optString("text", "").trim());
-                        if (!text.isEmpty()) {
-                            listener.onVoiceTranscript(text);
-                        }
-                    }
-                });
+                speechHost = new AlphaCoreSpeechHost(appContext, (pluginName, eventName, data) -> {});
             }
             return speechHost;
         }
@@ -797,94 +799,95 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private void startVoiceCapture() {
-        String plugin = VOICE_CAPTURE_PLUGIN;
+    private void onVoiceThread(Runnable callback) {
+        if (Looper.myLooper() == voiceHandler.getLooper()) callback.run();
+        else voiceHandler.post(callback);
+    }
+
+    private boolean currentVoiceCapture(VoiceCapture capture) {
+        return voiceCapture == capture && !closed.get();
+    }
+
+    private void startVoiceCapture(VoiceCapture capture) {
         SpeechDispatch dispatcher = speechDispatch();
-        listening.set(true);
+        voiceCapture = capture;
         listener.onVoiceState(true, "Listening...");
-        String callId = "overlay-rec-" + UUID.randomUUID();
         dispatcher.dispatch(
-            plugin,
+            VOICE_CAPTURE_PLUGIN,
             "startRecording",
-            callId,
+            "overlay-rec-" + UUID.randomUUID(),
             new JSONObject(),
-            result -> {
-                String recId = result == null ? "" : result.optString("recordingId", "");
-                if (!listening.get() || closed.get()) {
-                    return;
+            result -> onVoiceThread(() -> {
+                if (currentVoiceCapture(capture) && capture.recording) {
+                    capture.recordingId = resolveRecordingId(result, "");
                 }
-                activeRecordingId = recId;
-                listener.onVoiceState(true, "Listening...");
-            },
-            (code, message) -> {
-                if (!listening.compareAndSet(true, false)) {
-                    return;
-                }
-                activeRecordingId = "";
-                listener.onVoiceState(false, message == null ? "Voice unavailable" : message);
-            }
+            }),
+            (code, message) -> onVoiceThread(() -> {
+                if (capture.recording) finishVoiceCapture(capture, message == null ? "Voice unavailable" : message, null);
+            })
         );
     }
 
-    private void stopVoiceCapture() {
-        listening.set(false);
-        String fallbackRecordingId = activeRecordingId;
-        activeRecordingId = "";
-        String plugin = VOICE_CAPTURE_PLUGIN;
+    private void stopVoiceCapture(VoiceCapture capture) {
+        capture.recording = false;
         listener.onVoiceState(false, "Transcribing...");
         SpeechDispatch dispatcher = speechDispatch();
         dispatcher.dispatch(
-            plugin,
+            VOICE_CAPTURE_PLUGIN,
             "stopRecording",
             "overlay-stop-" + UUID.randomUUID(),
             new JSONObject(),
-            result -> transcribeRecording(dispatcher, plugin, resolveRecordingId(result, fallbackRecordingId)),
-            (code, message) -> listener.onVoiceState(false, "")
+            result -> onVoiceThread(() -> {
+                if (currentVoiceCapture(capture)) transcribeRecording(dispatcher, capture, resolveRecordingId(result, capture.recordingId));
+            }),
+            (code, message) -> onVoiceThread(() -> finishVoiceCapture(capture, "", null))
         );
     }
 
-    private void cancelVoiceCapture() {
-        listening.set(false);
-        activeRecordingId = "";
+    void retireVoiceCapture() {
+        VoiceCapture capture = voiceCapture;
+        voiceCapture = null;
+        if (capture == null) return;
         listener.onVoiceState(false, "");
         SpeechDispatch dispatcher = existingSpeechDispatch();
-        if (dispatcher == null) return;
+        if (dispatcher == null || (!capture.recording && capture.transcriptionId == null)) return;
+        JSONObject options = capture.recording ? new JSONObject()
+            : new JSONObject(Map.of("requestId", capture.transcriptionId));
         dispatcher.dispatch(
             VOICE_CAPTURE_PLUGIN,
-            "cancelRecording",
+            capture.recording ? "cancelRecording" : "cancel",
             "overlay-cancel-" + UUID.randomUUID(),
-            new JSONObject(),
+            options,
             ignored -> {},
             (code, message) -> {}
         );
     }
 
-    private void transcribeRecording(SpeechDispatch dispatcher, String plugin, String recordingId) {
-        if (recordingId == null || recordingId.isEmpty()) {
-            listener.onVoiceState(false, "");
+    private void transcribeRecording(SpeechDispatch dispatcher, VoiceCapture capture, String recordingId) {
+        if (recordingId.isEmpty()) {
+            finishVoiceCapture(capture, "", null);
             return;
         }
-        JSONObject opts = new JSONObject();
-        try {
-            opts.put("requestId", "overlay-asr-" + UUID.randomUUID());
-            opts.put("recordingId", recordingId);
-            opts.put("automatic", false);
-        } catch (JSONException ignored) {
-        }
+        capture.transcriptionId = "overlay-asr-" + UUID.randomUUID();
+        JSONObject options = new JSONObject(Map.of(
+            "requestId", capture.transcriptionId, "recordingId", recordingId, "automatic", false
+        ));
         dispatcher.dispatch(
-            plugin,
+            VOICE_CAPTURE_PLUGIN,
             VOICE_TRANSCRIBE_METHOD,
             "overlay-tx-" + UUID.randomUUID(),
-            opts,
-            result -> {
-                String text = result == null ? "" : SpokenDomainNormalizer.normalize(result.optString("text", "").trim());
-                listener.onVoiceState(false, "");
-                if (!text.isEmpty()) {
-                    listener.onVoiceTranscript(text);
-                }
-            },
-            (code, message) -> listener.onVoiceState(false, message == null ? "" : message)
+            options,
+            result -> onVoiceThread(() -> finishVoiceCapture(capture, "", result)),
+            (code, message) -> onVoiceThread(() -> finishVoiceCapture(capture, message == null ? "" : message, null))
         );
+    }
+
+    private void finishVoiceCapture(VoiceCapture capture, String status, JSONObject result) {
+        if (!currentVoiceCapture(capture)) return;
+        voiceCapture = null;
+        listener.onVoiceState(false, status);
+        String text = result == null ? "" : SpokenDomainNormalizer.normalize(result.optString("text", "").trim());
+        if (!text.isEmpty()) capture.deliver.accept(text);
     }
 
     private void stopSpeech(String speech) {
