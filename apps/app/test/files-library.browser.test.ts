@@ -43,6 +43,106 @@ async function pick(file: File, runtime: ManagedRuntime.ManagedRuntime<Documents
   return Option.getOrThrow(await pending);
 }
 
+type FilesScene = ReturnType<typeof scene> & { phone: true; image: true };
+
+async function openLauncherFiles(
+  operationId: string,
+  action: Parameters<typeof textReview>[2],
+  prepare?: (world: FilesScene) => void,
+) {
+  await page.viewport(390, 844);
+  const world: FilesScene = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  prepare?.(world);
+  const review = textReview(world.notes.owner, operationId, action);
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
+  return { world, review, alpha };
+}
+
+async function openDocumentsNotes(select: boolean) {
+  await page.getByRole("button", { name: "Internal storage", exact: true }).click();
+  const listed = page.getByRole("group", { name: "Listed", exact: true });
+  await listed.getByRole("button", { name: "Documents", exact: true }).click();
+  const notes = listed.getByRole("button", { name: "notes.txt", exact: true });
+  if (!select) {
+    await notes.click();
+    return { listed, notes };
+  }
+  await expect.element(notes).toBeVisible();
+  await page.getByRole("button", { name: "Files options", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Select", exact: true }).click();
+  await notes.click();
+  await expect.element(notes).toHaveAttribute("aria-pressed", "true");
+  return { listed, notes };
+}
+
+async function openLauncherTrashFixture(operation: string, id: string, name: string) {
+  let item: FilesScene["files"]["trash"][number] | undefined;
+  const session = await openLauncherFiles(
+    operation,
+    { type: "screen_press", label: "Cancel" },
+    (prepared) => {
+      item = { id, was: { volume: "primary", path: `Documents/${name}`, directory: false, mimeType: "text/plain", size: 720, modified: 4 }, deletedAt: prepared.now };
+      prepared.files.trash.push(item);
+    },
+  );
+  await page.getByRole("button", { name: "Trash", exact: true }).click();
+  const trash = page.getByRole("group", { name: "In the Trash", exact: true });
+  const row = trash.getByRole("button", { name, exact: true });
+  await expect.element(row).toBeVisible();
+  return { ...session, item, trash, row };
+}
+
+async function closeNotesDetailsFromDock(
+  world: FilesScene,
+  review: ReturnType<typeof textReview>,
+  replyText: string,
+) {
+  const details = page.getByRole("dialog", { name: "notes.txt", exact: true });
+  await expect.element(details.getByText("Internal storage › Documents", { exact: true })).toBeVisible();
+  const portal = details.element();
+  await askInFilesDock(details, world, review, "Press Close details", replyText);
+  return { details, portal };
+}
+
+async function askInFilesDock(
+  scope: ReturnType<typeof page.getByRole>,
+  world: FilesScene,
+  review: ReturnType<typeof textReview>,
+  prompt: string,
+  replyText: string,
+) {
+  const dock = scope.getByRole("region", { name: "Ask Alpha", exact: true });
+  await expect.element(dock).toBeVisible();
+  await dock.getByRole("button", { name: "Open conversation" }).click();
+  await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(prompt);
+  world.ask.metadata = [];
+  world.ask.nextReplyChunks = [replyText];
+  world.ask.nextActions = () => bindDirect(world, review);
+  await dock.getByRole("button", { name: "Send", exact: true }).click();
+  return dock;
+}
+
+function expectFilesButtonLayer(world: FilesScene, layer: string, label: string) {
+  const metadata = world.ask.metadata?.at(-1);
+  expect(metadata).toMatchObject({ screen: { view: "files", layer, controls: [
+    expect.objectContaining({ label, role: "button" }),
+  ] } });
+  return metadata;
+}
+
+function folderDraftHandles(draft: ReturnType<typeof page.getByRole>) {
+  const name = draft.getByRole("textbox", { name: "Name", exact: true });
+  const dock = draft.getByRole("region", { name: "Ask Alpha", exact: true });
+  const composer = dock.getByRole("textbox", { name: "Message Alpha", exact: true });
+  const send = dock.getByRole("button", { name: "Send", exact: true });
+  return { name, dock, composer, send };
+}
+
 // spec/app/files/recent.md, "Story: Pick a file with the system picker"; spec/app/files/preview.md, "Story: Look at a file"
 it("imports a chosen file, opens its text, and finds it again in a new browser library runtime", async () => {
   const name = `alpha-library-${crypto.randomUUID()}.txt`;
@@ -107,22 +207,14 @@ it("draws the selected PDF one page at a time", async () => {
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Closes the exact file details from its Ask Alpha dock (spec/app/files/preview.md, "Story: Look at a file")', async () => {
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
   const content = "Words in the owner's opened document";
-  world.files.texts["Documents/notes.txt"] = content;
-  const review = textReview(world.notes.owner, "close-file-details", { type: "screen_press", label: "Close details" });
-  world.telephony.textReview = review;
-  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
   try {
-    await coverLifted(alpha);
-    await setAskFirst(alpha, false);
-    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
-    await page.getByRole("button", { name: "Internal storage", exact: true }).click();
-    const listed = page.getByRole("group", { name: "Listed", exact: true });
-    await listed.getByRole("button", { name: "Documents", exact: true }).click();
-    await listed.getByRole("button", { name: "notes.txt", exact: true }).click();
+    const { world, review, alpha } = await openLauncherFiles(
+      "close-file-details",
+      { type: "screen_press", label: "Close details" },
+      (prepared) => { prepared.files.texts["Documents/notes.txt"] = content; },
+    );
+    await openDocumentsNotes(false);
     const preview = page.getByRole("dialog", { name: "Preview", exact: true });
     await expect.element(preview.getByText(content, { exact: true })).toBeVisible();
     const opened = preview.element();
@@ -130,25 +222,13 @@ it('Closes the exact file details from its Ask Alpha dock (spec/app/files/previe
     await preview.getByRole("button", { name: "File actions", exact: true }).click();
     await page.getByRole("menuitem", { name: "Details", exact: true }).click();
 
-    const details = page.getByRole("dialog", { name: "notes.txt", exact: true });
-    await expect.element(details.getByText("Internal storage › Documents", { exact: true })).toBeVisible();
-    const portal = details.element();
-    const dock = details.getByRole("region", { name: "Ask Alpha", exact: true });
-    await dock.getByRole("button", { name: "Open conversation" }).click();
-    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Close details");
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Closing the file details."];
-    world.ask.nextActions = () => bindDirect(world, review);
-    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    const { details, portal } = await closeNotesDetailsFromDock(world, review, "Closing the file details.");
 
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "close-file-details" })]);
     await expect.element(details).not.toBeInTheDocument();
     await expect.element(preview.getByText(content, { exact: true })).toBeVisible();
     expect([portal.isConnected, preview.element() === opened, world.files.calls.slice(providerCalls)]).toEqual([false, true, []]);
-    const metadata = world.ask.metadata.at(-1);
-    expect(metadata).toMatchObject({ screen: { view: "files", layer: "File details", controls: [
-      expect.objectContaining({ label: "Close details", role: "button" }),
-    ] } });
+    const metadata = expectFilesButtonLayer(world, "File details", "Close details");
     for (const privateValue of ["notes.txt", content, "Internal storage", "Documents", "Message Alpha"]) expect(JSON.stringify(metadata)).not.toContain(privateValue);
   } finally {
     await closeAll();
@@ -157,26 +237,10 @@ it('Closes the exact file details from its Ask Alpha dock (spec/app/files/previe
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it.each(["Copy", "Move"] as const)('Cancels the %s destination from inside the sheet (spec/app/files/destination.md, "Story: Choose a destination")', async (action) => {
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
   const operation = `cancel-${action.toLowerCase()}-destination`;
-  const review = textReview(world.notes.owner, operation, { type: "screen_press", label: "Cancel" });
-  world.telephony.textReview = review;
-  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
   try {
-    await coverLifted(alpha);
-    await setAskFirst(alpha, false);
-    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
-    await page.getByRole("button", { name: "Internal storage", exact: true }).click();
-    const listed = page.getByRole("group", { name: "Listed", exact: true });
-    await listed.getByRole("button", { name: "Documents", exact: true }).click();
-    const notes = listed.getByRole("button", { name: "notes.txt", exact: true });
-    await expect.element(notes).toBeVisible();
-    await page.getByRole("button", { name: "Files options", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Select", exact: true }).click();
-    await notes.click();
-    await expect.element(notes).toHaveAttribute("aria-pressed", "true");
+    const { world, review, alpha } = await openLauncherFiles(operation, { type: "screen_press", label: "Cancel" });
+    const { listed, notes } = await openDocumentsNotes(true);
     const listing = listed.element();
     const selected = notes.element();
     await page.getByRole("toolbar", { name: "Selection actions", exact: true }).getByRole("button", { name: action, exact: true }).click();
@@ -188,24 +252,14 @@ it.each(["Copy", "Move"] as const)('Cancels the %s destination from inside the s
     const providerCalls = world.files.calls.length;
     const paths = world.files.stored.map(({ path }) => path);
     const portal = destination.element();
-    const dock = destination.getByRole("region", { name: "Ask Alpha", exact: true });
-    await expect.element(dock).toBeVisible();
-    await dock.getByRole("button", { name: "Open conversation" }).click();
-    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Cancel");
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Closing the destination picker."];
-    world.ask.nextActions = () => bindDirect(world, review);
-    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await askInFilesDock(destination, world, review, "Press Cancel", "Closing the destination picker.");
 
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
     await expect.element(destination).not.toBeInTheDocument();
     await expect.element(notes).toHaveAttribute("aria-pressed", "true");
     expect([portal.isConnected, listed.element() === listing, notes.element() === selected, world.files.calls.slice(providerCalls), world.files.stored.map(({ path }) => path)])
       .toEqual([false, true, true, [], paths]);
-    const metadata = world.ask.metadata.at(-1);
-    expect(metadata).toMatchObject({ screen: { view: "files", layer: `${action} to`, controls: [
-      expect.objectContaining({ label: "Cancel", role: "button" }),
-    ] } });
+    const metadata = expectFilesButtonLayer(world, `${action} to`, "Cancel");
     expect(JSON.stringify(metadata)).not.toMatch(/notes\.txt|Internal storage|Documents|Open Old|Parent folder|New folder|Copy here|Move here|Message Alpha/u);
   } finally {
     await closeAll();
@@ -214,23 +268,10 @@ it.each(["Copy", "Move"] as const)('Cancels the %s destination from inside the s
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Fills and cancels the New folder draft in a destination (spec/app/files/destination.md, "Story: Choose a destination")', async () => {
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
   const name = "Weekend plans";
-  const review = textReview(world.notes.owner, "fill-destination-folder", { type: "screen_fill", label: "Name", value: name });
-  world.telephony.textReview = review;
-  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
   try {
-    await coverLifted(alpha);
-    await setAskFirst(alpha, false);
-    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
-    await page.getByRole("button", { name: "Internal storage", exact: true }).click();
-    const listed = page.getByRole("group", { name: "Listed", exact: true });
-    await listed.getByRole("button", { name: "Documents", exact: true }).click();
-    await page.getByRole("button", { name: "Files options", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Select", exact: true }).click();
-    await listed.getByRole("button", { name: "notes.txt", exact: true }).click();
+    const { world, review, alpha } = await openLauncherFiles("fill-destination-folder", { type: "screen_fill", label: "Name", value: name });
+    await openDocumentsNotes(true);
     await page.getByRole("toolbar", { name: "Selection actions", exact: true }).getByRole("button", { name: "Copy", exact: true }).click();
     const picker = page.getByRole("dialog", { name: "Copy to", exact: true });
     await picker.getByRole("button", { name: "Open Old", exact: true }).click();
@@ -241,10 +282,7 @@ it('Fills and cancels the New folder draft in a destination (spec/app/files/dest
     await picker.getByRole("button", { name: "New folder", exact: true }).click();
 
     const draft = page.getByRole("dialog", { name: "New folder", exact: true });
-    const field = draft.getByRole("textbox", { name: "Name", exact: true });
-    const dock = draft.getByRole("region", { name: "Ask Alpha", exact: true });
-    const composer = dock.getByRole("textbox", { name: "Message Alpha", exact: true });
-    const send = dock.getByRole("button", { name: "Send", exact: true });
+    const { name: field, dock, composer, send } = folderDraftHandles(draft);
     await dock.getByRole("button", { name: "Open conversation" }).click();
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Filling the folder draft."];
@@ -282,49 +320,21 @@ it('Fills and cancels the New folder draft in a destination (spec/app/files/dest
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Closes Details and keeps the selected file (spec/app/files/index.md, "Story: Arrange and filter what I see")', async () => {
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
-  const review = textReview(world.notes.owner, "close-selected-file-details", { type: "screen_press", label: "Close details" });
-  world.telephony.textReview = review;
-  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
   try {
-    await coverLifted(alpha);
-    await setAskFirst(alpha, false);
-    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
-    await page.getByRole("button", { name: "Internal storage", exact: true }).click();
-    const listed = page.getByRole("group", { name: "Listed", exact: true });
-    await listed.getByRole("button", { name: "Documents", exact: true }).click();
-    const notes = listed.getByRole("button", { name: "notes.txt", exact: true });
-    await expect.element(notes).toBeVisible();
+    const { world, review, alpha } = await openLauncherFiles("close-selected-file-details", { type: "screen_press", label: "Close details" });
+    const { listed, notes } = await openDocumentsNotes(true);
     const initialCalls = world.files.calls.length;
-    await page.getByRole("button", { name: "Files options", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Select", exact: true }).click();
-    await notes.click();
-    await expect.element(notes).toHaveAttribute("aria-pressed", "true");
     const listing = listed.element();
     const selected = notes.element();
     await page.getByRole("button", { name: "Details", exact: true }).click();
 
-    const details = page.getByRole("dialog", { name: "notes.txt", exact: true });
-    await expect.element(details.getByText("Internal storage › Documents", { exact: true })).toBeVisible();
-    const portal = details.element();
-    const dock = details.getByRole("region", { name: "Ask Alpha", exact: true });
-    await dock.getByRole("button", { name: "Open conversation" }).click();
-    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Close details");
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Closing the selected file details."];
-    world.ask.nextActions = () => bindDirect(world, review);
-    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    const { details, portal } = await closeNotesDetailsFromDock(world, review, "Closing the selected file details.");
 
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "close-selected-file-details" })]);
     await expect.element(details).not.toBeInTheDocument();
     await expect.element(notes).toHaveAttribute("aria-pressed", "true");
     expect([portal.isConnected, listed.element() === listing, notes.element() === selected, world.files.calls.slice(initialCalls)]).toEqual([false, true, true, []]);
-    const metadata = world.ask.metadata.at(-1);
-    expect(metadata).toMatchObject({ screen: { view: "files", layer: "File details", controls: [
-      expect.objectContaining({ label: "Close details", role: "button" }),
-    ] } });
+    const metadata = expectFilesButtonLayer(world, "File details", "Close details");
     expect(JSON.stringify(metadata)).not.toMatch(/notes\.txt|Internal storage|Documents|Location|Message Alpha/u);
   } finally {
     await closeAll();
@@ -333,23 +343,9 @@ it('Closes Details and keeps the selected file (spec/app/files/index.md, "Story:
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Cancels a Trash item card from its Ask Alpha dock (spec/app/files/trash.md, "Story: See what is in the Trash")', async () => {
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
   const name = "Old budget.txt";
-  const item = { id: "92", was: { volume: "primary", path: `Documents/${name}`, directory: false, mimeType: "text/plain", size: 720, modified: 4 }, deletedAt: world.now };
-  world.files.trash.push(item);
-  const review = textReview(world.notes.owner, "cancel-trash-item", { type: "screen_press", label: "Cancel" });
-  world.telephony.textReview = review;
-  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
   try {
-    await coverLifted(alpha);
-    await setAskFirst(alpha, false);
-    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
-    await page.getByRole("button", { name: "Trash", exact: true }).click();
-    const trash = page.getByRole("group", { name: "In the Trash", exact: true });
-    const row = trash.getByRole("button", { name, exact: true });
-    await expect.element(row).toBeVisible();
+    const { world, review, alpha, item, trash, row } = await openLauncherTrashFixture("cancel-trash-item", "92", name);
     const listing = trash.element();
     const originalRow = row.element();
     const providerCalls = world.files.calls.length;
@@ -359,23 +355,14 @@ it('Cancels a Trash item card from its Ask Alpha dock (spec/app/files/trash.md, 
     await expect.element(details.getByRole("button", { name: "Restore", exact: true })).toBeEnabled();
     await expect.element(details.getByRole("button", { name: "Delete now", exact: true })).toBeEnabled();
     const portal = details.element();
-    const dock = details.getByRole("region", { name: "Ask Alpha", exact: true });
-    await dock.getByRole("button", { name: "Open conversation" }).click();
-    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Cancel");
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Returning to Trash."];
-    world.ask.nextActions = () => bindDirect(world, review);
-    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await askInFilesDock(details, world, review, "Press Cancel", "Returning to Trash.");
 
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "cancel-trash-item" })]);
     await expect.element(details).not.toBeInTheDocument();
     await expect.element(row).toBeVisible();
     expect([portal.isConnected, trash.element() === listing, row.element() === originalRow, world.files.trash, world.files.calls.slice(providerCalls)])
       .toEqual([false, true, true, [item], []]);
-    const metadata = world.ask.metadata.at(-1);
-    expect(metadata).toMatchObject({ screen: { view: "files", layer: "Trash item", controls: [
-      expect.objectContaining({ label: "Cancel", role: "button" }),
-    ] } });
+    const metadata = expectFilesButtonLayer(world, "Trash item", "Cancel");
     expect(JSON.stringify(metadata)).not.toMatch(/Old budget|Documents|Restore|Delete now|Message Alpha/u);
   } finally {
     await closeAll();
@@ -384,24 +371,10 @@ it('Cancels a Trash item card from its Ask Alpha dock (spec/app/files/trash.md, 
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it.each(["Empty", "Delete"] as const)('Cancels the %s Trash confirmation in Launcher (spec/app/files/trash.md, "Story: Erase for good")', async (mode) => {
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
   const name = "Old disposal.txt";
-  const item = { id: "93", was: { volume: "primary", path: `Documents/${name}`, directory: false, mimeType: "text/plain", size: 720, modified: 4 }, deletedAt: world.now };
-  world.files.trash.push(item);
   const operation = `cancel-trash-review-${mode.toLowerCase()}`;
-  const review = textReview(world.notes.owner, operation, { type: "screen_press", label: "Cancel" });
-  world.telephony.textReview = review;
-  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
   try {
-    await coverLifted(alpha);
-    await setAskFirst(alpha, false);
-    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
-    await page.getByRole("button", { name: "Trash", exact: true }).click();
-    const trash = page.getByRole("group", { name: "In the Trash", exact: true });
-    const row = trash.getByRole("button", { name, exact: true });
-    await expect.element(row).toBeVisible();
+    const { world, review, alpha, item, trash, row } = await openLauncherTrashFixture(operation, "93", name);
     const list = trash.element();
     const kept = row.element();
     const providerCalls = world.files.calls.length;
@@ -415,24 +388,14 @@ it.each(["Empty", "Delete"] as const)('Cancels the %s Trash confirmation in Laun
     const confirmation = page.getByRole("dialog", { name: `${title}?`, exact: true });
     await expect.element(confirmation.getByRole("button", { name: mode, exact: true })).toBeEnabled();
     const portal = confirmation.element();
-    const dock = confirmation.getByRole("region", { name: "Ask Alpha", exact: true });
-    await expect.element(dock).toBeVisible();
-    await dock.getByRole("button", { name: "Open conversation" }).click();
-    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Cancel");
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Closing the confirmation."];
-    world.ask.nextActions = () => bindDirect(world, review);
-    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await askInFilesDock(confirmation, world, review, "Press Cancel", "Closing the confirmation.");
 
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
     await expect.element(confirmation).not.toBeInTheDocument();
     await expect.element(row).toBeVisible();
     expect([portal.isConnected, trash.element() === list, row.element() === kept, world.files.trash, world.files.calls.slice(providerCalls)])
       .toEqual([false, true, true, [item], []]);
-    const metadata = world.ask.metadata.at(-1);
-    expect(metadata).toMatchObject({ screen: { view: "files", layer: title, controls: [
-      expect.objectContaining({ label: "Cancel", role: "button" }),
-    ] } });
+    const metadata = expectFilesButtonLayer(world, title, "Cancel");
     expect(JSON.stringify(metadata)).not.toMatch(/Old disposal|Documents|1 item|"label":"(?:Empty|Delete)"|Message Alpha/u);
   } finally {
     await closeAll();
@@ -441,25 +404,14 @@ it.each(["Empty", "Delete"] as const)('Cancels the %s Trash confirmation in Laun
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Fill a folder draft and review Create from its dialog (spec/app/files/index.md, "Story: Change my files")', async () => {
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
-  const review = textReview(world.notes.owner, "fill-folder-draft", { type: "screen_fill", label: "Name", value: "Weekend plans" });
-  world.telephony.textReview = review;
-  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
-  const stored = () => world.files.stored.map(({ volume, path }) => ({ volume, path }));
-  const original = stored();
   try {
-    await coverLifted(alpha);
-    await setAskFirst(alpha, false);
-    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
+    const { world, review, alpha } = await openLauncherFiles("fill-folder-draft", { type: "screen_fill", label: "Name", value: "Weekend plans" });
+    const stored = () => world.files.stored.map(({ volume, path }) => ({ volume, path }));
+    const original = stored();
     await page.getByRole("button", { name: "Files tools", exact: true }).click();
     await page.getByRole("menuitem", { name: "New folder", exact: true }).click();
     const draft = page.getByRole("dialog", { name: "New folder", exact: true });
-    const name = draft.getByRole("textbox", { name: "Name", exact: true });
-    const dock = draft.getByRole("region", { name: "Ask Alpha", exact: true });
-    const composer = dock.getByRole("textbox", { name: "Message Alpha", exact: true });
-    const send = dock.getByRole("button", { name: "Send", exact: true });
+    const { name, dock, composer, send } = folderDraftHandles(draft);
     await dock.getByRole("button", { name: "Open conversation" }).click();
     await composer.fill("Fill Name with Weekend plans");
     await expect.element(name).toHaveValue("");

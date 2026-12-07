@@ -472,7 +472,7 @@ class PhoneLogicTest {
         store.toggleFavorite("sys-1")
         assertEquals(listOf("sys-1" to true), provider.starredMutations)
         assertTrue(store.uiState.value.contacts.single().isFavorite)
-        assertTrue(store.uiState.value.selectedContact!!.isFavorite)
+        assertTrue(store.uiState.value.contactDetail!!.contact.isFavorite)
 
         store.refreshFromSystemProviders()
         assertTrue(store.uiState.value.contacts.single().isFavorite)

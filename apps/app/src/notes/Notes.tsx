@@ -44,7 +44,7 @@ import { deleteSelection, discardNote, enter } from "./notes.vibe";
 import { record } from "./recording.vibe";
 import { Previous } from "./Previous.tsx";
 import { earlierReadLoaded } from "./previous.vibe";
-import { clock, dated, preview, titleOf } from "./present.ts";
+import { clock, dated, preview, showsNotesLayer, titleOf } from "./present.ts";
 import { MicrophoneUnavailable, Recording } from "./Recording.tsx";
 import { RecentlyDeleted } from "./RecentlyDeleted.tsx";
 import { trashReadLoaded } from "./trash.vibe";
@@ -910,12 +910,7 @@ function LinkedNote(props: NoteDetailProps) {
   const cancelRemoval = (button: HTMLButtonElement) => {
     const returned = captureCancel(button);
     if (!close) return;
-    reportScreenPress(button, close().then((accepted) => accepted ? () => {
-      const root = seeScreen(button.ownerDocument)?.root;
-      const selector = '[data-alpha-thin-layer="notes-linked-note"]';
-      const pane = root?.matches(selector) ? root : root?.querySelector(selector);
-      return pane != null && pane.getClientRects().length > 0 && returned?.(pane) === true;
-    } : false));
+    reportScreenPress(button, close().then((accepted) => accepted ? () => showsNotesLayer(button, "notes-linked-note", returned) : false));
   };
   const askRemove = { type: "askRemove" } as const;
   const confirmRemove = { type: "confirmRemove" } as const;
@@ -1019,12 +1014,7 @@ function useTranscriptionReady(
   );
 }
 
-function createVoiceNoteBindings({
-  runtime, state, voice, device, review, staged, pending, collection,
-  offersTranscription, transcribing, transcriptReturnLayer, transcriptPlaying, openReview, shownReview, shareReturnLayer, starting, stopping,
-  readVoice, sameClip, naturallyFinished, quietVoice, cancel, showTranscript, back,
-  moreRef, retryRef, transcriptionPressRef, transcriptRef, reviewButtonRef,
-}: {
+function createVoiceNoteBindings(args: {
   readonly runtime: Runtime;
   readonly state: VoiceNoteState;
   readonly voice: ReturnType<typeof useVoice>;
@@ -1032,7 +1022,6 @@ function createVoiceNoteBindings({
   readonly review: ReturnType<Runtime["runSync"]> extends never ? never : typeof VoiceReview extends { readonly Service: infer S } ? S : never;
   readonly staged: ReturnType<typeof VoiceReview extends { readonly Service: infer S } ? S extends { snapshot: () => infer R } ? () => R : never : never>;
   readonly pending: ReturnType<typeof VoiceReview extends { readonly Service: infer S } ? S extends { match: (s: VoiceNoteState) => infer R } ? () => R : never : never>;
-  readonly collection: ReturnType<ReturnType<typeof NoteContent extends { readonly Service: infer S } ? S extends { snapshot: () => infer R } ? () => R : never : never>["collection"] extends infer C ? () => C : never>;
   readonly offersTranscription: boolean;
   readonly transcribing: boolean;
   readonly transcriptReturnLayer: string | undefined;
@@ -1055,7 +1044,10 @@ function createVoiceNoteBindings({
   readonly transcriptRef: RefObject<HTMLDivElement | null>;
   readonly reviewButtonRef: RefObject<HTMLButtonElement | null>;
 }) {
-  void collection;
+  const { runtime, state, voice, device, review, staged, pending } = args;
+  const { offersTranscription, transcribing, transcriptReturnLayer, transcriptPlaying, openReview, shownReview, shareReturnLayer, starting, stopping } = args;
+  const { readVoice, sameClip, naturallyFinished, quietVoice, cancel, showTranscript, back } = args;
+  const { moreRef, retryRef, transcriptionPressRef, transcriptRef, reviewButtonRef } = args;
   const retainRecognitionPane = (button: HTMLButtonElement, layer: string) => {
     const pane = button.closest(`[data-alpha-thin-layer="${layer}"]`);
     const before = readVoice();
@@ -1357,7 +1349,7 @@ function VoiceNote(props: NoteDetailProps) {
   const shareReturnLayer = props.captureNotesReturn !== undefined && ordinary && !state.unconfirmed && voice.can(closeShare, "Owner")
     ? (canStop ? voicePlaybackLayer : restingLayer) : undefined;
   const voiceScreen = () => createVoiceNoteBindings({
-    runtime, state, voice, device, review, staged, pending, collection,
+    runtime, state, voice, device, review, staged, pending,
     offersTranscription, transcribing, transcriptReturnLayer, transcriptPlaying, openReview, shownReview, shareReturnLayer, starting, stopping,
     readVoice, sameClip, naturallyFinished, quietVoice, cancel, showTranscript, back,
     moreRef, retryRef, transcriptionPressRef, transcriptRef, reviewButtonRef,
@@ -1695,11 +1687,28 @@ function createNotesListScreenBindings({
     return { owner, returned: () => !menu.isConnected && held(shelf) };
   };
   const openReadSource = `${state.owner}/${state.shelf}/${state.filter}/${state.read.ticket}`;
-  const showsNotesLayer = (item: HTMLElement, layer: "notes-trash" | "notes-previous-list" | "notes-selection-empty" | "notes-list", confirmed: (anchor: Element) => boolean) => {
-    const root = seeScreen(item.ownerDocument)?.root;
-    const selector = `[data-alpha-thin-layer="${layer}"]`;
-    const anchor = root?.matches(selector) ? root : root?.querySelector(selector);
-    return anchor != null && anchor.getClientRects().length > 0 && confirmed(anchor);
+  const openMenuRead = <Request extends { readonly owner: number; readonly ticket: number }, Out>(
+    event: Event,
+    proposed: RefObject<{ attempt: { request?: Request }; owner: number; source: number; confirmed: (anchor: Element) => boolean } | undefined>,
+    capture: (item: HTMLDivElement) => { attempt: { request?: Request }; owner: number; source: number; confirmed: (anchor: Element) => boolean } | undefined,
+    send: () => Promise<Exit.Exit<{ readonly out: readonly Out[] }, unknown>>,
+    matchRequest: (out: Out | undefined) => Request | undefined,
+    waitLoaded: (request: Request) => Promise<boolean>,
+    layer: "notes-trash" | "notes-previous-list",
+  ) => {
+    const item = event.target;
+    const captured = proposed.current ?? (item instanceof HTMLDivElement ? capture(item) : undefined);
+    proposed.current = undefined;
+    const opened = send();
+    if (!(item instanceof HTMLDivElement)) return;
+    reportScreenPress(item, opened.then(async (result) => {
+      if (!Exit.isSuccess(result)) return false;
+      const request = matchRequest(result.value.out[0]);
+      if (!captured || !request || request.owner !== captured.owner || request.ticket !== captured.source + 1) return () => false;
+      captured.attempt.request = request;
+      const loaded = await waitLoaded(request);
+      return () => loaded && showsNotesLayer(item, layer, captured.confirmed);
+    }));
   };
   const captureSelection = (element: HTMLElement, move: "select" | "done") => {
     if (selectionVisit === undefined) return undefined;
@@ -1779,21 +1788,15 @@ function createNotesListScreenBindings({
       return proposedTrashRef.current?.confirmed;
     }, openReadSource, "read");
   };
-  const showTrash = (event: Event) => {
-    const item = event.target;
-    const captured = proposedTrashRef.current ?? (item instanceof HTMLDivElement ? captureTrash(item) : undefined);
-    proposedTrashRef.current = undefined;
-    const opened = bin.send(openTrash, From.owner);
-    if (!(item instanceof HTMLDivElement)) return;
-    reportScreenPress(item, opened.then(async (result) => {
-      if (!Exit.isSuccess(result)) return false;
-      const request = result.value.out[0];
-      if (!captured || request?.tag !== "Lists" || request.owner !== captured.owner || request.ticket !== captured.source + 1) return () => false;
-      captured.attempt.request = request;
-      const loaded = await runtime.runPromise(trashReadLoaded(request));
-      return () => loaded && showsNotesLayer(item, "notes-trash", captured.confirmed);
-    }));
-  };
+  const showTrash = (event: Event) => openMenuRead(
+    event,
+    proposedTrashRef,
+    captureTrash,
+    () => bin.send(openTrash, From.owner),
+    (out) => (out?.tag === "Lists" ? out : undefined),
+    (request) => runtime.runPromise(trashReadLoaded(request)),
+    "notes-trash",
+  );
   const capturePrevious = (item: HTMLDivElement): PendingPreviousCapture | undefined => {
     const origin = captureNotesMenuRead(item);
     const previousNow = () => runtime.runSync(Effect.flatMap(PreviousMachine, (machine) => machine.get()));
@@ -1816,21 +1819,15 @@ function createNotesListScreenBindings({
       return proposedPreviousRef.current?.confirmed;
     }, openReadSource, "read");
   };
-  const openPrevious = (event: Event) => {
-    const item = event.target;
-    const captured = proposedPreviousRef.current ?? (item instanceof HTMLDivElement ? capturePrevious(item) : undefined);
-    proposedPreviousRef.current = undefined;
-    const opened = previous.send(showPrevious, From.owner);
-    if (!(item instanceof HTMLDivElement)) return;
-    reportScreenPress(item, opened.then(async (result) => {
-      if (!Exit.isSuccess(result)) return false;
-      const request = result.value.out[0];
-      if (!captured || request?.tag !== "ListsPrevious" || request.owner !== captured.owner || request.ticket !== captured.source + 1) return () => false;
-      captured.attempt.request = request;
-      const loaded = await runtime.runPromise(earlierReadLoaded(request));
-      return () => loaded && showsNotesLayer(item, "notes-previous-list", captured.confirmed);
-    }));
-  };
+  const openPrevious = (event: Event) => openMenuRead(
+    event,
+    proposedPreviousRef,
+    capturePrevious,
+    () => previous.send(showPrevious, From.owner),
+    (out) => (out?.tag === "ListsPrevious" ? out : undefined),
+    (request) => runtime.runPromise(earlierReadLoaded(request)),
+    "notes-previous-list",
+  );
   return { bindSelection, beginSelection, finishSelection, bindTrash, showTrash, bindPrevious, openPrevious };
 }
 

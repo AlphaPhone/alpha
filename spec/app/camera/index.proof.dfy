@@ -768,7 +768,7 @@ lemma tick_ensures(s: Camera, now: int, by_: app__photos__actor_Actor)
         app__camera__recording_canTick, app__camera__recording_tick,
         app__camera__recording_stopping, app__camera__recording_recording, app__camera__recording_opening,
         app__camera__recording_alwaysWithinLimits, app__camera__recording_alwaysSavedIsWhole,
-        app__camera__recording_quotient_app__camera__recording, JSFloorDiv, MathAbs,
+        app__camera__recording_quotient_app__camera__recording,
         app__camera__recording_second, app__camera__recording_maxSeconds;
     }
     FilmingPreserves(s, f, now, "tick");
