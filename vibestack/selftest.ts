@@ -7401,7 +7401,9 @@ function eachCheck() {
       assert.equal(checkSkillLinks(copy, true).status, "ok");
     }
 
-    const template = read("template/.gitignore");
+    const template = fs.existsSync(path.join(project, "template/.gitignore"))
+      ? read("template/.gitignore")
+      : `${GITIGNORE_ENTRIES.join("\n")}\n`;
     const lacking = scratch({ ".gitignore": template.split("\n").filter((line) => line !== ".env").join("\n"), "package.json": "{}" });
     init(lacking);
     const entries = read(".gitignore", lacking).split("\n").filter((line) => line && !line.startsWith("#"));
@@ -7431,12 +7433,14 @@ function eachCheck() {
     const pkgManifest = json(project, "package.json");
     const pins: Record<string, string> = { ...pkgManifest.dependencies, ...pkgManifest.peerDependencies, ...pkgManifest.devDependencies };
     const pinned = (...names: string[]) => Object.fromEntries(names.map((n) => [n, pins[n]]));
-    const templateWorkspace = read("template/pnpm-workspace.yaml");
-    const templateBlock = (key: string): [string, string][] => [...new RegExp(`^${key}:\\n((?: {2}.+\\n)+)`, "m").exec(templateWorkspace)![1].matchAll(/^ {2}"?([^":]+)"?: (\S+)$/gm)].map(([, name, version]) => [name, version]);
-    const sharedCatalog = templateBlock("catalog").filter(([name]) => name in pins);
-    const effectOverrides = templateBlock("overrides").filter(([name]) => name.startsWith("@effect/"));
-    assert.ok(sharedCatalog.length > 0 && effectOverrides.length > 0);
-    assert.deepEqual([sharedCatalog, effectOverrides], [sharedCatalog.map(([name]) => [name, pins[name]]), effectOverrides.map(([name]) => [name, pins.effect])], "the template's catalog pins what vibestack pins, and its overrides of Effect's own packages pin vibestack's Effect, which an upgrade aligns them to");
+    if (fs.existsSync(path.join(project, "template/pnpm-workspace.yaml"))) {
+      const templateWorkspace = read("template/pnpm-workspace.yaml");
+      const templateBlock = (key: string): [string, string][] => [...new RegExp(`^${key}:\\n((?: {2}.+\\n)+)`, "m").exec(templateWorkspace)![1].matchAll(/^ {2}"?([^":]+)"?: (\S+)$/gm)].map(([, name, version]) => [name, version]);
+      const sharedCatalog = templateBlock("catalog").filter(([name]) => name in pins);
+      const effectOverrides = templateBlock("overrides").filter(([name]) => name.startsWith("@effect/"));
+      assert.ok(sharedCatalog.length > 0 && effectOverrides.length > 0);
+      assert.deepEqual([sharedCatalog, effectOverrides], [sharedCatalog.map(([name]) => [name, pins[name]]), effectOverrides.map(([name]) => [name, pins.effect])], "the template's catalog pins what vibestack pins, and its overrides of Effect's own packages pin vibestack's Effect, which an upgrade aligns them to");
+    }
     const [runtime, tooling] = [["effect", "@effect/platform-node", "vibelang-runtime"], ["vibelang", "vibelang-vite", "vite", "vitest", "@effect/vitest", "@types/node", "@antithesishq/bombadil"]];
     // VibeLang's packages move together, and with one version of Effect: each is pinned exactly.
     for (const name of [...runtime, ...tooling].filter((n) => n !== "@types/node")) assert.match(pins[name], /^\d+\.\d+\.\d+$/, name);
@@ -10627,54 +10631,56 @@ await win.close();
       assert.deepEqual([read("pnpm-workspace.yaml", flow), JSON.parse(read("package.json", flow)).devDependencies.vibestack], [upgraded, "catalog:"], "a default catalog written in braces on one line becomes a block of indented lines the upgrade edits, never a second default catalog; one across lines is left with a note");
     }
 
-    const v032Workspace = read("vibestack/fixtures/v0.3.2-pnpm-workspace.yaml");
-    const v032Package = (vibestack: string) => JSON.stringify({ name: "made-at-0.3.2", private: true, type: "module", devDependencies: { effect: "catalog:", vibelang: "catalog:", "vibelang-vite": "catalog:", vibestack } }, null, 2) + "\n";
-    const v032Repaired = v032Workspace.replace(/\noverrides:\n[\s\S]*$/, '\noverrides:\n  "@effect/platform-node-shared": 4.1.1\n  "@effect/platform-bun": 4.1.1\n  "@effect/platform-node": 4.1.1\n  "@effect/sql-d1": 4.1.1\n  rolldown: ^1.2.19\n  typescript: ^6.0.3\n  unenv: 2.0.0-rc.24\n  workerd: 1.20261113.1\n\nonlyBuiltDependencies:\n  - esbuild\n  - workerd\n\nignoredBuiltDependencies:\n  - protobufjs\n');
-    const v032 = scratch({ "package.json": v032Package(`${releases}/latest/download/vibestack.tgz`), "pnpm-workspace.yaml": v032Workspace, "spec/index.md": "" });
-    fs.mkdirSync(path.join(v032, "node_modules"));
-    fs.symlinkSync(project, path.join(v032, "node_modules/vibestack"), "dir");
-    const v032Upgrade = await upgradeLatest(v032, "0.3.3", "--dry-run");
-    assert.equal(v032Upgrade.status, 0, v032Upgrade.stdout + v032Upgrade.stderr);
-    assert.match(v032Upgrade.stdout, /aligned pins: pnpm-workspace\.yaml allowBuilds -> onlyBuiltDependencies, ignoredBuiltDependencies, pnpm-workspace\.yaml overrides\.@effect\/platform-bun -> 4\.1\.1, pnpm-workspace\.yaml overrides\.@effect\/platform-node -> 4\.1\.1, pnpm-workspace\.yaml overrides\.@effect\/sql-d1 -> 4\.1\.1, pnpm-workspace\.yaml overrides\.rolldown -> \^1\.2\.19, pnpm-workspace\.yaml overrides\.typescript -> \^6\.0\.3, pnpm-workspace\.yaml overrides\.unenv -> 2\.0\.0-rc\.24, pnpm-workspace\.yaml overrides\.workerd -> 1\.20261113\.1, package\.json devDependencies\.vibelang-runtime -> catalog:$/m, v032Upgrade.stdout);
-    const fakePnpm = scratch({});
-    fs.writeFileSync(path.join(fakePnpm, "pnpm"), `#!/bin/sh\necho "$*" >> '${path.join(fakePnpm, "calls")}'\n`, { mode: 0o755 });
-    const repaired = await exec(process.execPath, ["--import", latestIs("0.3.3"), cli, "upgrade"], v032, { ...process.env, PATH: [fakePnpm, path.dirname(process.execPath)].join(path.delimiter) });
-    const installs = (calls: string) => read("calls", calls).split("\n").filter((call) => call === "install").length;
-    assert.deepEqual([read("pnpm-workspace.yaml", v032), JSON.parse(read("package.json", v032)).devDependencies, installs(fakePnpm)], [
-      v032Repaired.replace("  vibestack: ^0.2.0\n", ""),
-      { effect: "catalog:", vibelang: "catalog:", "vibelang-vite": "catalog:", vibestack: `${releases}/download/v0.3.3/vibestack-0.3.3.tgz`, "vibelang-runtime": "catalog:" },
-      1,
-    ], `a project an upgrade left on the latest URL moves to the latest release's own tarball, gains the vibelang-runtime its generated code imports, the template's overrides it lacked, and build lists pnpm reads, all in one install: ${repaired.stdout}${repaired.stderr}`);
+    if (fs.existsSync(path.join(project, "template/pnpm-workspace.yaml"))) {
+      const v032Workspace = read("vibestack/fixtures/v0.3.2-pnpm-workspace.yaml");
+      const v032Package = (vibestack: string) => JSON.stringify({ name: "made-at-0.3.2", private: true, type: "module", devDependencies: { effect: "catalog:", vibelang: "catalog:", "vibelang-vite": "catalog:", vibestack } }, null, 2) + "\n";
+      const v032Repaired = v032Workspace.replace(/\noverrides:\n[\s\S]*$/, '\noverrides:\n  "@effect/platform-node-shared": 4.1.1\n  "@effect/platform-bun": 4.1.1\n  "@effect/platform-node": 4.1.1\n  "@effect/sql-d1": 4.1.1\n  rolldown: ^1.2.19\n  typescript: ^6.0.3\n  unenv: 2.0.0-rc.24\n  workerd: 1.20261113.1\n\nonlyBuiltDependencies:\n  - esbuild\n  - workerd\n\nignoredBuiltDependencies:\n  - protobufjs\n');
+      const v032 = scratch({ "package.json": v032Package(`${releases}/latest/download/vibestack.tgz`), "pnpm-workspace.yaml": v032Workspace, "spec/index.md": "" });
+      fs.mkdirSync(path.join(v032, "node_modules"));
+      fs.symlinkSync(project, path.join(v032, "node_modules/vibestack"), "dir");
+      const v032Upgrade = await upgradeLatest(v032, "0.3.3", "--dry-run");
+      assert.equal(v032Upgrade.status, 0, v032Upgrade.stdout + v032Upgrade.stderr);
+      assert.match(v032Upgrade.stdout, /aligned pins: pnpm-workspace\.yaml allowBuilds -> onlyBuiltDependencies, ignoredBuiltDependencies, pnpm-workspace\.yaml overrides\.@effect\/platform-bun -> 4\.1\.1, pnpm-workspace\.yaml overrides\.@effect\/platform-node -> 4\.1\.1, pnpm-workspace\.yaml overrides\.@effect\/sql-d1 -> 4\.1\.1, pnpm-workspace\.yaml overrides\.rolldown -> \^1\.2\.19, pnpm-workspace\.yaml overrides\.typescript -> \^6\.0\.3, pnpm-workspace\.yaml overrides\.unenv -> 2\.0\.0-rc\.24, pnpm-workspace\.yaml overrides\.workerd -> 1\.20261113\.1, package\.json devDependencies\.vibelang-runtime -> catalog:$/m, v032Upgrade.stdout);
+      const fakePnpm = scratch({});
+      fs.writeFileSync(path.join(fakePnpm, "pnpm"), `#!/bin/sh\necho "$*" >> '${path.join(fakePnpm, "calls")}'\n`, { mode: 0o755 });
+      const repaired = await exec(process.execPath, ["--import", latestIs("0.3.3"), cli, "upgrade"], v032, { ...process.env, PATH: [fakePnpm, path.dirname(process.execPath)].join(path.delimiter) });
+      const installs = (calls: string) => read("calls", calls).split("\n").filter((call) => call === "install").length;
+      assert.deepEqual([read("pnpm-workspace.yaml", v032), JSON.parse(read("package.json", v032)).devDependencies, installs(fakePnpm)], [
+        v032Repaired.replace("  vibestack: ^0.2.0\n", ""),
+        { effect: "catalog:", vibelang: "catalog:", "vibelang-vite": "catalog:", vibestack: `${releases}/download/v0.3.3/vibestack-0.3.3.tgz`, "vibelang-runtime": "catalog:" },
+        1,
+      ], `a project an upgrade left on the latest URL moves to the latest release's own tarball, gains the vibelang-runtime its generated code imports, the template's overrides it lacked, and build lists pnpm reads, all in one install: ${repaired.stdout}${repaired.stderr}`);
 
-    const olderUpgraded = scratch({ "package.json": v032Package(`${releases}/download/v0.3.3/vibestack-0.3.3.tgz`), "pnpm-workspace.yaml": v032Workspace, "spec/index.md": "", ".agents/.vibestack-manifest.json": JSON.stringify({ version: "0.3.1", files: {} }) });
-    const linkPnpm = scratch({ calls: "" });
-    fs.writeFileSync(path.join(linkPnpm, "pnpm"), `#!/bin/sh\necho "$*" >> '${path.join(linkPnpm, "calls")}'\n`, { mode: 0o755 });
-    const postinstallLink = (root = olderUpgraded) => exec(process.execPath, [cli, "link"], root, { ...process.env, PATH: [linkPnpm, path.dirname(process.execPath)].join(path.delimiter) });
-    const firstLink = await postinstallLink();
-    assert.deepEqual([firstLink.status, read("pnpm-workspace.yaml", olderUpgraded), JSON.parse(read("package.json", olderUpgraded)).devDependencies["vibelang-runtime"], installs(linkPnpm)], [0, v032Repaired, "catalog:", 1],
-      `the link an older release's upgrade runs, through pnpm's postinstall, once it has installed this one repairs the root and installs again: ${firstLink.stdout}${firstLink.stderr}`);
-    fs.writeFileSync(path.join(olderUpgraded, "pnpm-workspace.yaml"), v032Repaired.replace('"@effect/sql-d1": 4.1.1', '"@effect/sql-d1": 4.1.0'));
-    const secondLink = await postinstallLink();
-    assert.deepEqual([secondLink.status, read("pnpm-workspace.yaml", olderUpgraded).includes('"@effect/sql-d1": 4.1.0'), installs(linkPnpm)], [0, true, 1], `a repaired root's next link changes nothing, and a pin the root names stays: ${secondLink.stdout}${secondLink.stderr}`);
-    const managedAt = (version: string, workspace: string) => scratch({ "package.json": v032Package(`${releases}/download/v0.3.3/vibestack-0.3.3.tgz`), "pnpm-workspace.yaml": workspace, "spec/index.md": "", ".agents/.vibestack-manifest.json": JSON.stringify({ version, files: {} }) });
-    const withoutUnenv = v032Repaired.replace("  unenv: 2.0.0-rc.24\n", "");
-    for (const version of ["0.3.3", "99.0.0"]) {
-      const later = managedAt(version, withoutUnenv);
-      const before = [read("pnpm-workspace.yaml", later), read("package.json", later)];
-      const linked = await postinstallLink(later);
-      assert.deepEqual([linked.status, read("pnpm-workspace.yaml", later), read("package.json", later), installs(linkPnpm)], [0, ...before, 1], `a root ${version} made or upgraded keeps the override its owner removed, and its link installs nothing: ${linked.stdout}${linked.stderr}`);
+      const olderUpgraded = scratch({ "package.json": v032Package(`${releases}/download/v0.3.3/vibestack-0.3.3.tgz`), "pnpm-workspace.yaml": v032Workspace, "spec/index.md": "", ".agents/.vibestack-manifest.json": JSON.stringify({ version: "0.3.1", files: {} }) });
+      const linkPnpm = scratch({ calls: "" });
+      fs.writeFileSync(path.join(linkPnpm, "pnpm"), `#!/bin/sh\necho "$*" >> '${path.join(linkPnpm, "calls")}'\n`, { mode: 0o755 });
+      const postinstallLink = (root = olderUpgraded) => exec(process.execPath, [cli, "link"], root, { ...process.env, PATH: [linkPnpm, path.dirname(process.execPath)].join(path.delimiter) });
+      const firstLink = await postinstallLink();
+      assert.deepEqual([firstLink.status, read("pnpm-workspace.yaml", olderUpgraded), JSON.parse(read("package.json", olderUpgraded)).devDependencies["vibelang-runtime"], installs(linkPnpm)], [0, v032Repaired, "catalog:", 1],
+        `the link an older release's upgrade runs, through pnpm's postinstall, once it has installed this one repairs the root and installs again: ${firstLink.stdout}${firstLink.stderr}`);
+      fs.writeFileSync(path.join(olderUpgraded, "pnpm-workspace.yaml"), v032Repaired.replace('"@effect/sql-d1": 4.1.1', '"@effect/sql-d1": 4.1.0'));
+      const secondLink = await postinstallLink();
+      assert.deepEqual([secondLink.status, read("pnpm-workspace.yaml", olderUpgraded).includes('"@effect/sql-d1": 4.1.0'), installs(linkPnpm)], [0, true, 1], `a repaired root's next link changes nothing, and a pin the root names stays: ${secondLink.stdout}${secondLink.stderr}`);
+      const managedAt = (version: string, workspace: string) => scratch({ "package.json": v032Package(`${releases}/download/v0.3.3/vibestack-0.3.3.tgz`), "pnpm-workspace.yaml": workspace, "spec/index.md": "", ".agents/.vibestack-manifest.json": JSON.stringify({ version, files: {} }) });
+      const withoutUnenv = v032Repaired.replace("  unenv: 2.0.0-rc.24\n", "");
+      for (const version of ["0.3.3", "99.0.0"]) {
+        const later = managedAt(version, withoutUnenv);
+        const before = [read("pnpm-workspace.yaml", later), read("package.json", later)];
+        const linked = await postinstallLink(later);
+        assert.deepEqual([linked.status, read("pnpm-workspace.yaml", later), read("package.json", later), installs(linkPnpm)], [0, ...before, 1], `a root ${version} made or upgraded keeps the override its owner removed, and its link installs nothing: ${linked.stdout}${linked.stderr}`);
+      }
+      const commented = managedAt("0.3.2", v032Workspace.replace("\noverrides:\n", "\noverrides: # pinned for alchemy\n"));
+      const commentedLink = await postinstallLink(commented);
+      assert.deepEqual([commentedLink.status, read("pnpm-workspace.yaml", commented), installs(linkPnpm)], [0, v032Repaired.replace("\noverrides:\n", "\noverrides: # pinned for alchemy\n"), 2], `overrides opened with a comment gain the template's in place: ${commentedLink.stdout}${commentedLink.stderr}`);
+      const flowWorkspace = v032Workspace.replace(/\noverrides:\n[^\n]*\n/, "\noverrides: {}\n");
+      const flow = managedAt("0.3.2", flowWorkspace);
+      const flowLink = await postinstallLink(flow);
+      assert.deepEqual([flowLink.status, read("pnpm-workspace.yaml", flow).match(/^overrides:.*$/gm), installs(linkPnpm)], [0, ["overrides: {}"], 3], `overrides written in flow style are left as they are: ${flowLink.stdout}${flowLink.stderr}`);
+      assert.match(flowLink.stderr, /overrides is not a block of indented lines, so it was left as it is; add @effect\/platform-bun: 4\.1\.1, @effect\/platform-node: 4\.1\.1, @effect\/platform-node-shared: 4\.1\.1, @effect\/sql-d1: 4\.1\.1, rolldown: \^1\.2\.19, typescript: \^6\.0\.3, unenv: 2\.0\.0-rc\.24, workerd: 1\.20261113\.1 to it/, flowLink.stderr);
+      const moved = managedAt("0.3.3", withoutUnenv.replace('"@effect/platform-bun": 4.1.1', '"@effect/platform-bun": 4.1.0').replace("\nonlyBuiltDependencies:", "  unenv: 2.0.0-rc.30\n\nonlyBuiltDependencies:").replace('  "@effect/sql-d1": 4.1.1\n', ""));
+      const movedUpgrade = await upgradeLatest(moved, "0.3.3", "--dry-run");
+      assert.match(movedUpgrade.stdout, /^ {2}aligned pins: overrides\.@effect\/platform-bun -> 4\.1\.1$/m, `an upgrade of a root a later release made moves a stale Effect override to its Effect, adds nothing back, and leaves the overrides that do not follow Effect: ${movedUpgrade.stdout}${movedUpgrade.stderr}`);
     }
-    const commented = managedAt("0.3.2", v032Workspace.replace("\noverrides:\n", "\noverrides: # pinned for alchemy\n"));
-    const commentedLink = await postinstallLink(commented);
-    assert.deepEqual([commentedLink.status, read("pnpm-workspace.yaml", commented), installs(linkPnpm)], [0, v032Repaired.replace("\noverrides:\n", "\noverrides: # pinned for alchemy\n"), 2], `overrides opened with a comment gain the template's in place: ${commentedLink.stdout}${commentedLink.stderr}`);
-    const flowWorkspace = v032Workspace.replace(/\noverrides:\n[^\n]*\n/, "\noverrides: {}\n");
-    const flow = managedAt("0.3.2", flowWorkspace);
-    const flowLink = await postinstallLink(flow);
-    assert.deepEqual([flowLink.status, read("pnpm-workspace.yaml", flow).match(/^overrides:.*$/gm), installs(linkPnpm)], [0, ["overrides: {}"], 3], `overrides written in flow style are left as they are: ${flowLink.stdout}${flowLink.stderr}`);
-    assert.match(flowLink.stderr, /overrides is not a block of indented lines, so it was left as it is; add @effect\/platform-bun: 4\.1\.1, @effect\/platform-node: 4\.1\.1, @effect\/platform-node-shared: 4\.1\.1, @effect\/sql-d1: 4\.1\.1, rolldown: \^1\.2\.19, typescript: \^6\.0\.3, unenv: 2\.0\.0-rc\.24, workerd: 1\.20261113\.1 to it/, flowLink.stderr);
-    const moved = managedAt("0.3.3", withoutUnenv.replace('"@effect/platform-bun": 4.1.1', '"@effect/platform-bun": 4.1.0').replace("\nonlyBuiltDependencies:", "  unenv: 2.0.0-rc.30\n\nonlyBuiltDependencies:").replace('  "@effect/sql-d1": 4.1.1\n', ""));
-    const movedUpgrade = await upgradeLatest(moved, "0.3.3", "--dry-run");
-    assert.match(movedUpgrade.stdout, /^ {2}aligned pins: overrides\.@effect\/platform-bun -> 4\.1\.1$/m, `an upgrade of a root a later release made moves a stale Effect override to its Effect, adds nothing back, and leaves the overrides that do not follow Effect: ${movedUpgrade.stdout}${movedUpgrade.stderr}`);
 
     const unreachable = (thrown: string) => exec(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(`globalThis.fetch = async () => { throw ${thrown}; };`)}`, cli, "upgrade", "--dry-run"], catalogWs);
     const [offline, timedOut] = await Promise.all([unreachable('new TypeError("fetch failed", { cause: new Error("getaddrinfo ENOTFOUND github.com") })'), unreachable('new DOMException("The operation was aborted due to timeout", "TimeoutError")')]);

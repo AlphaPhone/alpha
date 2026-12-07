@@ -67,23 +67,23 @@ export function specCommand(root: string, args: string[], options?: SpecCommandO
     ? [
         path.join(root, "packages", "vibestack", "dist", "spec.js"),
         path.join(root, "packages", "vibestack", "src", "spec.ts"),
-        path.resolve(STUDIO_ROOT, "..", "..", "dist", "spec.js"),
-        path.resolve(STUDIO_ROOT, "..", "spec.ts"),
       ]
     : [
         path.join(root, "packages", "vibestack", "src", "spec.ts"),
         path.join(root, "packages", "vibestack", "dist", "spec.js"),
-        path.resolve(STUDIO_ROOT, "..", "spec.ts"),
-        path.resolve(STUDIO_ROOT, "..", "..", "dist", "spec.js"),
       ];
   const monorepoSiblingCandidates = options?.includeMonorepoSibling === false
     ? []
     : BUNDLED
       ? [
+          path.resolve(STUDIO_ROOT, "..", "..", "dist", "spec.js"),
+          path.resolve(STUDIO_ROOT, "..", "spec.ts"),
           path.resolve(STUDIO_ROOT, "..", "vibestack", "dist", "spec.js"),
           path.resolve(STUDIO_ROOT, "..", "vibestack", "src", "spec.ts"),
         ]
       : [
+          path.resolve(STUDIO_ROOT, "..", "spec.ts"),
+          path.resolve(STUDIO_ROOT, "..", "..", "dist", "spec.js"),
           path.resolve(STUDIO_ROOT, "..", "vibestack", "src", "spec.ts"),
           path.resolve(STUDIO_ROOT, "..", "vibestack", "dist", "spec.js"),
         ];
