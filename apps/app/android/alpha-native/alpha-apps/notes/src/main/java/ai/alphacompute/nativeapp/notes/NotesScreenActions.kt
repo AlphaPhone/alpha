@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal const val NOTES_SEARCH_LABEL = "Search your notes"
+private const val NOTES_EDITOR_CONTROL_LIMIT = 60
 
 internal sealed interface NotesScreenControl {
     sealed class Fixed(val label: String) : NotesScreenControl
@@ -18,16 +19,17 @@ internal sealed interface NotesScreenControl {
     data object ADD_ITEM : Fixed("List item")
     data class Tint(val tint: NoteTint) : Fixed("${tint.label} tint")
     data class ChecklistField(val itemId: String) : NotesScreenControl
+    data class ChecklistToggle(val itemId: String, val checked: Boolean) : NotesScreenControl
 }
 
 class NotesScreenFrame internal constructor(
     internal val state: NotesUiState,
     internal val visible: Set<NotesScreenControl>,
-    internal val confirmsTint: suspend (NotesUiState, NotesScreenControl.Tint) -> Boolean,
+    internal val confirmsControl: suspend (NotesUiState, NotesScreenControl) -> Boolean,
 )
 
 internal class NotesScreenFrames(
-    private val confirmsTint: suspend (NotesUiState, NotesScreenControl.Tint) -> Boolean = { _, _ -> false },
+    private val confirmsControl: suspend (NotesUiState, NotesScreenControl) -> Boolean = { _, _ -> false },
 ) {
     private var current: NotesScreenFrame? = null
     private val covers = mutableSetOf<Any>()
@@ -41,7 +43,7 @@ internal class NotesScreenFrames(
         if (state == null || covers.isNotEmpty()) {
             current = null
         } else if (current?.state !== state || current?.visible != visible) {
-            current = NotesScreenFrame(state, visible, confirmsTint)
+            current = NotesScreenFrame(state, visible, confirmsControl)
         }
         return current
     }
@@ -53,6 +55,9 @@ internal fun notesLayoutLabel(isGridMode: Boolean) =
 internal fun pinNoteLabel(pinned: Boolean) = if (pinned) "Unpin note" else "Pin note"
 
 internal fun checklistItemLabel(index: Int) = "Checklist item ${index + 1}"
+
+internal fun checklistToggleLabel(index: Int, checked: Boolean) =
+    "${if (checked) "Uncheck" else "Check"} item ${index + 1}"
 
 internal val NoteEntry.showsBodyEditor: Boolean
     get() = checklist.isEmpty() || body.isNotEmpty()
@@ -113,6 +118,17 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                         uiState.value.editingNote?.checklist?.firstOrNull { it.id == item.id }?.text == value
                     })
                 }
+                val toggle = NotesScreenControl.ChecklistToggle(item.id, item.checked)
+                if (toggle in visible) {
+                    add(ScreenControl.Button(checklistToggleLabel(index, item.checked)) {
+                        if (runCatching { toggleChecklistItem(note.id, item.id) }.isFailure) return@Button null
+                        val updated = uiState.value
+                        val changed = toggle.copy(checked = !item.checked)
+                        val shown = updated.editingNote
+                        if (shown?.id != note.id || shown.checklist.none { it.id == item.id && it.checked == changed.checked }) false
+                        else if (frame.confirmsControl(updated, changed)) true else null
+                    })
+                }
             }
         }
         val tints = NoteTint.entries.mapNotNull { tint ->
@@ -123,10 +139,11 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                 val updated = uiState.value
                 val shown = updated.editingNote
                 if (shown?.id != note.id || shown.tint != tint) false
-                else if (frame.confirmsTint(updated, control)) true else null
+                else if (frame.confirmsControl(updated, control)) true else null
             }
         }
-        return (controls.take(16) + tints).takeIf { it.isNotEmpty() }?.let { ScreenSurface("notes", "notes-editor", it) }
+        return (controls.take(NOTES_EDITOR_CONTROL_LIMIT - tints.size) + tints)
+            .takeIf { it.isNotEmpty() }?.let { ScreenSurface("notes", "notes-editor", it) }
     }
     val controls = buildList {
         add(ScreenControl.Field(NOTES_SEARCH_LABEL) { value ->

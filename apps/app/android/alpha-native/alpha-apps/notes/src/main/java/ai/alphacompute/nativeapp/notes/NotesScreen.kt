@@ -666,8 +666,8 @@ private fun NoteEditorScreen(
                 items(note.uncheckedItems, key = { it.id }) { item ->
                     ChecklistEditorRow(
                         item = item,
-                        label = checklistItemLabel(checklistOrder.getValue(item.id)),
-                        onFieldPlaced = { onControlPlaced(NotesScreenControl.ChecklistField(item.id), it) },
+                        index = checklistOrder.getValue(item.id),
+                        onControlPlaced = onControlPlaced,
                         onToggle = { onToggleChecklistItem(item.id) },
                         onTextChange = { onUpdateChecklistItemText(item.id, it) },
                         onRemove = { onRemoveChecklistItem(item.id) },
@@ -715,8 +715,8 @@ private fun NoteEditorScreen(
                     items(note.checkedItems, key = { it.id }) { item ->
                         ChecklistEditorRow(
                             item = item,
-                            label = checklistItemLabel(checklistOrder.getValue(item.id)),
-                            onFieldPlaced = { onControlPlaced(NotesScreenControl.ChecklistField(item.id), it) },
+                            index = checklistOrder.getValue(item.id),
+                            onControlPlaced = onControlPlaced,
                             onToggle = { onToggleChecklistItem(item.id) },
                             onTextChange = { onUpdateChecklistItemText(item.id, it) },
                             onRemove = { onRemoveChecklistItem(item.id) },
@@ -822,8 +822,8 @@ private fun NotesCover(onCoverChanged: (Any, Boolean) -> Unit) {
 @Composable
 private fun ChecklistEditorRow(
     item: ChecklistItem,
-    label: String,
-    onFieldPlaced: (LayoutCoordinates) -> Unit,
+    index: Int,
+    onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
     onToggle: () -> Unit,
     onTextChange: (String) -> Unit,
     onRemove: () -> Unit,
@@ -835,6 +835,9 @@ private fun ChecklistEditorRow(
         Checkbox(
             checked = item.checked,
             onCheckedChange = { onToggle() },
+            modifier = Modifier
+                .semantics { contentDescription = checklistToggleLabel(index, item.checked) }
+                .onGloballyPositioned { onControlPlaced(NotesScreenControl.ChecklistToggle(item.id, item.checked), it) },
         )
         Box(modifier = Modifier.weight(1f)) {
             if (item.text.isEmpty()) {
@@ -854,8 +857,8 @@ private fun ChecklistEditorRow(
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .semantics { contentDescription = label }
-                    .onGloballyPositioned(onFieldPlaced),
+                    .semantics { contentDescription = checklistItemLabel(index) }
+                    .onGloballyPositioned { onControlPlaced(NotesScreenControl.ChecklistField(item.id), it) },
             )
         }
         IconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {

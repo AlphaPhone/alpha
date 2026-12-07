@@ -33,11 +33,15 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private lateinit var database: AlphaNotesDatabase
     private lateinit var store: NotesStore
     private var isActivityResumed by mutableStateOf(false)
-    private val displayedNotes = MutableStateFlow<NotesUiState?>(null)
+    private var displayedNotes: NotesUiState? = null
+    private val drawnScreen = MutableStateFlow<NotesScreenFrame?>(null)
     private val placedControls = mutableMapOf<NotesScreenControl, Placement>()
     private val screenFrames = NotesScreenFrames { expected, control ->
-        val drawn = displayedNotes.first { it === expected || store.uiState.value !== expected }
-        drawn === expected && currentScreen()?.visible?.contains(control) == true
+        drawnScreen.first { drawn ->
+            (drawn != null && drawn.state === expected && control in drawn.visible) || store.uiState.value !== expected
+        }
+        val drawn = currentScreen()
+        drawn != null && drawn.state === expected && control in drawn.visible
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -98,7 +102,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onAppendAlphaAnalysis = store::appendAnalysisToNote,
                 )
                 SideEffect {
-                    displayedNotes.value = uiState
+                    displayedNotes = uiState
                     currentScreen()
                 }
             }
@@ -141,20 +145,27 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     override fun currentScreen(): NotesScreenFrame? {
-        val state = displayedNotes.value?.takeIf { it === store.uiState.value }
+        val state = displayedNotes?.takeIf { it === store.uiState.value }
         placedControls.entries.removeAll { (control, placed) ->
-            control is NotesScreenControl.ChecklistField && !placed.coordinates.isAttached
+            (control is NotesScreenControl.ChecklistField || control is NotesScreenControl.ChecklistToggle) &&
+                !placed.coordinates.isAttached
         }
         val visible = if (state == null) emptySet() else placedControls.filterValues { placed ->
             placed.noteId == state.editingNoteId && placed.coordinates.isAttached &&
                 !placed.coordinates.boundsInRoot().isEmpty
         }.keys
-        return screenFrames.capture(state, visible).also(::screenRendered)
+        return screenFrames.capture(state, visible).also { frame ->
+            screenRendered(frame)
+            drawnScreen.value = frame
+        }
     }
 
     override fun describeScreen(state: NotesScreenFrame) = store.notesScreenSurface(state)
 
     private fun controlPlaced(control: NotesScreenControl, noteId: String?, coordinates: LayoutCoordinates) {
+        if (control is NotesScreenControl.ChecklistToggle) {
+            placedControls.remove(control.copy(checked = !control.checked))
+        }
         placedControls[control] = Placement(noteId, coordinates)
         currentScreen()
     }

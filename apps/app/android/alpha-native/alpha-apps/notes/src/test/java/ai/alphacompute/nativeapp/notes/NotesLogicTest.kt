@@ -248,7 +248,15 @@ class NotesLogicTest {
         val assistant = Any()
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
         var drawTint = false
-        val frames = NotesScreenFrames { state, control -> drawTint && state.editingNote?.tint == control.tint }
+        var drawnToggle: NotesScreenControl.ChecklistToggle? = null
+        val frames = NotesScreenFrames { state, control ->
+            when (control) {
+                is NotesScreenControl.Tint -> drawTint && state.editingNote?.tint == control.tint
+                is NotesScreenControl.ChecklistToggle -> control == drawnToggle &&
+                    state.editingNote?.checklist?.any { it.id == control.itemId && it.checked == control.checked } == true
+                else -> false
+            }
+        }
         var placed: Set<NotesScreenControl> = setOf(NotesScreenControl.NEW_NOTE)
         fun frame() = frames.capture(store.uiState.value, placed)
         fun offer() = actions.offer(assistant, frame())
@@ -315,14 +323,42 @@ class NotesLogicTest {
         placed = setOf(NotesScreenControl.ADD_ITEM)
         assertTrue(perform(requireNotNull(offer()).id("List item"), ScreenInput.Press))
         val checklist = persistence.loadAll().single { it.id == noteId }.checklist
-        placed = setOf(NotesScreenControl.BACK, NotesScreenControl.ChecklistField(checklist[1].id))
+        val unchecked = NotesScreenControl.ChecklistToggle(checklist[1].id, checked = false)
+        val checked = unchecked.copy(checked = true)
+        placed = setOf(
+            NotesScreenControl.BACK,
+            NotesScreenControl.ChecklistField(checklist[1].id),
+            unchecked,
+        )
         val drawnChecklist = requireNotNull(offer())
-        assertEquals(setOf("Back", "Checklist item 2"), drawnChecklist.targets.map { it.label }.toSet())
+        assertEquals(
+            setOf("Back" to "button", "Checklist item 2" to "field", "Check item 2" to "button"),
+            drawnChecklist.targets.map { it.label to it.role }.toSet(),
+        )
         assertTrue(perform(drawnChecklist.id("Checklist item 2"), ScreenInput.Fill("Pack the adapter")))
+        assertFalse(perform(drawnChecklist.id("Check item 2"), ScreenInput.Press))
+        drawnToggle = checked
+        assertTrue(perform(requireNotNull(offer()).id("Check item 2"), ScreenInput.Press))
+        val withCompletedRow = persistence.loadAll().single { it.id == noteId }
+        assertEquals(listOf(checked.itemId), withCompletedRow.checkedItems.map { it.id })
+        assertEquals(listOf(checklist[0].id, checklist[2].id), withCompletedRow.uncheckedItems.map { it.id })
+
+        placed = (placed - unchecked) + checked
+        drawnToggle = unchecked
+        val completed = requireNotNull(offer())
+        assertTrue(perform(completed.id("Uncheck item 2"), ScreenInput.Press))
+        assertTrue(persistence.loadAll().single { it.id == noteId }.checkedItems.isEmpty())
+
+        placed = (placed - checked) + unchecked
+        drawnToggle = null
+        val visibleBeforeMovingOffscreen = requireNotNull(offer())
+        assertNull(actions.perform(assistant, frame(), visibleBeforeMovingOffscreen.id("Check item 2"), ScreenInput.Press))
         val settled = persistence.loadAll().single { it.id == noteId }
+        assertEquals(withCompletedRow.checklist, settled.checklist)
         assertEquals(listOf("A locally saved example", "Pack the adapter", ""), settled.checklist.map { it.text })
         placed = setOf(NotesScreenControl.BACK, NotesScreenControl.ChecklistField(checklist[0].id))
         assertFalse(perform(drawnChecklist.id("Checklist item 2"), ScreenInput.Fill("Retired checklist field")))
+        assertEquals(setOf("Back", "Checklist item 1"), requireNotNull(offer()).targets.map { it.label }.toSet())
 
         val registeredBack = requireNotNull(offer())
         assertTrue(perform(registeredBack.id("Back"), ScreenInput.Press))

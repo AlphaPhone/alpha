@@ -47,8 +47,9 @@ final class AlphaNativeScreen {
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
     private static final int MAX_FIELD_LENGTH = 4_000;
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
-    private static final int NATIVE_NOTES_CONTROL_LIMIT = 20;
+    private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
+    private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
 
     private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
         String view() { return name.toLowerCase(Locale.ROOT); }
@@ -211,7 +212,8 @@ final class AlphaNativeScreen {
                 || (panel != null && app.layers().containsKey(layer)
                     && "button".equals(control.role()) && panel.admitsPress(control.label()))
                 || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-editor".equals(layer)
-                    && "field".equals(control.role()) && CHECKLIST_FIELD.matcher(control.label()).matches()));
+                    && (("field".equals(control.role()) && CHECKLIST_FIELD.matcher(control.label()).matches())
+                        || ("button".equals(control.role()) && CHECKLIST_TOGGLE.matcher(control.label()).matches()))));
         }
 
         private static String consequence(App app, String layer, Control control) {

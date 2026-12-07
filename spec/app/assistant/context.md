@@ -531,7 +531,11 @@ Notes list and editor, the elected Alpha assistant and Notes verify each
 other's app identity and signer. The list offers its search, layout and
 New note controls. The editor offers visible Title, Note, Back and More
 options controls, along with Pin note or Unpin note, Add checklist, the
-List item button and numbered fields for checklist items when drawn. The
+List item button, and numbered fields and Check item or Uncheck item
+buttons for each visible checklist row. A press autosaves that row with
+the same behavior as tapping its checkbox. The receipt confirms the new
+checkmark only while that same row is drawn in the same editor. If the
+row moves out of view and cannot be confirmed, the receipt says so. The
 editor labels each visible tint swatch. Ask Alpha can press an unselected
 swatch, and the receipt waits for that tint in the same drawn editor.
 New note, pinning, checklist and tint changes, and the autosaving fields require review.
