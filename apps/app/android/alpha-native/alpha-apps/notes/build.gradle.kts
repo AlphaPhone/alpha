@@ -12,7 +12,7 @@ android {
         applicationId = "ai.alphacompute.native.notes"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
+        versionCode = rootProject.extra["alphaVersionCode"] as Int
         versionName = "1.0.0"
     }
 
