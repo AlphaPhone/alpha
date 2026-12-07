@@ -186,6 +186,7 @@ describe('polyglot Studio deviceView (spec/index.md, "Story: Preview the app")',
     const root = makeTempDir("studio-cap-");
     writeFiles(root, {
       "package.json": JSON.stringify({ name: "cap-app", scripts: { cli: "node packages/cli/src/main.ts" } }),
+      "packages/cli/src/commands/device.ts": "export {}\n",
       "apps/app/package.json": JSON.stringify({ name: "app" }),
       "apps/app/capacitor.config.ts": 'export default { appId: "dev.vibestack.app", appName: "App" };\n',
     });

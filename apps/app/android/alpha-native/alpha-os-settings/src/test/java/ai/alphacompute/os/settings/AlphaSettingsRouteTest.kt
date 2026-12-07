@@ -260,7 +260,7 @@ class AlphaSettingsRouteTest {
     }
 
     @Test
-    fun localAiSectionParticipatesInHubAndDetailScreenActions() {
+    fun localAiSectionParticipatesInHubAndDetailScreenActions() = runTest {
         var route = AlphaSettingsRoute.HUB
         val visit = SettingsHubVisit(
             current = { route == AlphaSettingsRoute.HUB },
@@ -274,7 +274,7 @@ class AlphaSettingsRouteTest {
         val actions = ScreenActions<Any, SettingsHubFrame>(SettingsHubFrame::describe)
         val offer = requireNotNull(actions.offer(assistant, visit.frame()))
         val localAiTarget = offer.targets.single { it.label == "Local AI" }
-        assertTrue(actions.perform(assistant, visit.frame(), localAiTarget.id, ScreenInput.Press))
+        assertEquals(true, actions.perform(assistant, visit.frame(), localAiTarget.id, ScreenInput.Press))
         assertEquals(AlphaSettingsRoute.LOCAL_AI, route)
 
         val detailActions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
@@ -285,7 +285,7 @@ class AlphaSettingsRouteTest {
         val detailOffer = requireNotNull(detailActions.offer(assistant, detailVisit.frame()))
         assertEquals("settings-os-local-ai", detailOffer.layer)
         assertEquals("Back", detailOffer.targets.single().label)
-        assertTrue(detailActions.perform(assistant, detailVisit.frame(), detailOffer.targets.single().id, ScreenInput.Press))
+        assertEquals(true, detailActions.perform(assistant, detailVisit.frame(), detailOffer.targets.single().id, ScreenInput.Press))
         assertEquals(AlphaSettingsRoute.HUB, route)
     }
 }
