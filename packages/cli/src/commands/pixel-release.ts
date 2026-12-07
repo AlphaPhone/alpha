@@ -305,43 +305,44 @@ export async function uploadResumableFile(options: {
       const scratch = new Uint8Array(Math.min(total, chunkBytes));
       let offset = 0;
       let completed: Response | undefined;
+      let retriedOffset = -1;
       while (offset < total) {
         const end = Math.min(offset + chunkBytes, total);
         const chunk = await readChunk(handle, scratch, offset, end - offset);
         const response = await fetchImpl(location, {
           method: "PUT",
-          redirect: "error",
+          redirect: "manual",
           headers: {
             "Content-Length": String(chunk.byteLength),
             "Content-Range": `bytes ${offset}-${end - 1}/${total}`,
           },
           body: chunk,
         });
-        if (end < total) {
-          if (response.status !== 308) {
-            const detail = await responseSnippet(response);
-            throw new Error(`Private object upload failed (${response.status}): ${options.object}${detail}`);
-          }
+        if (response.status >= 300 && response.status < 400 && (response.status !== 308 || response.headers.has("location"))) {
+          await response.body?.cancel();
+          throw new Error(`Private object upload refused redirect (${response.status}): ${options.object}`);
+        }
+        if (response.status === 308) {
           await response.body?.cancel();
           const range = response.headers.get("range");
-          if (range) {
-            const match = /^bytes=0-([0-9]+)$/.exec(range.trim());
-            const nextOffset = match ? Number(match[1]) + 1 : -1;
-            if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset || nextOffset > end) {
-              throw new Error(`Private object upload returned invalid Range header (${range}): ${options.object}`);
-            }
-            offset = nextOffset;
-          } else {
-            offset = end;
+          const lastByte = range?.trim().match(/^bytes=0-([0-9]+)$/)?.[1];
+          const nextOffset = range === null ? 0 : Number(lastByte) + 1;
+          if (!Number.isSafeInteger(nextOffset) || nextOffset < offset || nextOffset > end || nextOffset === total) {
+            throw new Error(`Private object upload returned an invalid acknowledged range: ${options.object}`);
           }
-        } else {
-          if (!response.ok) {
-            const detail = await responseSnippet(response);
-            throw new Error(`Private object upload failed (${response.status}): ${options.object}${detail}`);
+          if (nextOffset === offset) {
+            if (retriedOffset === offset) throw new Error(`Private object upload made no progress: ${options.object}`);
+            retriedOffset = offset;
           }
-          completed = response;
-          offset = end;
+          offset = nextOffset;
+          continue;
         }
+        if (end !== total || (response.status !== 200 && response.status !== 201)) {
+          const detail = await responseSnippet(response);
+          throw new Error(`Private object upload failed (${response.status}): ${options.object}${detail}`);
+        }
+        completed = response;
+        offset = end;
       }
       if (!completed) throw new Error(`Private object upload ended without metadata: ${options.object}`);
       uploaded = completed;

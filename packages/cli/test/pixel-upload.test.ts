@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
 import { describe, expect, it } from "vitest";
 import { PIXEL_UPLOAD_CHUNK_BYTES, uploadResumableFile } from "../src/commands/pixel-release.ts";
 
@@ -82,46 +85,72 @@ describe('Chunked GCS resumable upload for Pixel release artifacts (spec/app/ima
     for (let i = 0; i < total; i += 1) payload[i] = (i * 31 + 7) & 0xff;
     const ranges: string[] = [];
     const received: Buffer[] = [];
-    const fetchImpl: typeof fetch = (_input, init) => {
-      const method = init?.method ?? "GET";
-      if (method === "POST") {
-        return Promise.resolve(new Response(null, { status: 200, headers: { location: uploadSession } }));
+    const object = "pixel-builds/1/1/sign/signed-target-files.zip";
+    let redirect = false;
+    let destinationRequests = 0;
+    let persisted = 0;
+    await using server = createServer(async (req, res) => {
+      if (req.url === "/elsewhere") {
+        destinationRequests++;
+        res.writeHead(400).end();
+        return;
       }
-      const headers = new Headers(init?.headers);
-      const contentRange = headers.get("content-range") ?? "";
-      ranges.push(contentRange);
-      const body = Buffer.from(init?.body as Uint8Array);
-      received.push(body);
-      const uploadedSoFar = received.reduce((sum, part) => sum + part.byteLength, 0);
-      if (uploadedSoFar < total) {
-        return Promise.resolve(new Response(null, { status: 308, headers: { range: `bytes=0-${uploadedSoFar - 1}` } }));
+      if (req.method === "POST") {
+        res.writeHead(200, { Location: uploadSession }).end();
+        return;
       }
-      return Promise.resolve(new Response(JSON.stringify({
-        bucket,
-        name: "pixel-builds/1/1/sign/signed-target-files.zip",
-        size: String(total),
-        generation: "9002",
-      }), { status: 200 }));
+      const data = await buffer(req);
+      ranges.push(String(req.headers["content-range"]));
+      if (redirect) {
+        res.writeHead(308, { Location: "/elsewhere", Range: `bytes=0-${data.length - 1}` }).end();
+        return;
+      }
+      if (ranges.length === 1) {
+        res.writeHead(308).end();
+        return;
+      }
+      const accepted = persisted === chunkSize * 2 ? data.subarray(0, 8) : data;
+      received.push(accepted);
+      persisted += accepted.length;
+      if (persisted < total) {
+        res.writeHead(308, { Range: `bytes=0-${persisted - 1}` }).end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+        bucket, name: object, size: String(persisted), generation: "9002",
+      }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a TCP port");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const fetchImpl: typeof fetch = (input, init) => {
+      const target = new URL(requestUrl(input));
+      return fetch(new URL(target.pathname + target.search, origin), init);
     };
 
     await withTempFile(payload, async (file) => {
-      const stored = await uploadResumableFile({
-        file,
-        bucket,
-        object: "pixel-builds/1/1/sign/signed-target-files.zip",
+      const options = {
+        file, bucket, object, fetchImpl, chunkBytes: chunkSize,
         authorization: () => Promise.resolve({ Authorization: "Bearer secret-token" }),
-        fetchImpl,
-        chunkBytes: chunkSize,
-      });
+      };
+      const stored = await uploadResumableFile(options);
       expect(ranges).toEqual([
+        `bytes 0-${chunkSize - 1}/${total}`,
         `bytes 0-${chunkSize - 1}/${total}`,
         `bytes ${chunkSize}-${chunkSize * 2 - 1}/${total}`,
         `bytes ${chunkSize * 2}-${total - 1}/${total}`,
+        `bytes ${chunkSize * 2 + 8}-${total - 1}/${total}`,
       ]);
       expect(Buffer.concat(received).equals(payload)).toBe(true);
       expect(stored.bytes).toBe(total);
       expect(stored.generation).toBe("9002");
       expect(stored.sha256).toBe(createHash("sha256").update(payload).digest("hex"));
+
+      redirect = true;
+      await expect(uploadResumableFile(options)).rejects.toThrow();
+      expect(destinationRequests).toBe(0);
     });
   });
 
