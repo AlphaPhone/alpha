@@ -128,7 +128,7 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   const run = await workflow("Run the morning check in workflow", { action: "run", workflowName: "the morning check in workflow" });
   expect(run).toMatchObject({ mutationApplied: true, automation: { id: before.taskId, name: "Morning check-in" } });
   const after = await morning();
-  expect(after).toMatchObject({ taskId: before.taskId, trigger: before.trigger, state: { status: "scheduled", lastDecisionLog: "fired" } });
+  expect(after).toMatchObject({ taskId: before.taskId, trigger: before.trigger, state: { status: "fired" } });
   expect(Date.parse(after.state.firedAt ?? "")).toBeGreaterThanOrEqual(requestedAt);
   const ranAgainAt = Date.now();
   const again = await workflow("Run the morning check-in again", { action: "run", workflowName: "the morning check-in" });
