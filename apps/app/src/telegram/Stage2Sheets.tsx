@@ -280,18 +280,21 @@ export function PeerProfileSheet({
                         })}
                       </ListGroup>
                     </div>
-                    {active?.nextMembersOffset !== undefined ? (
-                      <div className="flex justify-center">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          loading={loading}
-                          onClick={() => onLoadMoreMembers(target.peer, active.nextMembersOffset!)}
-                        >
-                          Load more members
-                        </Button>
-                      </div>
-                    ) : null}
+                    {active?.nextMembersOffset !== undefined ? (() => {
+                      const offset = active.nextMembersOffset;
+                      return (
+                        <div className="flex justify-center">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            loading={loading}
+                            onClick={() => onLoadMoreMembers(target.peer, offset)}
+                          >
+                            Load more members
+                          </Button>
+                        </div>
+                      );
+                    })() : null}
                   </div>
                 ) : !loading ? (
                   <p className="px-1 text-xs text-muted-foreground">No members listed.</p>

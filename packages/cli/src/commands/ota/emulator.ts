@@ -5,7 +5,7 @@ import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { scheduler } from "node:timers/promises";
+import { sleepMs as waitMs } from "../../lib/sleep.ts";
 import { promisify } from "node:util";
 import { resolveAndroidAvdHome } from "../alpha-next-emulator.ts";
 import { resolveAndroidSdkRoot } from "../alpha-next-validate.ts";
@@ -41,7 +41,7 @@ const SAFE_PRIVATE_PATH = /^[A-Za-z0-9._/-]+$/;
 const execFileAsync = promisify(execFile);
 
 function sleepMs(ms: number): Promise<void> {
-  return scheduler.wait(ms);
+  return waitMs(ms);
 }
 
 function sha256File(filePath: string): string {

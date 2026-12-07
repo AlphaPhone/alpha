@@ -2218,9 +2218,10 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
   }, [messages]);
   const openPhoto = useCallback((src: string, name: string) => setPhotoPreview({ src, name }), []);
   const openDocument = useCallback((message: TelegramMessage) => {
-    if (message.media === undefined) return;
-    setOpenedDocument({ chat: state.chat, messageId: message.id, media: message.media });
-    run(runtime, (d) => d.readMedia(state.chat, message.id, message.media!.id));
+    const { media } = message;
+    if (media === undefined) return;
+    setOpenedDocument({ chat: state.chat, messageId: message.id, media });
+    run(runtime, (d) => d.readMedia(state.chat, message.id, media.id));
   }, [runtime, state.chat]);
   const closeChatSearch = useCallback(() => {
     setChatSearch(undefined);

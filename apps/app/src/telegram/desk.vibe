@@ -238,8 +238,9 @@ function contextOf(shown: TelegramShown): MessagingContextSnapshot {
 }
 
 function mergePeerProfile(prev: TelegramPeerProfile | undefined, loaded: TelegramPeerProfile, chat: string, append: boolean): TelegramPeerProfile {
-  const mergedMembers = append && prev !== undefined && prev.chat === chat && prev.members !== undefined && loaded.members !== undefined
-    ? [...prev.members, ...loaded.members.filter((one) => !prev.members!.some((kept) => kept.id === one.id))]
+  const prevMembers = prev?.members
+  const mergedMembers = append && prev !== undefined && prev.chat === chat && prevMembers !== undefined && loaded.members !== undefined
+    ? [...prevMembers, ...loaded.members.filter((one) => !prevMembers.some((kept) => kept.id === one.id))]
     : loaded.members
   return mergedMembers === undefined ? loaded : { ...loaded, members: mergedMembers }
 }

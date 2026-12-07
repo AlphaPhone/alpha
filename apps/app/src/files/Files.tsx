@@ -2,7 +2,7 @@
 import { Alert, AppHeader, Button, Checkbox, Chip, cn, Dialog, DialogContent, DialogTitle, dockClearance, EmptyState, FilesCard, filesCardCancel, FilesRow, FilesSelectionBar, focusRing, Input, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Progress, SearchField, Sheet, SheetContent, Spinner } from "@repo/ui";
 import { Effect, Exit, Option, type Layer, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, AudioLines, Calendar, Check, ChevronLeft, Copy, Download, Ellipsis, File, FileArchive, FileText, Folder, FolderInput, FolderLock, HardDrive, Image, Info, LayoutGrid, Menu as Rows, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Type, Video, X, type LucideIcon } from "lucide-react";
-import { Fragment, memo, useCallback, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactNode, type RefCallback, type RefObject, type SetStateAction } from "react";
+import { createElement, Fragment, memo, useCallback, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactNode, type RefCallback, type RefObject, type SetStateAction } from "react";
 import { type Event as FilesEvent, type Files as FilesState, Machine, type Order } from "../../gen/app__files.effect.vibe";
 import { ahead, backLayer, browse, canOpenTrash, chosen, closeTrash, detailed, enabled, grouped, empty, filled, freeForDirectRead, step, trashShows } from "../../gen/app__files.ts";
 import { useMachine } from "../../gen/app__files.react.ts";
@@ -475,7 +475,7 @@ const Listing = memo(function Listing({ runtime, state, sorted, marks, selecting
         const open = item.kind === "Folder" ? ({ type: "openFolder", target: item.id } as const) : ({ type: "view", file: item } as const);
         const selectable = owner(toggle);
         const selected = marks.has(item.id);
-        const { icon: Icon, name: kind } = kindOf(item);
+        const { icon, name: kind } = kindOf(item);
         const detail = summaryOf(runtime, item, showFolder, today);
         const action = selecting ? toggle : open;
         const onClick = owner(action) ? () => tell(action) : undefined;
@@ -487,7 +487,7 @@ const Listing = memo(function Listing({ runtime, state, sorted, marks, selecting
               aria-description={[kind, detail].filter(Boolean).join(" · ")}
               name={item.name}
               detail={detail}
-              icon={<Icon />}
+              icon={createElement(icon)}
               chosen={selecting ? selected : undefined}
               disabled={!onClick}
               onClick={onClick}
@@ -709,9 +709,9 @@ function FilesSearchResults({ runtime, state, looked, day, clearFilter, clearBut
       {looked === "Found" && (
         <div role="group" aria-label="Found">
           {state.search.hits.map((hit) => {
-            const { icon: Icon, name: kind } = kindOf(hit);
+            const { icon, name: kind } = kindOf(hit);
             const detail = summaryOf(runtime, hit, true, new Date(day));
-            return <FilesRow key={hit.id} aria-label={hit.name} aria-description={[kind, detail].filter(Boolean).join(" · ")} name={hit.name} icon={<Icon />} detail={detail} disabled={!owner({ type: "view", file: hit })} onClick={() => tell({ type: "view", file: hit })} />;
+            return <FilesRow key={hit.id} aria-label={hit.name} aria-description={[kind, detail].filter(Boolean).join(" · ")} name={hit.name} icon={createElement(icon)} detail={detail} disabled={!owner({ type: "view", file: hit })} onClick={() => tell({ type: "view", file: hit })} />;
           })}
         </div>
       )}

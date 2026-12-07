@@ -65,6 +65,7 @@ export default {
         "vibestack/machine.ts",
         "vibestack/lsc-worker.ts",
         "vibestack/conform-worker.ts",
+        "vibestack/memory-preload.ts",
         "vibestack/remote/box.ts",
         "vibestack/*/test/*.test.ts",
         "vibestack/testing/test/fixture/*/src/*.{schema,contract}.{ts,vibe}"

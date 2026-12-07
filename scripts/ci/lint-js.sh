@@ -105,7 +105,7 @@ if [[ $parallel_light == true ]]; then
   (
     light_failed=0
     for scope in packages apps root; do
-      run_scope "$scope" 3072 || light_failed=1
+      run_scope "$scope" 4608 || light_failed=1
     done
     exit "$light_failed"
   ) &
