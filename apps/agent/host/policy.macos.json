@@ -3,7 +3,7 @@
   "actions": {
     "allowed": [
       "REPLY", "IGNORE", "NONE",
-      "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
+      "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
       "CALENDAR",
       "INBOX_READ", "INBOX_COMPOSE_EMAIL",
       "WORKFLOW",
