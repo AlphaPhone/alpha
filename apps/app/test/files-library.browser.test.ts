@@ -609,7 +609,7 @@ it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files to
 }, 75_000);
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/correction.md, "Story: Correct a page's edges"
-it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a searchable PDF review in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
+it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
   await page.viewport(390, 844);
   const standalone = surface === "standalone Files";
   const retained = "Private recognized scan text";

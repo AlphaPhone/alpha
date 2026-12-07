@@ -195,7 +195,7 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
             <Button ref={bindRotation} variant="secondary" className={scanButton} disabled={!canMove}
               data-alpha-thin-control={offersRotate ? scanCorrectionLayer : undefined} data-screen-press-receipt={offersRotate ? "" : undefined}
               data-screen-withheld={offersRotate ? undefined : ""} onClick={(event) => rotate(event.currentTarget, event.isTrusted)}>
-              <RotateCw />Rotate {draft.turns * 90}°
+              <RotateCw />{`Rotate ${draft.turns * 90}°`}
             </Button>
             {canRetry && <Button data-screen-withheld="" variant="secondary" className={scanButton} onClick={() => void send({ type: "tryAgain" }, From.owner)}>Try again</Button>}
           </div>
