@@ -354,8 +354,9 @@ class AlphaOsClient(
         }
     }
 
-    fun previewProfile(profileId: String) {
-        val preview = activeProfileManager.preview(profileId) ?: return
+    fun previewProfile(profileId: String, onlyWhenClosed: Boolean): ProfilePreviewState? {
+        if (onlyWhenClosed && _state.value.phoneUse.previewingProfile != null) return null
+        val preview = activeProfileManager.preview(profileId) ?: return null
         _state.update { current ->
             current.copy(
                 phoneUse = current.phoneUse.copy(
@@ -364,13 +365,15 @@ class AlphaOsClient(
                 ),
             )
         }
+        return preview
     }
 
-    fun dismissProfilePreview() {
-        activeProfileManager.dismissPreview()
+    fun dismissProfilePreview(visit: Long): Boolean {
+        if (_state.value.phoneUse.previewingProfile?.visit != visit || !activeProfileManager.dismissPreview(visit)) return false
         _state.update { current ->
             current.copy(phoneUse = current.phoneUse.copy(previewingProfile = null))
         }
+        return true
     }
 
     fun applyProfile(profileId: String) {
@@ -427,9 +430,10 @@ class AlphaOsClient(
         _state.update { it.copy(notifications = next) }
     }
 
-    fun setSmartBundlesEnabled(enabled: Boolean) {
+    fun setSmartBundlesEnabled(enabled: Boolean): Boolean {
         val next = notificationEngine.setSmartBundlesEnabled(enabled)
         _state.update { it.copy(notifications = next) }
+        return next.smartBundlesEnabled == enabled
     }
 
     fun setNotificationSummaryMode(mode: NotificationSummaryMode) {
@@ -525,9 +529,10 @@ class AlphaOsClient(
 
     // ---- Themes & Navigation ----
 
-    fun selectThemeMode(mode: AlphaThemeMode) {
-        val updated = activeThemeController.selectTheme(mode)
+    fun selectThemeMode(mode: AlphaThemeMode, localOnly: Boolean = false): Boolean {
+        val updated = activeThemeController.selectTheme(mode, localOnly)
         _state.update { it.copy(themes = updated) }
+        return updated.activeThemeMode == mode && (!localOnly || !updated.osOverlaysSupported)
     }
 
     fun selectNavPolicyMode(mode: NavPolicyMode) {

@@ -1,14 +1,18 @@
 // spec/app/notes/recording.md, "Story: Record a voice note"; spec/app/notes/recording.md, "Story: Discard a recording"; spec/app/notes/microphone.md, "The owner's screen reader hears Mic unavailable after asking to record while the browser denies the microphone"
 import { Button, cn } from "@repo/ui";
+import { Effect, Exit } from "effect";
 import { Check, Mic, Pause, Square } from "lucide-react";
-import { type ReactNode, type Ref, useCallback, useRef, useSyncExternalStore } from "react";
+import { type MouseEvent, type ReactNode, type Ref, useCallback, useRef, useSyncExternalStore } from "react";
 import { useMachine as useMic } from "../../gen/app__notes__microphone.react.ts";
 import { useMachine } from "../../gen/app__notes__recording.react.ts";
+import { Machine } from "../../gen/app__notes__recording.effect.vibe";
 import type { Event } from "../../gen/app__notes__recording.ts";
 import { useMachine as useVoice } from "../../gen/app__notes__voice.react.ts";
 import { NoteDevice } from "../platform/index.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
-import { RecordingDisplay, control, levelCount } from "./recording.vibe";
+import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { RecordingDisplay, control, levelCount, sameTake, type RecorderVisit } from "./recording.vibe";
 import { From } from "../runtime/index.vibe";
 
 function elapsed(seconds: number): string {
@@ -21,6 +25,26 @@ function elapsed(seconds: number): string {
 }
 
 const actionClass = "h-auto min-h-14 min-w-0 flex-1 whitespace-normal rounded-lg px-4 py-3 text-md in-data-[alpha-title-row]:flex-none";
+const motionLayer = "notes-recording-active";
+const discardReviewLayer = "notes-recording-discard-review";
+type Motion = "pause" | "resume";
+
+function readRecorder(runtime: Alpha["runtime"]) {
+  return runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+}
+
+function captureKeep(runtime: Alpha["runtime"], button: HTMLButtonElement) {
+  const warning = button.closest("[data-alpha-recorder-discard]");
+  const pane = warning?.closest(`[data-alpha-thin-layer="${discardReviewLayer}"]`);
+  const before = readRecorder(runtime);
+  if (!warning || !pane || before.ask !== "AskDiscard" || before.owner <= 0 || before.take <= 0 || before.capture <= 0
+    || before.calling || before.recovered || (before.phase !== "Recording" && before.phase !== "Paused")) return undefined;
+  return (anchor: Element) => {
+    const after = readRecorder(runtime);
+    return anchor === pane && pane.isConnected && !warning.isConnected && sameTake(after, before) && after.ask === "NoAsk"
+      && after.phase === before.phase && after.erasing === before.erasing && !after.calling;
+  };
+}
 
 const silence: readonly number[] = [];
 
@@ -69,17 +93,20 @@ type RecorderFrameProps = {
   readonly details?: ReactNode;
   readonly review?: ReactNode;
   readonly actions: ReactNode;
+  readonly screenLayer?: typeof motionLayer | typeof discardReviewLayer;
 };
 
-function RecorderFrame({ seconds, levels, status, spoken = status, onDiscard, discardRef, details, review, actions }: RecorderFrameProps) {
+function RecorderFrame({ seconds, levels, status, spoken = status, onDiscard, discardRef, details, review, actions, screenLayer }: RecorderFrameProps) {
+  const withheld = screenLayer === discardReviewLayer ? "" : undefined;
   return (
-    <section aria-label="Voice recording" className="@container flex min-h-0 flex-1 flex-col px-6" data-alpha-subview="notes-recording">
-      <header className="flex min-h-14 shrink-0 items-center gap-4">
+    <section aria-label="Voice recording" className="@container flex min-h-0 flex-1 flex-col px-6" data-alpha-subview="notes-recording"
+      data-alpha-thin-layer={screenLayer} data-alpha-thin-describe={screenLayer ? "" : undefined}>
+      <header className="flex min-h-14 shrink-0 items-center gap-4" data-screen-withheld={withheld}>
         <h2 className="flex-1 font-display text-title leading-serif font-light">Voice note</h2>
         <Button ref={discardRef} variant="ghost" className="min-w-0 px-1 font-normal text-muted-foreground" aria-label="Discard recording"
           disabled={onDiscard === undefined} onClick={onDiscard}>Discard</Button>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-6">
+      <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-6" data-screen-withheld={withheld}>
         <span role="timer" className="whitespace-nowrap font-display text-recorder-timer font-light tabular-nums" aria-label="Recording duration" style={{ fontSize: "min(var(--text-recorder-timer), 20cqw)" }}>{elapsed(seconds)}</span>
         {levels}
         <p role="status" className="mt-3 min-h-5.5 text-sm text-muted-foreground">
@@ -88,7 +115,8 @@ function RecorderFrame({ seconds, levels, status, spoken = status, onDiscard, di
         {details}
       </div>
       {review}
-      <div className="flex shrink-0 items-center gap-3 pt-5 pb-[calc(max(6.75rem,var(--alpha-dock-overlap,0px),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))+--spacing(4))] in-data-[alpha-title-row]:flex-col in-data-[alpha-title-row]:items-stretch">
+      <div className="flex shrink-0 items-center gap-3 pt-5 pb-[calc(max(6.75rem,var(--alpha-dock-overlap,0px),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))+--spacing(4))] in-data-[alpha-title-row]:flex-col in-data-[alpha-title-row]:items-stretch"
+        data-screen-withheld={withheld}>
         {actions}
       </div>
     </section>
@@ -119,11 +147,17 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const seconds = useSyncExternalStore(display.subscribe, secondsNow, secondsNow);
   const confirming = state?.ask === "AskDiscard";
   const restoreDiscardRef = useRef(false);
+  const proposedMotionRef = useRef<{ attempt: { applied: boolean }; confirmed: (anchor: Element) => boolean } | undefined>(undefined);
   const keepRef = useCallback((button: HTMLButtonElement | null) => {
     if (button === null) return;
     button.focus({ preventScroll: true });
-    return () => { restoreDiscardRef.current = true; };
-  }, []);
+    const warning = button.closest("[data-alpha-recorder-discard]") ?? undefined;
+    const retire = thinScreenDestination(button, () => captureKeep(runtime, button), warning);
+    return () => {
+      retire();
+      restoreDiscardRef.current = true;
+    };
+  }, [runtime]);
   const discardRef = (button: HTMLButtonElement | null) => {
     if (button === null || button.disabled || !restoreDiscardRef.current) return;
     restoreDiscardRef.current = false;
@@ -132,7 +166,6 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   if (state === undefined) return null;
   const send = (event: Event) => void recording.send(event, From.owner);
   const can = (event: Event) => recording.can(event, "Owner");
-  const run = (action: "pause" | "resume" | "stop") => void runtime.runPromise(control(action, state.take));
   const room = {
     allowed: mic.state?.mic.grant === "Granted",
     free: device.available,
@@ -151,15 +184,77 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const confirmDiscard = { type: "confirmDiscard", take: state.take } as const;
   const canCancel = can(cancelDiscard);
   const status = active ? (measuring ? "Recording" : "Starting…") : paused ? "Paused" : turning ? "Saving…" : "";
+  const activeVisit = (active || paused) && matchingTake && state.owner > 0 && state.take > 0 && state.capture > 0
+    && !state.recovered && !state.calling;
+  const motionScope = activeVisit && !confirming;
+  const keepScope = activeVisit && confirming && canCancel;
+  const pause = { type: "pause", take: state.take } as const;
+  const offersMotion = motionScope && (active ? can(pause) : can(resume));
+  const visit: RecorderVisit = { owner: state.owner, take: state.take, capture: state.capture };
+  const read = () => readRecorder(runtime);
+  const phaseFor = (kind: Motion) => kind === "pause" ? "Paused" : "Recording";
+  const sameVisit = (current: ReturnType<typeof read>) => sameTake(current, visit) && current.ask === "NoAsk" && !current.calling;
+  const captureMotion = (button: HTMLButtonElement, kind: Motion) => {
+    const pane = button.closest(`[data-alpha-thin-layer="${motionLayer}"]`);
+    const current = read();
+    if (!offersMotion || !pane || !sameVisit(current) || current.phase !== (kind === "pause" ? "Recording" : "Paused")) return undefined;
+    const attempt = { applied: false };
+    return { attempt, confirmed: (anchor: Element) => {
+      const after = read();
+      return attempt.applied && anchor === pane && pane.isConnected && sameVisit(after) && after.phase === phaseFor(kind)
+        && pane.querySelector('[role="status"]')?.textContent?.trim() === phaseFor(kind);
+    } };
+  };
+  const bindMotion = (button: HTMLButtonElement | null, kind: Motion) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      proposedMotionRef.current = captureMotion(button, kind);
+      return proposedMotionRef.current?.confirmed;
+    }, `${visit.owner}/${visit.take}/${visit.capture}/${kind}`, "read");
+  };
+  const bindPause = (button: HTMLButtonElement | null) => bindMotion(button, "pause");
+  const bindResume = (button: HTMLButtonElement | null) => bindMotion(button, "resume");
+  const onMotion = (event: MouseEvent<HTMLButtonElement>, kind: Motion) => {
+    const button = event.currentTarget;
+    const captured = proposedMotionRef.current ?? captureMotion(button, kind);
+    proposedMotionRef.current = undefined;
+    const moved = runtime.runPromise(control(kind, state.take, motionScope && !event.isTrusted ? visit : undefined));
+    reportScreenPress(button, moved.then((result) => {
+      if (result === false) return false;
+      if (captured) captured.attempt.applied = result === true;
+      return () => {
+        const root = seeScreen(button.ownerDocument)?.root;
+        const selector = `[data-alpha-thin-layer="${motionLayer}"]`;
+        const pane = root?.matches(selector) ? root : root?.querySelector(selector);
+        return pane != null && pane.getClientRects().length > 0 && captured?.confirmed(pane) === true;
+      };
+    }));
+  };
+  const motionAttrs = {
+    "data-alpha-thin-control": offersMotion ? motionLayer : undefined,
+    "data-screen-press-receipt": offersMotion ? "" : undefined,
+    "data-screen-observe-only": offersMotion ? undefined : "",
+  };
+  const keepRecording = (button: HTMLButtonElement) => {
+    const returned = captureKeep(runtime, button);
+    const cancelled = recording.send(cancelDiscard, From.owner);
+    reportScreenPress(button, cancelled.then((result) => Exit.isSuccess(result) ? () => {
+      const root = seeScreen(button.ownerDocument)?.root;
+      const selector = `[data-alpha-thin-layer="${motionLayer}"]`;
+      const pane = root?.matches(selector) ? root : root?.querySelector(selector);
+      return pane != null && pane.getClientRects().length > 0 && returned?.(pane) === true;
+    } : false));
+  };
 
   return <RecorderFrame seconds={seconds} levels={<TakeLevels runtime={runtime} owner={state.owner} take={state.take} measuring={measuring} />} status={status}
     spoken={paused && state.recovered ? "Recovered recording" : status}
+    screenLayer={keepScope ? discardReviewLayer : motionScope ? motionLayer : undefined}
     onDiscard={can(askDiscard) ? () => send(askDiscard) : undefined}
     discardRef={discardRef}
     details={state.phase === "Failed" && <p role="alert" className="sr-only">
       {state.damaged ? "Only part of this recording could be recovered" : "Recording stopped. The saved audio is still here."}
     </p>}
-    review={confirming && <div role="group" aria-label="Discard this recording?" className="my-3 flex shrink-0 flex-wrap items-center gap-3"
+    review={confirming && <div role="group" aria-label="Discard this recording?" data-alpha-recorder-discard="" className="my-3 flex shrink-0 flex-wrap items-center gap-3"
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !canCancel) return;
         event.preventDefault();
@@ -167,19 +262,22 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
         send(cancelDiscard);
       }}>
       <span className="flex-1">Discard?</span>
-      {canCancel && <Button ref={keepRef} variant="secondary" className="rounded-dictation-type px-4" onClick={() => send(cancelDiscard)}>Keep</Button>}
-      {can(confirmDiscard) && <Button className="rounded-dictation-type bg-foreground px-4 text-background hover:bg-foreground/90" onClick={() => send(confirmDiscard)}>Discard</Button>}
+      {canCancel && <Button ref={keepRef} variant="secondary" className="rounded-dictation-type px-4"
+        data-alpha-thin-control={keepScope ? motionLayer : undefined} data-screen-press-receipt={keepScope ? "" : undefined}
+        data-screen-observe-only={keepScope ? undefined : ""} onClick={(event) => keepRecording(event.currentTarget)}>Keep</Button>}
+      {can(confirmDiscard) && <Button className="rounded-dictation-type bg-foreground px-4 text-background hover:bg-foreground/90"
+        data-screen-withheld={keepScope ? "" : undefined} onClick={() => send(confirmDiscard)}>Discard</Button>}
       </div>}
     actions={<>
       {(active || paused || turning) && (
         active
-          ? <Button variant="secondary" className={actionClass} disabled={!can({ type: "pause", take: state.take })} onClick={() => run("pause")}><Pause className="size-5" /> Pause</Button>
-          : <Button variant="secondary" className={actionClass} disabled={!can(resume)} onClick={() => run("resume")}><Mic className="size-5" /> Resume</Button>
+          ? <Button ref={offersMotion ? bindPause : undefined} variant="secondary" className={actionClass} disabled={!can(pause)} {...motionAttrs} onClick={(event) => onMotion(event, "pause")}><Pause className="size-5" /> Pause</Button>
+          : <Button ref={offersMotion ? bindResume : undefined} variant="secondary" className={actionClass} disabled={!can(resume)} {...motionAttrs} onClick={(event) => onMotion(event, "resume")}><Mic className="size-5" /> Resume</Button>
       )}
       {can({ type: "lookUp" }) && <Button variant="secondary" className={actionClass} onClick={() => send({ type: "lookUp" })}>Check again</Button>}
       {canSave
         ? <Button className={actionClass} onClick={() => send({ type: "keepPartial" })}><Check className="size-5" /> Save recording</Button>
-        : <Button className={actionClass} disabled={!canStop} onClick={() => run("stop")}><Square className="size-5" /> {turning ? "Saving…" : "Stop recording"}</Button>}
+        : <Button className={actionClass} disabled={!canStop} onClick={() => void runtime.runPromise(control("stop", state.take))}><Square className="size-5" /> {turning ? "Saving…" : "Stop recording"}</Button>}
     </>}
   />;
 }

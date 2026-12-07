@@ -79,9 +79,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun setAccessibilityEnabled(enabled: Boolean) = client.setAccessibilityEnabled(enabled)
 
-    fun previewProfile(profileId: String) = client.previewProfile(profileId)
+    fun previewProfile(profileId: String, onlyWhenClosed: Boolean) = client.previewProfile(profileId, onlyWhenClosed)
 
-    fun dismissProfilePreview() = client.dismissProfilePreview()
+    fun dismissProfilePreview(visit: Long) = client.dismissProfilePreview(visit)
 
     fun applyProfile(profileId: String) = client.applyProfile(profileId)
 
@@ -102,7 +102,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun uninstallSandboxedPlay() = client.uninstallSandboxedPlay()
 
-    fun selectThemeMode(mode: AlphaThemeMode) = client.selectThemeMode(mode)
+    fun selectThemeMode(mode: AlphaThemeMode, localOnly: Boolean = false) = client.selectThemeMode(mode, localOnly)
 
     fun selectNavPolicyMode(mode: NavPolicyMode) = client.selectNavPolicyMode(mode)
 

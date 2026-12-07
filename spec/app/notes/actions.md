@@ -12,6 +12,11 @@ first save lands.
 > As the owner, I want to share a saved note to an explicit destination
 > without Notes sending anything itself.
 
+Ask Alpha can open Share note from the current saved editor’s Note actions
+menu. The preview offers Close share, which returns to that same mounted
+menu. In the Launcher, Ask Alpha moves into the menu and the preview as they
+open. The owner chooses the destination.
+
 ### The menu holds the owner, the note it is over with the source the note links to, whether it is open, and what it is sharing
 
 ```quint
@@ -58,7 +63,7 @@ pure val ownerValues = Set(0, 1, 2)
 The editor says whether its note is open, saved and not being deleted, and
 the note's source as it holds it.
 
-In standalone Notes, Ask Alpha can press More over the current saved
+In Notes, Ask Alpha can press More over the current saved
 plain-text note. The same menu opens over that editor and reports only
 the fixed Note actions title. Its choices stay with the owner.
 

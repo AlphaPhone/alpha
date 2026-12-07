@@ -1,6 +1,6 @@
 // spec/app/clock/world.md, "Story: Track times around the world"
 import { Button, Card, EmptyState, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, SearchField, Sheet, SheetContent, cn } from "@repo/ui";
-import { Effect, type ManagedRuntime } from "effect";
+import { Effect, Exit, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, Ellipsis, Globe, Moon, Plus, Sun, Trash2 } from "lucide-react";
 import { type RefObject, use, useDeferredValue, useMemo, useRef, useState } from "react";
 import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
@@ -9,6 +9,7 @@ import type { ClockView } from "../../gen/app__clock.ts";
 import { Machine as WorldMachine } from "../../gen/app__clock__world.effect.vibe";
 import { useMachine as useWorld } from "../../gen/app__clock__world.react.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { bindScreenControlVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { StandaloneView } from "../surface.ts";
 import { type CityClockReading, type HostClockReference, WORLD_CITIES, cityById, formatCityClock, hostClockReference, localTimeZone, searchCities } from "./cities.ts";
 import type { ClockResident } from "./sync.vibe";
@@ -64,18 +65,27 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
   const standalone = use(StandaloneView) === "Clock";
   const [query, setQuery] = useState("");
   const asked = useDeferredValue(query);
-  const visit = useMemo(() => ({ query }), [query]);
+  const visit = useMemo(() => ({ query, cities }), [query, cities]);
   const sheetRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const matches = useMemo(() => searchCities(asked), [asked]);
   const readings = useMemo(() => readingsIn(new Set(WORLD_CITIES.map((entry) => entry.timeZone)), minuteNow, hour24, hostZone, hostRef), [minuteNow, hour24, hostZone, hostRef]);
   const close = { type: "closeSheet" } as const;
-  const thinClose = standalone && query === asked && view.state?.tab === "World" && view.state.sheet.tag === "AddCity" && view.can(close);
+  const closeReady = query === asked && view.state?.tab === "World" && view.state.sheet.tag === "AddCity" && view.can(close);
   const guardedCloseRef = useRef<((current: ClockView) => boolean) | undefined>(undefined);
-  const closePicker = () => {
-    const current = guardedCloseRef.current;
+  const closePicker = (button?: HTMLButtonElement) => {
+    const receipt = !standalone && closeReady && button !== undefined ? captureClose(button) : undefined;
+    const current = guardedCloseRef.current ?? receipt?.current;
     guardedCloseRef.current = undefined;
-    if (view.can(close)) void runtime.runPromiseExit(Effect.flatMap(ClockViewMachine, (machine) => machine.send(close, current)));
+    if (!view.can(close)) return;
+    const moved = runtime.runPromiseExit(Effect.flatMap(ClockViewMachine, (machine) => machine.send(close, current)));
+    if (button === undefined || standalone) { void moved; return; }
+    reportScreenPress(button, moved.then((result) => receipt !== undefined && Exit.isSuccess(result) && (() => {
+      const screen = seeScreen(button.ownerDocument);
+      const tabs = screen?.layer === undefined ? screen?.root?.querySelector("[data-alpha-thin-layer='clock-world']") : undefined;
+      return tabs != null && receipt.arrived(tabs);
+    })));
   };
   const addCity = (cityId: number) => {
     const add = { type: "addCity", cityId } as const;
@@ -83,30 +93,39 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
     void world.send(add);
     closePicker();
   };
-  const bindClose = (button: HTMLButtonElement | null) => {
-    if (button === null) return undefined;
-    return thinScreenDestination(button, () => {
-      const sheet = sheetRef.current;
-      const search = searchRef.current;
-      const pane = returnWorld.current;
-      const tabs = pane?.closest("[data-alpha-thin-layer='clock-world']");
-      if (!sheet || !search || !pane || !tabs) return undefined;
-      const read = () => runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
-      const orderedCities = () => {
-        const current = runtime.runSync(Effect.flatMap(WorldMachine, (machine) => machine.get())).cities;
-        return current.length === cities.length && current.every((id, index) => id === cities[index]);
-      };
-      const source = (current: ClockView) => current.tab === "World" && current.sheet.tag === "AddCity"
-        && sheetRef.current === sheet && sheet.contains(button) && searchRef.current === search && search.value === visit.query
-        && returnWorld.current === pane && tabs.contains(pane) && orderedCities();
-      if (!source(read())) return undefined;
-      guardedCloseRef.current = source;
-      return (anchor) => {
-        const current = read();
+  function captureClose(button: HTMLButtonElement) {
+    const sheet = sheetRef.current;
+    const search = searchRef.current;
+    const pane = returnWorld.current;
+    const tabs = pane?.closest("[data-alpha-thin-layer='clock-world']");
+    if (!sheet || !search || !pane || !tabs) return undefined;
+    const read = () => runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
+    const orderedCities = () => {
+      const current = runtime.runSync(Effect.flatMap(WorldMachine, (machine) => machine.get())).cities;
+      return current.length === visit.cities.length && current.every((id, index) => id === visit.cities[index]);
+    };
+    const current = (clock: ClockView) => clock.tab === "World" && clock.sheet.tag === "AddCity"
+      && sheetRef.current === sheet && sheet.contains(button) && searchRef.current === search && search.value === visit.query
+      && returnWorld.current === pane && tabs.contains(pane) && orderedCities();
+    if (!current(read())) return undefined;
+    return {
+      current,
+      arrived: (anchor: Element) => {
+        const clock = read();
         return anchor === tabs && returnWorld.current === pane && tabs.contains(pane) && pane.getClientRects().length > 0
-          && !sheet.isConnected && current.tab === "World" && current.sheet.tag === "NoSheet" && orderedCities();
-      };
-    }, visit);
+          && !sheet.isConnected && clock.tab === "World" && clock.sheet.tag === "NoSheet" && orderedCities();
+      },
+    };
+  }
+  const bindClose = (button: HTMLButtonElement | null) => {
+    closeRef.current = button;
+    if (button === null) return undefined;
+    const release = standalone ? thinScreenDestination(button, () => {
+      const receipt = captureClose(button);
+      guardedCloseRef.current = receipt?.current;
+      return receipt?.arrived;
+    }, visit) : bindScreenControlVisit(button, closeReady ? visit : false);
+    return () => { release(); if (closeRef.current === button) closeRef.current = null; };
   };
   const bindClear = (button: HTMLButtonElement | null) => {
     if (button === null) return;
@@ -119,7 +138,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
     }, query);
   };
   return (
-    <Sheet open onOpenChange={(opened) => (opened ? undefined : closePicker())}>
+    <Sheet open onOpenChange={(opened) => (opened ? undefined : closePicker(closeRef.current ?? undefined))}>
       <SheetContent ref={sheetRef} data-alpha-clock-sheet="" title="Add city" closeLabel="Close add city" data-alpha-thin-layer="clock-add-city" withAskAlpha
         onOpenAutoFocus={(event) => {
           const search = searchRef.current;
@@ -127,7 +146,9 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
           event.preventDefault();
           search.focus();
         }}
-        closeButtonProps={thinClose ? { ref: bindClose, "data-alpha-thin-control": "clock-world" } : undefined}>
+        closeButtonProps={{ ref: !standalone || closeReady ? bindClose : undefined,
+          "data-alpha-thin-control": standalone && closeReady ? "clock-world" : undefined,
+          "data-screen-press-receipt": standalone ? undefined : "" }}>
         <div className="flex flex-col gap-3 py-1">
           <SearchField ref={searchRef} aria-label="Search cities" placeholder="Search cities" data-alpha-thin-control="" value={query} onValueChange={setQuery}
             clearButtonProps={query !== "" && query === asked

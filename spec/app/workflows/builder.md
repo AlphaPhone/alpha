@@ -27,8 +27,19 @@ options, and open Steps. It can fill the draft Name and Text for the
 Supplied text step and add it through the visible form. With an earlier step
 in the same draft, it can choose Compose text in an empty Step editor, fill
 Prefix and Suffix, and press Add step using the current Input from selection.
+With at least two earlier steps, it can fill Input from with the displayed
+step number. The existing editor shows the selection before confirming it.
+An owner edit ends an earlier offer. Choosing an input keeps it in the
+editor and does not add, save or run a step.
+When the owner opens Input from, Ask Alpha can describe the picker and
+press a visible Step option. The real picker closes and the same editor
+shows the selected step. Closing or reopening the picker ends an offer.
+When the owner opens Step, Ask Alpha describes the visible operations.
+It can press Supplied text or Compose text in the empty editable draft
+when the Step field could select them. The same editor shows the chosen
+operation after the picker closes. Editing the draft retires those presses.
 Back keeps both steps in the local draft. The offer carries control names
-only. The review, its Save, and generation remain with the owner.
+only. Generation remains with the owner.
 
 ### The builder holds the owner, the workflow being written and its version, the agent's offer, the draft, its name, steps and schedule, the phone's list to choose from, the review and the save
 
@@ -383,6 +394,18 @@ pure def sometimesTheDraftConflicts(b: Builder): bool = b.draft.sync == D::Confl
 > As the owner, I want to see exactly what will be saved and confirm it,
 > the agent to apply my save once, on the version I edited, and to be told
 > when Alpha cannot tell whether it did.
+
+When the kept workflow draft can be reviewed, Ask Alpha can press
+Review workflow to open its normal save review. The agent can describe
+that review by its fixed title and press Cancel to return to the same
+kept draft. For a new manual or scheduled workflow made of supplied or composed text,
+Ask Alpha can offer Save workflow for approval on the phone. That approval
+names the exact kept draft, its trigger and the resident Workflows
+destination. A scheduled trigger shows its selected days, local time and
+time zone. The normal save is sent once, only from that same live review.
+A missing answer leaves the save unconfirmed. The draft's name and schedule
+stay private to the owner. Sending an unconfirmed request again remains
+with the owner.
 
 ### Saving is reviewed on a named draft kept on the phone, with steps all offered, while no run of it is unfinished
 

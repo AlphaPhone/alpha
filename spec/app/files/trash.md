@@ -346,6 +346,12 @@ location, size for a file and time remaining, as the phone last read them.
 Back closes the erase confirmation first, then these details, then the
 Trash. A job or loss of the item closes its details.
 
+A card opened from the ordinary Trash list has the public title Trash
+item and offers its Cancel button to Ask Alpha in Launcher and standalone
+Files. Cancel confirms when that card closes and the same Trash listing
+returns without another storage operation. File details and the Restore
+and Delete now controls remain in the owner's view.
+
 ```quint
 pure def canOpenItemDetails(s: Trash, entry: Entry, by: Actor): bool =
   by == Owner and seen(s) and fresh(s) and entry.mark > 0 and s.entries.includes(entry) and not(s.erasing.showing)
@@ -506,6 +512,13 @@ pure def sometimesAnItemIsComingBack(s: Trash): bool = busy(s) and s.job.kind ==
 > only what I was shown and confirmed, knowing it cannot be undone.
 
 ### The owner is shown what will be erased, one item, the marked items or everything listed, and a change to the list voids the confirmation
+
+From the ordinary Trash list, an open review of one item or of emptying
+the Trash offers its public title and Cancel to Ask Alpha in Launcher and
+standalone Files. Cancel applies to the exact current review and returns
+to the same mounted Trash listing. A changed list or reopened review
+retires the earlier offer. The owner can still cancel a stale review.
+The affected items and the permanent action stay in the owner's view.
 
 ```quint
 pure def canAskToErase(s: Trash, entry: Entry, by: Actor): bool =

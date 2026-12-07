@@ -18,6 +18,7 @@
       "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY"
     ],
     "refused": {
+      "MAPS_SAVED_REMOVE": "Removal from saved places stays with the owner's Maps controls.",
       "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action.",
       "MEMORY_GRAPH": "Nothing on the phone fills the Safari and Photo Graph memory it searches: the phone has no Safari.",
       "SAFARI_COPILOT": "The phone has no Safari: the page the owner has open is the Browser page the turn carries."

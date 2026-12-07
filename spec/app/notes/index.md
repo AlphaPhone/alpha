@@ -715,12 +715,13 @@ pure def sometimesAProposalDeclined(s: Notes): bool = s.declined and s.read.stat
 > As the owner, I want to select several notes from the list and move
 > them to Recently deleted together after reviewing my selection.
 
-In standalone Notes, Ask Alpha can press Select in Notes options and Done
-while choosing notes. Both controls keep the same loaded shelf, folder,
-and rows. A change in selected notes retires Done until the current
-selection is offered again, even when the number selected is the same.
-Only the fixed Select notes title and Done control are visible to the
-agent during selection.
+In Launcher and standalone Notes, Ask Alpha can press Select in Notes
+options and Done while choosing notes. Both controls keep the same loaded
+shelf, folder, and rows. A change in selected notes retires Done until the
+current selection is offered again, even when the number selected is the
+same. Ask Alpha sees the Select notes title or visible count and the Done
+control in Launcher, and the fixed Select notes title and Done control in
+standalone Notes. Note names, previews, and deletion controls stay private.
 
 ### The owner selects from the visible list and reviews the selection before deleting
 

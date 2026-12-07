@@ -1,213 +1,15 @@
 // @vitest-environment node
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import net, { type AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { capabilitiesHeader, encodeTurnContext, readReplyStream } from "@elizaos/agent";
 import { Effect, Schema } from "effect";
-import { afterAll, describe, expect, it } from "vitest";
-
-interface UdsCallAnswer {
-  readonly status: number;
-  readonly body: unknown;
-}
-
-interface RunningLocalAgent {
-  readonly socket: string;
-  readonly token: string;
-  readonly exited: Promise<number | null>;
-  stop(): Promise<void>;
-}
-
-const agentPackDir = path.resolve(import.meta.dirname, "../../agent/dist");
-const scratchDirs: string[] = [];
-
-function makeScratch(prefix: string): string {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  scratchDirs.push(dir);
-  return dir;
-}
-
-function writeOfflineLaunchDocument(stateDir: string, environment: Record<string, string>): string {
-  const readHostJson = (name: string) => JSON.parse(fs.readFileSync(path.join(agentPackDir, "host", name), "utf8")) as Record<string, unknown>;
-  const host = readHostJson("host.json");
-  const policy = readHostJson("policy.json") as { actions: { allowed: string[] }; plugins: { load: string[]; product?: string } };
-  const launchFile = path.join(stateDir, "launch-local.json");
-  fs.writeFileSync(
-    launchFile,
-    JSON.stringify({
-      schema: 1,
-      character: readHostJson("character.json"),
-      policy: { actions: { allowed: policy.actions.allowed }, plugins: policy.plugins },
-      model: { backend: "none" },
-      embeddings: "none",
-      persistMemory: true,
-      callerRole: "owner",
-      hostContextRevision: host.hostContextRevision,
-      views: host.views,
-      privacy: host.privacy,
-      google: host.google,
-      environment,
-    }),
-    { mode: 0o600 },
-  );
-  return launchFile;
-}
-
-function startOfflineLocalAgent(stateDir: string, launchFile: string, preload?: string): RunningLocalAgent {
-  const agentHome = path.join(stateDir, "agent-state");
-  fs.mkdirSync(agentHome, { recursive: true, mode: 0o700 });
-  const socket = path.join(stateDir, "agent.sock");
-  const token = randomBytes(32).toString("base64url");
-  const child: ChildProcess = spawn(
-    process.execPath,
-    [...(preload === undefined ? [] : ["--import", preload]), path.join(agentPackDir, "bundle/agent.mjs"),
-      "serve", "--launch", launchFile, "--state", agentHome, "--socket", socket],
-    {
-      env: {
-        PATH: process.env.PATH,
-        HOME: agentHome,
-        TMPDIR: agentHome,
-        HTTP_PROXY: "http://127.0.0.1:1",
-        HTTPS_PROXY: "http://127.0.0.1:1",
-      },
-      stdio: ["pipe", "pipe", "pipe"],
-    },
-  );
-  let stderr = "";
-  child.stderr?.setEncoding("utf8").on("data", (d: string) => { stderr += d; });
-  const exited = new Promise<number | null>((done) => child.once("close", (code) => done(code)));
-  child.stdin?.end(`${JSON.stringify({ version: 1, token, epoch: Date.now() })}\n`);
-  return {
-    socket,
-    token,
-    exited,
-    stop: async () => {
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGTERM");
-        await exited;
-      }
-      void stderr;
-    },
-  };
-}
-
-function exchangeSocket(socket: string, frame: object, onLine: (line: Record<string, unknown>) => boolean): Promise<void> {
-  return new Promise((done, fail) => {
-    const conn = net.createConnection(socket);
-    let pending = "";
-    conn.setEncoding("utf8");
-    conn.on("connect", () => conn.write(`${JSON.stringify(frame)}\n`));
-    conn.on("data", (chunk: string) => {
-      pending += chunk;
-      for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) {
-        const parsed = JSON.parse(pending.slice(0, end)) as Record<string, unknown>;
-        pending = pending.slice(end + 1);
-        if (onLine(parsed)) {
-          conn.end();
-          done();
-          return;
-        }
-      }
-    });
-    conn.on("error", fail);
-    conn.on("close", () => fail(new Error("Agent socket closed before completion")));
-  });
-}
-
-async function agentCall(
-  agent: RunningLocalAgent, method: string, route: string, body?: unknown, headers?: Readonly<Record<string, string>>,
-): Promise<UdsCallAnswer> {
-  let answer: UdsCallAnswer = { status: 0, body: undefined };
-  await exchangeSocket(
-    agent.socket,
-    {
-      id: randomUUID(),
-      method: "http_request",
-      payload: {
-        path: route,
-        method,
-        headers: { ...headers, authorization: `Bearer ${agent.token}`, "content-type": "application/json" },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      },
-    },
-    (line) => {
-      const result = line.result as { status: number; body: string } | undefined;
-      if (result === undefined) {
-        answer = { status: 0, body: line.error };
-      } else {
-        let parsed: unknown;
-        try {
-          parsed = result.body === "" ? undefined : JSON.parse(result.body) as unknown;
-        } catch {
-          parsed = result.body;
-        }
-        answer = { status: result.status, body: parsed };
-      }
-      return true;
-    },
-  );
-  return answer;
-}
-
-async function agentStream(
-  agent: RunningLocalAgent, route: string, body: unknown, headers?: Readonly<Record<string, string>>,
-): Promise<{ readonly status: number; readonly sseText: string }> {
-  let status = 0;
-  let sseText = "";
-  await exchangeSocket(
-    agent.socket,
-    {
-      id: randomUUID(),
-      method: "http_request_stream",
-      payload: {
-        path: route,
-        method: "POST",
-        headers: { ...headers, authorization: `Bearer ${agent.token}`, "content-type": "application/json" },
-        body: JSON.stringify(body),
-      },
-    },
-    (line) => {
-      if (line.stream === "response") {
-        status = Number(line.status ?? 0);
-        return false;
-      }
-      if (line.stream === "chunk") {
-        const encoded = typeof line.dataBase64 === "string" ? line.dataBase64 : "";
-        sseText += Buffer.from(encoded, "base64").toString("utf8");
-        return false;
-      }
-      return true;
-    },
-  );
-  return { status, sseText };
-}
-
-async function waitForReady(agent: RunningLocalAgent, timeoutMs = 90_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  let exitCode: number | null | undefined;
-  void agent.exited.then((code) => { exitCode = code; });
-  while (Date.now() < deadline) {
-    if (exitCode !== undefined) {
-      throw new Error(`Offline agent exited early with code ${exitCode}`);
-    }
-    const health = await agentCall(agent, "GET", "/api/health").catch(() => ({ status: 0, body: undefined }));
-    if (health.status === 200) return;
-    await Effect.runPromise(Effect.sleep("100 millis"));
-  }
-  throw new Error("Offline local-LLM agent did not become ready in time");
-}
-
-afterAll(() => {
-  for (const dir of scratchDirs) {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
+import { describe, expect, it } from "vitest";
+import { agentCall, agentStream, makeScratch, startOfflineLocalAgent, waitForReady, writeOfflineLaunchDocument } from "./eliza/packed-agent.ts";
 
 describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
@@ -239,6 +41,91 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const selectedPhotoControls = [{ role: "button", label: "Cancel selection" }, { role: "button", label: "Add to album" }] as const;
     const exactScreenRequests = [
       {
+        text: "Press Smart bundles", view: "settings", layer: "settings-os-notifications",
+        controls: [{ role: "button", label: "Back" }, { role: "toggle", label: "Smart bundles", value: "on" }],
+        operation: { type: "screen_press", label: "Smart bundles" },
+      },
+      {
+        text: "Press Close contact details", view: "phone", layer: "phone-contact-details",
+        controls: [{ role: "button", label: "Close contact details" }],
+        operation: { type: "screen_press", label: "Close contact details" },
+      },
+      {
+        text: "Press Close attachments", view: "messages", layer: "messages-attachments",
+        controls: [{ role: "button", label: "Close attachments" }],
+        operation: { type: "screen_press", label: "Close attachments" },
+      },
+      {
+        text: "Press Preview diff for Focus Mode", view: "settings", layer: "settings-os-phone-use",
+        controls: [{ role: "button", label: "Back" }, { role: "button", label: "Preview diff for Focus Mode" }],
+        operation: { type: "screen_press", label: "Preview diff for Focus Mode" },
+      },
+      {
+        text: "Press Tokyo Night", view: "settings", layer: "settings-os-themes",
+        controls: [{ role: "button", label: "Back" }, { role: "option", label: "Tokyo Night" }],
+        operation: { type: "screen_press", label: "Tokyo Night" },
+      },
+      {
+        text: "Press Resize directions sheet", view: "maps", layer: "maps-directions",
+        controls: [{ role: "button", label: "Resize directions sheet" }, { role: "button", label: "Back to place" }],
+        operation: { type: "screen_press", label: "Resize directions sheet" },
+      },
+      {
+        text: "Fill Input from with Step 1", view: "workflows", layer: "workflows-step-draft",
+        controls: [{ role: "field", label: "Input from" }, { role: "field", label: "Prefix" }],
+        operation: { type: "screen_fill", label: "Input from", value: "Step 1" },
+      },
+      {
+        text: "Press Step 2", view: "workflows", layer: "workflows-step-input-options",
+        controls: [{ role: "option", label: "Step 1" }, { role: "option", label: "Step 2" }],
+        operation: { type: "screen_press", label: "Step 2" },
+      },
+      {
+        text: "Press Compose text", view: "workflows", layer: "workflows-step-operation-options",
+        controls: [{ role: "option", label: "Supplied text" }, { role: "option", label: "Compose text" }],
+        operation: { type: "screen_press", label: "Compose text" },
+      },
+      {
+        text: "Press Review workflow", view: "workflows", layer: "workflows-step-draft",
+        controls: [{ role: "button", label: "Review workflow" }],
+        operation: { type: "screen_press", label: "Review workflow" },
+      },
+      {
+        text: "Press Cancel", view: "workflows", layer: "workflows-save-review",
+        controls: [{ role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
+        text: "Press Discard", view: "workflows", layer: "workflows-generated-draft",
+        controls: [{ role: "button", label: "Discard" }],
+        operation: { type: "screen_press", label: "Discard" },
+      },
+      {
+        text: "Press Use draft", view: "workflows", layer: "workflows-generated-draft", ownerApproval: true,
+        controls: [{ role: "button", label: "Discard" }, { role: "button", label: "Use draft", consequence: "destructive" }],
+        operation: { type: "screen_press", label: "Use draft" },
+      },
+      {
+        text: "Press Cancel", view: "workflows", layer: "workflows-drafting",
+        controls: [{ role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
+        text: "Press Save workflow", view: "workflows", layer: "workflows-save-review", ownerApproval: true,
+        controls: [{ role: "button", label: "Cancel" }, { role: "button", label: "Save workflow", consequence: "outward" }],
+        operation: { type: "screen_press", label: "Save workflow" },
+      },
+      {
+        text: "Press Refresh list", view: "workflows", layer: "workflows-filters",
+        controls: [{ role: "button", label: "Refresh list" }],
+        operation: { type: "screen_press", label: "Refresh list" },
+      },
+      {
+        text: "Press Retry workflows", view: "workflows", layer: "workflows-list",
+        controls: [{ role: "button", label: "Retry workflows" }],
+        operation: { type: "screen_press", label: "Retry workflows" },
+      },
+      {
         text: "Press Alternative 1", view: "maps", layer: "maps-directions",
         controls: [{ role: "toggle", label: "Alternative 1" }, { role: "toggle", label: "Alternative 2" }],
         operation: { type: "screen_press", label: "Alternative 1" },
@@ -252,6 +139,16 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         text: "Press Map credits", view: "maps", layer: "maps-credits",
         controls: [{ role: "button", label: "Map credits" }],
         operation: { type: "screen_press", label: "Map credits" },
+      },
+      {
+        text: "Fill Issuer with Fixture Art Gallery", view: "wallet", layer: "wallet-add-pass",
+        controls: [{ role: "field", label: "Issuer" }, { role: "field", label: "Subtitle" }],
+        operation: { type: "screen_fill", label: "Issuer", value: "Fixture Art Gallery" },
+      },
+      {
+        text: "Fill Subtitle with Synthetic afternoon visit", view: "wallet", layer: "wallet-add-pass",
+        controls: [{ role: "field", label: "Subtitle" }],
+        operation: { type: "screen_fill", label: "Subtitle", value: "Synthetic afternoon visit" },
       },
       {
         text: "Press Retry map", view: "maps", layer: "maps-browse",
@@ -389,6 +286,41 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         text: "Press Close details", view: "files", layer: "files-selection-details",
         controls: [{ role: "button", label: "Close details" }],
         operation: { type: "screen_press", label: "Close details" },
+      },
+      {
+        text: "Press Cancel", view: "files", layer: "files-trash-item",
+        controls: [{ role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
+        text: "Press Cancel", view: "files", layer: "files-trash-empty-review",
+        controls: [{ role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
+        text: "Press Cancel", view: "files", layer: "files-trash-delete-review",
+        controls: [{ role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
+        text: "Fill Name with Weekend plans", view: "files", layer: "files-destination-folder-draft",
+        controls: [{ role: "field", label: "Name" }, { role: "button", label: "Cancel" }],
+        operation: { type: "screen_fill", label: "Name", value: "Weekend plans" },
+      },
+      {
+        text: "Press Cancel", view: "files", layer: "files-destination-folder-draft",
+        controls: [{ role: "field", label: "Name" }, { role: "button", label: "Cancel" }],
+        operation: { type: "screen_press", label: "Cancel" },
+      },
+      {
+        text: "Press Searchable PDF", view: "files", layer: "files-scan-document",
+        controls: [{ role: "button", label: "Searchable PDF" }],
+        operation: { type: "screen_press", label: "Searchable PDF" },
+      },
+      {
+        text: "Fill Page 2 line 7 with Corrected text", view: "files", layer: "files-scan-searchable-review",
+        controls: [{ role: "button", label: "Cancel searchable PDF" }, { role: "field", label: "Page 2 line 7" }],
+        operation: { type: "screen_fill", label: "Page 2 line 7", value: "Corrected text" },
       },
       {
         text: "Press Clear filter", view: "photos", layer: "photos-sections",
@@ -633,6 +565,9 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const browserMenuQuestion = "What menu is in front of this Browser screen";
     const controlsQuestion = "What controls are visible?";
     const visibleQuestion = "What can you see on this screen?";
+    const shortScreenQuestion = "What is on screen?";
+    const screenWithoutArticle = "What do you see on screen?";
+    const controlsWithoutArticle = "What controls are visible on screen?";
     const inferredScreenAnswers: string[] = [];
     const firefoxToolResult = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({
       status: Schema.Literal("done"), opId: Schema.Int, postSnapshotId: Schema.Int,
@@ -675,7 +610,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           }
           if (op === "generate" || op === "generate_stream") {
             const subject = req.messages?.findLast(({ role }) => role === "user")?.content ?? "";
-            const screenQuestion = [menuQuestion, browserMenuQuestion, controlsQuestion, visibleQuestion].find((question) => subject.startsWith(question));
+            const screenQuestion = [menuQuestion, browserMenuQuestion, controlsQuestion, visibleQuestion,
+              shortScreenQuestion, screenWithoutArticle, controlsWithoutArticle].find((question) => subject.startsWith(question));
             if (screenQuestion !== undefined) inferredScreenAnswers.push(screenQuestion);
             const canPropose = req.tools?.some((tool) => tool.function?.name === "PROPOSE_DEVICE_ACTION") === true;
             if (repeating !== undefined) {
@@ -839,6 +775,44 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       };
       let panelsId = await openPanelConversation(0);
       const visibleScreens = [
+        { view: "calendar", layer: "calendar-calendars", title: "Calendars", button: "Close calendars",
+          reply: "Calendars is open in Calendar. I can see Close calendars." },
+        { view: "calendar", layer: "Calendars", title: "Calendars", button: "Close calendars",
+          reply: "Calendars is open in Calendar. I can see Close calendars." },
+        { view: "wallet", layer: "wallet-add-pass", title: "Add to Passes", button: "Close add pass", field: "Pass title",
+          question: screenWithoutArticle,
+          reply: "Add to Passes is open in Wallet. I can see Close add pass and Pass title." },
+        { view: "wallet", layer: "wallet-add-pass", title: "Add to Passes",
+          reply: "Add to Passes is open in Wallet." },
+        { view: "wallet", layer: "wallet-add-pass", title: "Private pass title fixture",
+          question: controlsWithoutArticle,
+          reply: "The current view is Wallet." },
+        { view: "settings", layer: "settings-os-notifications", title: "Notifications", button: "Back",
+          options: [{ role: "toggle" as const, label: "Notification summaries", value: "on" },
+            { role: "toggle" as const, label: "Smart bundles", value: "off" },
+            { role: "option" as const, label: "On-device Gemma only", value: "selected" }],
+          reply: "Notifications is open in Settings. I can see Back, Notification summaries (on), Smart bundles (off), and On-device Gemma only (selected)." },
+        { view: "settings", layer: "settings-os-themes", title: "Themes & navigation", button: "Back",
+          options: [{ role: "option" as const, label: "Material You", value: "selected" }, { role: "option" as const, label: "Tokyo Night" }],
+          reply: "Themes & navigation is open in Settings. I can see Back, Material You (selected), and Tokyo Night (not selected)." },
+        { view: "settings", layer: "settings-os-themes", title: "Themes & navigation", button: "Back",
+          options: [{ role: "option" as const, label: "Stock Android gestures", value: "selected" }],
+          reply: "Themes & navigation is open in Settings. I can see Back and Stock Android gestures (selected)." },
+        { view: "settings", layer: "settings-os-phone-use", title: "Phone Use", button: "Back",
+          options: [{ role: "toggle" as const, disabled: true as const, label: "Accessibility fallback", value: "off" },
+            { role: "option" as const, disabled: true as const, label: "Foreground display", value: "selected" }],
+          reply: "Phone Use is open in Settings. I can see Back, Accessibility fallback (off, owner control), and Foreground display (selected, owner control)." },
+        { view: "settings", layer: "settings-os-focus-preview", title: "Preview: Focus Mode", button: "Cancel",
+          reply: "Preview: Focus Mode is open in Settings. I can see Cancel." },
+        { view: "settings", layer: "settings-os-recording-preview", title: "Preview: Recording Mode", button: "Cancel",
+          reply: "Preview: Recording Mode is open in Settings. I can see Cancel." },
+        { view: "settings", layer: "settings-os-sandboxed-play", title: "Sandboxed Play", button: "Back",
+          options: [{ role: "button" as const, disabled: true as const, label: "Install Play services" }],
+          reply: "Sandboxed Play is open in Settings. I can see Back and Install Play services (owner control)." },
+        { view: "settings", layer: "settings-os-sandboxed-play", title: "Sandboxed Play", button: "Back",
+          options: [{ role: "button" as const, disabled: true as const, label: "Installed in /data/app" },
+            { role: "button" as const, disabled: true as const, label: "Remove" }],
+          reply: "Sandboxed Play is open in Settings. I can see Back, Installed in /data/app, and Remove (owner control)." },
         { view: "browser", layer: "browser-menu", title: "Browser menu", button: "Close menu",
           reply: "Browser menu is open in Browser. I can see Close menu." },
         { view: "browser", layer: "browser-menu", title: "Browser menu", button: "Close menu", question: browserMenuQuestion,
@@ -871,6 +845,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "New event is open in Calendar. I can see This phone's calendar." },
         { view: "calendar", layer: "calendar-new-event", title: "New event", toggle: "None",
           reply: "New event is open in Calendar. I can see None." },
+        { view: "phone", layer: "phone-contact-details", title: "Contact details", button: "Close contact details",
+          reply: "Contact details is open in Phone. I can see Close contact details." },
         { view: "phone", layer: "phone-voicemail-playback", title: "Voicemail playback", button: "Pause",
           reply: "Voicemail playback is open in Phone. I can see Pause." },
         { view: "phone", layer: "phone-voicemail-playback", title: "Private caller fixture", button: "Play",
@@ -895,6 +871,20 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "File details is open in Files. I can see Close details." },
         { view: "files", layer: "files-selection-details", title: "Private file name", button: "Close details",
           reply: "In Files, I can see Close details." },
+        { view: "files", layer: "files-trash-item", title: "Trash item", button: "Cancel",
+          reply: "Trash item is open in Files. I can see Cancel." },
+        { view: "files", layer: "files-trash-item", title: "Private discarded document", button: "Cancel",
+          reply: "In Files, I can see Cancel." },
+        { view: "files", layer: "files-trash-empty-review", title: "Empty Trash", button: "Cancel",
+          reply: "Empty Trash is open in Files. I can see Cancel." },
+        { view: "files", layer: "files-trash-delete-review", title: "Delete permanently", button: "Cancel",
+          reply: "Delete permanently is open in Files. I can see Cancel." },
+        { view: "files", layer: "files-trash-delete-review", title: "Private discarded file", button: "Cancel",
+          reply: "In Files, I can see Cancel." },
+        { view: "files", layer: "files-destination-folder-draft", title: "New folder", button: "Cancel",
+          reply: "New folder is open in Files. I can see Cancel." },
+        { view: "files", layer: "files-destination-folder-draft", title: "Private destination path", button: "Cancel",
+          reply: "In Files, I can see Cancel." },
         { view: "files", layer: "files-copy-to", title: "Copy to", button: "Cancel",
           reply: "Copy to is open in Files. I can see Cancel." },
         { view: "files", layer: "files-copy-to", title: "Private destination", button: "Cancel",
@@ -903,6 +893,14 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Move to is open in Files. I can see Cancel." },
         { view: "files", layer: "files-move-to", title: "Private move destination", button: "Cancel",
           reply: "In Files, I can see Cancel." },
+        { view: "files", layer: "files-scan-document", title: "Scan document", button: "Searchable PDF",
+          reply: "Scan document is open in Files. I can see Searchable PDF." },
+        { view: "files", layer: "files-scan-searchable-review", title: "Review text", button: "Cancel searchable PDF",
+          reply: "Review text is open in Files. I can see Cancel searchable PDF." },
+        { view: "files", layer: "files-scan-searchable-review", title: "Review text", button: "Cancel searchable PDF", field: "Page 2 line 7",
+          reply: "Review text is open in Files. I can see Cancel searchable PDF and Page 2 line 7." },
+        { view: "files", layer: "files-scan-searchable-review", title: "Private scan OCR text", button: "Cancel searchable PDF",
+          reply: "In Files, I can see Cancel searchable PDF." },
         { view: "inbox", layer: "inbox-message", title: "Message details", button: "Back to the list",
           reply: "Message details is open in Inbox. I can see Back to the list." },
         { view: "inbox", layer: "inbox-search", title: "Search mail", button: "Back to inbox", field: "Search mail",
@@ -913,6 +911,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "New message is open in Messages. I can see Back and To." },
         { view: "messages", layer: "messages-new", title: "Private recipient title", field: "To",
           reply: "In Messages, I can see To." },
+        { view: "messages", layer: "messages-attachments", title: "Attachments", button: "Close attachments",
+          reply: "Attachments is open in Messages. I can see Close attachments." },
         { view: "messages", layer: "messages-conversation", title: "Conversation", button: "Back",
           reply: "Conversation is open in Messages. I can see Back." },
         { view: "messages", layer: "messages-conversation", title: "Private contact fixture", button: "Back",
@@ -940,6 +940,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "notes", layer: "notes-checklist-draft", title: "Private checklist title", field: "New item",
           reply: "In Notes, I can see New item." },
         { view: "notes", layer: "notes-share", title: "Share", button: "Close share",
+          question: shortScreenQuestion,
           reply: "Share is open in Notes. I can see Close share." },
         { view: "notes", layer: "notes-share", title: "Private note title", button: "Close share",
           reply: "In Notes, I can see Close share." },
@@ -1047,6 +1048,24 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "In Telegram, I can see Close file." },
         { view: "workflows", layer: "workflows-clock-alarms", title: "Clock alarms", button: "Close Clock",
           reply: "Clock alarms is open in Workflows. I can see Close Clock." },
+        { view: "workflows", layer: "workflows-step-input-options", title: "Input from",
+          options: [{ role: "option" as const, label: "Step 1" }, { role: "option" as const, label: "Step 2" }],
+          reply: "Input from is open in Workflows. I can see Step 1 and Step 2." },
+        { view: "workflows", layer: "workflows-step-operation-options", title: "Step",
+          options: [{ role: "option" as const, label: "Check for text" }, { role: "option" as const, label: "Compose text" }],
+          reply: "Step is open in Workflows. I can see Check for text and Compose text." },
+        { view: "workflows", layer: "workflows-save-review", title: "Review workflow", button: "Cancel",
+          reply: "Review workflow is open in Workflows. I can see Cancel." },
+        { view: "workflows", layer: "workflows-generated-draft", title: "Generated workflow draft", button: "Discard",
+          reply: "Generated workflow draft is open in Workflows. I can see Discard." },
+        { view: "workflows", layer: "workflows-generated-draft", title: "Private generated suggestion", button: "Discard",
+          reply: "In Workflows, I can see Discard." },
+        { view: "workflows", layer: "workflows-drafting", title: "Drafting workflow", button: "Cancel",
+          reply: "Drafting workflow is open in Workflows. I can see Cancel." },
+        { view: "workflows", layer: "workflows-filters", title: "Filter workflows", button: "Refresh list",
+          reply: "Filter workflows is open in Workflows. I can see Refresh list." },
+        { view: "workflows", layer: "workflows-save-review", title: "Save Private workflow?", button: "Cancel",
+          reply: "In Workflows, I can see Cancel." },
         { view: "workflows", layer: "workflows-clock-alarms", title: "Private Clock label", button: "Close Clock",
           reply: "In Workflows, I can see Close Clock." },
         { view: "inbox", layer: "inbox-attachment", title: "Attachment", button: "Close",
@@ -1126,7 +1145,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         { view: "photos", layer: "photos-album-grid", title: "Photo album",
           reply: "A photo album is open in Photos." },
       ];
-      for (const [index, { view, layer, title, button, field, toggle, reply, question }] of visibleScreens.entries()) {
+      for (const [index, { view, layer, title, button, field, toggle, reply, question, options }] of visibleScreens.entries()) {
         if (index > 0 && index % 25 === 0) panelsId = await openPanelConversation(index / 25);
         const revision = index + 3;
         const answer = await agentStream(agent, `/api/conversations/${panelsId}/messages/stream`, {
@@ -1137,6 +1156,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
               ...(button === undefined ? [] : [{ role: "button" as const, label: button }]),
               ...(field === undefined ? [] : [{ role: "field" as const, label: field }]),
               ...(toggle === undefined ? [] : [{ role: "toggle" as const, label: toggle }]),
+              ...(options ?? []),
             ],
               text: title, truncated: false },
           }, { optionalFields: true }),
@@ -1171,31 +1191,43 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         const reply = await readReplyStream(Readable.from([Buffer.from(answer.sseText)]));
         expect(reply.kind).toBe("Done");
         if (reply.kind !== "Done") throw new Error("The exact screen turn did not finish");
-        if (reply.text !== "I’ve prepared that action.") {
+        const ownerApproval = "ownerApproval" in request && request.ownerApproval;
+        const acknowledgement = ownerApproval ? `Review pressing “${request.operation.label}” on your phone.` : "I’ve prepared that action.";
+        if (reply.text !== acknowledgement) {
           const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
           const shape = Schema.decodeUnknownOption(Schema.Struct({
             proposals: Schema.Array(Schema.Struct({ payload: Schema.Struct({ requestMessageId: Schema.String }) })),
           }))(listed.body);
           const hasProposal = shape._tag === "Some" && shape.value.proposals.some(({ payload }) => payload.requestMessageId === reply.userMessageId);
           expect(reply.text, JSON.stringify({ index, hasProposal, proposalStatus: listed.status,
-            traffic: exactModelTraffic.slice(trafficStart), actionResults: (reply.actionResults ?? []).map(({ action }) => action) })).toBe("I’ve prepared that action.");
+            traffic: exactModelTraffic.slice(trafficStart), actionResults: (reply.actionResults ?? []).map(({ action }) => action) })).toBe(acknowledgement);
         }
         expect(reply.actionResults).toMatchObject([{
           action: "PROPOSE_DEVICE_ACTION",
-          data: { proposalId: expect.any(String) as unknown, state: "pending", executed: false, awaitingDeviceExecution: true },
+          data: ownerApproval ? { approvalRequired: true, awaitingUserInput: true }
+            : { proposalId: expect.any(String) as unknown, state: "pending", executed: false, awaitingDeviceExecution: true },
         }]);
-        requestMessageIds.push(reply.userMessageId);
+        if (ownerApproval) {
+          expect(reply.actionResults?.[0]?.data).not.toMatchObject({ awaitingDeviceExecution: true });
+          expect(reply.actionResults?.[0]?.data).not.toMatchObject({ executed: true });
+        }
+        if (!ownerApproval) requestMessageIds.push(reply.userMessageId);
       }
       expect(fs.existsSync(path.join(stateDir, "phone-shaped-uuid-used"))).toBe(true);
       expect(inferredExactRequests).toEqual([]);
       const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
       expect(listed.status).toBe(200);
       const { proposals } = Schema.decodeUnknownSync(Schema.Struct({ proposals: Schema.Array(Schema.Unknown) }))(listed.body);
+      const directRequests = exactScreenRequests.filter((request) => !("ownerApproval" in request && request.ownerApproval));
       expect(proposals).toHaveLength(exactScreenRequests.length);
-      expect(proposals).toEqual(expect.arrayContaining(exactScreenRequests.map(({ operation }, index) => expect.objectContaining({
+      expect(proposals).toEqual(expect.arrayContaining(directRequests.map(({ operation }, index) => expect.objectContaining({
         state: "pending", id: expect.any(String) as unknown, digest: expect.any(String) as unknown,
         payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: requestMessageIds[index] }) as unknown,
       }) as unknown)) as unknown);
+      expect(proposals).toEqual(expect.arrayContaining([expect.objectContaining({
+        id: expect.any(String) as unknown, digest: expect.any(String) as unknown,
+        payload: expect.objectContaining({ operation: { type: "screen_press", label: "Save workflow" }, installationId: agentId, enrollmentId }) as unknown,
+      }) as unknown]) as unknown);
 
       const observeFirefox = (webUri: string, nodes: readonly Record<string, unknown>[]) =>
         agentCall(agent, "POST", "/api/alpha-control/observe", {

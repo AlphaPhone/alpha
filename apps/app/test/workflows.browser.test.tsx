@@ -7,9 +7,10 @@ import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
 import workflows from "../src/workflows/index.tsx";
-import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
-import { holdHomeRole, scene } from "./fakes/scene.ts";
+import { closeAll, coverLifted, only, open, openOver, until } from "./alpha.tsx";
+import { holdHomeRole, scene, services } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, proposeDirect, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
@@ -60,6 +61,104 @@ it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, 
     changes: [], created: [], run: false,
   });
 });
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Cancels and discards in the Launcher prompt (spec/app/workflows/generate.md, "Story: Have the agent draft a workflow")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  world.workflows.catalogGeneration = 1;
+  const reviews = {
+    Cancel: textReview(world.notes.owner, "launcher-workflow-cancel", { type: "screen_press", label: "Cancel" }),
+    Discard: textReview(world.notes.owner, "launcher-workflow-discard", { type: "screen_press", label: "Discard" }),
+  };
+  world.telephony.textReview = reviews.Cancel;
+  world.workflows.generatedDraft = {
+    version: 1, name: "Private generated name", description: "Private generated description", trigger: { kind: "manual" },
+    steps: [{ id: "private-step", kind: "Read", operation: "supplied_text", text: "Private generated words" }],
+  };
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const replied = Promise.withResolvers<void>();
+  let generationCount = 0;
+  const { agent } = services(world);
+  const { alpha } = await openOver(fakeWorld(world, { agent: async (request) => {
+    if (new URL(request.url).pathname === "/api/workflow/phone/generate" && ++generationCount === 1) {
+      const response = await agent(request);
+      requested.resolve();
+      await release.promise;
+      replied.resolve();
+      return response;
+    }
+    return agent(request);
+  } }), only("home", "assistant", "notice", "view:Workflows"), world);
+  await coverLifted(alpha);
+  await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Workflows" })));
+  await page.getByRole("button", { name: "Add to Workflows", exact: true }).click();
+  await page.getByRole("button", { name: "More options", exact: true }).click();
+  await page.getByRole("button", { name: "Steps", exact: true }).click();
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  await name.fill("Retained Launcher draft");
+  await page.getByRole("textbox", { name: "Text", exact: true }).fill("Retained supplied text");
+  await page.getByRole("button", { name: "Add step", exact: true }).click();
+  const originalName = name.element();
+  const draftStep = page.getByRole("list", { name: "Workflow steps", exact: true }).getByRole("listitem");
+  await expect.element(draftStep).toHaveTextContent("Supplied text");
+  const originalStep = draftStep.element();
+  const openPrompt = page.getByRole("button", { name: "Describe to Alpha", exact: true });
+  const sheet = page.getByRole("dialog", { name: "Describe a workflow", exact: true });
+  const prompt = sheet.getByRole("textbox", { name: "What should it do?", exact: true });
+  const generate = sheet.getByRole("button", { name: "Draft workflow", exact: true });
+  const askToPress = async (label: "Cancel" | "Discard") => {
+    const review = reviews[label];
+    world.telephony.textReview = review;
+    const conversation = sheet.getByRole("button", { name: "Open conversation" });
+    expect(conversation.elements()).toHaveLength(1);
+    await conversation.click();
+    await sheet.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Working on the current prompt."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await sheet.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "workflows", layer: "Describe a workflow",
+      controls: [{ role: "button", label }] } });
+    expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/Private|Supplied text|Use draft|What should it do/u);
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: review.proposal.id })]);
+  };
+  await openPrompt.click();
+  await prompt.fill("Private prompt retained after cancel");
+  try {
+    await generate.click();
+    await requested.promise;
+    await expect.element(generate).toBeDisabled();
+    await askToPress("Cancel");
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect(name.element()).toBe(originalName);
+    if ((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).assistant !== "Bar") await alpha.back();
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await openPrompt.click();
+    await expect.element(prompt).toHaveValue("Private prompt retained after cancel");
+  } finally {
+    release.resolve();
+  }
+  await replied.promise;
+  await expect.element(generate).toBeEnabled();
+  await generate.click();
+  const useDraft = sheet.getByRole("button", { name: "Use draft", exact: true });
+  await expect.element(useDraft).toBeEnabled();
+  const retainedPrompt = prompt.element();
+  const retainedSheet = sheet.element();
+  await askToPress("Discard");
+  await expect.element(useDraft).not.toBeInTheDocument();
+  expect(sheet.element()).toBe(retainedSheet);
+  expect(prompt.element()).toBe(retainedPrompt);
+  await expect.element(prompt).toHaveValue("Private prompt retained after cancel");
+  await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(sheet).not.toBeInTheDocument();
+  expect(draftStep.element()).toBe(originalStep);
+  expect([generationCount, world.workflows.created, world.workflows.changes, world.workflows.run]).toEqual([2, [], [], false]);
+}, 30_000);
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a workflow")', async () => {

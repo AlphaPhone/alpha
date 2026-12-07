@@ -1,9 +1,12 @@
 package ai.alphacompute.os.settings.screens
 
 import ai.alphacompute.control.ReversibleProfileController
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeipc.PhoneUseState
 import ai.alphacompute.nativeipc.ReversibleProfileManager
+import ai.alphacompute.nativeipc.ProfilePreviewState
+import ai.alphacompute.os.settings.SettingsProfilePreviewVisit
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
 import ai.alphacompute.nativeui.components.SettingsCardGroup
@@ -19,6 +22,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Extension
@@ -31,9 +36,29 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
+
+private const val CONTROL_TIER = "tier_group"
+private const val EXECUTION_DISPLAY = "surface_group"
+private const val PROFILES = "profiles_group"
+
+private enum class ProfilePreview(val id: String, val title: String, val label: String, val summary: String) {
+    FOCUS("focus", "Focus Mode", NativeSettingsScreen.PREVIEW_FOCUS, "Priority Do Not Disturb and silenced notification banners"),
+    RECORDING("recording", "Recording Mode", NativeSettingsScreen.PREVIEW_RECORDING, "Alarms only, 10 min screen timeout, and recording shortcuts"),
+}
 
 /**
  * Screen 2: Phone Use & APK Control - control tier status, Foreground vs VirtualDisplay switch,
@@ -41,17 +66,43 @@ import androidx.compose.ui.unit.dp
  * discovered Android 17 AppFunctions, and mandatory human-takeover guards.
  */
 @Composable
-fun PhoneUseScreen(
+internal fun PhoneUseScreen(
     state: PhoneUseState,
     onBack: () -> Unit,
     onExecutionModeChange: (PhoneUseExecutionMode) -> Unit,
     onAccessibilityToggle: (Boolean) -> Unit,
-    onPreviewProfile: (String) -> Unit,
-    onDismissPreview: () -> Unit,
+    onPreviewProfile: (String, Boolean) -> ProfilePreviewState?,
+    onDismissPreview: (Long) -> Boolean,
     onApplyProfile: (String) -> Unit,
     @Suppress("UNUSED_PARAMETER") onSimulateManualEdit: () -> Unit = {},
     onRestoreProfile: () -> Unit,
+    choices: VisibleSettingsChoices,
+    previewChoices: VisibleSettingsChoices,
+    previewVisit: SettingsProfilePreviewVisit,
+    current: () -> Boolean,
 ) {
+    val currentState by rememberUpdatedState(state)
+    val previewAnchor = remember { BringIntoViewRequester() }
+    val openPreview: suspend (ProfilePreview) -> Boolean? = { preset ->
+        val expected = onPreviewProfile(preset.id, true)
+        if (expected == null) false else {
+            val (heading, opened) = snapshotFlow { previewVisit.heading to currentState.previewingProfile }
+                .first { (heading, opened) -> (opened?.visit ?: 0L) >= expected.visit &&
+                    (opened?.visit != expected.visit || heading == expected.visit) }
+            true.takeIf { current() && opened?.visit == expected.visit && heading == expected.visit }
+        }
+    }
+    val cancelPreview: suspend (Long) -> Boolean? = { visit ->
+        val before = currentState
+        if (!current() || before.previewingProfile?.visit != visit || !onDismissPreview(visit)) false else {
+            val (heading, after) = snapshotFlow { previewVisit.heading to currentState }
+                .first { (heading, after) -> heading != visit && after.previewingProfile?.visit != visit }
+            true.takeIf {
+                current() && heading == null && after.previewingProfile == null &&
+                    before.activeProfile == after.activeProfile && before.currentSettingValues == after.currentSettingValues
+            }
+        }
+    }
     val dndLive = ReversibleProfileManager.formatValue(
         ReversibleProfileController.SettingKey.DO_NOT_DISTURB,
         state.currentSettingValues[ReversibleProfileController.SettingKey.DO_NOT_DISTURB],
@@ -69,14 +120,15 @@ fun PhoneUseScreen(
     }
 
     AndroidSettingsScaffold(
-        title = "Phone Use",
+        title = NativeSettingsScreen.Panel.PHONE_USE.title,
         onNavigateBack = onBack,
+        listState = choices.listState,
     ) {
         item(key = "tier_header") {
             SettingsSectionHeader(title = "Control tier")
         }
 
-        item(key = "tier_group") {
+        item(key = CONTROL_TIER) {
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
@@ -93,11 +145,12 @@ fun PhoneUseScreen(
                 }
                 item {
                     SettingsSwitchRow(
-                        title = "Accessibility fallback",
+                        title = NativeSettingsScreen.ACCESSIBILITY_FALLBACK,
                         summary = "Inspect app view hierarchy when AppFunctions are unavailable",
                         leadingIcon = Icons.Rounded.AccessibilityNew,
                         checked = state.accessibilityActive,
                         onCheckedChange = onAccessibilityToggle,
+                        titleModifier = choices.track(CONTROL_TIER, NativeSettingsScreen.ACCESSIBILITY_FALLBACK, state.accessibilityActive),
                     )
                 }
             }
@@ -107,7 +160,7 @@ fun PhoneUseScreen(
             SettingsSectionHeader(title = "Execution display")
         }
 
-        item(key = "surface_group") {
+        item(key = EXECUTION_DISPLAY) {
             SettingsCardGroup {
                 PhoneUseExecutionMode.entries.forEach { mode ->
                     item {
@@ -116,6 +169,7 @@ fun PhoneUseScreen(
                             summary = mode.summary,
                             selected = state.executionMode == mode,
                             onClick = { onExecutionModeChange(mode) },
+                            titleModifier = choices.track(EXECUTION_DISPLAY, mode.label, state.executionMode == mode),
                         )
                     }
                 }
@@ -126,7 +180,7 @@ fun PhoneUseScreen(
             SettingsSectionHeader(title = "Reversible OS profiles")
         }
 
-        item(key = "profiles_group") {
+        item(key = PROFILES) {
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
@@ -143,29 +197,27 @@ fun PhoneUseScreen(
                     )
                 }
 
-                item {
-                    ProfilePresetRow(
-                        title = "Focus Mode",
-                        summary = "Priority Do Not Disturb and silenced notification banners",
-                        isActive = state.activeProfile?.profileId == "focus",
-                        onPreview = { onPreviewProfile("focus") },
-                        onApply = { onApplyProfile("focus") },
-                    )
-                }
-
-                item {
-                    ProfilePresetRow(
-                        title = "Recording Mode",
-                        summary = "Alarms only, 10 min screen timeout, and recording shortcuts",
-                        isActive = state.activeProfile?.profileId == "recording",
-                        onPreview = { onPreviewProfile("recording") },
-                        onApply = { onApplyProfile("recording") },
-                    )
+                ProfilePreview.entries.forEach { preset ->
+                    item {
+                        ProfilePresetRow(
+                            preset = preset,
+                            isActive = state.activeProfile?.profileId == preset.id,
+                            onPreview = { onPreviewProfile(preset.id, false) },
+                            onApply = { onApplyProfile(preset.id) },
+                            previewModifier = choices.track(
+                                PROFILES, preset.label, false, VisibleSettingsChoices.Change.Open { openPreview(preset) },
+                            ),
+                        )
+                    }
                 }
 
                 val preview = state.previewingProfile
                 if (preview != null) {
                     item {
+                        DisposableEffect(preview.visit) {
+                            onDispose { if (previewVisit.heading == preview.visit) previewVisit.heading = null }
+                        }
+                        LaunchedEffect(preview.visit) { previewAnchor.bringIntoView() }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -180,6 +232,15 @@ fun PhoneUseScreen(
                                 Text(
                                     text = "Preview: ${preview.displayName}",
                                     style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.bringIntoViewRequester(previewAnchor).onGloballyPositioned { heading ->
+                                        val bounds = heading.boundsInWindow()
+                                        if (currentState.previewingProfile?.visit == preview.visit) {
+                                            previewVisit.heading = preview.visit.takeIf {
+                                                heading.isAttached && !bounds.isEmpty && bounds.width + 1 >= heading.size.width &&
+                                                    bounds.height + 1 >= heading.size.height
+                                            }
+                                        }
+                                    },
                                 )
                                 StatusPill(
                                     label = "${preview.changes.size} changes",
@@ -208,8 +269,12 @@ fun PhoneUseScreen(
                                 Button(onClick = { onApplyProfile(preview.profileId) }) {
                                     Text("Apply")
                                 }
-                                OutlinedButton(onClick = onDismissPreview) {
-                                    Text("Cancel")
+                                OutlinedButton(
+                                    onClick = { onDismissPreview(preview.visit) },
+                                    modifier = previewChoices.track(PROFILES, NativeSettingsScreen.CANCEL_PREVIEW, false,
+                                        VisibleSettingsChoices.Change.Open { cancelPreview(preview.visit) }, preview.visit),
+                                ) {
+                                    Text(NativeSettingsScreen.CANCEL_PREVIEW)
                                 }
                             }
                         }
@@ -321,11 +386,11 @@ fun PhoneUseScreen(
 
 @Composable
 private fun ProfilePresetRow(
-    title: String,
-    summary: String,
+    preset: ProfilePreview,
     isActive: Boolean,
     onPreview: () -> Unit,
     onApply: () -> Unit,
+    previewModifier: Modifier,
 ) {
     Column(
         modifier = Modifier
@@ -340,13 +405,13 @@ private fun ProfilePresetRow(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = title,
+                    text = preset.title,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = summary,
+                    text = preset.summary,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -356,7 +421,10 @@ private fun ProfilePresetRow(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = onPreview) {
+            FilledTonalButton(
+                onClick = onPreview,
+                modifier = previewModifier.semantics { contentDescription = preset.label },
+            ) {
                 Text("Preview diff")
             }
             if (!isActive) {

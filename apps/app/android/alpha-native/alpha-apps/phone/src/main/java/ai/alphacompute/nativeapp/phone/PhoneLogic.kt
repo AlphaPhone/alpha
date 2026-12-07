@@ -87,6 +87,8 @@ data class NewContactDraft(
     val label: String = "",
 )
 
+data class PhoneContactDetail(val visit: Long, val contact: ContactEntry)
+
 data class PhoneUiState(
     val selectedTab: PhoneTab = PhoneTab.RECENTS,
     val searchQuery: String = "",
@@ -97,7 +99,7 @@ data class PhoneUiState(
     val recentsSource: PhoneDataSource = PhoneDataSource.PERMISSION_REQUIRED,
     val permissions: PhonePermissionsSnapshot = PhonePermissionsSnapshot(),
     val expandedRecentId: String? = null,
-    val selectedContact: ContactEntry? = null,
+    val contactDetail: PhoneContactDetail? = null,
     val newContactDraft: NewContactDraft? = null,
     val activeCall: ActiveCallState? = null,
 )
@@ -257,7 +259,7 @@ class PhoneStore(
     val uiState: StateFlow<PhoneUiState> = _uiState.asStateFlow()
 
     private var nextId = 100
-    private var nextContactDraft = 0L
+    private var nextContactVisit = 0L
 
     /**
      * Queries real Android `ContactsContract` and `CallLog.Calls` providers.
@@ -283,7 +285,7 @@ class PhoneStore(
     }
 
     fun selectTab(tab: PhoneTab) {
-        _uiState.update { it.copy(selectedTab = tab) }
+        _uiState.update { state -> state.copy(selectedTab = tab, contactDetail = state.contactDetail.takeIf { state.selectedTab == tab }) }
     }
 
     fun selectTabByName(tabName: String?) {
@@ -319,7 +321,7 @@ class PhoneStore(
     fun prefillDialFromIntent(number: String) {
         val cleaned = PhoneDialUriParser.parseDialableNumber(number)
         if (cleaned.isNotEmpty()) {
-            _uiState.update { it.copy(selectedTab = PhoneTab.KEYPAD, dialInput = cleaned) }
+            _uiState.update { it.copy(selectedTab = PhoneTab.KEYPAD, dialInput = cleaned, contactDetail = null) }
         }
     }
 
@@ -329,15 +331,26 @@ class PhoneStore(
         }
     }
 
-    fun openContactDetail(contact: ContactEntry?) {
-        _uiState.update { it.copy(selectedContact = contact) }
+    fun openContactDetail(contact: ContactEntry) {
+        val detail = PhoneContactDetail(visit = ++nextContactVisit, contact = contact)
+        _uiState.update { state ->
+            if (!state.showsPhoneSearch || state.activeCall != null || state.newContactDraft != null) state
+            else state.copy(contactDetail = detail)
+        }
+    }
+
+    fun closeContactDetail(visit: Long, matches: (PhoneUiState) -> Boolean = { true }): Boolean {
+        val before = _uiState.getAndUpdate { state ->
+            if (state.contactDetail?.visit == visit && matches(state)) state.copy(contactDetail = null) else state
+        }
+        return before.contactDetail?.visit == visit && matches(before) && _uiState.value.contactDetail == null
     }
 
     fun openNewContactDraft(): Boolean {
-        val draft = NewContactDraft(visit = ++nextContactDraft)
+        val draft = NewContactDraft(visit = ++nextContactVisit)
         _uiState.update { state ->
             if (state.selectedTab != PhoneTab.CONTACTS || state.activeCall != null ||
-                state.selectedContact != null || state.newContactDraft != null
+                state.contactDetail != null || state.newContactDraft != null
             ) state else state.copy(newContactDraft = draft)
         }
         return _uiState.value.newContactDraft === draft
@@ -389,10 +402,10 @@ class PhoneStore(
             val updated = state.contacts.map { contact ->
                 if (contact.id == contactId) contact.copy(isFavorite = nextStarred) else contact
             }
-            val updatedSelected = state.selectedContact?.let { sel ->
-                updated.firstOrNull { it.id == sel.id }
+            val updatedDetail = state.contactDetail?.let { prior ->
+                updated.firstOrNull { it.id == prior.contact.id }?.let { prior.copy(contact = it) }
             }
-            state.copy(contacts = updated, selectedContact = updatedSelected)
+            state.copy(contacts = updated, contactDetail = updatedDetail)
         }
     }
 
@@ -466,7 +479,7 @@ class PhoneStore(
                 } else {
                     ActiveCallState(displayName = label, phoneNumber = formattedNumber)
                 },
-                selectedContact = null,
+                contactDetail = null,
             )
         }
     }

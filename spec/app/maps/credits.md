@@ -252,10 +252,11 @@ A surface that is still drawing or could not be drawn offers neither. On a
 portrait screen the credits, My location and the sheets beneath them
 end above Ask Alpha's bar, so a taller composer never covers them; in
 guidance, Recenter sits in the guidance bar at the top. Back closes an
-open panel before it leaves anything else of Maps. In ordinary standalone
-Browse, Ask Alpha can press the visible information button to open or
-close the panel on the same drawn surface. Its description names the
-panel and its button and withholds the attribution and provider details.
+open panel before it leaves anything else of Maps. In ordinary Browse in
+Launcher or the standalone app, Ask Alpha can press the visible information
+button to open or close the panel on the same drawn surface. Its description
+names the panel and its button and withholds the attribution and provider
+details. A press from an earlier open panel cannot close a later one.
 
 ```quint
 pure def canPlaneDrawn(s: Credits, plane: int): bool = plane == s.plane and plane > 0 and not(s.drawn)

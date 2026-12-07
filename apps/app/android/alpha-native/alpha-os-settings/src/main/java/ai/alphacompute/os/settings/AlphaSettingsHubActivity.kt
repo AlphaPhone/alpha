@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -11,6 +12,7 @@ import ai.alphacompute.os.settings.screens.NotificationsScreen
 import ai.alphacompute.os.settings.screens.PhoneUseScreen
 import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
+import ai.alphacompute.os.settings.screens.VisibleSettingsChoices
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -19,6 +21,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -105,6 +108,10 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     }
 
     override fun currentScreen() = screenVisit?.invoke().also(::screenRendered)
+
+    override fun screenDescription(state: SettingsScreenFrame) = state.settingsChoices?.let { choices ->
+        Bundle().apply { putStringArray(NativeSettingsScreen.CHOICES, NativeSettingsScreen.encode(choices)) }
+    }
 
     override fun describeScreen(state: SettingsScreenFrame) = state.describe()
 
@@ -214,7 +221,19 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.PHONE_USE) { entry ->
-            SettingsDetail(SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered, covered = state.phoneUse.previewingProfile != null) { back ->
+            val listState = rememberLazyListState()
+            val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            val previewChoices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            val previewVisit = remember(entry) { SettingsProfilePreviewVisit() }
+            val current = remember(entry, navController) { { navController.presents(entry) } }
+            SettingsDetail(
+                SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered,
+                covered = { viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null },
+                readChoices = choices::read,
+                readCovered = {
+                    previewVisit.frame(viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button)
+                },
+            ) { back ->
                 PhoneUseScreen(
                     state = state.phoneUse,
                     onBack = back,
@@ -225,12 +244,18 @@ private fun AlphaSettingsNavApp(
                     onApplyProfile = viewModel::applyProfile,
                     onSimulateManualEdit = viewModel::simulateManualProfileEdit,
                     onRestoreProfile = viewModel::restoreActiveProfile,
+                    choices = choices,
+                    previewChoices = previewChoices,
+                    previewVisit = previewVisit,
+                    current = current,
                 )
             }
         }
 
         composable(AlphaSettingsRoute.NOTIFICATIONS) { entry ->
-            SettingsDetail(SettingsHubSection.NOTIFICATIONS, entry, navController, onRouteRendered) { back ->
+            val listState = rememberLazyListState()
+            val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            SettingsDetail(SettingsHubSection.NOTIFICATIONS, entry, navController, onRouteRendered, readChoices = choices::read) { back ->
                 NotificationsScreen(
                     state = state.notifications,
                     onBack = back,
@@ -238,28 +263,35 @@ private fun AlphaSettingsNavApp(
                     onSmartBundlesToggle = viewModel::setSmartBundlesEnabled,
                     onModeChange = viewModel::setNotificationSummaryMode,
                     onAppToggle = viewModel::setAppNotificationSummarize,
+                    choices = choices,
                 )
             }
         }
 
         composable(AlphaSettingsRoute.SANDBOXED_PLAY) { entry ->
-            SettingsDetail(SettingsHubSection.SANDBOXED_PLAY, entry, navController, onRouteRendered) { back ->
+            val listState = rememberLazyListState()
+            val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            SettingsDetail(SettingsHubSection.SANDBOXED_PLAY, entry, navController, onRouteRendered, readChoices = choices::read) { back ->
                 SandboxedPlayScreen(
                     state = state.sandboxedPlay,
                     onBack = back,
                     onInstall = viewModel::startSandboxedPlayInstall,
                     onUninstall = viewModel::uninstallSandboxedPlay,
+                    choices = choices,
                 )
             }
         }
 
         composable(AlphaSettingsRoute.THEMES) { entry ->
-            SettingsDetail(SettingsHubSection.THEMES, entry, navController, onRouteRendered) { back ->
+            val listState = rememberLazyListState()
+            val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            SettingsDetail(SettingsHubSection.THEMES, entry, navController, onRouteRendered, readChoices = choices::read) { back ->
                 ThemesScreen(
                     state = state.themes,
                     onBack = back,
                     onSelectTheme = viewModel::selectThemeMode,
                     onSelectNavMode = viewModel::selectNavPolicyMode,
+                    choices = choices,
                 )
             }
         }
@@ -294,23 +326,34 @@ private fun SettingsDetail(
     entry: NavBackStackEntry,
     navController: NavController,
     onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
-    covered: Boolean = false,
+    covered: () -> Boolean = { false },
+    readChoices: () -> List<DrawnSettingChoice> = { emptyList() },
+    readCovered: () -> SettingsScreenFrame? = { null },
     content: @Composable (onBack: () -> Unit) -> Unit,
 ) {
     val isCovered by rememberUpdatedState(covered)
+    val cover by rememberUpdatedState(readCovered)
     val back = remember(navController) { { navController.popBackStack() } }
-    val visit = remember(entry, navController) {
-        SettingsDetailVisit(
+    val frame = remember(entry, navController) {
+        val resumed = { navController.presents(entry) }
+        val visit = SettingsDetailVisit(
             section,
-            current = {
-                navController.currentBackStackEntry === entry &&
-                    entry.lifecycle.currentState == Lifecycle.State.RESUMED && !isCovered
-            },
+            current = { resumed() && !isCovered() },
+            readChoices = readChoices,
+            resumed = resumed,
             back = back,
         )
+        val read: () -> SettingsScreenFrame? = {
+            val detail = visit.frame()
+            if (isCovered() && resumed()) cover() else detail
+        }
+        read
     }
     content { back() }
     SideEffect {
-        if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
+        if (navController.currentBackStackEntry === entry) onRouteRendered(frame)
     }
 }
+
+private fun NavController.presents(entry: NavBackStackEntry): Boolean =
+    currentBackStackEntry === entry && entry.lifecycle.currentState == Lifecycle.State.RESUMED

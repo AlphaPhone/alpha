@@ -1723,6 +1723,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(JSON.stringify(emitted.slice(8))).not.toContain(phone);
         expect(JSON.stringify(emitted.slice(8))).not.toContain(email);
 
+        const transcribing = { displayed: [{ role: "button", label: "Cancel transcription" }], reading: {
+          layer: "notes-voice-transcribing", text: "Voice transcription",
+        } } as const;
+        expect(await ask("What is on this screen", transcribing)).toMatchObject({
+          text: "[answer] Voice transcription is open in Notes. I can see Cancel transcription.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Cancel transcription", transcribing)).toMatchObject(proposal({
+          type: "screen_press", label: "Cancel transcription",
+        }));
+        const readyVoiceNote = { displayed: [{ role: "button", label: "Generate transcript" }], reading: {
+          layer: "notes-voice-note", text: "Voice note",
+        } } as const;
+        expect(await ask("What is on this screen", readyVoiceNote)).toMatchObject({
+          text: "[answer] Voice note is open in Notes. I can see Generate transcript.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("Press Generate transcript", readyVoiceNote)).toMatchObject(proposal({
+          type: "screen_press", label: "Generate transcript",
+        }));
+
         const stale = new SecretSwapSession().substituteText(phone);
         const mismatched = secretSwapSession.substituteText("+1 415 555 0109");
         expect(await ask(ownerCommand, { ...phoneDraft, shownPrefix: `Fill Phone with ${stale}` })).toMatchObject(inference);

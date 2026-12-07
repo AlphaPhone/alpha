@@ -1,30 +1,32 @@
 // spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
-import { Alert, Button, Checkbox, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetClose, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
-import { Effect } from "effect";
+import { Alert, Button, Checkbox, ConfirmDialog, Input, Select, SelectContent, SelectItem, SelectTrigger, Sheet, SheetContent, Spinner, Textarea, WorkflowChoice } from "@repo/ui";
+import { Effect, Exit } from "effect";
 import { ListChecks, Plus, Sparkles } from "lucide-react";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { type RefObject, useRef, useState, useSyncExternalStore } from "react";
 import { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
-import { type Builder, type Event, canSetPreset, canSetTime, maxName, unlocked } from "../../gen/app__workflows__builder.ts";
-import type { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
+import { type Builder, type Event, canReviewSave, canSetPreset, canSetTime, maxName, unlocked } from "../../gen/app__workflows__builder.ts";
+import { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
 import { useMachine as useGenerate } from "../../gen/app__workflows__generate.react.ts";
-import { maxDescription } from "../../gen/app__workflows__generate.ts";
-import type { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
+import { type Event as GenerateEvent, type Generate, maxDescription } from "../../gen/app__workflows__generate.ts";
+import { Machine as RunsMachine } from "../../gen/app__workflows__runs.effect.vibe";
 import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
 import type { Preset } from "../../gen/app__workflows__schedule.ts";
-import { bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { bindScreenFill, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenConfirmation, thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { type DraftOperation, DraftWords, appendDraft, available, describeDraft, discardDraft, keepMyDraft, removeDraftStep, renameDraft, takeSavedDraft, adoptGeneratedDraft } from "./authoring.vibe";
+import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, generatedDraftReview, keepMyDraft, textWorkflowSaveReview, removeDraftStep, renameDraft, saveReviewedWorkflow, takeSavedDraft } from "./authoring.vibe";
+import { weekdayNames } from "./when.ts";
 
 interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | GenerateMachine | RunsMachine | DraftWords>, "runtime"> {
   readonly owner: number;
   /** Whether Add to Workflows shows its further choices, where a workflow of steps is one. */
   readonly offered?: boolean;
+  readonly standalone: boolean;
 }
 
-const titles: Readonly<Record<string, string>> = {
+const titles: Readonly<Record<DraftOperation, string>> = {
   supplied_text: "Supplied text", selected_notes: "Selected notes", selected_reminders: "Reminders", calendar_range: "Calendar",
   contains: "Check for text", compose_draft: "Compose text", model_draft: "Draft with Alpha", save_note: "Save a note",
   app_notification: "Notify me", read_aloud: "Read aloud",
@@ -33,7 +35,11 @@ const presets: readonly { key: Preset; label: string }[] = [
   { key: "Manual", label: "Manual" }, { key: "Daily", label: "Every day" }, { key: "Weekdays", label: "Weekdays" },
   { key: "Weekends", label: "Weekends" }, { key: "Custom", label: "Custom" },
 ];
-const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const builderLayer = "workflows-step-draft";
+const inputChoicesLayer = "workflows-step-input-options";
+const operationChoicesLayer = "workflows-step-operation-options";
+const saveReviewLayer = "workflows-save-review";
+const defaultOperations = new Set<DraftOperation>(["supplied_text", "compose_draft"]);
 
 function scheduleTime(value: string): Extract<Event, { type: "setTime" }> | undefined {
   const parts = /^(\d{2}):(\d{2})$/u.exec(value);
@@ -52,9 +58,33 @@ interface ComposeStepDraft {
   readonly revision: number;
 }
 
+type PromptAction = Extract<GenerateEvent, { readonly type: "cancelGeneration" | "discardGenerated" }>;
+
+interface PromptPress {
+  readonly button: HTMLButtonElement;
+  readonly action: PromptAction;
+  readonly editor: HTMLElement;
+  readonly sheet: HTMLDivElement;
+  readonly current: (state: Generate) => boolean;
+  readonly confirmed: () => boolean;
+}
+
 interface StepScreen {
+  readonly draft: string;
   readonly current: () => boolean;
   readonly bindCompose: (button: HTMLButtonElement, draft: ComposeStepDraft) => () => void;
+}
+
+interface PickerChoice {
+  readonly value: string;
+  readonly label: string;
+}
+
+interface StepPicker {
+  readonly layer: string;
+  readonly trigger: RefObject<HTMLButtonElement | null>;
+  readonly choices: readonly PickerChoice[];
+  readonly held: PickerChoice | undefined;
 }
 
 function StepInput({ options, prior, notes, calendars, list, calendarAccess, openSettings, loading, failed, zone, runDay, onAdd, screen }: {
@@ -82,6 +112,8 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   const [days, setDays] = useState("1");
   const [revision, setRevision] = useState(0);
   const stepFormRef = useRef<HTMLFormElement>(null);
+  const sourceTriggerRef = useRef<HTMLButtonElement>(null);
+  const operationTriggerRef = useRef<HTMLButtonElement>(null);
   const revised = () => setRevision((current) => current + 1);
   const selected = options.find((item) => item === operation) ?? options[0];
   if (selected === undefined) return null;
@@ -108,6 +140,16 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   };
   const suppliedText = selected === "supplied_text";
   const compose = screen && selected === "compose_draft" && from ? { source: from.id, prefix: text, suffix, revision } : undefined;
+  const sourceChoices = first ? [] : prior.map(({ id }, index) => ({ value: String(id), label: `Step ${index + 1}` }));
+  const sourceValue = String(from?.id ?? "");
+  const offersInput = compose !== undefined;
+  const offersSource = offersInput && sourceChoices.length > 1;
+  const heldSource = sourceChoices.find(({ value }) => value === sourceValue);
+  const operationChoices = options.map((value) => ({ value, label: titles[value] }));
+  const sourcePicker = { layer: inputChoicesLayer, trigger: sourceTriggerRef, choices: sourceChoices, held: heldSource };
+  const operationPicker = { layer: operationChoicesLayer, trigger: operationTriggerRef, choices: operationChoices,
+    held: operationChoices.find(({ value }) => value === selected) };
+  const chooseSource = (value: string) => { setSource(Number(value)); revised(); };
   const offersStep = screen !== undefined && prior.length > 0 && options.includes("compose_draft") && (suppliedText || compose !== undefined)
     && text === "" && suffix === "" && choices.length === 0;
   const chooseStep = (value: string) => {
@@ -122,9 +164,10 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   };
   const bindStep = (button: HTMLButtonElement | null) => {
     if (!button || !screen || !offersStep) return;
-    return bindScreenFill(button, (value) => {
+    operationTriggerRef.current = button;
+    const release = bindScreenFill(button, (value) => {
       const form = stepFormRef.current;
-      const chosen = options.find((item) => (item === "compose_draft" || item === "supplied_text") && titles[item] === value);
+      const chosen = options.find((item) => defaultOperations.has(item) && titles[item] === value);
       if (chosen === undefined || !form?.contains(button) || form.dataset.alphaDraftRevision !== String(revision)
         || button.getAttribute("aria-expanded") !== "false" || !screen.current()) return undefined;
       return {
@@ -133,6 +176,47 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
           && button.getAttribute("aria-expanded") === "false" && button.textContent?.trim() === value,
       };
     });
+    return () => {
+      release();
+      if (operationTriggerRef.current === button) operationTriggerRef.current = null;
+    };
+  };
+  const choiceShown = (picker: StepPicker, form: HTMLFormElement, button: HTMLButtonElement, label: string, edit: number, open: boolean) =>
+    stepFormRef.current === form && picker.trigger.current === button && form.contains(button)
+    && form.dataset.alphaDraftRevision === String(edit) && screen?.current() === true
+    && button.getAttribute("aria-expanded") === String(open) && button.textContent?.trim() === label;
+  const bindSource = (button: HTMLButtonElement | null) => {
+    if (!button || !offersInput) return;
+    sourceTriggerRef.current = button;
+    const release = offersSource ? bindScreenFill(button, (value) => {
+      const form = stepFormRef.current;
+      const chosen = sourceChoices.find((choice) => choice.label === value);
+      if (!form || !heldSource || !chosen || chosen === heldSource || !choiceShown(sourcePicker, form, button, heldSource.label, revision, false)) return undefined;
+      return {
+        apply: () => chooseSource(chosen.value),
+        confirmed: () => choiceShown(sourcePicker, form, button, chosen.label, revision + 1, false),
+      };
+    }) : undefined;
+    return () => {
+      release?.();
+      if (sourceTriggerRef.current === button) sourceTriggerRef.current = null;
+    };
+  };
+  const bindPickerOption = (element: HTMLElement | null, picker: StepPicker, choice: PickerChoice) => {
+    const { held } = picker;
+    if (!element || !screen || !held) return;
+    const keeping = choice === held;
+    const visit = JSON.stringify([screen.draft, revision, held.value, choice.value, ...picker.choices.map(({ value }) => value)]);
+    return thinScreenDestination(element, () => {
+      const form = stepFormRef.current;
+      const trigger = picker.trigger.current;
+      const listbox = element.closest(`[role='listbox'][data-alpha-thin-layer='${picker.layer}']`);
+      if (!form || !trigger || !listbox?.id || trigger.getAttribute("aria-controls") !== listbox.id
+        || element.getAttribute("data-state") !== (keeping ? "checked" : "unchecked")
+        || !choiceShown(picker, form, trigger, held.label, revision, true)) return undefined;
+      return (anchor) => !listbox.isConnected && anchor.contains(form)
+        && choiceShown(picker, form, trigger, choice.label, revision + (keeping ? 0 : 1), false);
+    }, visit, "local-draft");
   };
   return (
     <form ref={stepFormRef} data-alpha-draft-revision={screen ? revision : undefined} className="flex flex-col gap-3" onSubmit={(event) => {
@@ -142,13 +226,25 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
       <label className="grid gap-1 text-sm">Step
         <Select value={selected} onValueChange={chooseStep}>
           <SelectTrigger ref={offersStep ? bindStep : undefined} aria-label="Step" data-alpha-thin-control={offersStep ? "" : undefined} />
-          <SelectContent>{options.map((item) => <SelectItem key={item} value={item}>{titles[item]}</SelectItem>)}</SelectContent>
+          <SelectContent aria-label="Step" data-alpha-thin-layer={screen ? operationChoicesLayer : undefined}>
+            {operationChoices.map((choice) => {
+              const offered = offersStep && defaultOperations.has(choice.value);
+              return <SelectItem key={choice.value} value={choice.value}
+                data-alpha-thin-control={screen ? (offered ? builderLayer : "") : undefined}
+                data-screen-observe-only={offered ? undefined : ""}
+                ref={offered ? (element) => bindPickerOption(element, operationPicker, choice) : undefined}>{choice.label}</SelectItem>;
+            })}
+          </SelectContent>
         </Select>
       </label>
       {!first && <label className="grid gap-1 text-sm">Input from
-        <Select value={String(from?.id ?? "")} onValueChange={(id) => { setSource(Number(id)); revised(); }}>
-          <SelectTrigger aria-label="Input from" />
-          <SelectContent>{prior.map((step, index) => <SelectItem key={step.id} value={String(step.id)}>Step {index + 1}</SelectItem>)}</SelectContent>
+        <Select value={sourceValue} onValueChange={chooseSource}>
+          <SelectTrigger ref={offersInput ? bindSource : undefined} aria-label="Input from" data-alpha-thin-control={offersSource ? "" : undefined} />
+          <SelectContent aria-label="Input from" data-alpha-thin-layer={offersInput ? inputChoicesLayer : undefined}>
+            {sourceChoices.map((choice) => <SelectItem key={choice.value} value={choice.value}
+              data-alpha-thin-control={offersInput ? builderLayer : undefined}
+              ref={offersInput ? (element) => bindPickerOption(element, sourcePicker, choice) : undefined}>{choice.label}</SelectItem>)}
+          </SelectContent>
         </Select>
       </label>}
       {resources ? (
@@ -221,57 +317,113 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
   );
 }
 
+type DraftWordsService = typeof DraftWords extends { readonly Service: infer S } ? S : never;
+type DraftSnapshot = ReturnType<DraftWordsService["snapshot"]>;
+
 /** Create a typed workflow, set when it runs, and review exactly what the agent will save. */
-export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
-  const builder = useBuilder(runtime);
-  const generate = useGenerate(runtime);
-  const runs = useRuns(runtime);
-  const draftWords = runtime.runSync(DraftWords);
-  const draft = useSyncExternalStore(draftWords.subscribe, draftWords.snapshot, draftWords.snapshot);
-  const [prompt, setPrompt] = useState("");
+function useAuthoringScreenBindings({
+  runtime, state, draft, draftWords, draftRevision, mayOfferPrompt, thinSchedule,
+  reviewedSuggestion, readBuilder, readGeneration, tell,
+}: {
+  readonly runtime: AuthoringProps["runtime"];
+  readonly state: Builder;
+  readonly draft: DraftSnapshot;
+  readonly draftWords: DraftWordsService;
+  readonly draftRevision: string;
+  readonly mayOfferPrompt: boolean;
+  readonly thinSchedule: boolean;
+  readonly reviewedSuggestion: ReturnType<typeof generatedDraftReview>;
+  readonly readBuilder: () => Builder;
+  readonly readGeneration: () => ReturnType<typeof useGenerate>["state"] & object;
+  readonly tell: (event: Event) => void;
+}) {
   const builderRef = useRef<HTMLElement>(null);
   const stepsRef = useRef<HTMLOListElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
-  const state = builder.state;
-  const model = generate.state;
-  if (!state || state.owner !== owner) return <Spinner aria-label="Opening Workflows" />;
-  const activeRun = runs.state !== undefined && state.workflow > 0 && runs.state.workflow === state.workflow && isRunActive(runs.state);
-  const draftIncomplete = draft.name.trim() === "" || draft.steps.length === 0 || state.draft.sync !== "Kept";
-  const unfinished = activeRun || draftIncomplete;
-  const open = { type: "openBuilder", workflow: 0, version: 0, unfinished: activeRun } as const;
-  const tell = (event: Event) => { if (builder.can(event)) void builder.send(event); };
-  if (!state.open) return offered && builder.can(open) ? <WorkflowChoice label="Steps" data-alpha-thin-control="workflows-step-draft" icon={<ListChecks />} onClick={() => tell(open)} /> : null;
-  const editable = unlocked(state);
-  const describe = { type: "describe", unlocked: editable, generates: state.generates } as const;
-  const closePrompt = { type: "cancelGeneration" } as const;
-  const describeLayer = "workflows-describe-draft";
-  const builderLayer = "workflows-step-draft";
-  const mayOfferPrompt = editable && !activeRun && !state.review.showing;
-  const thinPrompt = mayOfferPrompt && model?.describing && model.generation.status !== "Loading" && model.drafted.length === 0;
-  const draftRevision = draftStamp(state);
-  const bindDestination = (element: HTMLButtonElement | null, layer: typeof describeLayer | typeof builderLayer) => element === null ? undefined
-    : thinScreenDestination(element, () => {
-      const currentBuilder = builderRef.current;
-      if (!currentBuilder || currentBuilder.getAttribute("data-alpha-draft-revision") !== draftRevision) return undefined;
-      return (anchor) => builderRef.current === currentBuilder && currentBuilder.getAttribute("data-alpha-draft-revision") === draftRevision
-        && (layer === describeLayer ? anchor === promptRef.current : anchor.contains(currentBuilder));
+  const promptInputRef = useRef<HTMLTextAreaElement>(null);
+  const reviewRef = useRef<HTMLDivElement>(null);
+  const bindUseDraft = (button: HTMLButtonElement | null) => {
+    if (!button || !reviewedSuggestion) return;
+    const held = reviewedSuggestion;
+    return thinScreenReview(button, held.draft, () => {
+      const editor = builderRef.current;
+      const sheet = promptRef.current;
+      const input = promptInputRef.current;
+      const list = stepsRef.current;
+      if (!editor || !sheet?.contains(button) || !input || !sheet.contains(input) || !list) return Promise.resolve(undefined);
+      const promptValue = input.value;
+      const mounted = () => builderRef.current === editor && promptRef.current === sheet && sheet.isConnected && sheet.contains(button)
+        && promptInputRef.current === input && sheet.contains(input) && input.value === promptValue && stepsRef.current === list
+        && button.ownerDocument.visibilityState === "visible" && seeScreen(button.ownerDocument)?.root === sheet
+        && draftWords.snapshot() === held.draft && generatedDraftReview(readBuilder(), readGeneration(), held.draft)?.detail === held.detail;
+      if (!mounted()) return Promise.resolve(undefined);
+      const confirmed = (anchor: Element) => {
+        const after = readBuilder();
+        const generated = readGeneration();
+        const words = draftWords.snapshot();
+        const replaced = held.generated.spec;
+        return anchor.contains(editor) && builderRef.current === editor && stepsRef.current === list && editor.contains(list)
+          && !sheet.isConnected && generated.ending === "Used" && !generated.describing && generated.generation.ticket === held.generated.ticket
+          && confirmsDraftEdit(state, after) && after.when.preset === "Manual" && after.saved === held.saved
+          && words.name === held.draft.name && words.description === replaced.description && words.steps === replaced.steps
+          && words.generated === undefined && Array.from(list.children, (step) => step.textContent).join("\n")
+            === replaced.steps.map((step) => titles[step.operation]).join("\n");
+      };
+      return Promise.resolve({ title: "Use generated draft", detail: held.detail, perform: async (approved) => {
+        const result = await runtime.runPromise(adoptReviewedDraft(held, mounted, approved));
+        return result === "applied" ? confirmed : result;
+      } });
     });
-  const review = { type: "reviewSave", unfinished } as const;
-  const confirm: Event = state.save.offered ? { type: "confirmResend" } : { type: "confirmSave", unfinished };
-  const clock = `${String(state.when.hour).padStart(2, "0")}:${String(state.when.minute).padStart(2, "0")}`;
-  const options = draft.catalog ? available(draft.catalog, draft.device)
-    .filter((one) => state.steps.length > 0 || one === "supplied_text" || one === "selected_notes" || one === "selected_reminders" || one === "calendar_range") : [];
-  const choices = state.choices.status === "Loaded" ? draft.choices : undefined;
-  const listSources = (op: "SelectedNotes" | "CalendarRange") => {
-    const ask = { type: "askCalendarAccess" } as const;
-    if (op === "CalendarRange" && builder.can(ask)) tell(ask);
-    else tell({ type: "listChoices", op });
   };
-  const canRename = builder.can({ type: "rename", chars: draft.name.length });
-  const canEditTime = builder.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
-  const thinSchedule = mayOfferPrompt && state.schedules;
-  const readBuilder = () => runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get()));
+  const keptForReview = (current: Builder) => current.open && draftStamp(current) === draftRevision
+    && current.draft.sync === "Kept" && !current.save.offered && !current.save.live;
+  const showingReview = (current: Builder) => keptForReview(current) && current.review.showing
+    && current.shown === current.draft.edits && current.review.shown === current.review.revision;
+  const pendingReview = showingReview(state);
+  const mayPrepareSave = pendingReview && textWorkflowSaveReview(state, draft) !== undefined;
+  const bindReview = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      const editor = builderRef.current;
+      const before = readBuilder();
+      const run = runtime.runSync(Effect.flatMap(RunsMachine, (machine) => machine.get()));
+      const busy = before.workflow > 0 && run.workflow === before.workflow && isRunActive(run);
+      if (!editor?.contains(button) || reviewRef.current || !keptForReview(before) || !canReviewSave(before, busy)) return undefined;
+      return (anchor) => builderRef.current === editor && reviewRef.current === anchor && showingReview(readBuilder());
+    }, draftRevision);
+  };
+  const bindCancelReview = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      const editor = builderRef.current;
+      const dialog = reviewRef.current;
+      if (!editor || !dialog?.contains(button) || !showingReview(readBuilder())) return undefined;
+      return (anchor) => {
+        const after = readBuilder();
+        return !dialog.isConnected && anchor.contains(editor) && builderRef.current === editor
+          && keptForReview(after) && !after.review.showing;
+      };
+    }, draftRevision);
+  };
+  const bindSaveReview = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return thinScreenReview(button, draft, () => {
+      const editor = builderRef.current;
+      const dialog = reviewRef.current;
+      const mounted = () => editor !== null && builderRef.current === editor && dialog !== null
+        && reviewRef.current === dialog && dialog.isConnected && dialog.contains(button);
+      if (!mounted() || draftWords.snapshot() !== draft) return Promise.resolve(undefined);
+      const held = textWorkflowSaveReview(readBuilder(), draft);
+      if (!held) return Promise.resolve(undefined);
+      return Promise.resolve({
+        title: "Save workflow",
+        detail: held.detail,
+        perform: (approved) => runtime.runPromise(saveReviewedWorkflow(held, mounted, approved)),
+      });
+    });
+  };
   const stepScreen: StepScreen | undefined = mayOfferPrompt ? {
+    draft: draftRevision,
     current: () => {
       const current = readBuilder();
       return draftStamp(current) === draftRevision && unlocked(current) && !current.review.showing;
@@ -331,6 +483,136 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
       };
     });
   };
+  return { builderRef, stepsRef, promptRef, promptInputRef, reviewRef, bindUseDraft, pendingReview, mayPrepareSave, bindReview, bindCancelReview, bindSaveReview, stepScreen, bindPreset, bindTime };
+}
+
+export function Authoring({ runtime, owner, offered = true, standalone }: AuthoringProps) {
+  const builder = useBuilder(runtime);
+  const generate = useGenerate(runtime);
+  const runs = useRuns(runtime);
+  const draftWords = runtime.runSync(DraftWords);
+  const draft = useSyncExternalStore(draftWords.subscribe, draftWords.snapshot, draftWords.snapshot);
+  const state = builder.state;
+  const model = generate.state;
+  if (!state || state.owner !== owner) return <Spinner aria-label="Opening Workflows" />;
+  const activeRun = runs.state !== undefined && state.workflow > 0 && runs.state.workflow === state.workflow && isRunActive(runs.state);
+  const draftIncomplete = draft.name.trim() === "" || draft.steps.length === 0 || state.draft.sync !== "Kept";
+  const unfinished = activeRun || draftIncomplete;
+  const open = { type: "openBuilder", workflow: 0, version: 0, unfinished: activeRun } as const;
+  const tell = (event: Event) => { if (builder.can(event)) void builder.send(event); };
+  if (!state.open) return offered && builder.can(open) ? <WorkflowChoice label="Steps" data-alpha-thin-control="workflows-step-draft" icon={<ListChecks />} onClick={() => tell(open)} /> : null;
+  return <AuthoringOpen runtime={runtime} standalone={standalone} builder={builder} generate={generate} state={state} model={model}
+    draftWords={draftWords} draft={draft} activeRun={activeRun} unfinished={unfinished} tell={tell} />;
+}
+
+function AuthoringOpen({ runtime, standalone, builder, generate, state, model, draftWords, draft, activeRun, unfinished, tell }: {
+  readonly runtime: AuthoringProps["runtime"];
+  readonly standalone: boolean;
+  readonly builder: ReturnType<typeof useBuilder>;
+  readonly generate: ReturnType<typeof useGenerate>;
+  readonly state: Builder;
+  readonly model: ReturnType<typeof useGenerate>["state"];
+  readonly draftWords: DraftWordsService;
+  readonly draft: DraftSnapshot;
+  readonly activeRun: boolean;
+  readonly unfinished: boolean;
+  readonly tell: (event: Event) => void;
+}) {
+  const [prompt, setPrompt] = useState("");
+  const pendingPromptPressRef = useRef<PromptPress | null>(null);
+  const editable = unlocked(state);
+  const describe = { type: "describe", unlocked: editable, generates: state.generates } as const;
+  const closePrompt = { type: "cancelGeneration" } as const;
+  const discardSuggestion = { type: "discardGenerated" } as const;
+  const describeLayer = "workflows-describe-draft";
+  const generatedLayer = "workflows-generated-draft";
+  const draftingLayer = "workflows-drafting";
+  const mayOfferPrompt = editable && !activeRun && !state.review.showing;
+  const thinPrompt = mayOfferPrompt && model?.describing && model.generation.status !== "Loading" && model.drafted.length === 0;
+  const drafting = model?.describing && model.generation.status === "Loading";
+  const thinDrafting = mayOfferPrompt && drafting;
+  const suggestion = model !== undefined && model.drafted.length > 0;
+  const thinGenerated = mayOfferPrompt && suggestion && model.describing && model.generation.status === "Loaded"
+    && draft.generated?.ticket === model.generation.ticket && draft.owner === state.owner;
+  const offersDiscard = thinGenerated && model.baseline === state.draft.edits && generate.can(discardSuggestion);
+  const reviewedSuggestion = standalone && thinGenerated ? generatedDraftReview(state, model, draft) : undefined;
+  const draftRevision = draftStamp(state);
+  const thinSchedule = mayOfferPrompt && state.schedules;
+  const readBuilder = () => runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get()));
+  const readGeneration = () => runtime.runSync(Effect.flatMap(GenerateMachine, (machine) => machine.get()));
+  const { builderRef, stepsRef, promptRef, promptInputRef, reviewRef, bindUseDraft, pendingReview, mayPrepareSave, bindReview, bindCancelReview, bindSaveReview, stepScreen, bindPreset, bindTime } = useAuthoringScreenBindings({
+    runtime, state, draft, draftWords, draftRevision, mayOfferPrompt, thinSchedule,
+    reviewedSuggestion, readBuilder, readGeneration, tell,
+  });
+  const bindDestination = (element: HTMLButtonElement | null, layer: typeof describeLayer | typeof builderLayer) => element === null ? undefined
+    : thinScreenDestination(element, () => {
+      const currentBuilder = builderRef.current;
+      if (!currentBuilder || currentBuilder.getAttribute("data-alpha-draft-revision") !== draftRevision) return undefined;
+      return (anchor) => builderRef.current === currentBuilder && currentBuilder.getAttribute("data-alpha-draft-revision") === draftRevision
+        && (layer === describeLayer ? anchor === promptRef.current : anchor.contains(currentBuilder));
+    });
+  const review = { type: "reviewSave", unfinished } as const;
+  const cancelReview = { type: "cancelSave" } as const;
+  const confirm: Event = state.save.offered ? { type: "confirmResend" } : { type: "confirmSave", unfinished };
+  const clock = `${String(state.when.hour).padStart(2, "0")}:${String(state.when.minute).padStart(2, "0")}`;
+  const options = draft.catalog ? available(draft.catalog, draft.device)
+    .filter((one) => state.steps.length > 0 || one === "supplied_text" || one === "selected_notes" || one === "selected_reminders" || one === "calendar_range") : [];
+  const choices = state.choices.status === "Loaded" ? draft.choices : undefined;
+  const listSources = (op: "SelectedNotes" | "CalendarRange") => {
+    const ask = { type: "askCalendarAccess" } as const;
+    if (op === "CalendarRange" && builder.can(ask)) tell(ask);
+    else tell({ type: "listChoices", op });
+  };
+  const canRename = builder.can({ type: "rename", chars: draft.name.length });
+  const canEditTime = builder.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
+  const capturePromptPress = (button: HTMLButtonElement, action: PromptAction): PromptPress | undefined => {
+    const discarding = action.type === "discardGenerated";
+    if (model === undefined || !(discarding ? offersDiscard : thinDrafting)) return undefined;
+    const editor = builderRef.current;
+    const sheet = promptRef.current;
+    const input = promptInputRef.current;
+    const steps = sheet?.querySelector("[data-alpha-generated-steps]");
+    if (!editor || !sheet?.contains(button) || !input || !sheet.contains(input) || (discarding && !steps)) return undefined;
+    const supplied = input.value;
+    const sameDraft = () => {
+      const current = readBuilder();
+      return editor.isConnected && builderRef.current === editor && draftWords.snapshot() === draft
+        && draftStamp(current) === draftRevision && unlocked(current) && !current.review.showing;
+    };
+    const samePrompt = () => promptRef.current === sheet && promptInputRef.current === input && sheet.contains(input) && input.value === supplied;
+    const sameRequest = (current: Generate) => current.generation.ticket === model.generation.ticket && current.baseline === model.baseline;
+    const current = (source: Generate) => source.describing && sameRequest(source) && sameDraft() && samePrompt() && sheet.contains(button)
+      && (discarding ? source.generation.status === "Loaded" && source.ending === "Drafted" && source.drafted.length === model.drafted.length
+        && steps?.isConnected === true : source.generation.status === "Loading");
+    if (!current(readGeneration())) return undefined;
+    const confirmed = () => {
+      const after = readGeneration();
+      return sameDraft() && sameRequest(after) && after.drafted.length === 0 && (discarding
+        ? after.describing && after.ending === "Discarded" && after.generation.status === "Loaded" && samePrompt() && steps?.isConnected === false
+        : !after.describing && after.ending === "Cancelled" && after.generation.status === "Failed" && !sheet.isConnected);
+    };
+    return { button, action, editor, sheet, current, confirmed };
+  };
+  const pressPrompt = (action: PromptAction, button?: HTMLButtonElement) => {
+    const offered = pendingPromptPressRef.current;
+    pendingPromptPressRef.current = null;
+    const requiresReceipt = button?.hasAttribute("data-screen-press-receipt") === true;
+    const press = offered?.button === button && offered?.action.type === action.type ? offered
+      : button && requiresReceipt ? capturePromptPress(button, action) : undefined;
+    if ((requiresReceipt && !press) || !generate.can(action)) return;
+    const answer = runtime.runPromiseExit(Effect.flatMap(GenerateMachine, (machine) => machine.send(action, press?.current)));
+    if (button && press) reportScreenPress(button, answer.then((exit) => Exit.isSuccess(exit) ? press.confirmed : false));
+  };
+  const bindPromptPress = (button: HTMLButtonElement | null, action: PromptAction) => {
+    if (!button || model === undefined) return;
+    return thinScreenDestination(button, () => {
+      const press = capturePromptPress(button, action);
+      if (!press) return undefined;
+      pendingPromptPressRef.current = press;
+      return (anchor) => press.confirmed() && (action.type === "discardGenerated" ? anchor === press.sheet : anchor.contains(press.editor));
+    }, `${draftRevision}/${model.generation.ticket}/${model.baseline}`, "local-draft");
+  };
+  const mayReview = mayOfferPrompt && !state.save.offered && builder.can(review);
   const canGenerateNow = generate.can({ type: "generate", chars: prompt.trim().length, supported: true, edits: state.draft.edits });
   const canUseGenerated = model !== undefined && generate.can({ type: "useGenerated", edits: state.draft.edits })
     && builder.can({ type: "useGenerated", steps: model.drafted, baseline: model.baseline });
@@ -379,7 +661,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
           })}
         </div>
         {state.when.preset === "Custom" && <div className="flex flex-wrap gap-1">
-          {weekdays.map((day, index) => {
+          {weekdayNames.map((day, index) => {
             const toggleDay = { type: "toggleDay", day: index } as const;
             return <Button key={day} size="sm" variant={state.when.days.includes(index) ? "primary" : "secondary"}
               aria-label={day} aria-pressed={state.when.days.includes(index)} disabled={!builder.can(toggleDay)}
@@ -398,7 +680,8 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         </label>}
       </fieldset>}
       <div className="flex flex-wrap gap-2">
-        {builder.can(review) && <Button onClick={() => tell(review)}>Review workflow</Button>}
+        {builder.can(review) && <Button data-alpha-thin-control={mayReview ? saveReviewLayer : undefined}
+          ref={mayReview ? bindReview : undefined} onClick={() => tell(review)}>Review workflow</Button>}
         {builder.can({ type: "discard" }) && <Button variant="ghost" onClick={() => void runtime.runPromiseExit(discardDraft())}>
           {state.discarding ? "Confirm discard" : "Discard draft"}
         </Button>}
@@ -416,36 +699,52 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
         </div>
       )}
       {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Not saved</Alert>}
-      <ConfirmDialog screen="withheld" open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
-        confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)} onCancel={() => tell({ type: "cancelSave" })}>
+      <ConfirmDialog {...(pendingReview ? {
+        screenReview: { layer: saveReviewLayer, title: "Review workflow", ref: reviewRef,
+          cancel: { layer: builderLayer, ref: bindCancelReview }, confirm: mayPrepareSave ? bindSaveReview : undefined },
+      } : { screen: "withheld" as const })}
+        open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
+        confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)} onCancel={() => tell(cancelReview)}>
         {state.when.preset === "Manual" ? "Runs only when you start it." : `${clock} · ${draft.zone}.`} It starts turned off.
       </ConfirmDialog>
-      <Sheet open={model?.describing ?? false} onOpenChange={(open) => { if (!open && generate.can(closePrompt)) void generate.send(closePrompt); }}>
-        <SheetContent ref={promptRef} title="Describe a workflow" data-alpha-thin-layer={thinPrompt ? describeLayer : undefined}
-          data-screen-withheld={model?.drafted.length ? "" : undefined} actions={model?.drafted.length ? (
+      <Sheet open={model?.describing ?? false} onOpenChange={(open) => { if (!open) pressPrompt(closePrompt); }}>
+        <SheetContent ref={promptRef} title="Describe a workflow" withAskAlpha={mayOfferPrompt}
+          data-alpha-thin-layer={thinGenerated ? generatedLayer : thinDrafting ? draftingLayer : thinPrompt ? describeLayer : undefined}
+          data-alpha-thin-describe={thinGenerated || thinDrafting ? "" : undefined}
+          data-screen-withheld={(suggestion && !thinGenerated) || (drafting && !thinDrafting) ? "" : undefined} actions={suggestion ? (
           <>
-            <Button variant="secondary" disabled={!generate.can({ type: "discardGenerated" })}
-              onClick={() => { if (generate.can({ type: "discardGenerated" })) void generate.send({ type: "discardGenerated" }); }}>Discard</Button>
-            <Button disabled={!canUseGenerated} onClick={() => void runtime.runPromiseExit(adoptGeneratedDraft())}>Use draft</Button>
+            <Button variant="secondary" disabled={!generate.can(discardSuggestion)}
+              data-alpha-thin-control={thinGenerated ? offersDiscard ? describeLayer : "" : undefined}
+              data-consequence={offersDiscard ? "none" : undefined}
+              data-screen-observe-only={offersDiscard ? undefined : ""} data-screen-press-receipt={offersDiscard ? "" : undefined}
+              ref={offersDiscard ? (button) => bindPromptPress(button, discardSuggestion) : undefined}
+              onClick={(event) => pressPrompt(discardSuggestion, event.currentTarget)}>Discard</Button>
+            <Button data-screen-withheld={reviewedSuggestion === undefined ? "" : undefined} data-screen-observe-only=""
+              data-consequence={reviewedSuggestion === undefined ? undefined : "destructive"}
+              data-alpha-thin-control={reviewedSuggestion === undefined ? undefined : ""} ref={bindUseDraft}
+              disabled={!canUseGenerated} onClick={() => void runtime.runPromiseExit(adoptGeneratedDraft())}>Use draft</Button>
           </>
         ) : (
           <>
-            {thinPrompt && <SheetClose asChild>
-              <Button variant="secondary" data-alpha-thin-control={builderLayer}
-                ref={(element) => bindDestination(element, builderLayer)}>Cancel</Button>
-            </SheetClose>}
-            <Button disabled={!canGenerateNow || prompt.trim() === "" || model?.generation.status === "Loading"} onClick={() => void runtime.runPromiseExit(describeDraft(prompt))}>Draft workflow</Button>
+            {(thinPrompt || drafting) && (
+              <Button variant="secondary" data-alpha-thin-control={thinPrompt || thinDrafting ? builderLayer : undefined}
+                data-screen-press-receipt={thinDrafting ? "" : undefined}
+                ref={(button) => drafting ? bindPromptPress(button, closePrompt) : bindDestination(button, builderLayer)}
+                onClick={(event) => pressPrompt(closePrompt, event.currentTarget)}>Cancel</Button>
+            )}
+            <Button data-screen-withheld={drafting ? "" : undefined} disabled={!canGenerateNow || prompt.trim() === "" || drafting}
+              onClick={() => void runtime.runPromiseExit(describeDraft(prompt))}>Draft workflow</Button>
           </>
         )}>
-          <div className="flex flex-col gap-3 py-2">
+          <div className="flex flex-col gap-3 py-2" data-screen-withheld={suggestion || drafting ? "" : undefined}>
             <label className="grid gap-1 text-sm">What should it do?
-              <Textarea data-alpha-thin-control={thinPrompt ? "" : undefined} data-screen-value-withheld=""
+              <Textarea ref={promptInputRef} data-alpha-thin-control={thinPrompt ? "" : undefined} data-screen-value-withheld=""
                 value={prompt} maxLength={maxDescription} onChange={(event) => setPrompt(event.currentTarget.value)} />
             </label>
-            {model?.generation.status === "Loading" && <Spinner aria-label="Drafting workflow" />}
-            {model?.generation.status === "Failed" && <Alert variant="warn" role="status">Couldn’t draft</Alert>}
-            {model?.drafted.length ? <ol className="list-inside list-decimal">
-              {draft.generated?.steps.map((step) => <li key={step.id}>{titles[step.operation]}</li>)}
+            {drafting && <Spinner aria-label="Drafting workflow" />}
+            {model?.generation.status === "Failed" && model.ending !== "Cancelled" && <Alert variant="warn" role="status">Couldn’t draft</Alert>}
+            {suggestion ? <ol className="list-inside list-decimal" data-alpha-generated-steps="">
+              {draft.generated?.spec.steps.map((step) => <li key={step.id}>{titles[step.operation]}</li>)}
             </ol> : null}
           </div>
         </SheetContent>

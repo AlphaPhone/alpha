@@ -53,6 +53,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import java.util.Locale;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -261,6 +262,7 @@ public final class AlphaFloatingOverlayController implements
 
     private FrameLayout sheetScrim;
     private LinearLayout sheetCard;
+    private TextView hideSheetControl;
     private TextView sheetTitleView;
     private TextView sheetCollapseButton;
     private LinearLayout composerBar;
@@ -911,6 +913,7 @@ public final class AlphaFloatingOverlayController implements
         pillCancelButton = null;
         sheetScrim = null;
         sheetCard = null;
+        hideSheetControl = null;
         sheetTitleView = null;
         sheetCollapseButton = null;
         composerBar = null;
@@ -1122,13 +1125,14 @@ public final class AlphaFloatingOverlayController implements
         seeScreenChip = seeChip;
 
         TextView collapseBtn = new TextView(hostContext);
-        collapseBtn.setContentDescription("Collapse Ask Alpha");
+        collapseBtn.setContentDescription("Hide Ask Alpha");
         collapseBtn.setText("Hide");
         collapseBtn.setTextColor(activePalette.secondary());
         collapseBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         collapseBtn.setPadding(dp(10), dp(6), dp(6), dp(6));
-        collapseBtn.setOnClickListener(view -> collapseToPill());
+        collapseBtn.setOnClickListener(view -> collapseSheet());
         header.addView(collapseBtn);
+        hideSheetControl = collapseBtn;
         sheetCollapseButton = collapseBtn;
         card.addView(header);
 
@@ -1310,6 +1314,7 @@ public final class AlphaFloatingOverlayController implements
         if (inputField == null || turnInFlight) return;
         String text = inputField.getText() == null ? "" : inputField.getText().toString().trim();
         if (text.isEmpty()) return;
+        if (handleLocalSheetRequest(text)) return;
         turnInFlight = true;
         inputField.setText("");
         appendMessageBubble(true, text);
@@ -1335,6 +1340,40 @@ public final class AlphaFloatingOverlayController implements
                 visit::hasAdmittedOwnedApp, visit::run,
                 () -> yieldScreenFocus(visit));
         chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes, core);
+    }
+
+    private boolean handleLocalSheetRequest(String request) {
+        boolean hide = "Hide Ask Alpha".equalsIgnoreCase(request) || "Press Hide Ask Alpha".equalsIgnoreCase(request);
+        boolean read = "What controls are on the Ask Alpha sheet?".equalsIgnoreCase(request)
+            || "What controls are on the Ask Alpha sheet".equalsIgnoreCase(request);
+        if (!hide && !read) return false;
+        if (mode != Mode.SHEET || pendingScreenReview != null || screenFocusYield != null || keyguardHidden
+            || sensitiveHidden || isDeviceLocked() || !shownOnSheet(inputField)) return true;
+        if (hide) {
+            if (shownOnSheet(hideSheetControl) && hideSheetControl.isEnabled()) {
+                inputField.setText("");
+                hideSheetControl.performClick();
+            }
+            return true;
+        }
+        var controls = new StringJoiner(", ", "The Ask Alpha sheet shows ", ".");
+        if (shownOnSheet(seeScreenChip)) {
+            controls.add("Screen hidden".contentEquals(seeScreenChip.getText()) ? "Screen hidden"
+                : seeScreenEnabled ? "See screen (on)" : "See screen (off)");
+        }
+        if (shownOnSheet(hideSheetControl)) controls.add("Hide Ask Alpha");
+        controls.add("Message Alpha");
+        if (shownOnSheet(sheetMicButton)) controls.add("Voice dictation");
+        if (shownOnSheet(sendButton)) controls.add("Send");
+        inputField.setText("");
+        appendMessageBubble(true, request);
+        appendMessageBubble(false, controls.toString());
+        scrollToLatestMessage();
+        return true;
+    }
+
+    private static boolean shownOnSheet(View control) {
+        return control != null && control.isAttachedToWindow() && control.isShown();
     }
 
     private TextView appendMessageBubble(boolean user, String text) {

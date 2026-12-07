@@ -1,20 +1,28 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeipc.ProfilePreviewState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-internal enum class SettingsHubSection(val route: String, val label: String) {
+internal enum class SettingsHubSection(val route: String, val label: String, val panel: NativeSettingsScreen.Panel? = null) {
     LOCAL_AI(AlphaSettingsRoute.LOCAL_AI, "Local AI"),
-    PHONE_USE(AlphaSettingsRoute.PHONE_USE, "Phone Use & APK Control"),
-    NOTIFICATIONS(AlphaSettingsRoute.NOTIFICATIONS, "Notification summaries"),
-    SANDBOXED_PLAY(AlphaSettingsRoute.SANDBOXED_PLAY, "Sandboxed Google Play"),
-    THEMES(AlphaSettingsRoute.THEMES, "Themes & navigation"),
+    PHONE_USE(AlphaSettingsRoute.PHONE_USE, "Phone Use & APK Control", NativeSettingsScreen.Panel.PHONE_USE),
+    NOTIFICATIONS(AlphaSettingsRoute.NOTIFICATIONS, NativeSettingsScreen.NOTIFICATION_SUMMARIES, NativeSettingsScreen.Panel.NOTIFICATIONS),
+    SANDBOXED_PLAY(AlphaSettingsRoute.SANDBOXED_PLAY, "Sandboxed Google Play", NativeSettingsScreen.Panel.SANDBOXED_PLAY),
+    THEMES(AlphaSettingsRoute.THEMES, NativeSettingsScreen.Panel.THEMES.title, NativeSettingsScreen.Panel.THEMES),
 }
 
 sealed interface SettingsScreenFrame {
+    val settingsChoices: List<NativeSettingsScreen.Choice>? get() = null
     fun describe(): ScreenSurface
 }
+
+internal data class DrawnSettingChoice(val choice: NativeSettingsScreen.Choice, val button: ScreenControl.Button? = null)
 
 class SettingsHubFrame internal constructor(
     internal val visibleSections: List<SettingsHubSection>,
@@ -50,6 +58,8 @@ internal class SettingsHubVisit(
 internal class SettingsDetailVisit(
     private val section: SettingsHubSection,
     private val current: () -> Boolean,
+    private val readChoices: () -> List<DrawnSettingChoice> = { emptyList() },
+    private val resumed: () -> Boolean = current,
     private val back: () -> Boolean,
 ) {
     private var presented: SettingsDetailFrame? = null
@@ -57,16 +67,53 @@ internal class SettingsDetailVisit(
     fun frame(): SettingsScreenFrame? {
         if (!current()) {
             presented = null
-        } else if (presented == null) {
-            presented = SettingsDetailFrame(section, back)
+        } else {
+            val choices = section.panel?.let { readChoices() }
+            if (presented == null || presented?.drawnChoices != choices) presented = SettingsDetailFrame(section, choices, current, resumed, back)
         }
         return presented
     }
 }
 
+internal class SettingsProfilePreviewVisit {
+    var heading by mutableStateOf<Long?>(null)
+    private var presented: SettingsProfilePreviewFrame? = null
+
+    fun frame(preview: ProfilePreviewState?, cancel: ScreenControl.Button?): SettingsScreenFrame? {
+        val publicPreview = preview?.let { NativeSettingsScreen.ProfilePreview.forProfile(it.profileId) }
+        if (preview == null || preview.visit != heading || publicPreview == null || cancel == null ||
+            cancel.label != NativeSettingsScreen.CANCEL_PREVIEW) {
+            presented = null
+        } else if (presented?.visit != preview.visit || presented?.cancel !== cancel) {
+            presented = SettingsProfilePreviewFrame(preview.visit, publicPreview.layer, cancel)
+        }
+        return presented
+    }
+}
+
+private class SettingsProfilePreviewFrame(
+    val visit: Long,
+    private val layer: String,
+    val cancel: ScreenControl.Button,
+) : SettingsScreenFrame {
+    override fun describe() = ScreenSurface("settings", layer, listOf(cancel))
+}
+
 private class SettingsDetailFrame(
     private val section: SettingsHubSection,
+    val drawnChoices: List<DrawnSettingChoice>?,
+    private val current: () -> Boolean,
+    private val resumed: () -> Boolean,
     private val back: () -> Boolean,
 ) : SettingsScreenFrame {
-    override fun describe() = ScreenSurface("settings", "settings-os-${section.route}", listOf(ScreenControl.Button("Back", back)))
+    override val settingsChoices get() = drawnChoices?.map { it.choice }
+
+    override fun describe() = ScreenSurface("settings", "settings-os-${section.route}", buildList {
+        add(ScreenControl.Button("Back") { back() })
+        drawnChoices.orEmpty().mapNotNull { it.button }.forEach { button ->
+            add(ScreenControl.Button(button.label) {
+                if (!current()) false else button.press().takeIf { resumed() }
+            })
+        }
+    })
 }

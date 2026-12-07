@@ -10,6 +10,11 @@ request, and never changed.
 > agent kept them, those in their old Recently deleted too, without risk of
 > changing them.
 
+When Previous notes cannot load, Ask Alpha can describe the failure and
+press the visible Try again. It confirms only a matching read that returns
+to the same Previous notes list. Older notes and Recently deleted entries
+stay private. Return to Notes also works from the failed view.
+
 ### The notes from before hold the owner, whether the phone has any, whether they are showing, their reading, the notes and old deleted notes read, and the one open
 
 ```quint
@@ -128,10 +133,12 @@ pure def sometimesFailed(p: Previous): bool = p.showing and p.read.status == R::
 > As the owner, I want Back to close the note from before, then the notes
 > from before, and nothing of them kept for whoever uses the phone after me.
 
-In Launcher Notes, Ask Alpha can press the visible Previous notes menu
-item. After the read succeeds, Ask Alpha can describe Previous notes and
+In Launcher and standalone Notes, Ask Alpha can press the visible
+Previous notes menu item. The receipt confirms the matching library read
+on that visit. After it loads, Ask Alpha can describe Previous notes and
 press Return to Notes. After the owner opens an older note, Ask Alpha can
-press Back to previous notes. Screen offers use public labels and withhold
+press Back to previous notes. Each return confirms its original list has
+come back to the front. Screen offers use public labels and withhold
 the old rows, note titles, and contents. The owner can still open and read
 the individual notes.
 

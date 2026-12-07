@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.NativeSettingsScreen;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
@@ -75,19 +76,23 @@ final class AlphaNativeScreen {
                     new Control("button", "6"), new Control("button", "7"), new Control("button", "8"),
                     new Control("button", "9"), new Control("button", "*"), new Control("button", "#")),
                 "phone-new-contact", Set.of(new Control("field", "Name"), new Control("field", "Phone"),
-                    new Control("field", "Label (optional)"), new Control("button", "Cancel")))),
+                    new Control("field", "Label (optional)"), new Control("button", "Cancel")),
+                "phone-contact-details", Set.of(new Control("button", "Close contact details")))),
         new App(new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
             "Messages", Map.of(
                 "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),
                 "messages-new-conversation", Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
                     new Control("button", "Cancel")),
-                "messages-thread", Set.of(new Control("button", "Back"), new Control("field", "Text message"),
-                    new Control("field", "RCS message")))),
+                "messages-thread", Set.of(new Control("button", "Back"), new Control("button", "Attach"),
+                    new Control("field", "Text message"), new Control("field", "RCS message")),
+                "messages-attachments", Set.of(new Control("button", "Close attachments")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
-                "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", "Notification summaries"),
-                    new Control("button", "Sandboxed Google Play"), new Control("button", "Themes & navigation")),
+                "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", NativeSettingsScreen.NOTIFICATION_SUMMARIES),
+                    new Control("button", "Sandboxed Google Play"), new Control("button", NativeSettingsScreen.Panel.THEMES.title)),
                 "settings-os-phone-use", Set.of(new Control("button", "Back")),
+                NativeSettingsScreen.ProfilePreview.FOCUS.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
+                NativeSettingsScreen.ProfilePreview.RECORDING.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
                 "settings-os-notifications", Set.of(new Control("button", "Back")),
                 "settings-os-sandboxed-play", Set.of(new Control("button", "Back")),
                 "settings-os-themes", Set.of(new Control("button", "Back")))));
@@ -102,7 +107,7 @@ final class AlphaNativeScreen {
         }
     }
 
-    private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled) {
+    private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled, String value) {
         Bundle arguments(String value, boolean reviewed) {
             Bundle result = new Bundle();
             if (controlId != null) result.putString(ThinNotesObservation.ID, controlId);
@@ -113,6 +118,11 @@ final class AlphaNativeScreen {
     }
 
     private record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String text) {
+        Map.Entry<Control, OfferedAction> measured(Operation operation) {
+            var matching = actions.entrySet().stream().filter(entry -> operation.names(entry.getKey())).limit(2).toList();
+            return matching.size() == 1 ? matching.getFirst() : null;
+        }
+
         @SuppressWarnings("deprecation")
         static Offer parse(Target target, List<DirectAction> actions, long generation) {
             if (actions == null || actions.isEmpty() || actions.size() > 16) return null;
@@ -123,6 +133,7 @@ final class AlphaNativeScreen {
             Set<String> ids = new HashSet<>();
             long revision = -1;
             String layer = null;
+            List<NativeSettingsScreen.Choice> choices = null;
             for (DirectAction action : actions) {
                 if (action == null || !usableId(action.getId()) || !ids.add(action.getId())) return null;
                 Bundle extras = action.getExtras();
@@ -133,11 +144,37 @@ final class AlphaNativeScreen {
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
                 if (!admitted(app, place, control) || byControl.containsKey(control)) return null;
-                byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false));
+                var panel = NativeSettingsScreen.Panel.at(place);
+                if (panel != null && extras.containsKey(NativeSettingsScreen.CHOICES)) {
+                    var decoded = NativeSettingsScreen.decode(panel, extras.get(NativeSettingsScreen.CHOICES));
+                    if (decoded == null || (choices != null && !choices.equals(decoded))) return null;
+                    choices = decoded;
+                }
+                byControl.put(control, new OfferedAction(action, null, null, consequence(app, place, control), false, null));
                 revision = version;
                 layer = place;
             }
-            return new Offer(app.view(), layer, revision, byControl, "");
+            var panel = NativeSettingsScreen.Panel.at(layer);
+            if (panel != null) {
+                Map<Control, OfferedAction> visible = new LinkedHashMap<>();
+                for (var choice : choices == null ? List.<NativeSettingsScreen.Choice>of() : choices) {
+                    var button = byControl.remove(new Control("button", choice.label()));
+                    String role = panel.role(choice.label());
+                    String value = "toggle".equals(role) ? (choice.selected() ? "on" : "off") : choice.selected() ? "selected" : null;
+                    boolean ownerControl = panel == NativeSettingsScreen.Panel.PHONE_USE || panel == NativeSettingsScreen.Panel.SANDBOXED_PLAY;
+                    visible.put(new Control(role, choice.label()), new OfferedAction(button == null ? null : button.action(),
+                        null, null, null, ownerControl && button == null, value));
+                }
+                if (!byControl.keySet().equals(Set.of(new Control("button", "Back")))) return null;
+                byControl.putAll(visible);
+            }
+            var preview = NativeSettingsScreen.ProfilePreview.at(layer);
+            String title = panel != null ? panel.title : preview != null ? preview.title : switch (layer) {
+                case "messages-attachments" -> "Attachments";
+                case "phone-contact-details" -> "Contact details";
+                default -> "";
+            };
+            return new Offer(app.view(), layer, revision, byControl, title);
         }
 
         private static Offer thinWeb(App app, ThinNotesObservation.Profile profile, List<DirectAction> actions, long generation) {
@@ -159,20 +196,23 @@ final class AlphaNativeScreen {
                 String reviewId = "button".equals(control.role()) ? review.get(control.label()) : null;
                 byControl.put(new Control(control.role(), control.label()), new OfferedAction(
                     control.id() == null && reviewId == null ? null : action,
-                    control.id(), reviewId, control.consequence(), control.disabled()));
+                    control.id(), reviewId, control.consequence(), control.disabled(), control.value()));
             }
             return new Offer(app.view(), offer.layer(), offer.revision(), byControl, offer.publicTitle() == null ? text : offer.publicTitle());
         }
 
         private static boolean admitted(App app, String layer, Control control) {
+            var panel = NativeSettingsScreen.Panel.at(layer);
             return control != null && (app.layers().getOrDefault(layer, Set.of()).contains(control)
+                || (panel != null && app.layers().containsKey(layer)
+                    && "button".equals(control.role()) && panel.admitsPress(control.label()))
                 || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-editor".equals(layer)
                     && "field".equals(control.role()) && CHECKLIST_FIELD.matcher(control.label()).matches()));
         }
 
         private static String consequence(App app, String layer, Control control) {
             String owner = app.activity().getPackageName();
-            if ("ai.alphacompute.native.messages".equals(owner) && "messages-thread".equals(layer)) return "destructive";
+            if ("ai.alphacompute.native.messages".equals(owner) && "messages-thread".equals(layer) && !"Attach".equals(control.label())) return "destructive";
             if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
                 if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
@@ -244,7 +284,7 @@ final class AlphaNativeScreen {
             Control control = entry.getKey();
             OfferedAction action = entry.getValue();
             JSONObject description = new JSONObject().put("role", control.role()).put("label", control.label())
-                .put("consequence", action.consequence());
+                .put("consequence", action.consequence()).put("value", action.value());
             if (action.disabled()) description.put("disabled", true);
             controls.put(description);
         }
@@ -282,9 +322,18 @@ final class AlphaNativeScreen {
         }
 
         String draftReviewDetail(String app, String layer) {
-            if (value == null) return "notes".equals(app) && "Done".equals(control.label())
-                ? "Notes\n\nDone closes the editor and can save the current changes."
-                : "Notes\n\nGoing back can save changes to the note.";
+            if (value == null) {
+                if ("notes".equals(app) && "notes-checklist-draft".equals(layer) && "Turn into text".equals(control.label())) {
+                    return "Notes\n\nThis turns the checklist and pending item into text and can save the note automatically.";
+                }
+                if ("notes".equals(app) && "notes-checklist-draft".equals(layer)
+                    && (control.label().startsWith("Check item ") || control.label().startsWith("Uncheck item "))) {
+                    return "Notes\n\nThis changes the item’s checkmark and can save the checklist automatically.";
+                }
+                return "notes".equals(app) && "Done".equals(control.label())
+                    ? "Notes\n\nDone closes the editor and can save the current changes."
+                    : "Notes\n\nGoing back can save changes to the note.";
+            }
             String text = value.isEmpty() ? "Clear the field." : value;
             if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";
             if ("maps".equals(app)) return text + "\n\nMaps\n\nThis replaces the place name draft on the open card.";
@@ -541,13 +590,15 @@ final class AlphaNativeScreen {
     String reviewedDraftDetail(Operation operation) {
         Lease offered = lease;
         if (operation == null || offered == null || !hasLease(operation.lease())) return null;
+        var selected = offered.offer().measured(operation);
+        if (selected == null) return null;
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
-        Control control = operation.control();
+        Control control = selected.getKey();
         if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
             return null;
         }
-        OfferedAction action = offered.offer().actions().get(control);
-        return action != null && action.controlId() != null && !action.disabled()
+        OfferedAction action = selected.getValue();
+        return action.controlId() != null && !action.disabled()
             && (operation.value() == null || ThinNotesObservation.acceptsInput(
                 profile, offered.offer().layer(), control.role(), control.label(), operation.value()))
             ? operation.draftReviewDetail(offered.offer().view(), offered.offer().layer()) : null;
@@ -563,8 +614,7 @@ final class AlphaNativeScreen {
             return;
         }
         clearLease();
-        var selected = offered.offer().actions().entrySet().stream()
-            .filter(entry -> operation.names(entry.getKey())).findFirst().orElse(null);
+        var selected = offered.offer().measured(operation);
         if (selected == null || selected.getValue().action() == null || selected.getValue().reviewId() != null || selected.getValue().disabled()) {
             reply.accept(false);
             return;

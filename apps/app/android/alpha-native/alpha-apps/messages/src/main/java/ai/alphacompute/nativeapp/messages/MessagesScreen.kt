@@ -66,6 +66,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -73,6 +74,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -84,8 +88,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun MessagesScreen(
+internal fun MessagesScreen(
     uiState: MessagesUiState,
+    mounts: MessagesScreenMounts,
     onSearchChange: (String) -> Unit,
     onOpenThread: (String) -> Unit,
     onCloseThread: () -> Unit,
@@ -113,7 +118,8 @@ fun MessagesScreen(
         ConversationThreadScreen(
             thread = activeThread,
             composerText = uiState.composerText,
-            showAttachSheet = uiState.showAttachSheet,
+            attachmentVisit = uiState.attachmentVisit,
+            mounts = mounts,
             hasSendSmsPermission = uiState.permissions.sendSms,
             lastSendError = uiState.lastSendError,
             onBack = onCloseThread,
@@ -392,7 +398,8 @@ private fun ConversationRow(
 private fun ConversationThreadScreen(
     thread: MessageThread,
     composerText: String,
-    showAttachSheet: Boolean,
+    attachmentVisit: MessageAttachmentVisit?,
+    mounts: MessagesScreenMounts,
     hasSendSmsPermission: Boolean,
     lastSendError: String?,
     onBack: () -> Unit,
@@ -466,6 +473,10 @@ private fun ConversationThreadScreen(
             )
         },
         bottomBar = {
+            // Pure native Material 3 SMS/RCS composer - ZERO cheesy AI reply chips!
+            DisposableEffect(thread.id) {
+                onDispose { mounts.composer(thread.id, false) }
+            }
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (lastSendError != null) {
                     Surface(
@@ -532,6 +543,7 @@ private fun ConversationThreadScreen(
                 }
                 MessageComposerBar(
                     value = composerText,
+                    attachModifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, it.fullyVisible()) },
                     transport = thread.transport,
                     onValueChange = onComposerChange,
                     onAttachClick = { onAttachSheetChange(true) },
@@ -581,7 +593,10 @@ private fun ConversationThreadScreen(
         }
     }
 
-    if (showAttachSheet) {
+    if (attachmentVisit != null) {
+        DisposableEffect(attachmentVisit) {
+            onDispose { mounts.attachment(attachmentVisit, false) }
+        }
         ModalBottomSheet(
             onDismissRequest = { onAttachSheetChange(false) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -592,6 +607,19 @@ private fun ConversationThreadScreen(
                     .navigationBarsPadding()
                     .padding(bottom = 16.dp),
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(MESSAGES_ATTACHMENTS_TITLE, style = MaterialTheme.typography.titleMedium)
+                    IconButton(
+                        onClick = { onAttachSheetChange(false) },
+                        modifier = Modifier.onGloballyPositioned { mounts.attachment(attachmentVisit, it.fullyVisible()) },
+                    ) {
+                        Icon(Icons.Outlined.Close, contentDescription = MESSAGES_CLOSE_ATTACHMENTS_LABEL)
+                    }
+                }
                 ListItem(
                     leadingContent = { Icon(Icons.Outlined.ContentPaste, contentDescription = null) },
                     headlineContent = { Text("Paste from clipboard") },
@@ -626,6 +654,12 @@ private fun ConversationThreadScreen(
             }
         }
     }
+}
+
+private fun LayoutCoordinates.fullyVisible(): Boolean {
+    if (!isAttached) return false
+    val bounds = boundsInWindow()
+    return !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
 }
 
 private fun openDialer(context: Context, phoneNumber: String) {
@@ -728,6 +762,7 @@ private fun MessageBubbleItem(
 @Composable
 private fun MessageComposerBar(
     value: String,
+    attachModifier: Modifier,
     transport: MessageTransportKind,
     onValueChange: (String) -> Unit,
     onAttachClick: () -> Unit,
@@ -753,11 +788,11 @@ private fun MessageComposerBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
-                modifier = Modifier.size(44.dp),
+                modifier = attachModifier.size(44.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
-                    contentDescription = "Attach",
+                    contentDescription = MESSAGES_ATTACH_LABEL,
                 )
             }
 
