@@ -111,7 +111,7 @@
         "5b206000f365"
       ],
       "Story: Keep what the earlier Alpha kept / The page reads the earlier Alpha's encrypted store where it is and never writes it: it may only read one of the earlier page's own slots, or clear it while it still holds what was read": [
-        "35fc8f3702b5",
+        "202a15dbaa16",
         "6e48d77f7a48"
       ],
       "Story: Keep what the earlier Alpha kept / A journal of the phone that keeps its earlier slot's name is moved into this Alpha's store the first time it is read, and one held only in the earlier store that cannot be moved is never read as empty": [
@@ -120,7 +120,7 @@
         "79fed4df5d20"
       ],
       "Story: Keep what the earlier Alpha kept / A slot of the earlier store that no area moves stays where it is: only the area that moves a slot clears it, or erasing Alpha's data": [
-        "cf7504d1a25e",
+        "f82034006381",
         "d8aefadbc73f",
         "79fed4df5d20"
       ],
@@ -4292,14 +4292,14 @@
         "e1b8a82e361b"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "02048733b9bc",
-        "0a3ce493d470",
+        "dde5e41cc74c",
+        "a92b6846442a",
         "e74ec73b2f8e"
       ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": [
-        "057501904890",
-        "431690944116",
-        "8cbb47cb23e8"
+        "d6d7b080de7e",
+        "06380154355d",
+        "612a855005d7"
       ],
       "## Story: Keep reviewed email and voice-note context out of my request words": [
         "0e14bcc1cc84"
@@ -4602,7 +4602,7 @@
         "1eed94348bb2"
       ],
       "Story: Find a setting and come back / A row opens only an admitted page that hangs from the page showing, at its top": [
-        "e3b0c44298fc",
+        "fe9517d9c264",
         "e070f5bab3fd",
         "1eed94348bb2"
       ],
@@ -4617,7 +4617,7 @@
         "8bb451be0333"
       ],
       "Story: Find a setting and come back / The owner can open Notifications from App permissions": [
-        "c1c05e279c67",
+        "c36f2bf3d67e",
         "d76d0301512c",
         "1eed94348bb2"
       ],
@@ -4695,7 +4695,7 @@
         "e2378e31243c"
       ],
       "Story: Reach what another area owns / Each page links to what another area owns there": [
-        "7711b5c0f2ee",
+        "e0fdf51b2b8b",
         "1f89143ef557",
         "8bb451be0333"
       ],
@@ -5744,7 +5744,7 @@
     },
     "spec/app/browser/library.md": {
       "@document": [
-        "a48670a800aa"
+        "2bc95ad2d63c"
       ],
       "## Story: Keep bookmarks": [
         "90999a19d3de"
@@ -6462,7 +6462,7 @@
         "94b64dbdb5c7"
       ],
       "## Story: Write an event": [
-        "a2c331f63417"
+        "eb2f6ef20622"
       ],
       "Story: Write an event / The editor holds the form and the event it edits, the form's draft and recovery banner, the one write in flight, and what is in doubt": [
         "636508c9b33c",
@@ -6545,7 +6545,7 @@
         "a3006791540c"
       ],
       "## Story: Hand Android Calendar what Alpha cannot write": [
-        "743597bceff7"
+        "0593de4abfa4"
       ],
       "Story: Hand Android Calendar what Alpha cannot write / People, a video call or alerts make the form one for Android Calendar": [
         "e3b0c44298fc",
@@ -6813,7 +6813,7 @@
         "8ac596928017"
       ],
       "Story: See my days / The owner reads again whenever a source can be read": [
-        "1a6d844c8734",
+        "9058320e9361",
         "96b8eb64d7d4",
         "a609876659da"
       ],
@@ -7065,7 +7065,7 @@
         "5526f562635e"
       ],
       "Story: Search my events and choose which calendars I see / Search and the Calendars sheet open over the days, never over an open event": [
-        "e605e3e7f38c",
+        "40b1d1dd43ba",
         "445930afe545",
         "839444eb2e46"
       ],
@@ -7912,7 +7912,7 @@
         "c492169ac0c1"
       ],
       "Story: Frame the shot / Alpha confirms a Camera setting on the viewfinder that accepted its press": [
-        "791ef0f2291c",
+        "40ade90e2e2a",
         "8744325a9c3a",
         "687d7cf48e9b"
       ],
@@ -8108,7 +8108,7 @@
         "0935c4000ef5"
       ],
       "## Story: Manage my alarms": [
-        "8fdaae049ba3"
+        "afed22d85f9c"
       ],
       "Story: Manage my alarms / Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases": [
         "e3b0c44298fc",
@@ -8300,7 +8300,7 @@
         "3298e2b65f1a"
       ],
       "## Story: Track times around the world": [
-        "5e7b4ef9f456"
+        "618ed637cde0"
       ],
       "Story: Track times around the world / World Clock keeps an ordered list of unique positive city ids up to twenty-four": [
         "e3b0c44298fc",
@@ -8533,7 +8533,7 @@
         "455ea169f612"
       ],
       "Story: Browse my contacts / A refresh reads the list again and keeps the rows shown until it answers": [
-        "e3b0c44298fc",
+        "589e00767cc5",
         "f20eb50cc263",
         "752b92bda0bf"
       ],
@@ -8543,7 +8543,7 @@
         "f5885884c91b"
       ],
       "Story: Browse my contacts / \"More contacts\" reads further only when the phone said there are more": [
-        "da3987752b70",
+        "96296bd9c735",
         "7bbd5f88f96d",
         "f5885884c91b"
       ],
@@ -8604,7 +8604,7 @@
         "861cd78b9a75"
       ],
       "Story: Look at one contact / Opening a contact reads it from the phone afresh": [
-        "71aad60741f8",
+        "260ef90a3e41",
         "a2a86cdb4a96",
         "f5885884c91b"
       ],
@@ -8629,7 +8629,7 @@
         "fc4f770b2d78"
       ],
       "Story: Look at one contact / Closing the contact returns to the list": [
-        "39566c235e59",
+        "1ab6a8c9d1f0",
         "3d4f18bf9ec5",
         "455ea169f612"
       ],
@@ -8657,7 +8657,7 @@
         "912d713d4701"
       ],
       "Story: Add or change a contact / A new contact starts from a blank form, and a change from the contact as the phone holds it now": [
-        "c3b0e9379f94",
+        "ea3ee23e2d74",
         "a7973dd2d1bf",
         "42c81e4a172f"
       ],
@@ -9215,7 +9215,7 @@
         "27a3cd67b6ff"
       ],
       "## Story: Keep my digest schedules": [
-        "f42759b9954d"
+        "e172f1e866a2"
       ],
       "Story: Keep my digest schedules / Schedules holds the owner, the schedules as last read with the one in focus, the editor, the review, one change and what it asks, and one Run now": [
         "e3b0c44298fc",
@@ -9501,7 +9501,7 @@
         "9caaf69b2640"
       ],
       "## Story: Choose a destination": [
-        "b7dc994aa8af"
+        "f93036afd471"
       ],
       "Story: Choose a destination / The sheet holds whether it is open, the path it shows from a volume down, its reading, and the folders and names that reading found": [
         "2adf9178479d",
@@ -9524,7 +9524,7 @@
         "311908e743ed"
       ],
       "Story: Choose a destination / The destination is the folder showing, as it was last read, with the folders above it and the names in it": [
-        "e3b0c44298fc",
+        "ae8c3d408846",
         "aeedf586726c",
         "fcfa91c73196"
       ],
@@ -9655,7 +9655,7 @@
         "bd02f644da0e"
       ],
       "Story: Browse my storage / The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind": [
-        "37a44f4ba394",
+        "9ed000db8739",
         "7b0fe2ccbf4c",
         "8d66abfb0034"
       ],
@@ -9675,7 +9675,7 @@
         "8d66abfb0034"
       ],
       "Story: Browse my storage / The owner sees a listed item's details: what it is, how big it is, when it last changed and where it is; they close when the owner closes them or moves, or when the item is no longer listed": [
-        "e3b0c44298fc",
+        "03c0afeb5a38",
         "a518a029cfd2",
         "bd02f644da0e"
       ],
@@ -9685,7 +9685,7 @@
         "fdf41d059c20"
       ],
       "Story: Browse my storage / The place showing is read again when asked, and only its newest answer is taken; a folder that no longer exists brings the owner back to the top and says so, never that the storage is unavailable": [
-        "be913f674d6c",
+        "a6ab2bdc91e0",
         "b90753f30ab0",
         "73db19da0f76"
       ],
@@ -9718,7 +9718,7 @@
         "e98ee0a6c6e0"
       ],
       "Story: Arrange and filter what I see / The owner chooses a grid or a list, and a sort; choosing the same sort again reverses it": [
-        "865edb2d57a8",
+        "384335891ffe",
         "46a1b77dfb56",
         "a0949ed0acf5"
       ],
@@ -9821,7 +9821,7 @@
         "b26a359de13c"
       ],
       "Story: Change my files / The owner selects items of the place showing, all of them, or none, and a changed selection closes the sheets, telling the owner a share sheet sent nothing, and voids the delete confirmation": [
-        "94dd2d5e1b33",
+        "29dd72e2f763",
         "9e53ab5a52af",
         "0508728146e8"
       ],
@@ -9924,7 +9924,7 @@
         "1532c6a00728"
       ],
       "## Story: Look at a file": [
-        "14ae1013d937"
+        "b18b1d539577"
       ],
       "Story: Look at a file / The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries": [
         "3de91b955fe5",
@@ -10520,7 +10520,7 @@
         "dc1119cbb964"
       ],
       "Story: Make the PDF, and keep the photo / Searchable PDF reads only unread pages in order, then asks for a separate save": [
-        "6b8f1754300b",
+        "140612cc8350",
         "dffee3cdbdc0",
         "c7a3f2da7e3c"
       ],
@@ -10684,8 +10684,8 @@
         "ffa827ea5f10"
       ],
       "Story: See what is in the Trash / Looking at the Trash reads its list when it is free and Alpha may read the storage; leaving it, or losing access, drops the list but what a job or the moment to undo still holds": [
-        "5ed516d3b05d",
-        "2fd0ffb36f00",
+        "108215ab70d4",
+        "07d04e2c7ba8",
         "37915b33d194"
       ],
       "Story: See what is in the Trash / Unseen or without access, the Trash reads nothing and holds only what a job or the moment to undo needs": [
@@ -10699,7 +10699,7 @@
         "c957916ef9eb"
       ],
       "Story: See what is in the Trash / The owner opens a listed Trash item's details and can restore or ask to erase that same item": [
-        "6fd4720e42f7",
+        "802e8ac2da90",
         "3cf1723ec9f6",
         "ffa827ea5f10"
       ],
@@ -10770,7 +10770,7 @@
         "cea6e024f91e"
       ],
       "Story: Erase for good / The owner is shown what will be erased, one item, the marked items or everything listed, and a change to the list voids the confirmation": [
-        "e3b0c44298fc",
+        "b265e1cde92b",
         "d28d72ee16a7",
         "99b547fb31e6"
       ],
@@ -11453,12 +11453,12 @@
       "Story: Find an installed app in Apps / Apps also lists Alpha's own apps that are not on Home, and opens one as its tile would": [
         "f5d0f0ef356d",
         "db1ff11e8e6e",
-        "82d235310aae"
+        "2f9f5914be10"
       ],
       "Story: Find an installed app in Apps / The app in the menu can be added to Home or handed to Android as App info": [
         "b444b78f0912",
         "a6191ef52e52",
-        "7b011f2ab4e2"
+        "d4ea8c9c58b2"
       ],
       "## Story: Open an app": [
         "8332fba3e5dc"
@@ -11532,19 +11532,19 @@
         "e0b2a4f53665"
       ],
       "Story: Keep my apps on Home / Add to Home adds one of Alpha's own apps it lists": [
-        "bb334fe89039",
-        "a745ddadae09",
+        "5d812dbd7d36",
+        "53a1cd44b555",
         "9f0f5fbfbf19"
       ],
       "Story: Keep my apps on Home / Add to Home closes once there is nothing left to add": [
         "e3b0c44298fc",
         "a545b926a511",
-        "82d235310aae"
+        "2f9f5914be10"
       ],
       "Story: Keep my apps on Home / A tile on Home is removed or moved only while Home is being edited": [
         "e3b0c44298fc",
         "7237ce697fac",
-        "aadda7e84179"
+        "f52caa7e3bc9"
       ],
       "Story: Keep my apps on Home / Every change is sent whole to be saved under its number, and nothing else is ever saved": [
         "e3b0c44298fc",
@@ -11580,9 +11580,9 @@
         "bddc220997e3"
       ],
       "Story: Edit Home / While editing, Add to Home lists Alpha's own apps that this phone admits and Home does not hold, and opens only if there is one": [
-        "b9afc4e46d68",
-        "c8b2596edf18",
-        "82d235310aae"
+        "def37d1b88c7",
+        "9ad241cd4370",
+        "2f9f5914be10"
       ],
       "Story: Edit Home / Back closes one layer of Home's own: Add to Home, then editing; Done ends editing": [
         "2a44197b83a5",
@@ -11644,9 +11644,9 @@
         "a421ca19984b"
       ],
       "Story: What Alpha's agent may do on Home / The agent cannot choose an app, open the shade, or rearrange Home on its own": [
-        "c517cc117441",
+        "220a118dea94",
         "2ee3379283d2",
-        "0e6463c588ab"
+        "f24e0f075271"
       ]
     },
     "spec/app/startup/steps.md": {
@@ -12865,17 +12865,17 @@
         "2cea13bd7b19"
       ],
       "Story: See my mail / Choosing a folder or a search reads its first page": [
-        "e885f17414d4",
+        "aeacf0ec48c5",
         "1e6b9e79508f",
         "e1aa80b1a76e"
       ],
       "Story: See my mail / Back from a search shows its folder without the search, before Back leaves Inbox": [
-        "1d9d1c27a171",
+        "74c97edb8f7e",
         "59f9744febd9",
         "1ed73edc2950"
       ],
       "Story: See my mail / Refresh reads the first page again, one read at a time, and keeps the list on screen until it answers": [
-        "2197ef64a60a",
+        "fc6cdfc58155",
         "97953d46b347",
         "dacb2096ff54"
       ],
@@ -12915,7 +12915,7 @@
         "982f89b9050e"
       ],
       "## Story: Read further back": [
-        "8a4813dd7577"
+        "315cdedd104f"
       ],
       "Story: Read further back / More messages are read with the page cursor, which is given up as its page is asked": [
         "263ff796439c",
@@ -13232,7 +13232,7 @@
         "bca2c70553db"
       ],
       "Story: Stay safe with what a message carries / An attachment is reviewed before it is opened or saved, and one use is in flight at a time": [
-        "61c37ef9303e",
+        "b71c9a65f619",
         "445e328e5684",
         "1db8f4ebe588"
       ],
@@ -13817,7 +13817,7 @@
         "e77300cbc3f8"
       ],
       "Story: See the map / Retry draws a broken map again on a new surface": [
-        "e3b0c44298fc",
+        "42775ac7747f",
         "a2eb7e9b590d",
         "e77300cbc3f8"
       ],
@@ -13962,7 +13962,7 @@
         "c85f816af9d7"
       ],
       "Story: Show the right copyright for the map I am looking at / The credits panel opens from the badge or the information button of a drawn surface": [
-        "90aa43726429",
+        "b4dd1a3b79ec",
         "1cd1631a46fd",
         "c85f816af9d7"
       ]
@@ -14063,7 +14063,7 @@
         "25bbc2c1bcbe"
       ],
       "Story: Move between the screen's modes / The sheet can be raised or lowered in search, on a place and on directions": [
-        "807f48433fa4",
+        "da07317a0a77",
         "4573a0e747d1",
         "25bbc2c1bcbe"
       ],
@@ -14086,7 +14086,7 @@
         "4a054304e7a0"
       ],
       "Story: Search for a place / The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works": [
-        "a616eaf2bc86",
+        "9170858de7e8",
         "e0e6080d17fe",
         "ba128e6c74b6"
       ],
@@ -14217,12 +14217,12 @@
         "06f452304e59"
       ],
       "Story: Get directions / Directions open from a place's card with a provider working, once its details are verified, and start from the phone when location is allowed": [
-        "978ababb1ee5",
+        "0e59ee7f434c",
         "c263c75fb739",
         "2f8b68135bcd"
       ],
       "Story: Get directions / A route is asked from coordinates or another place, which ends a pending \"Use my location\"": [
-        "29b3d608e134",
+        "43cc18b9dde9",
         "801452ce4123",
         "1689cdc841b5"
       ],
@@ -14237,7 +14237,7 @@
         "bba7c68e4ca1"
       ],
       "Story: Get directions / The provider's routes are listed in order, and choosing one shows it and sends no new request": [
-        "d7177bf36396",
+        "ccff6de85c5a",
         "6d9c9a6f0e88",
         "25bbc2c1bcbe"
       ],
@@ -14722,12 +14722,12 @@
         "8683b427c27d"
       ],
       "Story: Keep my draft / Closing the conversation's composer waits until its draft is saved": [
-        "e3b0c44298fc",
+        "7cfc93d85f10",
         "4eb945366ee2",
         "8bad251e7c5c"
       ],
       "Story: Keep my draft / Typing changes the draft and makes it the owner's; emptying it leaves no draft": [
-        "7ce1192a1ad1",
+        "8f82a34687bf",
         "36c2384c6605",
         "7970673bc273"
       ],
@@ -14908,7 +14908,7 @@
         "cafadd852547"
       ],
       "Story: See my conversations / The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again": [
-        "98aaeba9041f",
+        "8d64dbfb55c4",
         "dcef5a42516c",
         "5d717ddb069b"
       ],
@@ -14923,7 +14923,7 @@
         "3a670f453849"
       ],
       "Story: See my conversations / \"Older conversations\" reads further only when the phone said there are more": [
-        "e3b0c44298fc",
+        "0943b0d28e13",
         "a8e21bbba0b7",
         "5d717ddb069b"
       ],
@@ -15004,7 +15004,7 @@
         "c91514d8dc08"
       ],
       "Story: Read a conversation / Back returns from a conversation or the picker to the list, and reads it again": [
-        "b8a05c7b8456",
+        "f78ef8f61edd",
         "6fd98d4a939b",
         "0ecfefc82d0b"
       ],
@@ -15115,7 +15115,7 @@
         "ba5569244ba1"
       ],
       "Story: Start a new message / New message reads the contacts that have a number and brings back the owner's unsent New draft": [
-        "e1d0c4b52c88",
+        "643074b1dfb9",
         "dc4acaf68ef1",
         "0ecfefc82d0b"
       ],
@@ -15129,7 +15129,7 @@
         "8c8bd978651f"
       ],
       "Story: Start a new message / The owner can write before choosing To, then adjust To without moving or losing the message": [
-        "770152862845",
+        "912a4d344016",
         "9903f7e642ab",
         "14d5a7fe31bb"
       ],
@@ -15151,7 +15151,7 @@
         "90b702954f7e"
       ],
       "Story: Start a new message / A search starts the choices afresh, the one typed in To once typing pauses, and more are read only when the phone said there are more": [
-        "739d314d44e9",
+        "2ae54df709ca",
         "72c3ec126ad1",
         "14d5a7fe31bb"
       ],
@@ -15255,7 +15255,7 @@
         "68901857caba"
       ],
       "## Story: Share a note": [
-        "e01edf53ebe0"
+        "b085647b93e6"
       ],
       "Story: Share a note / The menu holds the owner, the note it is over with the source the note links to, whether it is open, and what it is sharing": [
         "e3b0c44298fc",
@@ -15272,7 +15272,7 @@
         "b0d7838074e8"
       ],
       "Story: Share a note / The owner opens the menu over the note the editor shows saved, with nothing else of Notes over it": [
-        "8ee4c45391a0",
+        "4322b54e93de",
         "c5025f5098e0",
         "2611d204d9b3"
       ],
@@ -15282,7 +15282,7 @@
         "4a3c2f9a86a0"
       ],
       "Story: Share a note / Share reviews the saved note before an explicit destination receives its text": [
-        "b6bb7530c91c",
+        "6a9ee6646ab5",
         "5410b98950e5",
         "6b34baf7358a"
       ],
@@ -15337,7 +15337,7 @@
         "0f701c473010"
       ],
       "Story: Write a note / The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background": [
-        "91afeed73d61",
+        "68b9154c64c8",
         "8024fe81efa2",
         "aac42e97a09e"
       ],
@@ -15587,7 +15587,7 @@
         "5af4d4e19482"
       ],
       "Story: See my notes / The owner narrows the list to a folder, and clears the filter": [
-        "e3b0c44298fc",
+        "309f431a312f",
         "980fdf68513b",
         "5af4d4e19482"
       ],
@@ -15645,7 +15645,7 @@
         "7cbe04505318"
       ],
       "## Story: Organise my notes": [
-        "a33a2384683d"
+        "0887f5fabbec"
       ],
       "Story: Organise my notes / A change makes sense only for the notes and folders as they are, and names the revision it builds on": [
         "f7efecad702c",
@@ -15741,7 +15741,7 @@
         "c281645fdad8"
       ],
       "## Story: Select and delete notes": [
-        "9f8ed91e8c8d"
+        "737289f150a7"
       ],
       "Story: Select and delete notes / The owner selects from the visible list and reviews the selection before deleting": [
         "f60d5fa8080d",
@@ -15875,7 +15875,7 @@
         "5cc4735f92d8"
       ],
       "## Story: Leave a link note": [
-        "c0e2e0ff8573"
+        "7ecf270cc7e3"
       ],
       "Story: Leave a link note / Back closes the question first, then the dialog; leaving Notes closes both and keeps a removal on its way": [
         "e3b0c44298fc",
@@ -15964,7 +15964,7 @@
         "f286b0d9e164"
       ],
       "## Story: Look at the notes from before": [
-        "b02de606f74d"
+        "17628ff36d21"
       ],
       "Story: Look at the notes from before / The notes from before hold the owner, whether the phone has any, whether they are showing, their reading, the notes and old deleted notes read, and the one open": [
         "e3b0c44298fc",
@@ -16007,7 +16007,7 @@
         "e8c0d0345bbc"
       ],
       "## Story: Leave the notes from before": [
-        "8f4e32f7e1a2"
+        "620f43780aae"
       ],
       "Story: Leave the notes from before / Back closes the note from before that is open, then the notes from before; leaving Notes closes both": [
         "e3b0c44298fc",
@@ -16071,7 +16071,7 @@
         "9ef5c3c20320"
       ],
       "Story: Record a voice note / The owner pauses and goes on, from Notes or from the notification, and a call pauses the recording": [
-        "267553c66cd4",
+        "1520d6e1201a",
         "95bb2e39b8c7",
         "0ddd992df52f"
       ],
@@ -16141,7 +16141,7 @@
         "2bde2969402b"
       ],
       "## Story: Discard a recording": [
-        "35fe8a9abdb6"
+        "d400d0552066"
       ],
       "Story: Discard a recording / The owner reviews the current take before discarding it": [
         "f3ab6d19bf35",
@@ -16537,7 +16537,7 @@
         "2ea16d9fb02b"
       ],
       "## Story: Leave Recently deleted": [
-        "4e90d4df5d6e"
+        "128a6497e66a"
       ],
       "Story: Leave Recently deleted / Back closes the question, then the open note, then Recently deleted; leaving Notes closes everything and keeps the action under way": [
         "e3b0c44298fc",
@@ -16586,7 +16586,7 @@
         "36af68977863"
       ],
       "Story: Read and use the transcript / The phone transcribes all the audio not yet transcribed, one request at a time, shown or not, until the owner cancels or a transcription fails": [
-        "e3b0c44298fc",
+        "7db738ffcf4a",
         "280d4dc2a180",
         "9fbb0eb70b82"
       ],
@@ -16596,7 +16596,7 @@
         "619b4b520468"
       ],
       "Story: Read and use the transcript / The owner cancels a transcription, and only the owner's Try again transcribes after a failure or a cancel": [
-        "e3b0c44298fc",
+        "4a2d39929970",
         "e1ad7e1567ca",
         "9fbb0eb70b82"
       ],
@@ -16611,7 +16611,7 @@
         "9fbb0eb70b82"
       ],
       "Story: Read and use the transcript / The owner reads the new transcript, and adding it writes it to the note only as it was shown": [
-        "e3b0c44298fc",
+        "a64fa119b55e",
         "c753c001948e",
         "9a20f2e60888"
       ],
@@ -16669,7 +16669,7 @@
         "a04e7f830ded"
       ],
       "Story: Share the text of a saved voice note / Only the owner opens the share panel, chooses one destination, or closes it without handing any text over": [
-        "3f4946244c1d",
+        "b2d06e46519a",
         "1edd5a53780d",
         "40eea2ec551a"
       ],
@@ -16677,12 +16677,12 @@
         "973e8c58a358"
       ],
       "Story: Listen to a voice note / A voice note plays from the start, or from a line of the transcript, and only within the audio written; only the answer to the current playing counts": [
-        "6679797c609a",
+        "b094ae02894b",
         "ad2e9d42377e",
         "eb83c852d2ea"
       ],
       "Story: Listen to a voice note / Playing stops only when the phone confirms it, and a stop it could not confirm is told and can be asked again": [
-        "237db8f05f15",
+        "5c08d6bf727a",
         "074823d993eb",
         "808b8649a44f"
       ],
@@ -16697,7 +16697,7 @@
         "9fbb0eb70b82"
       ],
       "## Story: Leave a voice note": [
-        "11aec6821aa9"
+        "be97a315b192"
       ],
       "Story: Leave a voice note / Back closes the transcript on show first, then the voice note; leaving Notes closes both; closing the voice note asks the phone to stop playing it": [
         "4928007b44b9",
@@ -18679,7 +18679,7 @@
         "9a0fbd2bdc76"
       ],
       "Story: Listen to a voicemail / Play needs the audio, and never plays during a call": [
-        "409b30b865c3",
+        "6db1a190d05b",
         "365d7e02e904",
         "5cc4509b1f22"
       ],
@@ -19136,7 +19136,7 @@
         "bc618d214e06"
       ],
       "## Story: Browse the library": [
-        "5f910eaf9408"
+        "b2de14d8fe2c"
       ],
       "Story: Browse the library / Only the newest read's answer is shown, only while Photos is showing, and a further page only adds older items": [
         "18cdba9715dd",
@@ -19225,7 +19225,7 @@
         "bc618d214e06"
       ],
       "Story: Select photos / Selection starts over a grid of items, toggles only items it lists, and has no limit": [
-        "a12626b7a177",
+        "bfb3ec2e9c7c",
         "a4300649b846",
         "bc618d214e06"
       ],
@@ -19280,10 +19280,10 @@
         "bc618d214e06"
       ],
       "## Story: Change albums from what I am looking at": [
-        "cd7f5e63fbcf"
+        "51ceb9782a0b"
       ],
       "Story: Change albums from what I am looking at / A new album opens over the Albums tab or from \"Add to album\"; Rename and Delete open over the album showing; \"Add to album\" opens over a selection": [
-        "e3b0c44298fc",
+        "b4b5476b3e87",
         "8dd68316615e",
         "bc618d214e06"
       ],
@@ -19551,8 +19551,8 @@
         "921b3474479e"
       ],
       "Story: Look at a photo or video / An item opens from what Photos lists, and is read from the phone; from the lock screen only one of that session's captures opens": [
-        "0938dc1af13e",
-        "45f5832a6047",
+        "1a49463db402",
+        "23747310eb15",
         "e801d7af951d"
       ],
       "Story: Look at a photo or video / Back from a Camera capture returns to Camera": [
@@ -19568,7 +19568,7 @@
       "Story: Look at a photo or video / Only the newest read's answer is shown, while the viewer is showing; one that failed can be read again": [
         "c47ab3cffd93",
         "ea1ff7bc486d",
-        "851b4107479e"
+        "8fc41d1049da"
       ],
       "Story: Look at a photo or video / While an item is being read, nothing of it plays, zooms, shows its info or is edited": [
         "00e97455316e",
@@ -19578,7 +19578,7 @@
       "Story: Look at a photo or video / The owner swipes to the next or previous item Photos lists, and on the lock screen only within its session": [
         "e1848b6f6682",
         "f09b07284608",
-        "756ebcde89b0"
+        "de4eb0a87cb7"
       ],
       "Story: Look at a photo or video / From the lock screen the viewer shows only that session's captures, and edits nothing": [
         "e3b0c44298fc",
@@ -19596,7 +19596,7 @@
         "02cdfaa67d30"
       ],
       "Story: Look at a photo or video / A video plays and pauses, and its position stays within it, or within the part kept while it is trimmed": [
-        "b45b5295e758",
+        "7379b78b424f",
         "8fc97e454b4d",
         "02cdfaa67d30"
       ],
@@ -19613,7 +19613,7 @@
       "Story: Look at a photo or video / Hiding the viewer stops playback and closes the editor, and showing it reads the item again": [
         "04c7f8975a42",
         "27f85f3c0832",
-        "e950cab1a24c"
+        "6c43d41a3d10"
       ],
       "Story: Look at a photo or video / Photos losing access to the library closes the viewer and its editor": [
         "e3b0c44298fc",
@@ -19636,12 +19636,12 @@
       "Story: Share what I am looking at / Only the owner sends the revision showing to Alpha, to an email or to Android's share sheet, favourites it, or deletes it, and never from the lock screen": [
         "2b9a8f328914",
         "9ae0fe2573c2",
-        "4f7214feca9b"
+        "23084e35abdb"
       ],
       "Story: Share what I am looking at / Use in Messages offers the exact readable original of a permitted photo": [
         "7e25983635f7",
         "d9c3eda59474",
-        "5fc82278249b"
+        "1716546e9550"
       ],
       "Story: Share what I am looking at / The phone reports the item changed or deleted while open": [
         "f9f04bdbad75",
@@ -19654,7 +19654,7 @@
         "02cdfaa67d30"
       ],
       "## Story: Edit a photo or trim a video": [
-        "129edc273eeb"
+        "23f1cdaa2af7"
       ],
       "Story: Edit a photo or trim a video / The editor opens over an item read, untouched, never from the lock screen, while no earlier save is unresolved": [
         "e3b0c44298fc",
@@ -20081,7 +20081,7 @@
         "581e991688b4"
       ],
       "Story: Organize reminders across smart views and custom lists / Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid": [
-        "463077885d95",
+        "5e7091b263d2",
         "138fa21850c3",
         "a60c7bb3a782"
       ],
@@ -20091,7 +20091,7 @@
         "a60c7bb3a782"
       ],
       "Story: Organize reminders across smart views and custom lists / Creating, renaming and deleting custom lists protects the default Reminders list and keeps every item in a valid list": [
-        "7a1cfaf9fb33",
+        "d71f4fba73f7",
         "368a04157a76",
         "a1335ee33716"
       ],
@@ -21083,7 +21083,7 @@
         "8c945f19fcc0"
       ],
       "Story: See whether I am online / Leaving the page retires what it asked and forgets what it found; a join in flight is Android's and goes on": [
-        "e3b0c44298fc",
+        "25551eb81b45",
         "edaf4fc5f177",
         "8067ce5330e1"
       ],
@@ -21667,7 +21667,7 @@
         "2a362731a126"
       ],
       "## Story: See what changed in Slack while it is open": [
-        "250dc8898a00"
+        "dc0c308bdb6b"
       ],
       "Story: See what changed in Slack while it is open / While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back": [
         "f33ceee8d25c",
@@ -21677,7 +21677,7 @@
         "df24bf8174be"
       ],
       "Story: Search my Slack workspace / A search goes to the agent once typing pauses, and clearing it shows the conversations at once": [
-        "604c4a048977",
+        "dc9703afa25b",
         "5d314d4870e2",
         "659923029416"
       ],
@@ -22822,7 +22822,7 @@
         "b99766d337cc"
       ],
       "Story: Use my Telegram account on my phone / The chats show only while the agent says the account is signed in, and sign-in shows otherwise": [
-        "e3b0c44298fc",
+        "34b258a44831",
         "da097b8c290b"
       ],
       "Story: Use my Telegram account on my phone / A Telegram photo belongs to the current sign-in and photo version": [
@@ -22838,7 +22838,7 @@
         "1a911de8db66"
       ],
       "Story: Use my Telegram account on my phone / A search goes to the agent once typing pauses, and clearing it shows the chats at once": [
-        "a3d0226b4690",
+        "9755583a3366",
         "804e668182d1",
         "659923029416"
       ],
@@ -24046,7 +24046,7 @@
         "c86376cd316c"
       ],
       "Story: Add or import a pass while rejecting raw payment card numbers / The add sheet opens on the Passes tab when no pass detail is open": [
-        "e3b0c44298fc",
+        "aa86713a4b27",
         "d859e45d2355",
         "a64a16b7f53a"
       ],
@@ -24504,7 +24504,7 @@
         "8a1cf0108b2d"
       ],
       "## Story: Write a workflow step by step": [
-        "dc133264a50f"
+        "5cc5103cd9ef"
       ],
       "Story: Write a workflow step by step / The builder holds the owner, the workflow being written and its version, the agent's offer, the draft, its name, steps and schedule, the phone's list to choose from, the review and the save": [
         "e3b0c44298fc",
@@ -24555,7 +24555,7 @@
         "494a914febd2"
       ],
       "Story: Choose when a workflow runs / A workflow runs by hand unless the owner sets a schedule the agent offers": [
-        "b2240c4e7582",
+        "eec5344e4f2b",
         "c67c46ef4def",
         "8ac7bbe22f8b"
       ],
@@ -24611,7 +24611,7 @@
         "356a3d9e4e7b"
       ],
       "## Story: Save a workflow on the agent once": [
-        "e0eee5b437d5"
+        "68dc6fe6896d"
       ],
       "Story: Save a workflow on the agent once / Saving is reviewed on a named draft kept on the phone, with steps all offered, while no run of it is unfinished": [
         "e3b0c44298fc",
@@ -24765,7 +24765,7 @@
         "bdb7740b8560"
       ],
       "Story: Review, then hand over to Clock / A review ends when Alpha is hidden or the page is closed, and a handoff not yet sent is withdrawn": [
-        "fb1b82337ca0",
+        "d08c9fec60b5",
         "76991e88dc2b",
         "5e485ed8b849"
       ],
@@ -24843,7 +24843,7 @@
         "f243af4f103d"
       ],
       "## Story: Have the agent draft a workflow": [
-        "c9ef5e49e669"
+        "b03ec7aae2d1"
       ],
       "Story: Have the agent draft a workflow / Generate holds the description, the generation and its ticket, the steps drafted, the draft's edit count when it was asked for, and how the last generation ended": [
         "e3b0c44298fc",
@@ -24896,7 +24896,7 @@
         "15a93d47fdf8"
       ],
       "## Story: Close the prompt": [
-        "3cf167b33994"
+        "dbb37a15d58c"
       ],
       "Story: Close the prompt / Closing, a restart or another owner signing in closes the prompt and refuses any late draft": [
         "e3b0c44298fc",
@@ -25066,7 +25066,7 @@
         "ae2f23a552f4"
       ],
       "Story: Find a workflow / The list is read from the agent for the owner signed in, one reading at a time": [
-        "c7b85ee2ed69",
+        "27a8ee7e3695",
         "1ebf1f50f1a1",
         "885df43e13c8"
       ],
@@ -25400,7 +25400,7 @@
         "4a612115b34c"
       ],
       "Story: Read a run's sheet / The run's status and the workflow's version are followed while the run is open": [
-        "26161f9859b6",
+        "120eeb7a0c9b",
         "84ef70eebbda",
         "505ae52ad516"
       ],

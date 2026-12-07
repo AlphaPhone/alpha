@@ -2,13 +2,14 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { runWithTrajectoryContext, type IAgentRuntime } from "@elizaos/core";
 import { describe, expect, it } from "vitest";
 import { AlphaLocalLlmController, MAX_LOCAL_TOOLS_CHARS } from "../src/plugins/local-llm.ts";
 
 async function withUdsHost(
   prefix: string,
   handler: (frame: Record<string, unknown>, socket: net.Socket) => void,
-  run: (ctx: { readonly dir: string; readonly sock: string }) => Promise<void>,
+  run: (controller: AlphaLocalLlmController) => Promise<void>,
 ): Promise<void> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const sock = path.join(dir, "local-llm.sock");
@@ -29,8 +30,13 @@ async function withUdsHost(
     });
   });
   await new Promise<void>((resolve) => { server.listen(sock, resolve); });
+  const controller = new AlphaLocalLlmController({
+    stateDirectory: dir,
+    launchBackend: "none",
+    environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+  });
   try {
-    await run({ dir, sock });
+    await run(controller);
   } finally {
     for (const socket of sockets) socket.destroy();
     await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
@@ -108,12 +114,7 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
         requests.push(frame);
         socket.write(`${JSON.stringify({ id: frame.id, ok: true, text: "31", finishReason: "stop" })}\n`);
       },
-      async ({ dir, sock }) => {
-        const controller = new AlphaLocalLlmController({
-          stateDirectory: dir,
-          launchBackend: "none",
-          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
-        });
+      async (controller) => {
         const giantWithScreen = buildOversizedProposalTool(true);
         expect(JSON.stringify(giantWithScreen).length).toBeGreaterThan(100_000);
 
@@ -179,12 +180,7 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
           socket.write(`${JSON.stringify({ id: frame.id, ok: true })}\n`);
         }
       },
-      async ({ dir, sock }) => {
-        const controller = new AlphaLocalLlmController({
-          stateDirectory: dir,
-          launchBackend: "none",
-          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
-        });
+      async (controller) => {
         const abort = new AbortController();
         const pending = controller.generate({
           messages: [{ role: "user", content: "Long prefill turn" }],
@@ -210,12 +206,7 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
         frames.push(frame);
         socket.write(`${JSON.stringify({ id: frame.id, ok: true, modelId: frame.modelId, loaded: true })}\n`);
       },
-      async ({ dir, sock }) => {
-        const controller = new AlphaLocalLlmController({
-          stateDirectory: dir,
-          launchBackend: "none",
-          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
-        });
+      async (controller) => {
         const result = await controller.generate({
           system: "Planner system prompt",
           messages: [{ role: "user", content: "." }],
@@ -227,6 +218,123 @@ describe('Local UDS tool-schema budget, abort cancel, and warm-up (spec/agent/in
         expect(frames).toHaveLength(1);
         expect(frames[0]?.op).toBe("load");
         expect(frames[0]?.modelId).toBe(controller.activeModelId());
+      },
+    );
+  });
+
+  it('skips UDS owner-fact evaluator model calls only for recorded exact-screen local turns (spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all")', async () => {
+    const frames: Record<string, unknown>[] = [];
+    await withUdsHost(
+      "alpha-local-owner-facts-",
+      (frame, socket) => {
+        frames.push(frame);
+        socket.write(`${JSON.stringify({ id: frame.id, ok: true, text: '{"PERSONAL_ASSISTANT_OWNER_TIMEZONE":{"zone":"America/New_York"},"PERSONAL_ASSISTANT_OWNER_TRAVEL":{"signal":"none","until":""}}', finishReason: "stop" })}\n`);
+      },
+      async (controller) => {
+        const agentId = "11111111-1111-4111-8111-111111111111";
+        const ownerId = "22222222-2222-4222-8222-222222222222";
+        const roomId = "33333333-3333-4333-8333-333333333333";
+        const messageId = "44444444-4444-4444-8444-444444444444";
+        const screenQuestion = "What can you see on this screen?";
+        const stubRuntime = {
+          agentId,
+          getMemoryById: (id: string) => Promise.resolve(id === messageId
+            ? {
+                id: messageId,
+                agentId,
+                entityId: ownerId,
+                roomId,
+                content: {
+                  text: screenQuestion,
+                  source: "device",
+                  metadata: {
+                    observation: {
+                      view: "wallet",
+                      revision: 1,
+                      sensitive: false,
+                    },
+                    screen: {
+                      view: "wallet",
+                      layer: "wallet-sections",
+                      revision: 1,
+                      text: "Wallet sections",
+                      truncated: false,
+                      controls: [{ role: "button", label: "Add pass" }],
+                    },
+                  },
+                },
+              }
+            : null),
+        } as unknown as IAgentRuntime;
+
+        const screenReply = await runWithTrajectoryContext(
+          { messageId, roomId },
+          () => controller.generate({
+            messages: [{ role: "user", content: `${screenQuestion}\n\nNote from the agent host, not the person:\nScreen context.` }],
+          }, stubRuntime),
+        );
+        expect(screenReply).toContain("Add pass");
+        expect(frames).toHaveLength(0);
+
+        const tzSchema = {
+          type: "object",
+          additionalProperties: false,
+          properties: { zone: { type: "string" } },
+          required: ["zone"],
+        };
+        const travelSchema = {
+          type: "object",
+          additionalProperties: false,
+          properties: { signal: { type: "string", enum: ["away", "back", "none"] }, until: { type: "string" } },
+          required: ["signal", "until"],
+        };
+        const mergedSchema = {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            PERSONAL_ASSISTANT_OWNER_TIMEZONE: tzSchema,
+            PERSONAL_ASSISTANT_OWNER_TRAVEL: travelSchema,
+          },
+          required: ["PERSONAL_ASSISTANT_OWNER_TIMEZONE", "PERSONAL_ASSISTANT_OWNER_TRAVEL"],
+        };
+
+        const mergedSkipped = await controller.generate({
+          prompt: `## PERSONAL_ASSISTANT_OWNER_TIMEZONE\nCheck time zone.\n\n## PERSONAL_ASSISTANT_OWNER_TRAVEL\nCheck away status.\n\nThe owner's message: ${JSON.stringify(screenQuestion)}`,
+          responseSchema: mergedSchema,
+        });
+        expect(mergedSkipped).toEqual({
+          text: JSON.stringify({
+            PERSONAL_ASSISTANT_OWNER_TIMEZONE: { zone: "" },
+            PERSONAL_ASSISTANT_OWNER_TRAVEL: { signal: "none", until: "" },
+          }),
+          toolCalls: [],
+          finishReason: "stop",
+        });
+
+        const tzSkipped = await controller.generate({
+          prompt: `Read the owner's latest message for their time zone.\nThe owner's message: ${JSON.stringify(screenQuestion)}`,
+          responseSchema: tzSchema,
+        });
+        expect(tzSkipped).toEqual({ text: JSON.stringify({ zone: "" }), toolCalls: [], finishReason: "stop" });
+
+        const travelSkipped = await controller.generate({
+          prompt: `Read the owner's latest message to tell if they are away.\nThe owner's message: ${JSON.stringify(screenQuestion)}`,
+          responseSchema: travelSchema,
+        });
+        expect(travelSkipped).toEqual({ text: JSON.stringify({ signal: "none", until: "" }), toolCalls: [], finishReason: "stop" });
+        expect(frames).toHaveLength(0);
+
+        await controller.generate({
+          prompt: '## PERSONAL_ASSISTANT_OWNER_TIMEZONE\nCheck time zone.\n\nThe owner\'s message: "My timezone is America/New_York"',
+          responseSchema: mergedSchema,
+        });
+        expect(frames).toHaveLength(1);
+
+        await controller.generate({
+          prompt: `Summarize.\nThe owner's message: ${JSON.stringify(screenQuestion)}`,
+          responseSchema: { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] },
+        });
+        expect(frames).toHaveLength(2);
       },
     );
   });

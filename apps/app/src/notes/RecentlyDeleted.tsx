@@ -14,7 +14,7 @@ import type { Alpha } from "../runtime/ui.tsx";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { type Collection, numberOf } from "./content.vibe";
-import { titleOf } from "./present.ts";
+import { bindNotesDestination, showsNotesLayer, titleOf } from "./present.ts";
 import { From } from "../runtime/index.vibe";
 
 let cachedZone = "";
@@ -91,19 +91,12 @@ export function RecentlyDeleted({ runtime, collection, captureNotesReturn }: {
         && after.owner === before.owner && after.read.ticket === before.read.ticket && returned(anchor);
     };
   };
-  const bindBack = (button: HTMLButtonElement | null) => {
-    if (!button || !observed) return;
-    return thinScreenDestination(button, () => captureBack(button), `${state.owner}/${state.read.ticket}/${state.read.status}`);
-  };
+  const bindBack = (button: HTMLButtonElement | null) =>
+    bindNotesDestination(button, observed, captureBack, `${state.owner}/${state.read.ticket}/${state.read.status}`);
   const leave = (button: HTMLButtonElement) => {
     const returned = captureBack(button);
     const moved = model.send(back, From.owner);
-    reportScreenPress(button, moved.then((result) => Exit.isSuccess(result) ? () => {
-      const root = seeScreen(button.ownerDocument)?.root;
-      const selector = '[data-alpha-thin-layer="notes-list"]';
-      const anchor = root?.matches(selector) ? root : root?.querySelector(selector);
-      return returned !== undefined && anchor != null && anchor.getClientRects().length > 0 && returned(anchor);
-    } : false));
+    reportScreenPress(button, moved.then((result) => Exit.isSuccess(result) ? () => showsNotesLayer(button, "notes-list", returned) : false));
   };
   const captureEmptyCancel = (button: HTMLButtonElement) => {
     const before = read();
