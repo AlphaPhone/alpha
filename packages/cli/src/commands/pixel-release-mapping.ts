@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
-
-import keyManifest from "../../../../apps/app/aosp/signing/alpha-key-manifest.json" with { type: "json" };
+import { readFileSync, realpathSync } from "node:fs";
+import { asRecord, parseJsonPayload } from "../runner.ts";
 
 export type PixelReleaseMapping = {
   readonly keyMap: Readonly<Record<string, string>>;
@@ -23,15 +22,45 @@ const developmentKeys = {
 const sourceKeys = new Map<string, string>(["build/make/target/product/security", "build/target/product/security"].flatMap((directory) =>
   Object.entries(developmentKeys).map(([source, key]): [string, string] => [`${directory}/${source}`, key]),
 ));
-const enrolledSources = keyManifest.keys.flatMap((key) =>
-  (key.apkSources ?? []).map((input) => ({ ...input, key: key.name })));
+function readEnrolledApkSources() {
+  const file = new URL("../../../../apps/app/aosp/signing/alpha-key-manifest.json", import.meta.url);
+  const manifest = asRecord(parseJsonPayload(readFileSync(file, "utf8")));
+  if (manifest?.schemaVersion !== 1 || !Array.isArray(manifest.keys)) throw new Error("Invalid Pixel signing key manifest");
+  const names = new Set<string>();
+  const modules = new Set<string>();
+  return manifest.keys.flatMap((entry: unknown) => {
+    const key = asRecord(entry);
+    const name = key?.name;
+    if (key === undefined || typeof name !== "string" || !/^[a-z][a-z0-9_]*$/.test(name) || names.has(name)) {
+      throw new Error("Invalid or duplicate Pixel signing role");
+    }
+    names.add(name);
+    if (key.apkSources === undefined) return [];
+    if (!Array.isArray(key.apkSources)) throw new Error(`Invalid APK sources for ${name}`);
+    return key.apkSources.map((value: unknown) => {
+      const input = asRecord(value);
+      const source = input?.source;
+      const apk = input?.apk;
+      if (typeof source !== "string" || !relativePath(source, signingPathCharacters)) throw new Error(`Invalid APK source for ${name}`);
+      if (apk !== undefined) {
+        if (typeof apk !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._+-]*\.apk$/.test(apk) || modules.has(apk)) {
+          throw new Error(`Invalid or duplicate enrolled APK for ${name}`);
+        }
+        modules.add(apk);
+      }
+      return { key: name, source, apk };
+    });
+  });
+}
+
+const signingPathCharacters = /^[A-Za-z0-9._+/-]+$/;
+const enrolledSources = readEnrolledApkSources();
 const moduleSources = new Map(enrolledSources.flatMap((input) =>
-  "apk" in input && typeof input.apk === "string" ? [[input.apk, input.source] as const] : []));
+  input.apk === undefined ? [] : [[input.apk, input.source] as const]));
 const pinnedSources = new Set(enrolledSources.map((input) => input.source));
 if (pinnedSources.size !== enrolledSources.length) throw new Error("A Pixel source certificate has multiple signing roles");
 for (const { source, key } of enrolledSources) sourceKeys.set(source, key);
 const apexReleaseKeys = { container: "apex", payload: "apex_payload" };
-const signingPathCharacters = /^[A-Za-z0-9._+/-]+$/;
 const archivePathCharacters = /^[A-Za-z0-9._+@[\]/-]+$/;
 
 function archiveText(archive: string, option: "-Z1" | "-p", maxBuffer: number, member?: string): string {
