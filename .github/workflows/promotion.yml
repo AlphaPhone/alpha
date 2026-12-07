@@ -137,6 +137,8 @@ jobs:
           test-receipts: "true"
           cache-verification: "false"
           eliza: "true"
+          playwright: "true"
+          chromium-mode: shell
           skip-prepare: "true"
       - run: pnpm eliza
       - name: Restore freshly built workspace dependencies from this promotion

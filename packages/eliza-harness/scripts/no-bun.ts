@@ -21,6 +21,9 @@ const excluded = [
   ":(top,exclude,glob)**/pnpm-lock.yaml",
   ":(top,exclude)packages/eliza-harness/scripts/no-bun.ts",
   ":(top,exclude)packages/eliza-harness/test/fixtures/bun",
+  ":(top,exclude)vibestack/doctor.ts",
+  ":(top,exclude)vibestack/guard.ts",
+  ":(top,exclude)vibestack/selftest.ts",
 ];
 
 function git(args: readonly string[], emptyMatches = false): string {

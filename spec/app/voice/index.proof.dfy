@@ -47,3 +47,58 @@ lemma released_ensures(v: Voice, confirmed: bool, afterMs: int)
     assert Release(againAfter(afterMs)) in released(v, confirmed, afterMs).out;
   }
 }
+
+lemma SpeechFailedAudioConsent(v: Voice, session: int, fault: app__voice__route_Fault, wait: int, deviceReady: bool, now: int)
+  ensures stepAudioLeavesOnlyWithConsent(v, speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out)
+{
+  hide *;
+  reveal speechFailed, stepAudioLeavesOnlyWithConsent, begin, shutDown, holdOut, releaseOut;
+}
+
+lemma speechFailed_ensures(v: Voice, session: int, fault: app__voice__route_Fault, wait: int, deviceReady: bool, now: int)
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysIdleVoiceHoldsNoMicrophone(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysEngineHeldOnlyWhileTalking(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysTheMicrophoneIsClosedWhileAlphaWorks(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysTheMicrophoneIsAskedForOnlyWhileStarting(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysAQuietConversationHoldsNothing(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysSentTurnsBelongToASession(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysHeardSpeechIsNotSent(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysPlaybackIsTheCurrentTurns(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysMutedMeansTheMicrophoneIsOff(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysMutedMeansNothingHeardWaitsToBeSent(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysAnOpenMicrophoneCanBeShut(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysAMicrophoneThatHearsAlphaIsClosedWhileItSpeaks(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysSpeakerControlsBelongToTalk(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysAnEndingConversationOnlyAnswersWhatWasSaid(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysAnUnconfirmedStopKeepsVoiceClosed(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysAFailureIsKeptOnlyOnceStopped(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysAtMostTwoQuietRetries(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysNavigationClaimRequiresTalking(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysAClaimBelongsToAnActiveConversation(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysANetworkConversationHasConsent(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysOneVoiceAtATime(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> alwaysTheRecorderKeepsItsRules(speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepPrewarmNeverOpensTheMicrophone(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepEngineHoldIsBalanced(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepThePromptSurvivesHiding(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepAnEmptyUtteranceSendsNothing(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepATurnIsSentOnlyOnceTheMicrophoneHasClosed(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepPlaybackFollowsTheCurrentTurn(v, speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepReviewKeepsVoiceAndMicrophoneOpen(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepAFundingRefusalEndsVoiceQuietly(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepChangingOutputKeepsTheMicrophone(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepStopWhileSpeakingSendsInsteadOfShuttingDown(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepAnUnconfirmedStopIsAskedAgain(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepACallStopsTalk(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepAReplyUnderWayKeepsItsTurn(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepAFailedMicrophoneWhileAlphaThinksKeepsItsReply(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepNavigationBelongsToItsTurn(v, speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepVoiceFollowsOnlyItsOwnNavigation(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepAudioLeavesOnlyWithConsent(v, speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepARestartKeepsOnlyWhatIsStored(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepHiddenNativeStopKeepsTheClipWithoutAsking(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepMissingClipOffersNoRetry(v, "speechFailed", speechFailed(v, session, fault, wait, deviceReady, now).state))
+  ensures (inv(v) ==> canSpeechFailed(v, session, fault, wait, deviceReady, now) ==> stepDictationFillsItsOwnField(v, speechFailed(v, session, fault, wait, deviceReady, now).state, speechFailed(v, session, fault, wait, deviceReady, now).out))
+{
+  SpeechFailedAudioConsent(v, session, fault, wait, deviceReady, now);
+}

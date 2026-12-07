@@ -10,6 +10,7 @@ import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { EarlierNotes, earlierReadLoaded } from "./previous.vibe";
+import { bindNotesDestination, showsNotesLayer } from "./present.ts";
 import { From } from "../runtime/index.vibe";
 
 const previousListLayer = "notes-previous-list";
@@ -62,20 +63,12 @@ export function Previous({ runtime, captureNotesReturn }: {
       return !panel.isConnected && sameReading(after) && !after.showing && returned(anchor);
     };
   };
-  const bindBack = (button: HTMLButtonElement | null) => {
-    if (!button || !observed) return;
-    return thinScreenDestination(button, () => captureBack(button), `${state.owner}/${state.read.ticket}/${state.old}`);
-  };
+  const bindBack = (button: HTMLButtonElement | null) =>
+    bindNotesDestination(button, observed, captureBack, `${state.owner}/${state.read.ticket}/${state.old}`);
   const leave = (button: HTMLButtonElement) => {
     const returned = captureBack(button);
     const moved = machine.send(back, From.owner);
-    reportScreenPress(button, moved.then((result) => Exit.isSuccess(result) ? () => {
-      if (!returned) return false;
-      const root = seeScreen(button.ownerDocument)?.root;
-      const selector = `[data-alpha-thin-layer="${nextLayer}"]`;
-      const anchor = root?.matches(selector) ? root : root?.querySelector(selector);
-      return anchor != null && anchor.getClientRects().length > 0 && returned(anchor);
-    } : false));
+    reportScreenPress(button, moved.then((result) => Exit.isSuccess(result) ? () => showsNotesLayer(button, nextLayer, returned) : false));
   };
   const captureRetry = (button: HTMLButtonElement) => {
     const before = readPrevious();

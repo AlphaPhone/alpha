@@ -337,9 +337,10 @@ describe("the eliza harness", () => {
       execFileSync("git", ["add", "-A"], { cwd: tree });
 
       const check = () => spawnSync(process.execPath, [path.join(import.meta.dirname, "../scripts/no-bun.ts")], { cwd: tree, encoding: "utf8" });
+      const reportedFiles = (stderr: string) => stderr.trimEnd().split("\n").slice(1).map((line) => line.slice(0, line.indexOf(":"))).sort();
       const failed = check();
       expect(failed.status, failed.stderr).toBe(1);
-      expect(failed.stderr.trimEnd().split("\n").slice(1).map((line) => line.slice(0, line.indexOf(":"))).sort()).toEqual([
+      expect(reportedFiles(failed.stderr)).toEqual([
         ".github/workflows/ci.yml",
         "Dockerfile",
         "apps/agent/bun.lockb",
@@ -357,9 +358,32 @@ describe("the eliza harness", () => {
       ]);
 
       execFileSync("git", ["rm", "-qrf", ".github", "Dockerfile", "apps", "bun.lock", "bunfig.toml", "package.json", "scripts"], { cwd: tree });
+      const sample = [
+        fs.readFileSync(path.join(import.meta.dirname, "fixtures/bun/scripts/build.sh"), "utf8"),
+        fs.readFileSync(path.join(import.meta.dirname, "fixtures/bun/scripts/store.ts"), "utf8"),
+      ].join("\n");
+      fs.mkdirSync(path.join(tree, "vibestack"), { recursive: true });
+      for (const file of ["vibestack/doctor.ts", "vibestack/guard.ts", "vibestack/selftest.ts"]) {
+        fs.writeFileSync(path.join(tree, file), sample);
+      }
+      execFileSync("git", ["add", "-A"], { cwd: tree });
       const passed = check();
       expect(passed.status, passed.stderr).toBe(0);
       expect(passed.stdout).toContain("No Bun commands");
+
+      fs.writeFileSync(path.join(tree, "vibestack/other.ts"), sample);
+      fs.writeFileSync(path.join(tree, "vibestack/bun.lock"), "");
+      execFileSync("git", ["add", "-A"], { cwd: tree });
+      const leaked = check();
+      expect(leaked.status, leaked.stderr).toBe(1);
+      expect(reportedFiles(leaked.stderr)).toEqual([
+        "vibestack/bun.lock",
+        "vibestack/other.ts",
+        "vibestack/other.ts",
+        "vibestack/other.ts",
+        "vibestack/other.ts",
+        "vibestack/other.ts",
+      ]);
     } finally {
       fs.rmSync(tree, { recursive: true, force: true });
     }
