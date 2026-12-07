@@ -97,6 +97,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,13 +106,15 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 @Composable
-fun PhoneScreen(
+internal fun PhoneScreen(
     uiState: PhoneUiState,
     onSelectTab: (PhoneTab) -> Unit,
     onSearchChange: (String) -> Unit,
     onToggleExpandRecent: (String) -> Unit,
     onEnrichRecent: (String) -> Unit,
     onSelectContact: (ContactEntry) -> Unit,
+    onOpenRecentContact: (RecentContactTarget) -> Unit,
+    onRecentContactDrawn: (MountedRecentContact, Boolean) -> Unit,
     onCloseContactDetail: (Long) -> Unit,
     onContactDetailDrawn: (Long, Boolean) -> Unit,
     onToggleFavorite: (String) -> Unit,
@@ -260,7 +263,8 @@ fun PhoneScreen(
                     onEnrichRecent(id)
                 },
                 onCall = onStartCall,
-                onOpenContact = onSelectContact,
+                onOpenContact = onOpenRecentContact,
+                onContactDrawn = onRecentContactDrawn,
                 onAddContact = onAddRecentToContacts,
                 modifier = Modifier
                     .fillMaxSize()
@@ -369,23 +373,15 @@ private fun RecentsTab(
     expandedRecentId: String?,
     onToggleExpand: (String) -> Unit,
     onCall: (String, String?) -> Unit,
-    onOpenContact: (ContactEntry) -> Unit,
+    onOpenContact: (RecentContactTarget) -> Unit,
+    onContactDrawn: (MountedRecentContact, Boolean) -> Unit,
     onAddContact: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val filtered = remember(recents, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) {
-            recents
-        } else {
-            recents.filter { entry ->
-                entry.displayName?.lowercase()?.contains(q) == true ||
-                    entry.phoneNumber.lowercase().contains(q) ||
-                    entry.agentInsight?.label?.lowercase()?.contains(q) == true ||
-                    entry.agentInsight?.detail?.lowercase()?.contains(q) == true
-            }
-        }
+        val query = searchQuery.trim().lowercase()
+        recents.filter { it.matchesRecentSearch(query) }
     }
     val grouped = remember(filtered) { filtered.groupBy { it.groupLabel } }
 
@@ -572,13 +568,22 @@ private fun RecentsTab(
                                 Text("Message", style = MaterialTheme.typography.labelLarge)
                             }
                             if (matchedContact != null) {
+                                val mounted = remember(entry.id, matchedContact.id, isExpanded) {
+                                    MountedRecentContact(RecentContactTarget(entry.id, matchedContact.id))
+                                }
+                                DisposableEffect(mounted) {
+                                    onDispose { onContactDrawn(mounted, false) }
+                                }
                                 FilledTonalButton(
-                                    onClick = { onOpenContact(matchedContact) },
+                                    onClick = { onOpenContact(mounted.target) },
+                                    modifier = Modifier.onGloballyPositioned {
+                                        onContactDrawn(mounted, isExpanded && it.fullyVisible())
+                                    },
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 ) {
                                     Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Contact", style = MaterialTheme.typography.labelLarge)
+                                    Text(RECENT_CONTACT_LABEL, style = MaterialTheme.typography.labelLarge)
                                 }
                             } else {
                                 FilledTonalButton(
@@ -995,6 +1000,12 @@ private fun KeypadTab(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+private fun LayoutCoordinates.fullyVisible(): Boolean {
+    if (!isAttached) return false
+    val bounds = boundsInWindow()
+    return !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
+}
+
 @Composable
 private fun ContactDetailBottomSheet(
     detail: PhoneContactDetail,
@@ -1027,11 +1038,7 @@ private fun ContactDetailBottomSheet(
                 Text(CONTACT_DETAILS_TITLE, style = MaterialTheme.typography.titleMedium)
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.onGloballyPositioned { close ->
-                        val bounds = close.boundsInWindow()
-                        onDrawn(detail.visit, close.isAttached && !bounds.isEmpty &&
-                            bounds.width + 1 >= close.size.width && bounds.height + 1 >= close.size.height)
-                    },
+                    modifier = Modifier.onGloballyPositioned { onDrawn(detail.visit, it.fullyVisible()) },
                 ) {
                     Icon(Icons.Outlined.Close, contentDescription = CLOSE_CONTACT_DETAILS_LABEL)
                 }

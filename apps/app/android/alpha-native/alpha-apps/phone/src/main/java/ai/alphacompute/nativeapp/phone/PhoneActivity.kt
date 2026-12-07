@@ -21,15 +21,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
-class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
+class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: PhoneStore
     private var renderedContactDraft: View? = null
-    private val contactDetailDrawn = MutableStateFlow<Long?>(null)
+    private var renderedState: PhoneUiState? = null
+    private val mounts = PhoneScreenMounts()
     private var isActivityResumed by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
@@ -77,12 +77,15 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
                         lifecycleScope.launch { store.enrichRecentInsight(entryId) }
                     },
                     onSelectContact = store::openContactDetail,
+                    onOpenRecentContact = { target -> store.openRecentContactDetail(target) },
+                    onRecentContactDrawn = { mounted, drawn ->
+                        mounts.recentContact(mounted, drawn)
+                        currentScreen()
+                    },
                     onCloseContactDetail = { store.closeContactDetail(it) },
                     onContactDetailDrawn = { visit, drawn ->
-                        if (drawn && store.uiState.value.contactDetail?.visit == visit) {
-                            contactDetailDrawn.value = visit
-                        } else if (!drawn && contactDetailDrawn.value == visit) contactDetailDrawn.value = null
-                        screenRendered(currentScreen())
+                        if (!drawn || store.uiState.value.contactDetail?.visit == visit) mounts.contactDetail(visit, drawn)
+                        currentScreen()
                     },
                     onToggleFavorite = store::toggleFavorite,
                     onNewContact = { store.openNewContactDraft() },
@@ -92,7 +95,7 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
                     onSaveContactDraft = store::saveNewContactDraft,
                     onContactDraftRendered = { view ->
                         renderedContactDraft = view
-                        screenRendered(currentScreen())
+                        currentScreen()
                     },
                     onDialChar = store::appendDialChar,
                     onDialBackspace = store::backspaceDial,
@@ -114,10 +117,9 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
                     },
                 )
                 SideEffect {
-                    if (uiState.newContactDraft == null || liveTelecomCall != null) {
-                        renderedContactDraft = null
-                        screenRendered(currentScreen())
-                    }
+                    renderedState = uiState
+                    if (uiState.newContactDraft == null || liveTelecomCall != null) renderedContactDraft = null
+                    currentScreen()
                 }
             }
         }
@@ -158,13 +160,16 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
         super.onDestroy()
     }
 
-    override fun currentScreen() = store.uiState.value.takeIf { state ->
-        TelecomCallBridge.liveCall.value == null && state.contactDetail?.visit == contactDetailDrawn.value &&
-            (state.newContactDraft == null ||
-            renderedContactDraft?.let { it.isAttachedToWindow && it.isShown && it.width > 0 && it.height > 0 } == true)
+    override fun currentScreen(): PhoneScreenFrame? {
+        val state = store.uiState.value.takeIf {
+            it === renderedState && TelecomCallBridge.liveCall.value == null &&
+                (it.newContactDraft == null ||
+                    renderedContactDraft?.let { view -> view.isAttachedToWindow && view.isShown && view.width > 0 && view.height > 0 } == true)
+        }
+        return mounts.frame(state).also(::screenRendered)
     }
 
-    override fun describeScreen(state: PhoneUiState) = store.phoneScreenSurface(state, contactDetailDrawn)
+    override fun describeScreen(state: PhoneScreenFrame) = store.phoneScreenSurface(state, mounts)
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return

@@ -68,7 +68,7 @@ final class AlphaNativeScreen {
                     new Control("button", "Add checklist"), new Control("button", "List item")))),
         new App(new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
-                "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH),
+                "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, new Control("button", "Contact")),
                 "phone-contacts", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, new Control("button", "New contact")),
                 "phone-keypad", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, new Control("button", "Backspace"),
                     new Control("button", "0"), new Control("button", "1"), new Control("button", "2"),

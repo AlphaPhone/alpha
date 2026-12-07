@@ -715,11 +715,14 @@ conversation. The options offer Close attachments. Alpha waits for the
 sheet to appear or for the same composer to return, with the unsent
 message intact. The options never offer an attachment send, expose
 conversation contents or bypass withholding for verification messages.
-When the owner opens native Phone contact details, Ask Alpha reports the
-fixed title and the visible Close contact details button. The press
-dismisses that exact sheet and confirms after the same search and tab
-return. Contact details and call and favorite controls stay with the
-owner.
+In native Phone Recents, Ask Alpha can press **Contact** when the expanded
+call shows that button in full. The action uses the owner's button handler
+and confirms when the matched contact's sheet is drawn. Changing the
+expanded call or search, or moving the button offscreen, retires the offer.
+In contact details, Ask Alpha reports the fixed title and the visible
+**Close contact details** button. The press dismisses that exact sheet and
+confirms after the same search and tab return. Private contact details and
+call and favorite controls stay with the owner.
 In packaged Files, Create on an open
 new-folder draft can prepare a review for the elected Alpha assistant. The
 card shows the owner the exact proposed name and parent. Its words and

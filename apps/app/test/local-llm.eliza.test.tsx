@@ -46,6 +46,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Smart bundles" },
       },
       {
+        text: "Press Contact", view: "phone", layer: "phone-recents",
+        controls: [{ role: "button", label: "Contacts" }, { role: "button", label: "Contact" }],
+        operation: { type: "screen_press", label: "Contact" },
+      },
+      {
         text: "Press Close contact details", view: "phone", layer: "phone-contact-details",
         controls: [{ role: "button", label: "Close contact details" }],
         operation: { type: "screen_press", label: "Close contact details" },

@@ -66,6 +66,13 @@ data class CallLogEntry(
     val agentInsight: CallAgentInsight? = null,
 )
 
+internal data class RecentContactTarget(val recentId: String, val contactId: String)
+
+internal fun CallLogEntry.matchesRecentSearch(query: String): Boolean =
+    query.isEmpty() || displayName?.lowercase()?.contains(query) == true ||
+        phoneNumber.lowercase().contains(query) || agentInsight?.label?.lowercase()?.contains(query) == true ||
+        agentInsight?.detail?.lowercase()?.contains(query) == true
+
 data class ActiveCallState(
     val displayName: String,
     val phoneNumber: String,
@@ -103,6 +110,14 @@ data class PhoneUiState(
     val newContactDraft: NewContactDraft? = null,
     val activeCall: ActiveCallState? = null,
 )
+
+internal fun PhoneUiState.expandedRecentContact(target: RecentContactTarget): ContactEntry? {
+    if (selectedTab != PhoneTab.RECENTS || expandedRecentId != target.recentId) return null
+    val query = searchQuery.trim().lowercase()
+    val recent = recents.firstOrNull { it.id == target.recentId } ?: return null
+    if (recent.contactId != target.contactId || !recent.matchesRecentSearch(query)) return null
+    return contacts.firstOrNull { it.id == target.contactId }
+}
 
 object PhoneDialUriParser {
     fun decodePercentEscapes(raw: String): String {
@@ -332,11 +347,23 @@ class PhoneStore(
     }
 
     fun openContactDetail(contact: ContactEntry) {
-        val detail = PhoneContactDetail(visit = ++nextContactVisit, contact = contact)
+        openContactDetail { contact }
+    }
+
+    internal fun openRecentContactDetail(
+        target: RecentContactTarget,
+        matches: (PhoneUiState) -> Boolean = { true },
+    ): PhoneContactDetail? = openContactDetail { state ->
+        if (state.contactDetail != null || !matches(state)) null else state.expandedRecentContact(target)
+    }
+
+    private fun openContactDetail(findContact: (PhoneUiState) -> ContactEntry?): PhoneContactDetail? {
+        val visit = ++nextContactVisit
         _uiState.update { state ->
             if (!state.showsPhoneSearch || state.activeCall != null || state.newContactDraft != null) state
-            else state.copy(contactDetail = detail)
+            else findContact(state)?.let { state.copy(contactDetail = PhoneContactDetail(visit, it)) } ?: state
         }
+        return _uiState.value.contactDetail?.takeIf { it.visit == visit }
     }
 
     fun closeContactDetail(visit: Long, matches: (PhoneUiState) -> Boolean = { true }): Boolean {
