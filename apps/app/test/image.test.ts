@@ -1586,6 +1586,20 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
 });
 
 describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign a release\")", () => {
+  it('refuses to map a Pixel module APK to a different release identity in a signing dry run (spec/release/index.md, "Story: Sign a release")', async () => {
+    const directory = scratch();
+    const source = "packages/modules/AdServices/adservices/apk/com.android.adservices.api";
+    const request = {
+      targetFiles: join(directory, "target-files.zip"), targetFilesSha256: digest("target files"),
+      out: join(directory, "signed"), keysDir: join(directory, "keys"), releasetools: join(directory, "tools"),
+      source: { profile: { name: "pixel10a", file: join(directory, "source.json"), sha256: digest("source") }, sourceRoot: directory },
+      keyMap: { [source]: "platform" },
+    };
+    const rejected = await run("sign", "--request", write(directory, "request.json", request), "--dry-run");
+    expect(rejected).toMatchObject({ ok: false, tag: "UsageError" });
+    expect(!rejected.ok && rejected.said).toContain("must use its enrolled adservices_api identity");
+  });
+
   it("builds the verified-boot metadata Alpha committed from its key", () => {
     const committed = readFileSync(place("aosp/signing/public/avb_pkmd.bin"));
     const bits = committed.readUInt32BE(0);

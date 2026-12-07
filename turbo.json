@@ -184,6 +184,7 @@
         "!**/.DS_Store",
         "spec/**",
         "!spec/**/*.md",
+        "scripts/**",
         "src/**",
         "test/**"
       ],
@@ -454,6 +455,11 @@
       "dependsOn": [
         "@repo/agent#build"
       ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/app/android/suite/apps.json",
+        "$TURBO_ROOT$/apps/app/android/alpha-control/src/main/java/ai/alphacompute/control/AlphaControlPolicy.java"
+      ],
       "outputs": [
         ".cache/test-result-*.json"
       ]
@@ -469,7 +475,12 @@
         "$TURBO_ROOT$/eliza.lock.json",
         "!android/**",
         "!aosp/**",
-        "!ios/**"
+        "!ios/**",
+        "!test/**/*.test.*",
+        "!test/capture/**",
+        "!test/drivers/**",
+        "!test/counterexamples/**",
+        "!test/__traces__/**"
       ],
       "env": [
         "ELIZA_DEV_ALLOW_TEST_MOCKS",
@@ -508,7 +519,18 @@
     },
     "@repo/app#build:slack-web": {
       "dependsOn": ["//#gen", "@repo/deployment#build", "@repo/design-system#build", "@repo/eliza-harness#build", "@repo/ui#gen"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json", "!android/**", "!aosp/**", "!ios/**"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/eliza.lock.json",
+        "!android/**",
+        "!aosp/**",
+        "!ios/**",
+        "!test/**/*.test.*",
+        "!test/capture/**",
+        "!test/drivers/**",
+        "!test/counterexamples/**",
+        "!test/__traces__/**"
+      ],
       "outputs": [".cache/hosted-slack/**"]
     },
     "@repo/app#typecheck": {
@@ -521,7 +543,6 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/eliza.lock.json",
         "!android/**",
-        "!aosp/**",
         "!ios/**"
       ],
       "outputs": [
@@ -614,6 +635,7 @@
         "apps/**",
         "!apps/app/android/**",
         "!apps/app/aosp/**",
+        "apps/app/aosp/signing/alpha-key-manifest.json",
         "!apps/app/ios/**",
         "packages/**",
         "vibestack/**",
@@ -625,7 +647,8 @@
         "pnpm-workspace.yaml",
         "tsconfig.json",
         "*.config.js",
-        "*.config.ts"
+        "*.config.ts",
+        "scripts/ci/lint-js.sh"
       ],
       "outputs": []
     },
@@ -650,6 +673,8 @@
       "inputs": [
         "apps/**",
         "packages/**",
+        "scripts/**",
+        "test/**",
         "vibestack/**",
         "!vibestack/examples/**",
         "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static}/**",
@@ -773,7 +798,7 @@
       "dependsOn": [
         "^build"
       ],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json", "$TURBO_ROOT$/apps/app/src/areas.ts", "$TURBO_ROOT$/apps/app/test/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json", "$TURBO_ROOT$/apps/app/aosp/signing/alpha-key-manifest.json", "$TURBO_ROOT$/apps/app/src/areas.ts", "$TURBO_ROOT$/apps/app/test/**"],
       "env": [
         "ANDROID_HOME",
         "ANDROID_SDK_ROOT"

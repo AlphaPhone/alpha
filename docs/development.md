@@ -14,11 +14,24 @@ pnpm install
 pnpm eliza
 ```
 
+`pnpm install` also registers the local `spec/lock.json` 3-way git merge driver (`merge.spec-lock` in `.gitattributes`) via `prepare` so parallel PRs editing disjoint specs merge cleanly. In a clone or worktree where `pnpm install` has not run yet, register it once with:
+
+```sh
+node scripts/merge-spec-lock.mjs --install
+```
+
 `eliza.lock.json` pins the reviewed upstream `elizaOS/eliza` `develop` commit. Never edit `.eliza`
 directly; land shared changes upstream and advance the pin with `pnpm cli eliza-pin` (the newest
 `develop` commit, or `--commit SHA`). It writes `eliza.lock.json`, runs `pnpm eliza` and regenerates
 the third-party notices, which name the pinned commit; commit the lock and `apps/app/public/licenses/`
 together. Nothing fails on stale notices: every APK build regenerates the ones it ships.
+
+The Pixel signing SDK pin `32593d70b1b8` is reachable from Eliza `develop`
+through [the signing SDK merge](https://github.com/elizaOS/eliza/pull/41636).
+At `0215152740a3`, `pnpm --filter @repo/agent build` refused the Inbox
+route list, and `pnpm check --frozen` reported a missing `stepFind` method
+in the browser test bridge. Keep the earlier pin until Alpha can verify
+those interfaces against a newer revision.
 
 ### Core verification commands
 
