@@ -630,6 +630,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
   const edit = textReview(world.notes.owner, "fill-searchable-pdf-line", { type: "screen_fill", label: "Page 1 line 1", value: correction });
   const openEdges = textReview(world.notes.owner, "correct-scanned-page", { type: "screen_press", label: "Correct page 1" });
   const rotateEdge = textReview(world.notes.owner, "rotate-scanned-page", { type: "screen_press", label: "Rotate 0°" });
+  const retryEdges = textReview(world.notes.owner, "retry-page-correction", { type: "screen_press", label: "Try again" });
   const cancelEdges = textReview(world.notes.owner, "cancel-page-correction", { type: "screen_press", label: "Cancel correction" });
   world.telephony.textReview = start;
   const { alpha } = standalone
@@ -708,18 +709,45 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
       expect(bridge?.perform(initial?.controls[1]?.id ?? "")).toBe("refused");
       await nativePress("Rotate 90°");
       await expect.poll(() => cropPreview.element().parentElement?.style.transform).toBe("rotate(180deg)");
-      await nativePress("Cancel correction");
     } else {
       await ask(edges, "Press Rotate 0°", rotateEdge);
       await deviceReceipts(alpha, rotateEdge).toEqual([expect.objectContaining({ outcome: "applied", operationId: "rotate-scanned-page" })]);
       await expect.poll(() => cropPreview.element().parentElement?.style.transform).toBe("rotate(90deg)");
+    }
+    const adjust = edges.getByRole("button", { name: "Apply", exact: true });
+    await expect.element(adjust).toBeEnabled();
+    const corner = edges.getByRole("button", { name: "Top left corner", exact: true }).element();
+    const opposite = edges.getByRole("button", { name: "Bottom right corner", exact: true }).element().getBoundingClientRect();
+    const at = { bubbles: true, pointerId: 9, clientX: opposite.left + opposite.width / 2, clientY: opposite.top + opposite.height / 2 };
+    corner.dispatchEvent(new PointerEvent("pointerdown", at));
+    await expect.element(adjust).toBeDisabled();
+    corner.dispatchEvent(new PointerEvent("pointerup", at));
+    const invalid = edges.getByText("Invalid crop area", { exact: true });
+    await expect.element(invalid).toBeVisible();
+    const keptEdges = edges.element();
+    const next = Number(keptEdges.getAttribute("data-alpha-scan-outline")) + 1;
+    if (standalone) {
+      const previous = nativeOffer()?.controls.find(({ label }) => label === "Try again")?.id;
+      await nativePress("Try again");
+      expect(bridge?.perform(previous ?? "")).toBe("refused");
+    } else {
+      await ask(edges, "Press Try again", retryEdges);
+      await deviceReceipts(alpha, retryEdges).toEqual([expect.objectContaining({ outcome: "applied", operationId: "retry-page-correction" })]);
+    }
+    expect(edges.element()).toBe(keptEdges);
+    await expect.element(edges).toHaveAttribute("data-alpha-scan-outline", String(next));
+    await expect.element(invalid).toBeVisible();
+    if (standalone) {
+      await nativePress("Cancel correction");
+    } else {
       await ask(edges, "Press Cancel correction", cancelEdges);
       await deviceReceipts(alpha, cancelEdges).toEqual([expect.objectContaining({ outcome: "applied", operationId: "cancel-page-correction" })]);
       expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Correct page edges", controls: [
         expect.objectContaining({ label: "Rotate 90°", role: "button" }),
+        expect.objectContaining({ label: "Try again", role: "button" }),
         expect.objectContaining({ label: "Cancel correction", role: "button" }),
       ] } });
-      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Page to correct|corner|Apply|blob:/u);
+      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Page to correct|corner|Apply|blob:|Invalid crop area/u);
     }
     await expect.element(edges).not.toBeInTheDocument();
     expect(scanner.element()).toBe(keptScanner);

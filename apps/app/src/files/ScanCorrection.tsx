@@ -17,6 +17,7 @@ type Runtime = Layer.Success<typeof scan> | Resident;
 const names = ["Top left", "Top right", "Bottom right", "Bottom left"];
 const moves: Readonly<Record<string, readonly [number, number]>> = { ArrowUp: [0, -.01], ArrowDown: [0, .01], ArrowLeft: [-.01, 0], ArrowRight: [.01, 0] };
 const cancelCorrection = { type: "cancel" } as const;
+const retryCorrection = { type: "tryAgain" } as const;
 const moved = (values: ScanCorners, point: number, next: ScanCorner): ScanCorners =>
   [point === 0 ? next : values[0], point === 1 ? next : values[1], point === 2 ? next : values[2], point === 3 ? next : values[3]];
 const limited = (value: number) => Math.max(0, Math.min(1, value));
@@ -49,18 +50,19 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
   const corners = drag?.image === image ? moved(draft.corners, drag.point, drag.corner) : draft.corners;
   const canMove = can({ type: "moveCorner" }, "Owner");
   const canCancel = can(cancelCorrection, "Owner");
-  const canRetry = can({ type: "tryAgain" }, "Owner");
+  const canRetry = can(retryCorrection, "Owner");
   const apply = (next: typeof draft) => { if (canMove) void runtime.runPromiseExit(setScanOutline(image, next)); };
   const offersCancel = canCancel && drag === undefined && started?.image === image && state.edges.revision >= started.revision;
   const offersRotate = offersCancel && canMove;
+  const offersRetry = offersCancel && canRetry;
   const readCorrection = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
-  const currentPanel = (button: HTMLButtonElement, layer: HTMLElement, latest: Correction) => started !== undefined
-    && origin.current === started && started.current() && dialog.current === layer && layer.contains(button)
-    && latest.image === image && seeScreen(button.ownerDocument)?.root === layer;
+  const currentPanel = (layer: HTMLElement, latest: Correction) => started !== undefined
+    && origin.current === started && started.current() && dialog.current === layer
+    && latest.image === image && seeScreen(layer.ownerDocument)?.root === layer;
   const captureCancel = (button: HTMLButtonElement) => {
     const layer = dialog.current;
     if (!layer || !started || !offersCancel) return undefined;
-    const current = (latest: Correction) => currentPanel(button, layer, latest) && latest.edges.revision === visit.revision;
+    const current = (latest: Correction) => currentPanel(layer, latest) && layer.contains(button) && latest.edges.revision === visit.revision;
     if (!current(readCorrection())) return undefined;
     const arrived = (anchor: Element) => {
       const latest = readCorrection();
@@ -74,27 +76,36 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
     if (!layer || !shownPage || !offersRotate) return undefined;
     const readOutline = () => runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.outline(image)));
     const next = { ...draft, turns: (draft.turns + 1) % 4 };
-    const current = (latest: Correction, held: ScanOutline) => currentPanel(button, layer, latest)
+    const current = (latest: Correction, held: ScanOutline) => currentPanel(layer, latest) && layer.contains(button)
       && picture.current === shownPage && latest.edges.revision === state.edges.revision && sameOutline(held, draft);
     if (!current(readCorrection(), readOutline())) return undefined;
     const arrived = (anchor: Element) => {
       const latest = readCorrection();
-      return anchor === layer && currentPanel(button, layer, latest) && picture.current === shownPage
+      return anchor === layer && currentPanel(layer, latest) && layer.contains(button) && picture.current === shownPage
         && latest.edges.revision === state.edges.revision + 1 && sameOutline(readOutline(), next)
         && shownPage.style.transform === rotationTransform(next.turns);
     };
     return { current, arrived, next };
   };
-  const bindCancel = (button: HTMLButtonElement | null) => {
-    if (button === null || !offersCancel) return;
-    const disposeVisit = bindScreenControlVisit(button, visit);
-    const disposeDestination = thinScreenDestination(button, () => captureCancel(button)?.arrived, visit, "read");
-    return () => { disposeVisit(); disposeDestination(); };
+  const captureRetry = (button: HTMLButtonElement) => {
+    const layer = dialog.current;
+    if (!layer || !offersRetry) return undefined;
+    const current = (latest: Correction) => currentPanel(layer, latest) && layer.contains(button)
+      && latest.failed && latest.edges.revision === state.edges.revision;
+    if (!current(readCorrection())) return undefined;
+    const arrived = (anchor: Element) => {
+      const latest = readCorrection();
+      const revision = state.edges.revision + 1;
+      return anchor === layer && currentPanel(layer, latest) && latest.edges.revision === revision
+        && layer.getAttribute("data-alpha-scan-outline") === String(revision);
+    };
+    return { current, arrived };
   };
-  const bindRotation = (button: HTMLButtonElement | null) => {
-    if (button === null || !offersRotate) return;
+  const bindControl = (button: HTMLButtonElement | null, offered: boolean,
+    capture: (button: HTMLButtonElement) => { arrived: (anchor: Element) => boolean } | undefined) => {
+    if (button === null || !offered) return;
     const disposeVisit = bindScreenControlVisit(button, visit);
-    const disposeDestination = thinScreenDestination(button, () => captureRotation(button)?.arrived, visit, "read");
+    const disposeDestination = thinScreenDestination(button, () => capture(button)?.arrived, visit, "read");
     return () => { disposeVisit(); disposeDestination(); };
   };
   const cancel = (button?: HTMLButtonElement, trusted = true) => {
@@ -124,6 +135,19 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
       return shown?.root !== undefined && source.arrived(shown.root);
     } : false));
   };
+  const retry = (button: HTMLButtonElement, trusted: boolean) => {
+    const source = captureRetry(button);
+    if (!source) {
+      if (trusted || !offersRetry) void send(retryCorrection, From.owner);
+      else reportScreenPress(button, Promise.resolve(false));
+      return;
+    }
+    const result = runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(retryCorrection, From.owner, source.current)));
+    reportScreenPress(button, result.then((exit) => Exit.isSuccess(exit) ? () => {
+      const shown = seeScreen(button.ownerDocument);
+      return shown?.root !== undefined && source.arrived(shown.root);
+    } : false));
+  };
   const place = (event: PointerEvent<HTMLButtonElement>, box: DOMRect | undefined): ScanCorner | undefined => {
     if (!box?.width || !box.height) return undefined;
     return unrotated((event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height, draft.turns);
@@ -135,7 +159,7 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
         data-alpha-thin-layer={offersCancel ? scanCorrectionLayer : undefined} data-alpha-scan-outline={state.edges.revision}
         data-screen-withheld={offersCancel ? undefined : ""} className={cn(scanPanel, "overflow-y-auto")}
         closeButtonProps={offersCancel ? {
-          ref: bindCancel, "data-alpha-thin-control": scanDocumentLayer, "data-screen-press-receipt": "",
+          ref: (button) => bindControl(button, offersCancel, captureCancel), "data-alpha-thin-control": scanDocumentLayer, "data-screen-press-receipt": "",
           onClick: (event) => { event.preventDefault(); cancel(event.currentTarget, event.isTrusted); },
         } : undefined}>
         <DialogTitle className={scanTitle}>Correct page edges</DialogTitle>
@@ -192,12 +216,14 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
         {state.failed && <Alert data-screen-withheld="" variant="destructive">Invalid crop area</Alert>}
         <div className="flex flex-wrap justify-between gap-2">
           <div className="flex flex-wrap gap-2">
-            <Button ref={bindRotation} variant="secondary" className={scanButton} disabled={!canMove}
+            <Button ref={(button) => bindControl(button, offersRotate, captureRotation)} variant="secondary" className={scanButton} disabled={!canMove}
               data-alpha-thin-control={offersRotate ? scanCorrectionLayer : undefined} data-screen-press-receipt={offersRotate ? "" : undefined}
               data-screen-withheld={offersRotate ? undefined : ""} onClick={(event) => rotate(event.currentTarget, event.isTrusted)}>
               <RotateCw />{`Rotate ${draft.turns * 90}°`}
             </Button>
-            {canRetry && <Button data-screen-withheld="" variant="secondary" className={scanButton} onClick={() => void send({ type: "tryAgain" }, From.owner)}>Try again</Button>}
+            {canRetry && <Button ref={(button) => bindControl(button, offersRetry, captureRetry)} variant="secondary" className={scanButton}
+              data-alpha-thin-control={offersRetry ? scanCorrectionLayer : undefined} data-screen-press-receipt={offersRetry ? "" : undefined}
+              data-screen-withheld={offersRetry ? undefined : ""} onClick={(event) => retry(event.currentTarget, event.isTrusted)}>Try again</Button>}
           </div>
           <Button data-screen-withheld="" className={scanPrimary} disabled={!can({ type: "useCorrection" }, "Owner") || drag !== undefined} onClick={() => void send({ type: "useCorrection" }, From.owner)}>Apply</Button>
         </div>

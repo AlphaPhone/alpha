@@ -40,6 +40,8 @@ Ask Alpha can open Correct page for an exact visible page in the Files
 scanner when the owner can. It confirms that the editor for that page and
 outline revision opened. It can use the visible Rotate control on that
 draft and confirms the next quarter-turn when the same editor shows it.
+When the editor offers Try again after a failed drawing, Ask Alpha can
+press it and confirms the new drawing attempt in that same editor.
 Cancel returns to the same scanner and original page without applying
 the correction. Page images and outline coordinates stay in the owner’s
 view.

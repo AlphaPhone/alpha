@@ -1111,6 +1111,10 @@ public final class AlphaSuitePolicyTest {
         assertEquals(2, ThinNotesObservation.offer(files, rotation).controls().size());
         assertNull(ThinNotesObservation.offer(files, rotation.replace("Rotate 90°", "Rotate 30°")));
         assertNull(ThinNotesObservation.offer(files, rotation.replace("Cancel correction", "Rotate 180°")));
+        String retry = rotation.replace("}]", "},{\"role\":\"button\",\"label\":\"Try again\",\"id\":\"15f182d6-454b-4ae2-b646-a0211fe43ca8\"}]");
+        assertEquals(3, ThinNotesObservation.offer(files, retry).controls().size());
+        assertNull(ThinNotesObservation.offer(files, retry.replace("Try again", "Rotate 180°")));
+        assertNull(ThinNotesObservation.offer(files, retry.replace("files-scan-correction", "files-options")));
         String searchable = details.replace("files-preview-details", "files-scan-searchable-review").replace("Close details", "Cancel searchable PDF");
         var review = ThinNotesObservation.offer(files, searchable);
         assertNotNull(review);

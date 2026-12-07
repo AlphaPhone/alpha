@@ -181,7 +181,7 @@ public final class ThinNotesObservation {
         return navigatesFilesScanner(profile, layer, role, label)
             || profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && (scannerLine(layer, role, label) || "button".equals(role) && (correctsScannerPage(layer, label)
-                || SCAN_CORRECTION.equals(layer) && ("Cancel correction".equals(label) || rotatesScannerPage(label))
+                || SCAN_CORRECTION.equals(layer) && scannerCorrectionButton(label)
                 || "Searchable PDF".equals(label)
                 && ("files-scan-document".equals(layer) || "files-scan-text".equals(layer))
                 || SEARCHABLE_PDF.equals(layer) && "Cancel searchable PDF".equals(label)));
@@ -193,6 +193,10 @@ public final class ThinNotesObservation {
 
     private static boolean rotatesScannerPage(String label) {
         return label != null && ROTATE_SCANNER_PAGE.matcher(label).matches();
+    }
+
+    private static boolean scannerCorrectionButton(String label) {
+        return "Cancel correction".equals(label) || "Try again".equals(label) || rotatesScannerPage(label);
     }
 
     private static boolean scannerLine(String layer, String role, String label) {
@@ -431,7 +435,7 @@ public final class ThinNotesObservation {
             if (fileTrashCancel && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (fileDestinationFolderDraft && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 2)) return null;
             if ((scannerTitle != null || fileSearchableReview || fileScanCorrection) && (!files || !APP_ACTION.equals(profile.carrier())
-                || (fileSearchableReview ? controls.length() < 1 : fileScanCorrection ? controls.length() < 1 || controls.length() > 2
+                || (fileSearchableReview ? controls.length() < 1 : fileScanCorrection ? controls.length() < 1 || controls.length() > 3
                     : controls.length() > ("files-scan-document".equals(layer) ? 21 : 1)))) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if (browserSwitcher && (!browser || controls.length() > 2)) return null;
@@ -730,7 +734,7 @@ public final class ThinNotesObservation {
                         || !("Searchable PDF".equals(label) || correctsScannerPage(layer, label)
                             || controls.length() == 1 && navigatesFilesScanner(profile, layer, role, label))))
                     || (fileScanCorrection && (id == null || disabled || consequence != null
-                        || !"button".equals(role) || !("Cancel correction".equals(label) || rotatesScannerPage(label))))
+                        || !"button".equals(role) || !scannerCorrectionButton(label)))
                     || (fileSearchableReview && (id == null || disabled || consequence != null
                         || !(index == 0 ? "button".equals(role) && "Cancel searchable PDF".equals(label) : scannerLine(layer, role, label))))
                     || (fileDestinationFolderDraft && (id == null || disabled || consequence != null
@@ -743,7 +747,7 @@ public final class ThinNotesObservation {
                     || (files && ("Scan document".equals(label) || "Close document".equals(label))
                         && (id == null || disabled || consequence != null || !navigatesFilesScanner(profile, layer, role, label)))
                     || (files && label != null && CORRECT_SCANNER_PAGE.matcher(label).matches() && !correctsScannerPage(layer, label))
-                    || (files && ("Cancel correction".equals(label) || rotatesScannerPage(label)) && !fileScanCorrection)
+                    || (files && scannerCorrectionButton(label) && !fileScanCorrection)
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsCredits)
@@ -848,7 +852,9 @@ public final class ThinNotesObservation {
             }
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
-            if (fileScanCorrection && allowed.stream().filter(control -> "Cancel correction".equals(control.label())).count() != 1) return null;
+            if (fileScanCorrection && (allowed.stream().noneMatch(control -> "Cancel correction".equals(control.label()))
+                || allowed.stream().map(Control::label).distinct().count() != allowed.size()
+                || allowed.stream().filter(control -> rotatesScannerPage(control.label())).count() > 1)) return null;
             boolean voicePlayOnly = notesVoice && allowed.stream().anyMatch(control -> "Play recording".equals(control.label()))
                 && allowed.stream().allMatch(control -> "Play recording".equals(control.label()) || "Review transcript".equals(control.label())
                     || "Generate transcript".equals(control.label()) || "Try again".equals(control.label()));
