@@ -6,9 +6,7 @@ import type { Effect as Out, Event, StatusFilter } from "../../gen/app__workflow
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { fromAreas } from "../home/cards.vibe"
 import type { Shell as ShellState } from "../../gen/app__shell.effect.vibe"
-import type { Agent } from "../platform/index.vibe"
-import { Device } from "../platform/index.vibe"
-import { type ResidentOwner, launchOwnerOf, ownerAt, residentOwnerKey } from "../platform/index.vibe"
+import { Agent, Device, type ResidentOwner, launchOwnerOf, ownerAt, residentOwnerKey, residentServingEpochs } from "../platform/index.vibe"
 import { type Job, answer, applying, reacting, started, together } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { WorkflowsApi, type Prompt, type ScheduledTask, readPrompts, readSchedules, workflowsApi } from "./api.vibe"
@@ -205,7 +203,7 @@ export function listReadVisit(state: List.Listing): string {
     state.sheet, state.pickedKind, state.pickedStatus].join("/")
 }
 
-export effect function refresh(request?: { readonly source: RefreshSource; readonly visit?: string }): (number | undefined)!!(Agent | WorkflowsApi | Rows | List.Machine) {
+export effect function refresh<R = never>(request?: { readonly source: RefreshSource; readonly visit?: string }, sameVisit?: () => boolean!!R): (number | undefined)!!(Agent | WorkflowsApi | Rows | List.Machine | R) {
   const list = try List.Machine
   const before = try list.get()
   const visit = request?.visit
@@ -219,6 +217,7 @@ export effect function refresh(request?: { readonly source: RefreshSource; reado
   const key = ownerAt() catch () => ""
   const store = try Rows
   const proof = key === "" ? undefined : (launchOwnerOf(key) catch () => undefined)
+  if (sameVisit !== undefined && (key === "" || (try list.get()).owner !== 0 || !(try sameVisit()))) return undefined
   const owner = key === "" ? 0 : try store.owner(key, proof)
   if (visit !== undefined && owner !== current.owner) return undefined
   try (try WorkflowsApi).scope(key)
@@ -262,8 +261,24 @@ const followPage = applying(Shell, (current) => {
 const followForeground = started(effect {
   const device = try Device
   const shell = try Shell
-  try Stream.runForEach(device.visible, effect (visible) => {
-    if (visible && place(try shell.get()) !== "Away") try refresh()
+  const foreground = Stream.as(Stream.filter(device.visible, (visible) => visible), "foreground" as const)
+  const serving = Stream.as(residentServingEpochs((try Agent).life), "serving" as const)
+  const listing = try List.Machine
+  try Stream.runForEach(Stream.merge(foreground, serving), effect (signal) => {
+    const screen = try shell.get()
+    if (signal === "foreground") {
+      if (place(screen) !== "Away") try refresh()
+      return
+    }
+    const state = try listing.get()
+    if (place(screen) === "Away" || screen.assistant !== "Bar" || state.owner !== 0 || state.place.tag !== "ListingRows" || state.sheet
+      || !(try device.showing())) return
+    try refresh(undefined, () => effect {
+      const latest = try shell.get()
+      const current = try listing.get()
+      return latest.trail === screen.trail && latest.assistant === "Bar" && current.place.tag === "ListingRows" && !current.sheet
+        && (try device.showing())
+    })
   })
 }, "refreshing Workflows on foreground")
 

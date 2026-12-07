@@ -52,6 +52,9 @@ The list is read only with an owner signed in, and never while a reading
 is under way. Only the newest reading's answer is taken; one that fails
 keeps the count shown before, and a list is complete only when a reading
 succeeds with nothing missing.
+If the resident was starting before the owner could be identified, becoming
+ready retries the list on the same visible visit. It leaves a form or
+filter sheet in place.
 
 In standalone Workflows, Ask Alpha can press Refresh list from the open
 Filter workflows sheet. Refresh closes that sheet, leaves the applied filters

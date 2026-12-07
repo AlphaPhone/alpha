@@ -63,6 +63,29 @@ it("Move between Home and the apps on an Alpha image, where a screen that throws
   reported.mockRestore();
 });
 
+it.each([
+  { view: "Notes", waiting: "Notes unavailable", row: "Open Design sync" },
+  { view: "Workflows", waiting: "Agent disconnected", row: "Monthly statement" },
+] as const)('Loads $view when the resident begins serving on the same view (spec/app/notes/index.md, "Story: See my notes"; spec/app/workflows/list.md, "Story: Find a workflow")', async ({ view, waiting, row }) => {
+  const world = { ...scene(), phone: true };
+  const { alpha } = await open(world, only("home", "view:Notes", "view:Workflows"));
+  const resident = <A,>(use: (agent: Reached) => Effect.Effect<A, unknown>) => alpha.runtime.runPromise(Effect.flatMap(Agent, use));
+  await vi.waitFor(() => expect(button(view)).toBeDefined());
+  await resident((agent) => agent.life.stop());
+  await press(view);
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain(waiting);
+    expect(button(row)).toBeUndefined();
+  });
+  expect((await resident((agent) => agent.life.status())).state).toBe("stopped");
+  await drawn(() => resident((agent) => agent.life.start()));
+  await vi.waitFor(() => {
+    expect(button(row)).toBeDefined();
+    expect(document.body.textContent).not.toContain(waiting);
+  });
+  await until(alpha, alpha.runtime, Shell, (screen) => screen.trail.at(-1) === view);
+});
+
 // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
 it('Talks in a page only through the relay at exactly "/cloud"', () => {
   const devices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
