@@ -381,16 +381,16 @@ function General({ runtime, alpha, common }: PageProps) {
       wifi={reading(facts, "Wifi")}
       bluetooth={reading(facts, "Bluetooth")}
       mobileData={reading(facts, "MobileData")}
-      theme={prefs && themeNames[prefs.theme]}
+      theme={prefs ? themeNames[prefs.theme] : undefined}
       alerts={onPhone ? reading(facts, "Alerts") : browserAlertReading(browserAlerts)}
       image={image}
       onPhone={onPhone}
       showCarrier={!isIOS()}
       reviewing={reset.state !== undefined && loading(reset.state.review)}
       onErase={reset.can(erase, "Owner") ? () => void reset.send(erase, From.owner) : undefined}
-      said={reset.state && saidNames[reset.state.said]}
-      home={facts && roleWords[FactsGen.roleWord(facts, facts.home)]}
-      assistant={facts && roleWords[FactsGen.roleWord(facts, facts.assistant)]}
+      said={reset.state ? saidNames[reset.state.said] : undefined}
+      home={facts ? roleWords[FactsGen.roleWord(facts, facts.home)] : undefined}
+      assistant={facts ? roleWords[FactsGen.roleWord(facts, facts.assistant)] : undefined}
       requestingHome={facts !== undefined && loading(facts.request)}
       onRequestHome={can(request) ? () => void send(request) : undefined}
       updates={updates}

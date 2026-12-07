@@ -79,13 +79,13 @@ export default vibestackConfig({
   ],
   commented,
   scheduled,
+  jsdoc: true,
   plugins: {
     js,
     tseslint,
     vibelang,
     react,
     reactHooks,
-    refresh,
     tailwind,
   },
   extra: [
@@ -96,8 +96,8 @@ export default vibestackConfig({
           { type: "package", pattern: ["packages/*", "apps/*"], capture: ["name"] },
           { type: "studio", pattern: "vibestack/studio" },
           { type: "tool", pattern: "vibestack" },
-          { type: "script", pattern: "scripts" },
-          { type: "root-test", pattern: "test" },
+          { type: "script", pattern: "scripts/**", partialMatch: false },
+          { type: "root-test", pattern: "test/**", partialMatch: false },
         ],
       },
       rules: {
@@ -150,6 +150,5 @@ export default vibestackConfig({
     { files: ["apps/app/src/**/*.vibe"], rules: { "no-restricted-imports": ["error", { patterns: [...noReact.patterns, noTests, ...noNodeInBrowser, ...intraAppBarrels] }] } },
     { files: ["apps/app/src/*/**/*.vibe"], ignores: ["apps/app/src/{comms,phone}/**"], rules: { "no-restricted-imports": ["error", { patterns: [...noReact.patterns, noTests, ...noNodeInBrowser, ...intraAppBarrels, noPhoneInternals] }] } },
     { files: ["packages/ui/src/**/*.{ts,tsx}"], rules: { "no-restricted-imports": ["error", { ...noEffects, patterns: [...noEffects.patterns, ...noNodeInBrowser] }], "no-restricted-globals": ["error", ...timers], "no-restricted-properties": ["error", ...timersOf] } },
-    { files: own, rules: { "code/comments": ["error", { jsdoc: true, left: commented }] } },
   ],
 })

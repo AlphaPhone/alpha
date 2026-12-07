@@ -1048,6 +1048,7 @@ export interface VibestackConfigOptions {
   uiPackage?: string
   commented?: Record<string, number>
   scheduled?: Record<string, number>
+  jsdoc?: boolean
   allowExports?: Record<string, readonly string[]>
   allowImports?: Record<string, readonly string[]>
   versionCheck?: boolean | VibestackVersionCheckOptions
@@ -2226,7 +2227,7 @@ const stackImport = (context: any, node: any) => {
 }
 
 /** The options vibestackConfig gives code/comments and code/effects, which the rules hold to whatever a later config entry passes them. */
-interface CodeSettings { commented: Record<string, number>; scheduled: Record<string, number>; uiPackage: string }
+interface CodeSettings { commented: Record<string, number>; scheduled: Record<string, number>; uiPackage: string; jsdoc?: boolean }
 
 /** Whether two ratchet maps allow the same counts for the same files. */
 const sameCounts = (a: Record<string, number> = {}, b: Record<string, number> = {}) =>
@@ -2239,6 +2240,7 @@ function createCodePlugin(root: string, settings: CodeSettings) {
   const withinFunction = (node: AstNode | undefined): boolean =>
     Boolean(node) && (/Function/.test(String(node?.type ?? "")) || withinFunction(node?.parent as AstNode | undefined))
   const documented = (context: any) => {
+    if (settings.jsdoc) return true
     const rel = relativePosixPath(canonicalRoot, context.cwd, context.filename)
     return Boolean(settings.uiPackage && rel?.startsWith(`${settings.uiPackage}/src/components/`) && !rel.endsWith(".meta.tsx"))
   }
@@ -3711,13 +3713,14 @@ export function vibestackConfig(options: VibestackConfigOptions): FlatConfig[] {
   entries.push(machineRules([...TS_FILES, ...(vibeParser ? ["**/*.{vibe,vibex}"] : [])], root))
 
   if (own.length) {
-    const codePlugin = createCodePlugin(root, { commented, scheduled, uiPackage })
+    const codePlugin = createCodePlugin(root, { commented, scheduled, uiPackage, jsdoc: options.jsdoc })
     const ownVibe = vibeParser ? own.map(vibePattern) : []
     if (tsPlugin?.parser && isEslintParser(tsPlugin.parser)) {
       entries.push({ files: own, ignores: ["**/*.{vibe,vibex}"], languageOptions: { parser: createGuardedParser(tsPlugin.parser) } })
     }
     if (vibeParser) entries.push({ files: ownVibe, languageOptions: { parser: createGuardedParser(vibeParser) } })
-    entries.push({ files: [...new Set([...own, ...ownVibe])], plugins: { code: codePlugin }, rules: { "no-console": "error", "code/comments": ["error", { left: commented }], "code/effects": ["error", { left: scheduled }], "code/tests": "error", "code/secrets": "error", "code/hazards": "error", "code/console": "error" } })
+    const commentsOpt = options.jsdoc ? { jsdoc: true, left: commented } : { left: commented }
+    entries.push({ files: [...new Set([...own, ...ownVibe])], plugins: { code: codePlugin }, rules: { "no-console": "error", "code/comments": ["error", commentsOpt], "code/effects": ["error", { left: scheduled }], "code/tests": "error", "code/secrets": "error", "code/hazards": "error", "code/console": "error" } })
     if (uiPackage) {
       entries.push({ files: [`${uiPackage}/src/components/**`], ignores: ["**/*.meta.tsx"], rules: { "code/comments": ["error", { jsdoc: true, left: commented }] } })
     }

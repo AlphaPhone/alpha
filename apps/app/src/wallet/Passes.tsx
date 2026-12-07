@@ -42,7 +42,9 @@ function kindIcon(kind: PassKind) {
     case "EventTicket": return <Ticket aria-hidden className="size-4 shrink-0" />;
     case "TransitPass": return <TrainFront aria-hidden className="size-4 shrink-0" />;
     case "BankLink": return <Building2 aria-hidden className="size-4 shrink-0" />;
-    default: return <IdCard aria-hidden className="size-4 shrink-0" />;
+    case "LoyaltyCard":
+    case "MembershipCard":
+      return <IdCard aria-hidden className="size-4 shrink-0" />;
   }
 }
 

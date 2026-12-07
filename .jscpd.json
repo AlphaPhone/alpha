@@ -1,7 +1,29 @@
 {
   "format": ["typescript", "tsx", "javascript", "css"],
   "formatsExts": { "typescript": ["ts", "mts", "vibe", "vibex"] },
-  "ignore": [".worktrees/**", ".muse/worktrees/**", "vibestack/examples/**", "**/test/fixture/**", "**/test/fixtures/**", "prototype/**", "**/dist/**", "**/node_modules/**"],
+  "ignore": [
+    "**/node_modules/**",
+    "**/.git/**",
+    ".worktrees/**",
+    ".claude/**",
+    ".muse/worktrees/**",
+    "vibestack/examples/**",
+    "vibestack/fixtures/**",
+    "**/test/fixture/**",
+    "**/test/fixtures/**",
+    "prototype/**",
+    "**/dist/**",
+    "**/generated/**",
+    "**/.vibe/**",
+    "**/.cache/**",
+    "**/.spec-cache/**",
+    "**/.turbo/**",
+    "**/storybook-static/**",
+    "gen/**",
+    "apps/**/gen/**",
+    "packages/**/gen/**",
+    "vibestack/studio/gen/**"
+  ],
   "threshold": 0,
   "reporters": ["console"]
 }

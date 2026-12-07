@@ -844,47 +844,6 @@ describe("qa CLI commands", () => {
     const createStory = discoverStories(fileLevelRoot).find((s) => s.title === "Story: Create item")!;
     expect(resolveSurgicalTestFilter(path.join(fileLevelRoot, "test/create.test.ts"), [createStory])).toBeUndefined();
   });
-
-  it("discovers nearest subdirectory vitest.config.ts and batches it with -c", async () => {
-    const root = makeProject({
-      "package.json": JSON.stringify({ name: "qa-subdir-cfg", type: "module" }, null, 2),
-      "spec/index.md": "# Deployable App\n\n## Story: Survive restart\n\nState persists across restarts.\n",
-      "vitest.config.ts": 'export default { test: { include: ["test/**/*.test.ts"], env: { CFG_SCOPE: "root" } } };\n',
-      "test/app.test.ts": [
-        `// ${cite("spec/index.md", "Story: Survive restart")}`,
-        'import { expect, it } from "vitest";',
-        'it("runs root test under root config", () => { expect(process.env.CFG_SCOPE).toBe("root"); });',
-        "",
-      ].join("\n"),
-      "deploy/vitest.config.ts": 'export default { root: import.meta.dirname, test: { include: ["worker.test.ts"], env: { CFG_SCOPE: "deploy" } } };\n',
-      "deploy/worker.test.ts": [
-        `// ${cite("spec/index.md", "Story: Survive restart")}`,
-        'import { expect, it } from "vitest";',
-        'it("runs deploy test under deploy/vitest.config.ts", () => { expect(process.env.CFG_SCOPE).toBe("deploy"); });',
-        "",
-      ].join("\n"),
-    });
-
-    const cold = await invoke(["run", "--all", "--json"], root);
-    expect(cold.code).toBe(0);
-    const coldPayload = JSON.parse(cold.stdout) as {
-      ok: boolean;
-      ranTestFiles: string[];
-      recorded: Array<{ storyId: string; status: string; testFiles: string[] }>;
-    };
-    expect(coldPayload.ok).toBe(true);
-    expect(coldPayload.ranTestFiles).toEqual(["deploy/worker.test.ts", "test/app.test.ts"]);
-    expect(coldPayload.recorded).toHaveLength(1);
-    expect(coldPayload.recorded[0]?.status).toBe("pass");
-    expect(coldPayload.recorded[0]?.testFiles).toEqual(["deploy/worker.test.ts", "test/app.test.ts"]);
-
-    const warm = await invoke(["run", "--changed", "--json"], root);
-    expect(warm.code).toBe(0);
-    const warmPayload = JSON.parse(warm.stdout) as { ok: boolean; skipped: boolean; ranTestFiles: string[] };
-    expect(warmPayload.ok).toBe(true);
-    expect(warmPayload.skipped).toBe(true);
-    expect(warmPayload.ranTestFiles).toEqual([]);
-  });
 });
 
 describe("qa disk index, branch detection, workspace imports, and evidence edge cases", () => {

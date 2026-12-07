@@ -66,11 +66,8 @@ export default {
         "vibestack/lsc-worker.ts",
         "vibestack/conform-worker.ts",
         "vibestack/memory-preload.ts",
-        "vibestack/testing/plain-properties.ts",
         "vibestack/remote/box.ts",
         "vibestack/*/test/*.test.ts",
-        "vibestack/targets/test/_helpers.ts",
-        "vibestack/remote/test/helpers.ts",
         "vibestack/testing/test/fixture/*/src/*.{schema,contract}.{ts,vibe}"
       ],
       "project": [

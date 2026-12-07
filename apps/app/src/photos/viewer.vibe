@@ -305,8 +305,9 @@ effect function written(request: Save): Viewer.Event!!(Library.Machine | Viewer.
     : phone.value.saveEdit({ sessionId, rotation: edit.turns * 90, filter: looks[edit.look], cropRect: cropRect(edit.bounds), replace })) catch () => undefined
   if (reply?.status === "saved") {
     try (try Catalog).changed()
-    if (replace && current.item !== undefined) {
-      const refreshed = tryPromise(() => phone.value.read({ id: current.item!.id })) catch () => undefined
+    const currentItem = current.item
+    if (replace && currentItem !== undefined) {
+      const refreshed = tryPromise(() => phone.value.read({ id: currentItem.id })) catch () => undefined
       const visible = try (try Viewer.Machine).get()
       if (refreshed !== undefined && visible.visible && visible.open === current.photo && (try open.current()) === current) {
         const uri = refreshed.kind === "video" ? (refreshed.path ?? current.uri) : (refreshed.image ?? current.uri)

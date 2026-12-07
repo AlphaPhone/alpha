@@ -90,7 +90,7 @@ describe("the documents name what exists", () => {
       && ((!workspace(file) && !file.startsWith("patches/") && PACKED.includes(file)) || /^(vibestack\/(?!examples\/)|vibestack\/examples\/order\/|\.agents\/skills\/)/.test(file));
     assert.deepEqual({
       docs: missed(docs, () => true),
-      examples: exampleDirs.flatMap((name) => missed(examplesByName[name], (file) => ![toolSource, docsSource, toolMetadata].includes(file) && (file.startsWith(`${EXAMPLES}/${name}/`) || /^vibestack\/(?!examples\/|studio\/|fixtures\/|(testing|stories|design|emulate|qa)\/test\/)/.test(file)))),
+      examples: exampleDirs.flatMap((name) => missed(examplesByName[name], (file) => ![toolSource, docsSource, toolMetadata].includes(file) && (file.startsWith(`${EXAMPLES}/${name}/`) || /^vibestack\/(?!examples\/|studio\/|fixtures\/|(testing|stories|design|emulate|qa|targets)\/test\/)/.test(file)))),
       otherExamplesInExample: exampleDirs.flatMap((name) => [...examplesByName[name]].filter((file) => file.startsWith(`${EXAMPLES}/`) && !file.startsWith(`${EXAMPLES}/${name}/`))),
       tools: tools.flatMap((hashed) => missed(hashed, (file) => toolInput(file) && (hashed === packed || file !== "README.md"))),
       packed: missed(packed, (file) => file === ".gitignore" || PACKED.includes(file) || /^(packages|spec)\//.test(file)),
