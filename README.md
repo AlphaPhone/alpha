@@ -105,6 +105,14 @@ and expires when the observed visit changes. The screen story defines
 the rules for withheld views, secrets and owner review.
 [Screen awareness story](spec/app/assistant/context.md#story-let-my-agent-see-the-screen-in-front-and-work-its-controls)
 
+On Android 35, the debug Core from `fe892f885c` was verified and installed
+with the lab signer. The floating pill drew over the Files permission screen.
+The four corner samples matched the adjacent background. The Alpha mark
+opened the sheet without focusing the composer, and **Type** opened the
+same sheet with the **Message Alpha** field focused. The lab temporarily
+enabled the Core accessibility service for the ambient pill and restored
+the original Android settings after the run.
+
 The shared launcher composer can stay inside an ordinary menu, sheet,
 dialog or choice list that offers it. The browser journeys exercise Notes,
 Calendar, Workflows, World Clock, Reminders and an alarm's Snooze duration.
