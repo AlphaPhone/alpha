@@ -221,7 +221,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       const previous = `Private ${app} draft`;
       draft = previous;
       const { label, layer, noun } = draftThrough[app];
-      const value = app === "messages" ? "Bring a jacket.\nSee you soon." : `Reviewed ${app} draft`;
+      const value = app === "messages" ? "Bring a jacket, then meet at the station" : `Reviewed ${app} draft`;
       const request = `Fill the ${label} with ${value}`;
       const count = actions.length;
       await prompt(app, request, { type: "screen_fill", label, value });
