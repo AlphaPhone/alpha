@@ -29,11 +29,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
@@ -55,6 +54,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -109,17 +110,15 @@ fun AssistSheetScreen(
     ) {
         Surface(
             modifier = Modifier
+                .widthIn(max = 448.dp)
                 .fillMaxWidth()
-                .widthIn(max = 600.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {},
                 ),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = 3.dp,
-            shadowElevation = 18.dp,
+            color = MaterialTheme.colorScheme.surface,
         ) {
             Column(
                 modifier = Modifier
@@ -258,32 +257,16 @@ fun AssistSheetScreen(
                     )
                 }
 
-                // Clean single-row rounded Material 3 input bar paired with minimal voice waveform orb.
-                // Zero suggestion chips and zero helper/status clutter near the composer.
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    VoiceWaveformOrb(
-                        listening = state.isVoiceListening,
-                        onClick = onToggleVoice,
-                        size = 46.dp,
-                    )
-
-                    SingleRowComposerBar(
-                        value = state.composerText,
-                        hasAttachments = state.attachedScreenshots.isNotEmpty(),
-                        isVoiceListening = state.isVoiceListening,
-                        isSending = state.isSending,
-                        onValueChange = onComposerChanged,
-                        onSubmit = onSubmitPrompt,
-                        onToggleVoice = onToggleVoice,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                SingleRowComposerBar(
+                    value = state.composerText,
+                    hasAttachments = state.attachedScreenshots.isNotEmpty(),
+                    isVoiceListening = state.isVoiceListening,
+                    isSending = state.isSending,
+                    onValueChange = onComposerChanged,
+                    onSubmit = onSubmitPrompt,
+                    onToggleVoice = onToggleVoice,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                )
             }
         }
     }
@@ -302,7 +285,7 @@ private fun ActiveContextPill(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(
             width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            color = MaterialTheme.colorScheme.outlineVariant,
         ),
     ) {
         Row(
@@ -503,9 +486,9 @@ private fun SingleRowComposerBar(
     val canSend = (value.isNotBlank() || hasAttachments) && !isSending
 
     Surface(
-        modifier = modifier.heightIn(min = 50.dp),
+        modifier = modifier.heightIn(min = 56.dp),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
             width = 1.dp,
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
@@ -514,7 +497,7 @@ private fun SingleRowComposerBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -526,7 +509,7 @@ private fun SingleRowComposerBar(
                         text = when {
                             isVoiceListening -> "Listening..."
                             hasAttachments -> "Add a note or send screenshot"
-                            else -> "Ask Alpha"
+                            else -> "Message Alpha"
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
@@ -544,47 +527,47 @@ private fun SingleRowComposerBar(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (canSend) onSubmit() }),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message Alpha" },
                 )
             }
 
             Spacer(modifier = Modifier.width(4.dp))
 
+            if (isVoiceListening) {
+                VoiceWaveformOrb(listening = true, onClick = onToggleVoice)
+                if (canSend) Spacer(modifier = Modifier.width(4.dp))
+            }
             if (canSend) {
                 Surface(
                     onClick = onSubmit,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            imageVector = Icons.Rounded.ArrowUpward,
                             contentDescription = "Send",
                             tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
-            } else {
-                IconButton(
+            } else if (!isVoiceListening) {
+                Surface(
                     onClick = onToggleVoice,
-                    modifier = Modifier.size(38.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(44.dp),
                 ) {
-                    Icon(
-                        imageVector = if (isVoiceListening) {
-                            Icons.Rounded.GraphicEq
-                        } else {
-                            Icons.Rounded.Mic
-                        },
-                        contentDescription = if (isVoiceListening) "Stop listening" else "Voice input",
-                        tint = if (isVoiceListening) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Talk",
+                            tint = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
         }

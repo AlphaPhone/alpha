@@ -68,7 +68,7 @@ fun VoiceWaveformOrb(
             .clip(CircleShape)
             .background(containerColor)
             .semantics {
-                contentDescription = if (listening) "Listening for voice" else "Start voice input"
+                contentDescription = if (listening) "Stop listening" else "Start voice input"
             }
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
