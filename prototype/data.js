@@ -188,14 +188,14 @@ function createInitialState() {
 
     contactsQuery: "",
     contactsOpenId: null,
-    contactsEditorOpen: false,
+    contactsDraft: null,
     contactsAccess: "granted",
     contactsAgentRequest: false,
     contacts: [
-      { id: "ct1", name: "Daniel Park", initials: "DP", role: "Design Partner · Forma", phone: "+1 (415) 555-0194", email: "daniel@forma.studio", favorite: true },
-      { id: "ct2", name: "Elena Rostova", initials: "ER", role: "Hardware Lead", phone: "+1 (415) 555-0148", email: "elena@alphacompute.ai", favorite: true },
-      { id: "ct3", name: "Marcus Vance", initials: "MV", role: "Kernel & OTA", phone: "+1 (650) 555-0122", email: "marcus@alphacompute.ai", favorite: false },
-      { id: "ct4", name: "Maya Chen", initials: "MC", role: "Product · Alpha Compute", phone: "+1 (415) 555-0183", email: "maya@alphacompute.ai", favorite: true },
+      { id: "ct1", name: "Daniel Park", initials: "DP", role: "Design Partner · Forma", phones: ["+1 (415) 555-0194"], emails: ["daniel@forma.studio"], favorite: true },
+      { id: "ct2", name: "Elena Rostova", initials: "ER", role: "Hardware Lead", phones: ["+1 (415) 555-0148"], emails: ["elena@alphacompute.ai"], favorite: true },
+      { id: "ct3", name: "Marcus Vance", initials: "MV", role: "Kernel & OTA", phones: ["+1 (650) 555-0122"], emails: ["marcus@alphacompute.ai"], favorite: false },
+      { id: "ct4", name: "Maya Chen", initials: "MC", role: "Product · Alpha Compute", phones: ["+1 (415) 555-0183"], emails: ["maya@alphacompute.ai"], favorite: true },
     ],
 
     filesFolder: "Storage",

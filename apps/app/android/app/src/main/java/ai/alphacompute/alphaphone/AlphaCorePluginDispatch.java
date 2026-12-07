@@ -271,6 +271,22 @@ public final class AlphaCorePluginDispatch {
         return watch::stop;
     }
 
+    /** Reports only whether Core's earlier encrypted Messages slot is present. */
+    public static String legacyMessagesDraftPresence(Context context, String raw) throws JSONException {
+        if (raw == null || raw.length() > 128) throw new IllegalArgumentException();
+        JSONObject options = new JSONObject(raw);
+        if (options.length() != 1 || !options.has("threadId")) throw new IllegalArgumentException();
+        Object thread = options.get("threadId");
+        AlphaLegacySms.draftSlot(thread);
+        if (!AlphaAssistActivity.unlocked(context)) return jsonPair("status", "unavailable").toString();
+        try {
+            boolean present = AlphaLegacySms.readDraft(context, thread) != null;
+            return jsonPair("status", !AlphaAssistActivity.unlocked(context) ? "unavailable" : present ? "present" : "absent").toString();
+        } catch (Exception unreadable) {
+            return jsonPair("status", "unavailable").toString();
+        }
+    }
+
     /** Synchronously executes a core plugin call and returns an encoded JSON envelope {@code { ok, result?, error?, message? }}. */
     public static String invokeSyncJson(
         Context context,

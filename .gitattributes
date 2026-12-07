@@ -9,3 +9,8 @@ apps/app/src/platform/plugins.vibe merge=union
 apps/app/test/fakes/plugins.ts merge=union
 # One route per line, so that each area adds its own and two branches merge by keeping both.
 apps/agent/host/routes.jsonl merge=union
+# Deterministic 3-way JSON merge for Vibestack's review ledger: disjoint spec, contract, and unproved entries merge
+# cleanly, while true edits to the same entry still conflict. Registered locally by `pnpm install` (`prepare`) or
+# `node scripts/merge-spec-lock.mjs --install`.
+spec/lock.json merge=spec-lock
+

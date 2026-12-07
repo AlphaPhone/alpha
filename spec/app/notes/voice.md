@@ -391,6 +391,9 @@ screen offers playback controls when the note has retained audio the phone
 or browser can play. Before making a browser clip audible, the browser
 matches its saved recording and note IDs against the current selection.
 Leaving the page stops playback and retires the clip URL.
+In standalone Notes, Ask Alpha can press Play recording for the current saved
+voice note. It confirms the same playback request only after the player
+starts and the same note displays Stop recording playback.
 
 ```quint
 pure def canPlay(v: VoiceNote, from: int, by: Actor): bool =
@@ -413,6 +416,9 @@ Until then the voice note is still playing, and nothing records
 ([Recording](./recording.md), "Capture starts or goes on only while the
 microphone is allowed and free, nothing of Notes plays, the phone is in no
 call, and Notes is in front").
+In standalone Notes, Ask Alpha can press Stop recording playback for the
+current saved voice note. A confirmed stop retires playback still being
+prepared and returns the same note to its Play recording control.
 
 ```quint
 pure def silent(v: VoiceNote): bool = v.play.status != R::Loading
@@ -463,6 +469,11 @@ pure def sometimesStopUnconfirmed(v: VoiceNote): bool = v.unconfirmed and v.show
 
 > As the owner, I want Back and leaving Notes to close what is open over the
 > voice note, then the voice note, while its transcript goes on being made.
+
+In standalone Notes, Ask Alpha can press More or Back to notes from the
+current owner-opened voice note while it is idle. More opens its actions
+menu and shares only the fixed Note actions title. Back confirms the same
+loaded Notes list after the note closes.
 
 ### Back closes the transcript on show first, then the voice note; leaving Notes closes both; closing the voice note asks the phone to stop playing it
 

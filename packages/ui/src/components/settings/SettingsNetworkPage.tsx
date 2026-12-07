@@ -7,7 +7,7 @@ import { ListGroup } from "../ListGroup.tsx";
 import { ListRow } from "../ListRow.tsx";
 import { Spinner } from "../Spinner.tsx";
 import { SettingsAndroidRow } from "./SettingsAndroidRow.tsx";
-import { SettingsPage } from "./SettingsPage.tsx";
+import { SettingsPage, type SettingsPageProps } from "./SettingsPage.tsx";
 import type { AndroidTold, SettingsAndroidProps } from "./vocabulary.ts";
 
 /** A network's security, as Android parsed it: `Security` in spec/app/settings/network.md. */
@@ -16,7 +16,7 @@ export type SettingsNetworkSecurity = "open" | "enhanced-open" | "wpa2" | "wpa3"
 /** One network a scan found. */
 export type SettingsNearbyNetwork = { name: string; security: SettingsNetworkSecurity };
 
-export type SettingsNetworkPageProps = SettingsAndroidProps & {
+export type SettingsNetworkPageProps = SettingsAndroidProps & Pick<SettingsPageProps, "backRef"> & {
   /** Whether the phone is online, as Android last said, or that it could not say. */
   online: "unknown" | "offline" | "online" | "sign-in" | "unconfirmed";
   /** Android is being asked whether the phone is online. */
@@ -61,7 +61,7 @@ const unsecured = (security: SettingsNetworkSecurity) => security === "open" || 
  * passphrase typed here and kept nowhere, and Android's Internet panel and Wi-Fi settings.
  * @model spec/app/settings/network.md
  */
-export function SettingsNetworkPage({ online, reading = false, scan, scanning = false, networks, joined, joining = false, fits, onJoin, onRescan, told, onBack, starting, onAndroid }: SettingsNetworkPageProps) {
+export function SettingsNetworkPage({ online, reading = false, scan, scanning = false, networks, joined, joining = false, fits, onJoin, onRescan, told, onBack, backRef, starting, onAndroid }: SettingsNetworkPageProps) {
   const [selection, setSelection] = useState<{ name: string; security: SettingsNetworkSecurity; passphrase: string } | undefined>(undefined);
   const chosen = selection === undefined ? undefined : networks.find((network) => network.name === selection.name);
   if (selection !== undefined && (chosen === undefined || chosen.security !== selection.security)) {
@@ -71,8 +71,10 @@ export function SettingsNetworkPage({ online, reading = false, scan, scanning = 
   const said = scans[scan];
   const android = { starting, onAndroid };
   const ready = chosen !== undefined && onJoin !== undefined && !joining && (fits?.(chosen, passphrase) ?? false);
+  const offeredBack = selection === undefined && !joining ? backRef : undefined;
   return (
-    <SettingsPage title="Network" told={told} onBack={onBack} backLabel="Back to General" actions={onRescan ? <Button variant="ghost" size="sm" onClick={onRescan}>Scan again</Button> : undefined}>
+    <SettingsPage title="Network" told={told} onBack={onBack} backLabel="Back to General" backLayer={offeredBack ? "settings-general" : undefined}
+      backRef={offeredBack} actions={onRescan ? <Button variant="ghost" size="sm" onClick={onRescan}>Scan again</Button> : undefined}>
       {said ? <Banner variant="warn">{said}</Banner> : null}
       {joined ? <Banner variant={joined === "connected" ? "info" : "warn"}>{joins[joined]}</Banner> : null}
       <ListGroup>

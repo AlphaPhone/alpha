@@ -10,6 +10,9 @@ sync with the resident agent.
 
 In standalone Clock, Ask Alpha can press Clear beside a settled city query.
 The same open picker shows the empty search and full city catalog again.
+The Add city sheet has a Close add city button for returning to World Clock.
+Ask Alpha can press it on the current picker after the search settles. Closing
+drops the search and leaves the same World Clock and pinned city order in view.
 
 ### World Clock keeps an ordered list of unique positive city ids up to twenty-four
 

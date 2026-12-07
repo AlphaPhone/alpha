@@ -43,6 +43,33 @@ export const answered = <T>(work: () => T) => new Promise<T>((resolve) => resolv
 
 const base64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (one) => String.fromCharCode(one)).join(""));
 
+/** A six-second tone, packed as the phone's voicemail audio reply. */
+export function voicemailTone(options: Readonly<Record<string, unknown>>) {
+  const rate = 8_000;
+  const length = rate * 6;
+  const bytes = new Uint8Array(44 + length);
+  const view = new DataView(bytes.buffer);
+  const word = (at: number, text: string) => {
+    for (let index = 0; index < text.length; index += 1) bytes[at + index] = text.charCodeAt(index);
+  };
+  word(0, "RIFF");
+  view.setUint32(4, 36 + length, true);
+  word(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  word(36, "data");
+  view.setUint32(40, length, true);
+  for (let at = 0; at < length; at += 1) bytes[44 + at] = 128 + Math.round(40 * Math.sin((2 * Math.PI * 440 * at) / rate));
+  let binary = "";
+  for (const one of bytes) binary += String.fromCharCode(one);
+  return Promise.resolve({ id: options.id, mimeType: "audio/wav", size: bytes.length, data: btoa(binary) });
+}
+
 /**
  * `AgentPlugin.java`, the `ElizaAgent` plugin: `request` answers `{ status, data }`, where data is the JSON of the
  * agent's body, null for none, or its text; `requestStream` answers `{ id }`, then emits a head and each chunk as
@@ -249,7 +276,7 @@ export function elizaCloud(cloud: Answering, signedIn: () => boolean, lease: Mai
  * `SecureStorePlugin.kt`, the `ElizaSecureStore` plugin: every call resolves, and says in `ok`, `error` and `outcome`
  * how it went. The fake grants the slots the host's policy opens to the page.
  */
-export function elizaSecureStore(secrets: Map<string, string>, permits: (key: string) => boolean): Faked {
+export function elizaSecureStore(secrets: Map<string, string>, permits: (key: string) => boolean, wait?: (key: string) => Promise<void> | undefined): Faked {
   const denied: ElizaSecureStoreResult = { ok: false, error: "denied", outcome: "Refused" };
   return plugin<ElizaSecureStorePlugin>(() => ({
     get: ({ key }) => Promise.resolve(!permits(key) ? { ok: false, error: "denied" } : secrets.has(key) ? { ok: true, value: secrets.get(key)! } : { ok: false, error: "not_found" }),
@@ -263,12 +290,14 @@ export function elizaSecureStore(secrets: Map<string, string>, permits: (key: st
       secrets.delete(key);
       return Promise.resolve({ ok: true, outcome: "Removed" });
     },
-    compareAndExchange({ key, expected, value }) {
-      if (!permits(key)) return Promise.resolve(denied);
-      if ((secrets.get(key) ?? null) !== expected) return Promise.resolve({ ok: false, error: "conflict", outcome: "Conflict" });
+    async compareAndExchange({ key, expected, value }) {
+      if (!permits(key)) return denied;
+      const held = wait?.(key);
+      if (held) await held;
+      if ((secrets.get(key) ?? null) !== expected) return { ok: false, error: "conflict", outcome: "Conflict" };
       if (value === null) secrets.delete(key);
       else secrets.set(key, value);
-      return Promise.resolve({ ok: true, outcome: value === null ? "Removed" : "Written" });
+      return { ok: true, outcome: value === null ? "Removed" : "Written" };
     },
     status: () => Promise.resolve({ ok: true, available: true, backend: "android_keystore", accessibility: "credential_encrypted_device_only", synchronized: false, accessGroup: "app_only" }),
   }));
@@ -374,7 +403,8 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
     ) as NativeMethods,
   ]));
   const web = typeof window === "undefined" ? undefined : window as Window & { alphaLegacySmsDrafts?: ReturnType<typeof legacySmsDrafts> };
-  const legacy = made.ElizaTelephony === undefined ? undefined : legacySmsDrafts(made.AlphaConnection);
+  const legacy = made.ElizaTelephony === undefined || made.AlphaLegacyMessagesDraft !== undefined
+    ? undefined : legacySmsDrafts(made.AlphaConnection);
   if (web && legacy) web.alphaLegacySmsDrafts = legacy;
   let listeners = 0;
   page.androidBridge = {};

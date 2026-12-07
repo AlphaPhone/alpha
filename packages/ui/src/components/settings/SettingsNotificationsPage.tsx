@@ -5,11 +5,11 @@ import { ListGroup } from "../ListGroup.tsx";
 import { SettingsFactRow } from "./SettingsFactRow.tsx";
 import { SettingsAndroidRow } from "./SettingsAndroidRow.tsx";
 import { SettingsNavRow } from "./SettingsNavRow.tsx";
-import { SettingsPage } from "./SettingsPage.tsx";
+import { SettingsPage, type SettingsPageProps } from "./SettingsPage.tsx";
 import { SettingsSwitchRow } from "./SettingsSwitchRow.tsx";
 import type { AndroidTold, Neighbour, Reading, SettingsAndroidProps } from "./vocabulary.ts";
 
-export type SettingsNotificationsPageProps = SettingsAndroidProps & {
+export type SettingsNotificationsPageProps = SettingsAndroidProps & Pick<SettingsPageProps, "backRef"> & {
   /** The browser's own saved alert preference and its owner action. */
   browserAlerts?: {
     enabled?: boolean;
@@ -34,8 +34,8 @@ export type SettingsNotificationsPageProps = SettingsAndroidProps & {
   told?: AndroidTold;
   /** The heading of the parent page Back returns to. */
   backLabel?: "Back to General" | "Back to Privacy";
-  /** The standalone screen scope Back returns to when opened from General. */
-  backLayer?: "settings-general";
+  /** The standalone screen scope Back returns to. */
+  backLayer?: "settings-general" | "settings-privacy";
   /** Goes back to the parent settings page. */
   onBack?: () => void;
   /** Hands over to the notices area, which collects other apps' notifications. */
@@ -54,7 +54,7 @@ export const NotificationAccessRowContext = createContext<ReactNode>(null);
  * card, notification access, and the collection of other apps' notifications. The web shows its own saved Alerts choice.
  * @model spec/app/settings/facts.md
  */
-export function SettingsNotificationsPage({ browserAlerts, alerts, doNotDisturb, collection, collectionPolicy, onPhone = true, channels, told, backLabel = "Back to General", backLayer, onBack, onHandOver, starting, onAndroid }: SettingsNotificationsPageProps) {
+export function SettingsNotificationsPage({ browserAlerts, alerts, doNotDisturb, collection, collectionPolicy, onPhone = true, channels, told, backLabel = "Back to General", backLayer, backRef, onBack, onHandOver, starting, onAndroid }: SettingsNotificationsPageProps) {
   if (!onPhone) {
     return (
       <SettingsPage title="Notifications" onBack={onBack} backLabel={backLabel} backLayer={backLayer}>
@@ -68,7 +68,7 @@ export function SettingsNotificationsPage({ browserAlerts, alerts, doNotDisturb,
   }
   const android = { starting, onAndroid };
   return (
-    <SettingsPage title="Notifications" told={told} onBack={onBack} backLabel={backLabel} backLayer={backLayer}>
+    <SettingsPage title="Notifications" told={told} onBack={onBack} backLabel={backLabel} backLayer={backLayer} backRef={backRef}>
       <ListGroup>
         <SettingsFactRow title="Alpha notifications" reading={alerts} />
         {doNotDisturb ? <SettingsFactRow title="Do Not Disturb" reading={doNotDisturb} /> : null}

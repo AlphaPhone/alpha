@@ -1,13 +1,16 @@
 // spec/app/digests/index.md, "Story: See my digests"; spec/app/digests/schedules.md, "Story: Keep my digest schedules"
-import { Exit } from "effect";
-import { useState, useSyncExternalStore } from "react";
+import { Effect, Exit } from "effect";
+import { type RefObject, useRef, useState, useSyncExternalStore } from "react";
 import { digestSourceState, digestStatusLabel, digestSummaryText, digestTemplateName, missedRunNowOffers } from "@elizaos/plugin-workflow-client";
 import { Alert, Button, ConfirmDialog, EmptyState, Input, ListRow, Spinner, StatusDot, Switch } from "@repo/ui";
 import { CalendarDays, ChevronRight, Plus, Sparkles, Sun } from "lucide-react";
 import { useMachine as useDigestDelivery } from "../../gen/app__digests.react.ts";
 import { useMachine } from "../../gen/app__digests__schedules.react.ts";
-import type { Machine } from "../../gen/app__digests__schedules.effect.vibe";
-import type { Change, Event } from "../../gen/app__digests__schedules.ts";
+import { Machine } from "../../gen/app__digests__schedules.effect.vibe";
+import { type Change, type Event, type Schedules, type Template, canPickTemplate, canSetTime as canSetDigestTime, free } from "../../gen/app__digests__schedules.ts";
+import { canFile } from "../../gen/app__workflows__request.ts";
+import { bindScreenFill } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { type DigestNoticeIdentity, sameDigestNoticeResult } from "../platform/index.vibe";
 import { setBrowserDigestChecks } from "./browser-digests.vibe";
@@ -17,6 +20,8 @@ import { DigestWords, newDigest, pickDigestSource } from "./digests.vibe";
 interface DigestsProps extends Pick<Shown<Resident | Machine | DigestWords>, "runtime"> {
   readonly owner: number;
   readonly result: number;
+  readonly panelRef: RefObject<HTMLElement | null>;
+  readonly thin: boolean;
   readonly notice: DigestNoticeIdentity | undefined;
   readonly onResult: (number: number) => void;
 }
@@ -25,6 +30,18 @@ interface NotificationRequest {
   readonly owner: number;
   readonly lease: string;
   readonly status: "requesting" | "refused";
+}
+
+export const digestListLayer = "workflows-digests";
+export const digestDraftLayer = "workflows-digest-draft";
+
+export function readyDigest(state: Schedules): boolean {
+  return free(state) && state.row === 0 && canFile(state.runNow);
+}
+
+function timeEdit(value: string): Extract<Event, { type: "setTime" }> | undefined {
+  const time = /^(\d{2}):(\d{2})$/u.exec(value);
+  return time ? { type: "setTime", hour: Number(time[1]), minute: Number(time[2]) } : undefined;
 }
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -38,8 +55,29 @@ const formatDay = (value: string | number) => {
   return Number.isFinite(ms) ? shortDate.format(ms) : "";
 };
 
+function DigestResultView({ runtime, owner, result, notice, results, lease, canAskAbout }: {
+  readonly runtime: DigestsProps["runtime"];
+  readonly owner: number;
+  readonly result: number;
+  readonly notice: DigestNoticeIdentity | undefined;
+  readonly results: ReadonlyArray<Parameters<typeof sameDigestNoticeResult>[0] & Parameters<typeof digestQuestionExcerpt>[0] & Parameters<typeof digestSummaryText>[0] & { readonly cursor: number; readonly status: Parameters<typeof digestStatusLabel>[0]; readonly scheduledAt: string }>;
+  readonly lease: string | undefined;
+  readonly canAskAbout: boolean;
+}) {
+  const selected = results.find((entry) => entry.cursor === result && (notice === undefined || sameDigestNoticeResult(entry, notice)));
+  if (selected === undefined) return <EmptyState icon={<Sun />} title="Unavailable" />;
+  const canAsk = lease !== undefined && digestQuestionExcerpt(selected) !== undefined && canAskAbout;
+  return <section aria-label="Digest result" className="flex flex-col gap-4">
+    <p className="text-sm text-muted-foreground tabular-nums">{digestStatusLabel(selected.status)} · {formatAt(selected.scheduledAt)}</p>
+    <div className="rounded-tile bg-secondary p-4 whitespace-pre-wrap break-words">{digestSummaryText(selected)}</div>
+    {canAsk && <Button variant="secondary" className="self-start" onClick={() => void runtime.runPromiseExit(askAboutNativeDigest(owner, lease, selected))}>
+      <Sparkles aria-hidden />Ask Alpha
+    </Button>}
+  </section>;
+}
+
 /** Scheduled digests and the exact results already kept from the owner's agent. */
-export function Digests({ runtime, owner, result, notice, onResult }: DigestsProps) {
+export function Digests({ runtime, owner, result, panelRef, thin, notice, onResult }: DigestsProps) {
   const model = useMachine(runtime);
   const delivery = useDigestDelivery(runtime);
   const native = runtime.runSync(NativeDigestPanel);
@@ -47,6 +85,8 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
   const digestWords = runtime.runSync(DigestWords);
   const digestSnapshot = useSyncExternalStore(digestWords.subscribe, digestWords.snapshot, digestWords.snapshot);
   const [notificationRequest, setNotificationRequest] = useState<NotificationRequest>();
+  const [revision, setRevision] = useState(0);
+  const editorRef = useRef<HTMLDivElement>(null);
   const nativeState = panel.owner === owner ? panel.delivery : undefined;
   const request = notificationRequest?.owner === owner && notificationRequest.lease === nativeState?.lease ? notificationRequest : undefined;
   const state = model.state;
@@ -54,18 +94,8 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
   const home = digestSnapshot.view.owner === owner ? digestSnapshot.view : { owner: 0, loops: [], sources: [], results: [], partial: false, capable: false };
   const results = native.available ? nativeState?.rows ?? [] : home.results;
   if (result > 0) {
-    const selected = results.find((entry) => entry.cursor === result && (notice === undefined || sameDigestNoticeResult(entry, notice)));
-    if (selected === undefined) return <EmptyState icon={<Sun />} title="Unavailable" />;
-    const lease = nativeState?.lease;
-    const canAsk = lease !== undefined && digestQuestionExcerpt(selected) !== undefined
-      && delivery.can({ type: "askAbout", owner, result, retained: true });
-    return <section aria-label="Digest result" className="flex flex-col gap-4">
-      <p className="text-sm text-muted-foreground tabular-nums">{digestStatusLabel(selected.status)} · {formatAt(selected.scheduledAt)}</p>
-      <div className="rounded-tile bg-secondary p-4 whitespace-pre-wrap break-words">{digestSummaryText(selected)}</div>
-      {canAsk && <Button variant="secondary" className="self-start" onClick={() => void runtime.runPromiseExit(askAboutNativeDigest(owner, lease, selected))}>
-        <Sparkles aria-hidden />Ask Alpha
-      </Button>}
-    </section>;
+    return <DigestResultView runtime={runtime} owner={owner} result={result} notice={notice} results={results}
+      lease={nativeState?.lease} canAskAbout={delivery.can({ type: "askAbout", owner, result, retained: true })} />;
   }
   const unavailable = state.schedules.status === "Failed";
   const mode = delivery.state?.owner === owner &&
@@ -98,10 +128,67 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
   const newerThanMissed = !hasMissedOffer;
   const time = `${String(state.draft.when.hour).padStart(2, "0")}:${String(state.draft.when.minute).padStart(2, "0")}`;
   const tell = (event: Event) => { if (model.can(event)) void model.send(event); };
+  const revise = () => setRevision((current) => current + 1);
+  const editDraft = (event: Extract<Event, { type: "pickTemplate" | "setTime" }>) => {
+    if (!model.can(event)) return;
+    revise();
+    void model.send(event);
+  };
   const review = (wanted: Change): Event => ({ type: "reviewChange", wanted });
-  const canSetTime = model.can({ type: "setTime", hour: state.draft.when.hour, minute: state.draft.when.minute });
+  const timeEnabled = model.can({ type: "setTime", hour: state.draft.when.hour, minute: state.draft.when.minute });
+  const thinEditor = thin && state.editing;
+  const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const samePanel = (current: Schedules) => current.owner === owner && current.schedules.ticket === state.schedules.ticket && readyDigest(current);
+  const source = `${owner}/${state.schedules.ticket}/${revision}`;
+  const bindEditor = (button: HTMLButtonElement | null, open: boolean) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      const before = read();
+      const panel = panelRef.current;
+      const editor = editorRef.current;
+      if (!panel?.contains(button) || !samePanel(before) || before.editing === open
+        || (open ? editor !== null : !editor?.contains(button))) return undefined;
+      return (anchor) => {
+        const after = read();
+        const currentEditor = editorRef.current;
+        return panelRef.current === panel && anchor.contains(panel) && samePanel(after) && after.editing === open
+          && (open ? currentEditor !== null && panel.contains(currentEditor) : currentEditor === null && editor?.isConnected === false);
+      };
+    }, source);
+  };
+  const bindTemplate = (button: HTMLButtonElement | null, template: Template) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      const before = read();
+      const editor = editorRef.current;
+      if (!editor?.contains(button) || !samePanel(before) || !canPickTemplate(before, template)) return undefined;
+      return (anchor) => {
+        const after = read();
+        return editorRef.current === editor && anchor.contains(editor) && editor.contains(button) && samePanel(after)
+          && after.editing && after.draft.template === template && button.getAttribute("aria-pressed") === "true";
+      };
+    }, `${source}/${template}`);
+  };
+  const bindTime = (input: HTMLInputElement | null) => {
+    if (!input) return;
+    return bindScreenFill(input, (value) => {
+      const event = timeEdit(value);
+      const before = read();
+      const editor = editorRef.current;
+      if (!event || !editor?.contains(input) || !samePanel(before) || !canSetDigestTime(before, event.hour, event.minute)) return undefined;
+      return {
+        apply: () => editDraft(event),
+        confirmed: () => {
+          const after = read();
+          return editorRef.current === editor && editor.contains(input) && input.value === value && samePanel(after) && after.editing
+            && after.draft.template === before.draft.template && after.draft.source === before.draft.source && after.draft.when.zone === before.draft.when.zone
+            && after.draft.when.hour === event.hour && after.draft.when.minute === event.minute;
+        },
+      };
+    });
+  };
   const titles: Record<Change, string> = { Create: "Schedule digest", Pause: "Pause", Resume: "Resume", Remove: "Remove" };
-  return <section className="flex flex-col gap-4">
+  return <section ref={panelRef} className="flex flex-col gap-4">
     {state.schedules.status === "Loading" && <Spinner aria-label="Reading scheduled digests" className="self-center" />}
     {unavailable && <Alert variant="warn" role="status">Couldn’t load digests</Alert>}
     {home.partial && <Alert variant="warn" role="status">Partially loaded</Alert>}
@@ -151,23 +238,27 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
       )}
     </div>}
     {!home.partial && sources.length > 0 && model.can({ type: "openEditor", zone: 0 }) && (
-      <Button onClick={() => void runtime.runPromiseExit(newDigest())}><Plus aria-hidden />Schedule digest</Button>
+      <Button data-alpha-thin-control={thin ? digestDraftLayer : undefined} ref={thin ? (button) => bindEditor(button, true) : undefined}
+        onClick={() => void runtime.runPromiseExit(newDigest())}><Plus aria-hidden />Schedule digest</Button>
     )}
-    {state.editing && <div className="flex flex-col gap-3 rounded-tile bg-secondary p-4">
+    {state.editing && <div ref={editorRef} data-alpha-draft-revision={thinEditor ? revision : undefined} className="flex flex-col gap-3 rounded-tile bg-secondary p-4">
       <div className="flex flex-wrap gap-2">
         {(["Morning", "Evening"] as const).filter((one) => one === "Morning" || state.evening).map((template) => {
           const pick = { type: "pickTemplate", template } as const;
+          const offersTemplate = thinEditor && model.can(pick);
           return (
             <Button key={template} variant={state.draft.template === template ? "primary" : "outline"} aria-pressed={state.draft.template === template}
-              disabled={state.draft.template !== template && !model.can(pick)}
-              onClick={() => tell(pick)}>{template}</Button>
+              data-alpha-thin-control={offersTemplate ? digestDraftLayer : undefined} ref={offersTemplate ? (button) => bindTemplate(button, template) : undefined}
+              disabled={state.draft.template !== template && !model.can(pick)} onClick={() => editDraft(pick)}>{template}</Button>
           );
         })}
       </div>
       <label className="grid gap-1 text-sm">Time in {zone}
-        <Input type="time" value={time} disabled={!canSetTime} onChange={(event) => {
-          const [hour, minute] = event.currentTarget.value.split(":").map(Number);
-          if (hour !== undefined && minute !== undefined) tell({ type: "setTime", hour, minute });
+        <Input type="time" value={time} disabled={!timeEnabled} aria-label={thinEditor ? "Time" : undefined}
+          data-alpha-thin-control={thinEditor ? "" : undefined} data-screen-value-withheld={thinEditor ? "" : undefined} ref={thinEditor ? bindTime : undefined}
+          onChange={(event) => {
+            const edit = timeEdit(event.currentTarget.value);
+            if (edit) editDraft(edit);
         }} />
       </label>
       <fieldset className="divide-y divide-border">
@@ -176,13 +267,15 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
           const pick = { type: "pickSource", source: number, fresh: true } as const;
           return (
             <ListRow key={number} title={record.label} selected={number === state.draft.source}
-              {...(model.can(pick) ? { onClick: () => void runtime.runPromiseExit(pickDigestSource(number)) } : {})} />
+              {...(model.can(pick) ? { onClick: () => { revise(); void runtime.runPromiseExit(pickDigestSource(number)); } } : {})} />
           );
         })}
       </fieldset>
       <div className="flex gap-2">
         {model.can(review("Create")) && <Button onClick={() => tell(review("Create"))}>Review</Button>}
-        <Button variant="outline" disabled={!model.can({ type: "closeEditor" })} onClick={() => tell({ type: "closeEditor" })}>Cancel</Button>
+        <Button variant="outline" disabled={!model.can({ type: "closeEditor" })}
+          data-alpha-thin-control={thinEditor ? digestListLayer : undefined} ref={thinEditor ? (button) => bindEditor(button, false) : undefined}
+          onClick={() => tell({ type: "closeEditor" })}>Cancel</Button>
       </div>
     </div>}
     {state.change.live && <Spinner aria-label="Saving the schedule" />}

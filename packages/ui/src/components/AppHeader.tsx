@@ -4,6 +4,8 @@ import { cn } from "../lib/cn.ts";
 export type AppHeaderProps = Omit<ComponentProps<"header">, "title"> & {
   /** The screen's one title; under large text it wraps rather than being cut. */
   title: string;
+  /** Keeps the title available to the owner while withholding it from Ask Alpha's screen reading. */
+  withholdTitle?: boolean;
   /** The control that leaves the screen, usually a back `Button`; shown before the title. */
   leading?: ReactNode;
   /** An inline control that takes the place of the visible title, such as a search field. */
@@ -44,13 +46,13 @@ const titles = {
  * Android's text zoom multiplies that size, so the room is divided by the measured scale (`--alpha-text-scale`) and
  * multiplied back by Alpha's own text size (`--alpha-own-text-scale`), which root-relative sizes already carry.
  */
-export function AppHeader({ title, leading, titleControl, detail = false, className, children, ...props }: AppHeaderProps) {
+export function AppHeader({ title, withholdTitle, leading, titleControl, detail = false, className, children, ...props }: AppHeaderProps) {
   const look = titleControl ? "control" : detail ? "detail" : "first";
   const titleLook = detail ? "detail" : "first";
   return (
     <header data-host-chrome="" className={cn(headers[look], className)} {...props}>
       {leading}
-      <h1 className={titleControl ? "sr-only" : titles[titleLook]}>{title}</h1>
+      <h1 className={titleControl ? "sr-only" : titles[titleLook]} data-screen-withheld={withholdTitle ? "" : undefined}>{title}</h1>
       {titleControl}
       {children}
     </header>

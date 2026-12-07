@@ -47,7 +47,7 @@ const clocks = [
 ]
 const noReact = { patterns: [...imports.patterns, { regex: "^react(?:-dom)?(?:/|$)", message: `Tool and domain code does not import React: ${monorepo}.` }] }
 // What no tsconfig.json includes, so the type-aware rules cannot see it.
-const untyped = ["*.{js,ts}", "apps/app/public/**/*.js", "apps/app/android/suite/**/*.ts", "vibestack/studio/scripts/**", "**/.storybook/**", "packages/design-system/**", "vibestack/design/test/**", "vibestack/stories/test/**"]
+const untyped = ["*.{js,ts}", "scripts/**/*.mjs", "apps/app/public/**/*.js", "apps/app/android/suite/**/*.ts", "vibestack/studio/scripts/**", "**/.storybook/**", "packages/design-system/**", "vibestack/design/test/**", "vibestack/stories/test/**"]
 // Every React interface: Studio's page is built on the same theme (vibestack/studio/vite.config.ts).
 const tsx = ["packages/ui/**/*.{ts,tsx}", "apps/**/*.{ts,tsx}", "vibestack/studio/src/page/**/*.{ts,tsx}"]
 const own = ["apps/**", "packages/**"]
@@ -96,6 +96,8 @@ export default vibestackConfig({
           { type: "package", pattern: ["packages/*", "apps/*"], capture: ["name"] },
           { type: "studio", pattern: "vibestack/studio" },
           { type: "tool", pattern: "vibestack" },
+          { type: "script", pattern: "scripts" },
+          { type: "root-test", pattern: "test" },
         ],
       },
       rules: {
@@ -106,6 +108,7 @@ export default vibestackConfig({
           policies: [
             { from: { element: { type: "package" } }, allow: { to: { element: { type: "package", captured: { name: "{{ from.element.captured.name }}" } } } } },
             { from: { element: { types: ["tool", "studio"] } }, allow: { to: { element: { types: ["tool", "studio"] } } } },
+            { from: { element: { type: "root-test" } }, allow: { to: { element: { types: ["script", "root-test"] } } } },
           ],
         }],
         // Nor does it reach a file outside every package and the tool.

@@ -1,25 +1,37 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { closeAll, later, only, openOver } from "./alpha.tsx";
-import { scene } from "./fakes/scene.ts";
+import { developedRecording, note } from "./fakes/notes.ts";
+import { scene, services } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import "../src/main.css";
 
-it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+const read = () => host.alphaThinScreen?.read();
+
+async function pressNamed(label: string) {
+  const control = read()?.offer?.controls.find((entry) => entry.role === "button" && entry.label === label);
+  expect(control?.id).toBeDefined();
+  const id = control?.id ?? "";
+  const outcome = host.alphaThinScreen?.perform(id);
+  await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
+}
+
+// spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "The owner narrows the list to a folder, and clears the filter"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Select and delete notes")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
-  const { close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
-  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-  const read = () => host.alphaThinScreen?.read();
-  const press = async (label: string) => {
-    const control = read()?.offer?.controls.find((entry) => entry.role === "button" && entry.label === label);
-    expect(control?.id).toBeDefined();
-    const id = control?.id ?? "";
-    const outcome = host.alphaThinScreen?.perform(id);
-    await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
-  };
+  const mutations: string[] = [];
+  let listReads = 0;
+  const { agent } = services(world);
+  const { alpha, close } = await openOver(fakeWorld(world, { agent: (request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method === "GET" && path === "/api/notes/state") listReads += 1;
+    if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
+    return agent(request);
+  } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
   const options = page.getByRole("button", { name: "Notes options", exact: true });
   await expect.element(options).toBeVisible();
   await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]) as unknown);
@@ -30,12 +42,65 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   await userEvent.keyboard("{Escape}");
   await expect.element(folder).not.toBeInTheDocument();
   expect(host.alphaThinScreen?.perform(previous)).toBe("refused");
-  await press("Notes options");
+
+  const trigger = options.element();
+  const offered = read()?.offer?.controls;
+  const currentOptions = offered?.find(({ label }) => label === "Notes options")?.id ?? "";
+  const earlierNewNote = offered?.find(({ label }) => label === "New note")?.id ?? "";
+  expect(currentOptions).not.toBe("");
+  expect(earlierNewNote).not.toBe("");
+  const refreshedTitle = "Private note from a live refresh";
+  const alternateTitle = "Another private note in the shelf";
+  world.notes.notes.unshift(note("notes-options-refresh", refreshedTitle, "", world.now));
+  world.notes.notes.unshift(note("notes-selection-other", alternateTitle, "", world.now));
+  world.notes.revision += 1;
+  await later(alpha, 31_000);
+  await expect.element(page.getByRole("button", { name: `Open ${refreshedTitle}`, exact: true })).toBeVisible();
+  expect(options.element()).toBe(trigger);
+  expect(host.alphaThinScreen?.perform(earlierNewNote)).toBe("refused");
+  const menuOpened = host.alphaThinScreen?.perform(currentOptions);
+  await expect.poll(() => menuOpened === "pending" ? host.alphaThinScreen?.status(currentOptions) : menuOpened).toBe("applied");
   await expect.element(folder).toBeVisible();
-  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-options", controls: [
+  const openMenu = read();
+  expect(openMenu).toEqual({ offer: expect.objectContaining({ layer: "notes-options", controls: [
+    { id: expect.any(String) as unknown, role: "button", label: "Select" },
+    { id: expect.any(String) as unknown, role: "button", label: "Recently deleted" },
     { id: expect.any(String) as unknown, role: "button", label: "New folder" },
   ] }) as unknown });
-  await press("New folder");
+  const earlierFolder = openMenu?.offer?.controls[0]?.id ?? "";
+  const folderBeforeRead = folder.element();
+  const menu = folderBeforeRead.closest('[role="menu"]');
+  expect(menu).not.toBeNull();
+  const shelf = trigger.closest('[data-alpha-subview="notes-list"]');
+  const shelfRevision = shelf?.getAttribute("data-alpha-thin-ready");
+  const newNoteInShelf = () => shelf?.querySelector('[data-alpha-thin-control="notes-editor"]');
+  const noteBeforeRead = newNoteInShelf();
+  expect(noteBeforeRead).toBeInstanceOf(HTMLElement);
+
+  const finishRead = Promise.withResolvers<void>();
+  world.notes.stateGate = finishRead.promise;
+  try {
+    await later(alpha, 31_000);
+    await expect.element(folder).not.toBeInTheDocument();
+    expect(folderBeforeRead.isConnected).toBe(false);
+    expect(menu?.isConnected).toBe(true);
+    expect(newNoteInShelf()).toBeNull();
+  } finally {
+    delete world.notes.stateGate;
+    finishRead.resolve();
+  }
+  await expect.element(folder).toBeVisible();
+  expect(trigger.isConnected).toBe(true);
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(trigger.closest('[data-alpha-subview="notes-list"]')).toBe(shelf);
+  expect(shelf?.getAttribute("data-alpha-thin-ready")).toBe(shelfRevision);
+  expect(newNoteInShelf()).toBeInstanceOf(HTMLElement);
+  expect(newNoteInShelf()).not.toBe(noteBeforeRead);
+  expect(folder.element().closest('[role="menu"]')).toBe(menu);
+  expect(folder.element()).not.toBe(folderBeforeRead);
+  expect(host.alphaThinScreen?.perform(earlierFolder)).toBe("refused");
+
+  await pressNamed("New folder");
   const field = page.getByRole("textbox", { name: "Folder name", exact: true });
   await expect.element(field).toBeVisible();
   const draft = read();
@@ -48,22 +113,426 @@ it('Works the visible Notes folder draft (spec/app/assistant/context.md, "Story:
   await expect.element(field).toHaveValue("Private folder draft");
   expect(host.alphaThinScreen?.perform(fieldId, "Replay")).toBe("refused");
   expect(JSON.stringify(read())).not.toContain("Private folder draft");
-  await press("Cancel");
+  await pressNamed("Cancel");
   await expect.element(field).not.toBeInTheDocument();
   await expect.poll(() => read()?.labels).toEqual(expect.arrayContaining(["Notes", "Notes options"]) as unknown);
   await expect.element(page.getByRole("button", { name: "Private folder draft" })).not.toBeInTheDocument();
+
+  const ordinaryRow = page.getByRole("button", { name: `Open ${refreshedTitle}`, exact: true });
+  const row = ordinaryRow.element();
+  await pressNamed("Notes options");
+  await expect.element(page.getByRole("menuitem", { name: "Select", exact: true })).toBeVisible();
+  await pressNamed("Select");
+  const selectingRow = page.getByRole("button", { name: `Select ${refreshedTitle}`, exact: true });
+  await expect.element(selectingRow).toHaveAttribute("aria-pressed", "false");
+  expect(selectingRow.element()).toBe(row);
+  const selectingOffer = read()?.offer;
+  expect(selectingOffer).toMatchObject({ layer: "notes-selection-empty", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Done" }] });
+  expect(JSON.stringify(selectingOffer)).not.toContain(refreshedTitle);
+  const oldDone = selectingOffer?.controls[0]?.id ?? "";
+  await selectingRow.click();
+  await expect.element(selectingRow).toHaveAttribute("aria-pressed", "true");
+  await selectingRow.click();
+  await expect.element(selectingRow).toHaveAttribute("aria-pressed", "false");
+  expect(host.alphaThinScreen?.perform(oldDone)).toBe("refused");
+  await selectingRow.click();
+  await expect.element(selectingRow).toHaveAttribute("aria-pressed", "true");
+  await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
+  const picked = read();
+  expect(picked?.offer).toMatchObject({ layer: "notes-selection", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Done" }] });
+  expect(JSON.stringify(picked)).not.toMatch(/1 selected|Private note|Another private note|Delete selected notes/);
+  const heldDone = picked?.offer?.controls[0]?.id ?? "";
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  const doneButton = done.element();
+  const otherRow = page.getByRole("button", { name: `Select ${alternateTitle}`, exact: true });
+  const otherNode = otherRow.element();
+  await otherRow.click();
+  await selectingRow.click();
+  await expect.element(selectingRow).toHaveAttribute("aria-pressed", "false");
+  await expect.element(otherRow).toHaveAttribute("aria-pressed", "true");
+  await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
+  expect(done.element()).toBe(doneButton);
+  expect(host.alphaThinScreen?.perform(heldDone)).toBe("refused");
+  await pressNamed("Done");
+  await expect.element(ordinaryRow).toBeVisible();
+  expect(ordinaryRow.element()).toBe(row);
+  expect(page.getByRole("button", { name: `Open ${alternateTitle}`, exact: true }).element()).toBe(otherNode);
+  expect(row.closest('[data-alpha-subview="notes-list"]')).toBe(shelf);
+  expect(read()?.offer?.layer).toBe("notes-list");
+  await pressNamed("Notes options");
+  await expect.element(page.getByRole("menuitem", { name: "Select", exact: true })).toBeVisible();
+  await pressNamed("Select");
+  await pressNamed("Done");
+  expect(mutations).toEqual([]);
+
+  const firstFolder = "Original private folder";
+  const otherFolder = "Different private folder";
+  const pick = (name: string) => page.getByRole("button", { name, exact: true });
+  for (const name of [firstFolder, otherFolder]) {
+    await options.click();
+    await folder.click();
+    await field.fill(name);
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.element(pick(name)).toBeEnabled();
+  }
+  const folders = () => [...world.secrets].filter(([key]) => key.startsWith("notes-folders:"));
+  const persisted = folders();
+  expect(persisted).toHaveLength(1);
+  const unfilteredOptions = read()?.offer?.controls.find(({ label }) => label === "Notes options")?.id ?? "";
+  expect(unfilteredOptions).not.toBe("");
+  await pick(firstFolder).click();
+  await expect.element(page.getByRole("status").filter({ hasText: firstFolder })).toBeVisible();
+  expect(host.alphaThinScreen?.perform(unfilteredOptions)).toBe("refused");
+  await expect.element(folder).not.toBeInTheDocument();
+  await pressNamed("Notes options");
+  const rename = page.getByRole("menuitem", { name: "Rename folder", exact: true });
+  await expect.element(rename).toBeVisible();
+  const oldRename = read()?.offer?.controls.find(({ label }) => label === "Rename folder")?.id ?? "";
+  expect(oldRename).not.toBe("");
+  await userEvent.keyboard("{Escape}");
+  await pick(otherFolder).click();
+  await options.click();
+  await expect.element(rename).toBeVisible();
+  expect(host.alphaThinScreen?.perform(oldRename)).toBe("refused");
+
+  await pressNamed("Rename folder");
+  await expect.element(field).toHaveValue(otherFolder);
+  const renameDraft = read();
+  expect(renameDraft).toEqual({ offer: expect.objectContaining({ layer: "notes-folder-rename", controls: [
+    { id: expect.any(String) as unknown, role: "field", label: "Folder name" },
+    { id: expect.any(String) as unknown, role: "button", label: "Cancel" },
+  ] }) as unknown });
+  expect(JSON.stringify(renameDraft)).not.toContain(otherFolder);
+  const oldName = renameDraft?.offer?.controls.find(({ role }) => role === "field")?.id ?? "";
+  await field.fill("Owner started editing");
+  expect(host.alphaThinScreen?.perform(oldName, "Stale text")).toBe("refused");
+  await expect.element(field).toHaveValue("Owner started editing");
+  const currentName = read()?.offer?.controls.find(({ role }) => role === "field")?.id ?? "";
+  expect(host.alphaThinScreen?.perform(currentName, "Unsubmitted private rename")).toBe("applied");
+  await expect.element(field).toHaveValue("Unsubmitted private rename");
+  expect(JSON.stringify(read())).not.toContain("Unsubmitted private rename");
+  await pressNamed("Cancel");
+  await expect.element(field).not.toBeInTheDocument();
+  await expect.element(page.getByRole("status").filter({ hasText: otherFolder })).toBeVisible();
+  await expect.element(pick(firstFolder)).toBeEnabled();
+
+  const clear = page.getByRole("button", { name: "Clear filter", exact: true });
+  await expect.element(clear).toBeEnabled();
+  const fromOtherFolder = clear.element();
+  const initialClear = read()?.offer?.controls.find(({ label }) => label === "Clear filter");
+  expect(initialClear).toMatchObject({ id: expect.any(String) as unknown, role: "button" });
+  await pick(firstFolder).click();
+  await expect.element(page.getByRole("status").filter({ hasText: firstFolder })).toBeVisible();
+  expect(clear.element()).toBe(fromOtherFolder);
+  expect(host.alphaThinScreen?.perform(initialClear?.id ?? "")).toBe("refused");
+  await expect.element(page.getByRole("heading", { name: "No matches", exact: true })).toBeVisible();
+  expect(JSON.stringify(read())).not.toContain(firstFolder);
+  const readsBeforeClear = listReads;
+  await pressNamed("Clear filter");
+  await expect.element(clear).not.toBeInTheDocument();
+  await expect.element(ordinaryRow).toBeVisible();
+  expect(ordinaryRow.element().closest('[data-alpha-subview="notes-list"]')).toBe(shelf);
+  expect(listReads).toBe(readsBeforeClear);
+  expect(folders()).toEqual(persisted);
+  expect(mutations).toEqual([]);
   await close();
   expect(host.alphaThinScreen).toBeUndefined();
 });
 
+async function openNotesAppTrackingMutations(world: ReturnType<typeof scene>) {
+  const mutations: string[] = [];
+  const { agent } = services(world);
+  const opened = await openOver(fakeWorld(world, { agent: (request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method !== "GET" && path.startsWith("/api/notes/")) mutations.push(path);
+    return agent(request);
+  } }), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  return { ...opened, mutations };
+}
+
+async function openNotesOptionsMenu() {
+  const options = page.getByRole("button", { name: "Notes options", exact: true });
+  await expect.element(options).toBeEnabled();
+  const original = options.element();
+  await options.click();
+  return { options, original };
+}
+
+async function verifyEditorActionsMenu(trigger: Element, more: ReturnType<typeof page.getByRole>, actions: ReturnType<typeof page.getByRole>, staleMoreId: string, openMenu: () => Promise<void>) {
+  await more.click();
+  await expect.element(actions).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(actions).not.toBeInTheDocument();
+  expect(host.alphaThinScreen?.perform(staleMoreId)).toBe("refused");
+  await openMenu();
+  await expect.element(actions).toBeVisible();
+  expect(actions.element().id).toBe(trigger.getAttribute("aria-controls"));
+  const shareNote = page.getByRole("menuitem", { name: "Share note", exact: true });
+  await expect.element(shareNote).toBeVisible();
+  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) as unknown });
+  return shareNote;
+}
+
+// spec/app/notes/previous.md, "Story: Look at the notes from before"
+it('Leaves owner-opened Previous notes (spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  const title = "Private earlier memo";
+  const body = "Private words kept from before";
+  const deleted = "Private old deleted note";
+  world.notes.previous = {
+    records: [{ id: "old-1", kind: "text", title, body }],
+    trash: [{ id: "old-trash-1", kind: "text", title: deleted, body: "Other private words" }],
+    failing: false,
+  };
+  const { close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  const { options, original } = await openNotesOptionsMenu();
+  const previous = page.getByRole("menuitem", { name: "Previous notes", exact: true });
+  await expect.element(previous).toBeEnabled();
+  expect(read()?.offer?.controls.some(({ label }) => label === "Previous notes")).toBe(false);
+  await previous.click();
+
+  const earlier = page.getByRole("button", { name: new RegExp(title, "u") });
+  await expect.element(earlier).toBeVisible();
+  await expect.element(page.getByText(deleted, { exact: true })).toBeVisible();
+  const list = read()?.offer;
+  expect(list).toMatchObject({ layer: "notes-previous-list", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Return to Notes" }] });
+  expect(JSON.stringify(list)).not.toMatch(/Private/u);
+  const oldReturn = list?.controls[0]?.id ?? "";
+
+  await earlier.click();
+  await expect.element(page.getByRole("article").getByText(body, { exact: true })).toBeVisible();
+  expect(host.alphaThinScreen?.perform(oldReturn)).toBe("refused");
+  const note = read()?.offer;
+  expect(note).toMatchObject({ layer: "notes-previous-note", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Back to previous notes" }] });
+  expect(JSON.stringify(note)).not.toMatch(/Private/u);
+  await pressNamed("Back to previous notes");
+  await expect.element(page.getByRole("article")).not.toBeInTheDocument();
+  await expect.element(earlier).toBeVisible();
+  await pressNamed("Return to Notes");
+  await expect.element(earlier).not.toBeInTheDocument();
+  expect(options.element()).toBe(original);
+  expect(read()?.offer?.layer).toBe("notes-list");
+  await close();
+});
+
+// spec/app/notes/linkNote.md, "Story: Leave a link note"; spec/app/notes/voice.md, "Story: Leave a voice note"; spec/app/notes/voice.md, "Story: Listen to a voice note"
+it('Returns from owner-opened Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  const { audioId, noteId, durationMs } = developedRecording;
+  world.notes.audio.set(audioId, { noteId, durationMs });
+  world.notes.notes = world.notes.notes.map((item) => item.id === noteId && item.format !== undefined
+    ? { ...item, format: { ...item.format, data: { ...item.format.data, audioId } } }
+    : item);
+  const openPage = vi.spyOn(window, "open").mockReturnValue(null);
+  onTestFinished(() => openPage.mockRestore());
+  const { close, mutations } = await openNotesAppTrackingMutations(world);
+  const linkTitle = "The case for on-device agents";
+  const voiceTitle = "Design sync";
+  const link = page.getByRole("button", { name: `Open ${linkTitle}`, exact: true });
+  const voice = page.getByRole("button", { name: `Open ${voiceTitle}`, exact: true });
+  const back = page.getByRole("button", { name: "Back to notes", exact: true });
+  await expect.element(link).toBeVisible();
+  const linkRow = link.element();
+  const voiceRow = voice.element();
+  const shelf = linkRow.closest('[data-alpha-subview="notes-list"]');
+  const offeredBack = (layer: string) => {
+    const offer = read()?.offer;
+    expect(offer).toMatchObject({ layer, controls: [
+      { id: expect.any(String) as unknown, role: "button", label: "Back to notes" },
+      { id: expect.any(String) as unknown, role: "button", label: "More" },
+      ...(layer === "notes-voice-note" ? [{ id: expect.any(String) as unknown, role: "button", label: "Play recording" }] : []),
+    ] });
+    expect(JSON.stringify(offer)).not.toMatch(/on-device agents|Design sync|https:|transcript/i);
+    return offer?.controls[0]?.id ?? "";
+  };
+  const detailActions = async () => {
+    const more = page.getByRole("button", { name: "More", exact: true });
+    const menu = page.getByRole("menu", { name: "Note actions", exact: true });
+    await expect.element(more).toBeVisible();
+    const trigger = more.element();
+    const old = read()?.offer?.controls.find(({ label }) => label === "More")?.id ?? "";
+    expect(old).not.toBe("");
+    await more.click();
+    await expect.element(menu).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    expect(host.alphaThinScreen?.perform(old)).toBe("refused");
+    await pressNamed("More");
+    await expect.element(menu).toBeVisible();
+    expect(menu.element().id).toBe(trigger.getAttribute("aria-controls"));
+    await expect.element(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
+    expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-detail-actions", controls: [] }) as unknown });
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    expect(more.element()).toBe(trigger);
+  };
+
+  await link.click();
+  const linkDetail = page.getByRole("region", { name: linkTitle, exact: true });
+  await expect.element(linkDetail).toBeVisible();
+  await expect.element(linkDetail.getByRole("button", { name: "More", exact: true })).toBeEnabled();
+  const oldLink = offeredBack("notes-linked-note");
+  await back.click();
+  await expect.element(linkDetail).not.toBeInTheDocument();
+  await link.click();
+  await expect.element(linkDetail).toBeVisible();
+  expect(host.alphaThinScreen?.perform(oldLink)).toBe("refused");
+  await detailActions();
+  const beforeReview = offeredBack("notes-linked-note");
+  await linkDetail.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Remove source", exact: true }).click();
+  const remove = linkDetail.getByRole("button", { name: "Remove", exact: true });
+  await expect.element(remove).toBeVisible();
+  expect(host.alphaThinScreen?.perform(beforeReview)).toBe("refused");
+  expect(read()?.offer).toBeUndefined();
+  await linkDetail.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(remove).not.toBeInTheDocument();
+  await pressNamed("Back to notes");
+  await expect.element(linkDetail).not.toBeInTheDocument();
+  expect(link.element()).toBe(linkRow);
+
+  await voice.click();
+  const voiceDetail = page.getByRole("region", { name: voiceTitle, exact: true });
+  await expect.element(voiceDetail).toBeVisible();
+  await detailActions();
+  const play = voiceDetail.getByRole("button", { name: "Play recording", exact: true });
+  await expect.element(play).toBeEnabled();
+  const beforePlaying = offeredBack("notes-voice-note");
+  const playHandle = () => read()?.offer?.controls.find(({ label }) => label === "Play recording")?.id ?? "";
+  const stop = voiceDetail.getByRole("button", { name: "Stop recording playback", exact: true });
+  const start = async (late?: () => void) => {
+    const release = Promise.withResolvers<void>();
+    world.notes.playGate = release.promise;
+    const playId = playHandle();
+    expect(playId).not.toBe("");
+    try {
+      expect(host.alphaThinScreen?.perform(playId)).toBe("pending");
+      await expect.element(stop).toBeVisible();
+      await expect.poll(() => world.notes.preparingPlayback).toBe(true);
+      expect(world.notes.playing).toBeUndefined();
+      late?.();
+      expect(host.alphaThinScreen?.status(playId)).toBe("pending");
+    } finally {
+      delete world.notes.playGate;
+      release.resolve();
+    }
+    await expect.poll(() => world.notes.playing).toEqual({ audioId, noteId, offsetMs: 0 });
+    await expect.poll(() => host.alphaThinScreen?.status(playId)).toBe("applied");
+  };
+  await start();
+  const late = world.notes.tellPlaybackStarted;
+  expect(late).toBeDefined();
+  expect(host.alphaThinScreen?.perform(beforePlaying)).toBe("refused");
+  const stopOffer = () => read()?.offer;
+  expect(stopOffer()).toMatchObject({ layer: "notes-voice-playback", controls: [
+    { id: expect.any(String) as unknown, role: "button", label: "Stop recording playback" },
+  ] });
+  expect(JSON.stringify(stopOffer())).not.toContain(voiceTitle);
+  const stopHandle = () => stopOffer()?.controls[0]?.id ?? "";
+  const player = stop.element();
+  const earlierClip = stopHandle();
+  world.notes.endPlaying?.();
+  await expect.element(play).toBeEnabled();
+  await start(late);
+  await expect.element(stop).toBeEnabled();
+  expect(stop.element()).toBe(player);
+  expect(host.alphaThinScreen?.perform(earlierClip)).toBe("refused");
+  expect(world.notes.playing?.noteId).toBe(noteId);
+
+  world.notes.haltRefused = true;
+  const refusedStop = stopHandle();
+  expect(refusedStop).not.toBe("");
+  const failedStop = host.alphaThinScreen?.perform(refusedStop);
+  await expect.poll(() => failedStop === "pending" ? host.alphaThinScreen?.status(refusedStop) : failedStop, { timeout: 6_000 }).toBe("uncertain");
+  await expect.element(stop).toBeEnabled();
+  expect(world.notes.playing?.noteId).toBe(noteId);
+  delete world.notes.haltRefused;
+
+  const release = Promise.withResolvers<void>();
+  world.notes.haltGate = release.promise;
+  const currentStop = stopHandle();
+  expect(currentStop).not.toBe("");
+  try {
+    expect(host.alphaThinScreen?.perform(currentStop)).toBe("pending");
+    await expect.element(stop).toBeDisabled();
+    expect(world.notes.playing?.noteId).toBe(noteId);
+    expect(host.alphaThinScreen?.status(currentStop)).toBe("pending");
+  } finally {
+    delete world.notes.haltGate;
+    release.resolve();
+  }
+  await expect.poll(() => host.alphaThinScreen?.status(currentStop)).toBe("applied");
+  await expect.element(play).toBeEnabled();
+  expect(play.element()).toBe(player);
+  await expect.poll(() => world.notes.playing).toBeUndefined();
+  offeredBack("notes-voice-note");
+  const previousVisitPlay = playHandle();
+  await pressNamed("Back to notes");
+  await expect.element(voiceDetail).not.toBeInTheDocument();
+  await voice.click();
+  await expect.element(play).toBeEnabled();
+  expect(host.alphaThinScreen?.perform(previousVisitPlay)).toBe("refused");
+  expect(world.notes.playing).toBeUndefined();
+  await pressNamed("Back to notes");
+  await expect.element(voiceDetail).not.toBeInTheDocument();
+  expect(voice.element()).toBe(voiceRow);
+  expect(voiceRow.closest('[data-alpha-subview="notes-list"]')).toBe(shelf);
+  expect(read()?.offer?.layer).toBe("notes-list");
+  expect(world.notes.playing).toBeUndefined();
+  expect(openPage).not.toHaveBeenCalled();
+  expect(mutations).toEqual([]);
+  await close();
+});
+
+it('Opens and returns from Recently deleted with Ask Alpha (spec/app/notes/trash.md, "Story: Leave Recently deleted")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, now: Date.UTC(2026, 0, 5, 12) };
+  const title = "Private recently deleted memo";
+  const body = "Private deleted words";
+  const entry = { note: note("deleted-1", title, body, world.now - 120_000), deletedAt: new Date(world.now - 60_000).toISOString() };
+  world.notes.trash.push(entry);
+  const { close, mutations } = await openNotesAppTrackingMutations(world);
+  const { options, original } = await openNotesOptionsMenu();
+  const openTrash = page.getByRole("menuitem", { name: "Recently deleted", exact: true });
+  await expect.element(openTrash).toBeEnabled();
+  expect(read()?.offer?.controls.find(({ label }) => label === "Recently deleted")).toMatchObject({ role: "button", id: expect.any(String) as unknown });
+  await pressNamed("Recently deleted");
+
+  const row = page.getByRole("button", { name: title, exact: true });
+  await expect.element(row).toBeVisible();
+  const bin = read()?.offer;
+  expect(bin).toMatchObject({ layer: "notes-trash", controls: [{ id: expect.any(String) as unknown, role: "button", label: "Back to notes" }] });
+  expect(JSON.stringify(bin)).not.toMatch(/Private|Recover|Erase|Empty/u);
+  const oldBack = bin?.controls[0]?.id ?? "";
+  await row.click();
+  const entrySheet = page.getByRole("dialog", { name: `Recover “${title}”?` });
+  await expect.element(entrySheet).toBeVisible();
+  expect(host.alphaThinScreen?.perform(oldBack)).toBe("refused");
+  expect(read()?.offer).toBeUndefined();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(entrySheet).not.toBeInTheDocument();
+  await expect.element(row).toBeVisible();
+  await pressNamed("Back to notes");
+  await expect.element(row).not.toBeInTheDocument();
+  expect(options.element()).toBe(original);
+  expect(read()?.offer?.layer).toBe("notes-list");
+  expect(world.notes.trash).toEqual([entry]);
+  expect(mutations).toEqual([]);
+  await close();
+});
+
+// spec/app/notes/actions.md, "The owner opens the menu over the note the editor shows saved, with nothing else of Notes over it"
 it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
   const originalCount = world.notes.notes.length;
   const { alpha, close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
-  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
-  const read = () => host.alphaThinScreen?.read();
   const offered = (label: string) => read()?.offer?.controls.find((one) => one.label === label);
   const press = async (id: string, reviewed?: true) => {
     const outcome = host.alphaThinScreen?.perform(id, undefined, reviewed);
@@ -101,9 +570,11 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words|Enclave launch/u);
   await later(alpha, 1_000);
   await expect.poll(() => world.notes.notes.filter((row) => row.title === "Screen draft title").map(({ body }) => body)).toEqual([`\n${body}`]);
-  const returnId = offered("Back to notes")?.id ?? "";
-  expect(host.alphaThinScreen?.perform(returnId)).toBe("refused");
+  const unreviewed = offered("Back to notes")?.id ?? "";
+  expect(unreviewed).not.toBe("");
+  expect(host.alphaThinScreen?.perform(unreviewed)).toBe("refused");
   await expect.element(note).toBeVisible();
+  const returnId = offered("Back to notes")?.id ?? "";
   await press(returnId, true);
   await expect.element(note).not.toBeInTheDocument();
   expect(read()?.offer?.layer).toBe("notes-list");
@@ -112,5 +583,187 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   await page.getByRole("button", { name: "Open Screen draft title", exact: true }).click();
   await expect.element(note).toHaveValue(body);
   expect(JSON.stringify(read())).not.toMatch(/Screen draft title|Private draft words/u);
+  const more = page.getByRole("button", { name: "More", exact: true });
+  const actions = page.getByRole("menu", { name: "Note actions", exact: true });
+  await expect.element(more).toBeVisible();
+  const savedMore = offered("More");
+  expect(savedMore).toMatchObject({ role: "button", label: "More", id: expect.any(String) as unknown });
+  const trigger = more.element();
+  const editor = trigger.closest('[data-alpha-subview="notes-editor"]');
+  const bodyField = note.element();
+  const saved = world.notes.notes.find((row) => row.title === "Screen draft title");
+  const revision = world.notes.revision;
+  const shareNote = await verifyEditorActionsMenu(trigger, more, actions, savedMore?.id ?? "", async () => {
+    const freshMore = offered("More");
+    expect(freshMore?.id).toBeDefined();
+    await press(freshMore?.id ?? "");
+  });
+  await expect.element(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
+  const actionsMenu = actions.element();
+  const share = page.getByRole("dialog", { name: "Share", exact: true });
+  const closeShare = share.getByRole("button", { name: "Close share", exact: true });
+  await shareNote.click();
+  await expect.element(closeShare).toBeEnabled();
+  await closeShare.click();
+  await expect.element(share).not.toBeInTheDocument();
+  await expect.element(actions).toBeVisible();
+  expect(actions.element()).toBe(actionsMenu);
+
+  await shareNote.click();
+  await expect.element(closeShare).toBeEnabled();
+  const oldShare = share.element();
+  await expect.element(share.getByRole("button", { name: "Copy text", exact: true })).toBeVisible();
+  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-share", controls: [
+    { id: expect.any(String) as unknown, role: "button", label: "Close share" },
+  ] }) as unknown });
+  const staleClose = offered("Close share")?.id ?? "";
+  expect(staleClose).not.toBe("");
+  await closeShare.click();
+  await expect.element(actions).toBeVisible();
+  await shareNote.click();
+  await expect.element(closeShare).toBeVisible();
+  expect(share.element()).not.toBe(oldShare);
+  expect(host.alphaThinScreen?.perform(staleClose)).toBe("refused");
+  await pressNamed("Close share");
+  await expect.element(share).not.toBeInTheDocument();
+  await expect.element(actions).toBeVisible();
+  expect(actions.element()).toBe(actionsMenu);
+  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [] }) as unknown });
+  expect([world.settings.shared, world.settings.copied, world.notes.saved]).toEqual([[], [], []]);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(actions).not.toBeInTheDocument();
+  expect(bodyField).toBe(note.element());
+  expect(more.element()).toBe(trigger);
+  expect(trigger.closest('[data-alpha-subview="notes-editor"]')).toBe(editor);
+  await expect.element(note).toHaveValue(body);
+  expect([world.notes.revision, world.notes.notes.find((row) => row.title === "Screen draft title")]).toEqual([revision, saved]);
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  const savedRow = page.getByRole("button", { name: "Open Screen draft title", exact: true });
+  await expect.element(done).toBeEnabled();
+  const earlierDone = offered("Done");
+  expect(earlierDone).toMatchObject({ id: expect.any(String) as unknown, role: "button", consequence: "destructive" });
+  await done.click();
+  await expect.element(savedRow).toBeVisible();
+  await savedRow.click();
+  await expect.element(note).toHaveValue(body);
+  expect(host.alphaThinScreen?.perform(earlierDone?.id ?? "", undefined, true)).toBe("refused");
+  const reviewedDone = offered("Done")?.id ?? "";
+  expect(reviewedDone).not.toBe("");
+  expect(host.alphaThinScreen?.perform(reviewedDone)).toBe("refused");
+  await press(reviewedDone, true);
+  await expect.element(done).not.toBeInTheDocument();
+  await expect.element(savedRow).toBeVisible();
+  expect(read()?.offer?.layer).toBe("notes-list");
+  expect([world.notes.revision, world.notes.notes.find((row) => row.title === "Screen draft title")]).toEqual([revision, saved]);
+  await close();
+});
+
+it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story: Write a note")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  const savedChecklist = () => world.notes.notes.find(({ id }) => id === "groceries");
+  const original = structuredClone(savedChecklist());
+  const revision = world.notes.revision;
+  const { close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
+  const opener = page.getByRole("button", { name: "Open Groceries", exact: true });
+  await opener.click();
+  const field = page.getByRole("textbox", { name: "New item", exact: true });
+  const title = page.getByRole("textbox", { name: "Title", exact: true });
+  await expect.element(field).toBeVisible();
+  await expect.element(field).toHaveValue("");
+  const input = field.element();
+  const offered = () => read()?.offer;
+  const handle = () => offered()?.controls.find(({ label }) => label === "New item")?.id ?? "";
+  const more = page.getByRole("button", { name: "More", exact: true });
+  await expect.element(more).toBeEnabled();
+  expect(offered()).toMatchObject({
+    layer: "notes-checklist-draft",
+    controls: [
+      { id: expect.any(String) as unknown, role: "button", label: "More" },
+      { id: expect.any(String) as unknown, role: "button", label: "Done", consequence: "destructive" },
+      { id: expect.any(String) as unknown, role: "field", label: "New item" },
+    ],
+  });
+  const stale = handle();
+  await field.fill("The owner's unadded words");
+  await field.fill("");
+  expect(field.element()).toBe(input);
+  expect(host.alphaThinScreen?.perform(stale, "Stale replacement")).toBe("refused");
+  await title.click();
+  const holdFocus = document.activeElement;
+  expect(holdFocus).toBe(title.element());
+  const current = handle();
+  expect(current).not.toBe("");
+  const item = "Pick up a small paper bag of local peaches after visiting the hardware store";
+  const result = host.alphaThinScreen?.perform(current, item);
+  await expect.poll(() => result === "pending" ? host.alphaThinScreen?.status(current) : result).toBe("applied");
+  await expect.element(field).toHaveValue(item);
+  expect(field.element()).toBe(input);
+  expect(document.activeElement).toBe(holdFocus);
+  expect(host.alphaThinScreen?.perform(current, "Replay")).toBe("refused");
+  expect(JSON.stringify(read())).not.toMatch(/Groceries|Oat milk|local peaches|Add item|Turn into text/u);
+  expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
+
+  const trigger = more.element();
+  const actions = page.getByRole("menu", { name: "Note actions", exact: true });
+  const moreHandle = () => offered()?.controls.find(({ label }) => label === "More")?.id ?? "";
+  const earlierItem = moreHandle();
+  expect(earlierItem).not.toBe("");
+  await field.fill("Owner intermediate edit");
+  await field.fill(item);
+  expect(field.element()).toBe(input);
+  expect(more.element()).toBe(trigger);
+  expect(host.alphaThinScreen?.perform(earlierItem)).toBe("refused");
+  const earlierMenu = moreHandle();
+  const shareNote = await verifyEditorActionsMenu(trigger, more, actions, earlierMenu, () => pressNamed("More"));
+  const originalMenu = actions.element();
+  await shareNote.click();
+  await expect.element(page.getByRole("button", { name: "Close share", exact: true })).toBeVisible();
+  expect(JSON.stringify(read())).not.toContain(item);
+  await pressNamed("Close share");
+  await expect.element(actions).toBeVisible();
+  expect(actions.element()).toBe(originalMenu);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(actions).not.toBeInTheDocument();
+  expect(more.element()).toBe(trigger);
+  expect(field.element()).toBe(input);
+  await expect.element(field).toHaveValue(item);
+  expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
+
+  const doneHandle = () => offered()?.controls.find(({ label }) => label === "Done")?.id ?? "";
+  const earlierDone = doneHandle();
+  expect(earlierDone).not.toBe("");
+  await field.fill("Owner edit while Done was awaiting approval");
+  await field.fill(item);
+  expect(host.alphaThinScreen?.perform(earlierDone, undefined, true)).toBe("refused");
+  const reviewedDone = doneHandle();
+  expect(reviewedDone).not.toBe("");
+  expect(host.alphaThinScreen?.perform(reviewedDone)).toBe("refused");
+  expect([world.notes.revision, savedChecklist()]).toEqual([revision, original]);
+  const finished = host.alphaThinScreen?.perform(reviewedDone, undefined, true);
+  await expect.poll(() => finished === "pending" ? host.alphaThinScreen?.status(reviewedDone) : finished).toBe("applied");
+  await expect.element(opener).toBeVisible();
+  await expect.element(field).not.toBeInTheDocument();
+  expect(read()?.offer?.layer).toBe("notes-list");
+  const initialItems = original?.format?.data.items;
+  expect(Array.isArray(initialItems)).toBe(true);
+  await expect.poll(() => savedChecklist()?.format?.data.items).toEqual([
+    ...(Array.isArray(initialItems) ? initialItems : []), expect.objectContaining({ t: item, done: false }),
+  ]);
+  expect(world.notes.revision).toBe(revision + 1);
+  expect(host.alphaThinScreen?.perform(reviewedDone, undefined, true)).toBe("refused");
+  await opener.click();
+  await expect.element(field).toHaveValue("");
+  const ownerItem = "Owner addition converted to text";
+  await field.fill(ownerItem);
+  await page.getByRole("button", { name: "Turn into text", exact: true }).click();
+  const body = page.getByRole("textbox", { name: "Note", exact: true });
+  await expect.poll(() => {
+    const text = body.query();
+    return text instanceof HTMLTextAreaElement ? text.value : "";
+  }).toContain(`${item}\n${ownerItem}`);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect.poll(() => savedChecklist()?.body).toContain(ownerItem);
   await close();
 });

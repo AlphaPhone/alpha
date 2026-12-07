@@ -311,6 +311,25 @@ reports it as the video plays, and playing stops at the end. The viewer
 shows the elapsed time and total length. The owner can mute or unmute the
 video without changing its playback position.
 
+In standalone Photos, Ask Alpha can press Play video or Pause video in
+the current decoded original clip's visible controls. The phone confirms
+playback only when the same mounted player actually starts or pauses and
+shows the corresponding control. The action stays pending while the
+same player's control is being redrawn. Leaving that view retires the
+confirmation. The screen description uses the fixed
+Video title and the available playback label. The owner keeps the
+clip's file details and other playback controls.
+
+In standalone Photos, Ask Alpha can press Preview trim or Pause preview
+on the current loaded video edit. The press is confirmed only when the
+same player and trim show the requested playback state. Previewing leaves
+the draft and the saved video unchanged.
+
+On Android, starting playback first waits for the Photos window to regain
+focus. Once focused, the original start or preview has up to ten seconds
+to confirm the same player has started and its control has changed. The
+phone reads back that one press without dispatching it again.
+
 ```quint
 pure def canPlay(s: Viewer, by: Actor): bool =
   by == Owner and shown(s) and s.kind == Clip and not(s.playing) and s.position < upTo(s)
@@ -534,8 +553,10 @@ In standalone Photos, the elected assistant can press Edit video on the
 open clip. The phone gives Photos focus for the existing editor opening.
 The press is confirmed when the same clip's new editor has a decoded video
 and the phone confirms its preview. In that editor the assistant can rotate
-the clip and use the two trim controls. The owner saves a standalone edit
-directly.
+the clip and use the two trim controls. Close video editor can return
+to the same paused clip as soon as its editor opens, including while the
+first preview is pending. A late preview cannot reopen that editor.
+The owner saves a standalone edit directly.
 
 On an ordinary still the owner opened in standalone Photos, Ask Alpha can
 press Edit photo, choose a displayed filter other than the active one, and

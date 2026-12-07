@@ -26,7 +26,7 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
   outline: none;
 }
 
-[data-alpha-surface="app"] [data-alpha-comms-dock] {
+[data-alpha-surface="app"] [data-alpha-comms-dock]:not([data-alpha-standalone-draft]) {
   display: none !important;
 }
 

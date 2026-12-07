@@ -27,7 +27,21 @@
       "sdk_sandbox": "faffa391d0fbbddcac89b7edcef74b8d63904cfc67f2075c41a6b29f5ddeee3d",
       "bluetooth": "afa35217a7a6eece7c65887d72f5c0d58fdd5e44f015540ad963d4c7a847f292",
       "nfc": "f0631050e868474c266ed226aeb970ecd7f875df1770464ca601f077b30985e9",
-      "apex": "e15d5665684a60dca9f4e4a707471d40a8eaf9648761f15ed1615a1a19b6492f"
+      "apex": "e15d5665684a60dca9f4e4a707471d40a8eaf9648761f15ed1615a1a19b6492f",
+      "adservices_api": "10a68628c78dd48a56f518334a52ba263d128285f34e870f6e897d622eefea94",
+      "appsearch": "5020c5bb7866c224a7a06407970783321fc1caf12536b21536aad04e471e3d57",
+      "connectivity_resources": "bce9b44993abedb2a8d7c2c1b8700870c7fa510bead887c0e545279c222e73cf",
+      "federatedcompute": "3b688c996dc092f42b175b9ab82fc94b4f101dfb30dcbc19bcf72ce60f31296c",
+      "healthconnect_backuprestore": "210560f83fbf01cb58688c53cf6a46adad05317168f7f130de94573aaac9f2ab",
+      "healthconnect_controller": "de9933f0840ba1ca77f64480638cfc31591c3c21a3372268b1b4fce3d6e3e825",
+      "hotspot2_osulogin": "5fcb99fd98e6ee2b19bac77d3b14ad599dd0359914ec6a2bc967d5fa66c20f17",
+      "safetycenter_resources": "8199e95cc072520697651d5b2b95c7cd4d14e7872d79a729a2b4a0b7189a6f34",
+      "telecom_resources": "03deb4057c02ce4b6a091707bbec26580f2c9072a48997a2b4ae1f72e8b1601d",
+      "telecom_ui": "8325a7888adac9acf38c5825184b25d9d0224530045a19d5e3eb713c7f6165ce",
+      "uwb_resources": "433d81c02860452eb4f6bfdfd0b735161325a2f7e4610afa4103ba98c443bbbf",
+      "webapp": "587b31ffd918e06a19b48f4fe474d4ff80cfe2f009a9d1b684e770e8658443c6",
+      "wifi_dialog": "924c7ea5b4b42eeaf25ebc69e85571ece6c0cb3617f45660051577f99cc3ee00",
+      "wifi_resources": "6ff633bffded80d4aaccb53ec27db37fb020a698b5ddf3550678eaac4481c89e"
     },
     "decision": "A-06",
     "apexPayloadAvbPublicKeySha256": "5c3d3fb88c4b07d1f34eb90edc48f3b7de6519efb877f6a4dfecac4dde985978"

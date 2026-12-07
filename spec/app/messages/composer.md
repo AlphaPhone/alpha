@@ -140,6 +140,11 @@ pure def openDraft(c: Composer, thread: int, recipients: int, revision: int, aut
 
 ### Closing the conversation's composer waits until its draft is saved
 
+In an ordinary standalone conversation, Ask Alpha can press the mounted Back
+button once the owner's text-only reply is kept. The existing composer closes
+and the conversation list returns with that draft still saved for the same
+conversation. A changed draft or conversation retires the earlier button offer.
+
 ```quint
 pure def canCloseDraft(c: Composer): bool = c.thread > 0 and settledDraft(c)
 
@@ -152,6 +157,14 @@ pure def closeDraft(c: Composer): Composer =
 
 The draft cannot change while it is being sent, while its send's outcome
 is unknown, or while the phone is still clearing the confirmed revision.
+
+In a settled ordinary standalone conversation with one recipient and an
+empty reply, Ask Alpha can offer the mounted Message field. The owner
+reviews the proposed single-line text before the existing draft writer runs.
+Messages confirms the write when the exact next draft revision is kept and
+the same mounted field shows the reviewed text. Changing the conversation or
+the draft retires its earlier offer. The recipient, conversation contents and
+draft text stay out of the screen offer. Send remains an owner action.
 
 ```quint
 pure def bound(c: Composer): bool =

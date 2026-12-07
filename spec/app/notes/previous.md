@@ -128,6 +128,13 @@ pure def sometimesFailed(p: Previous): bool = p.showing and p.read.status == R::
 > As the owner, I want Back to close the note from before, then the notes
 > from before, and nothing of them kept for whoever uses the phone after me.
 
+In Launcher Notes, Ask Alpha can press the visible Previous notes menu
+item. After the read succeeds, Ask Alpha can describe Previous notes and
+press Return to Notes. After the owner opens an older note, Ask Alpha can
+press Back to previous notes. Screen offers use public labels and withhold
+the old rows, note titles, and contents. The owner can still open and read
+the individual notes.
+
 ### Back closes the note from before that is open, then the notes from before; leaving Notes closes both
 
 ```quint

@@ -171,6 +171,16 @@ export function homeEditFrame(frame: Canvas.Canvas | undefined): boolean {
   return frame?.mounted === true && !frame.voice && !frame.covered && frame.keyboard !== "Shown" && frame.field === "NoField"
 }
 
+/** The modal Add to Home shelf keeps its own composer while its frame still belongs to Home. */
+export function homeAddFrame(frame: Canvas.Canvas | undefined): boolean {
+  return frame?.mounted === true && !frame.voice && frame.field !== "OtherField"
+}
+
+/** The Home edit bar also takes its two visible buttons in portrait with Ask Alpha's own composer. */
+export function homeEditButtonsFrame(frame: Canvas.Canvas | undefined): boolean {
+  return homeEditFrame(frame) || (frame?.landscape === false && homeAddFrame(frame))
+}
+
 // spec/app/shell/keyboard.md, "Where Android reports the keyboard, the keyboard hiding puts the composer away, unless it hid to hand the composer to voice"
 /** Preserve the focused composer during a voice handoff on a phone reporting its keyboard. */
 export effect function keyboardVoice(voice: boolean): void!!Canvas.Machine {

@@ -5,6 +5,7 @@ import { type Route, feed } from "./routes.ts";
 
 /** What the fake agent holds for the platform's journeys: the live events it publishes, and who is listening. */
 export interface PlatformScene {
+  secureExchange?: (slot: string) => Promise<void> | undefined;
   /** A native listener Capacitor will not register: not dispatched (null callback id) or rejected on its callback. */
   unavailableListener?: UnavailableListener;
   /** The open feeds of the agent's events, each with the topic and screen it was opened for. */

@@ -273,6 +273,12 @@ pure val fair_giveUpOnReading = "weak"
 
 ### Leaving the page retires what it asked and forgets what it found; a join in flight is Android's and goes on
 
+The owner opens Network, which starts the scan and connectivity reads.
+When they are settled and no network is selected or joining, Ask Alpha can
+describe Network by its fixed title and press Back to General. General
+shows the remembered Network row. Network names, the join form and Android
+shortcuts are shown to the owner.
+
 ```quint
 pure def canLeave(s: Network, by: Sender): bool = answers(by) and (T::busy(s.scanning) or T::busy(s.reading) or s.scan != NotScanned)
 

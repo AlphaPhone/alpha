@@ -12,6 +12,8 @@ export type FilesCardProps = {
   thinDraft?: { readonly layer: string; readonly back: string; readonly confirmRef?: Ref<HTMLButtonElement> };
   /** The standalone scope of a card that shows facts. */
   thinReadOnlyLayer?: string;
+  /** The mounted Cancel of a standalone card that only offers dismissal. */
+  thinReadOnlyCancel?: { readonly destination: string; readonly ref: Ref<HTMLButtonElement> };
   /** Called with `false` when Escape or a press on the dimmed page closes it. */
   onOpenChange: (open: boolean) => void;
   /** The card's heading and accessible name: what it asks or which item it is about. */
@@ -46,9 +48,10 @@ export const filesCardCancel = cn(focusRing, "min-h-11 rounded-full px-4.5 text-
  * A Files question or set of facts, as a `Dialog` card resting above Ask Alpha at the foot of the screen: a serif heading,
  * an optional muted line, its content, then Cancel and an accent pill at the end.
  */
-export function FilesCard({ open, onOpenChange, screen = "reviewed", thinDraft, thinReadOnlyLayer, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, consequence, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
+export function FilesCard({ open, onOpenChange, screen = "reviewed", thinDraft, thinReadOnlyLayer, thinReadOnlyCancel, title, message, children, cancelLabel, confirmLabel, confirmDisabled = false, onConfirm, consequence, onOpenAutoFocus, onCloseAutoFocus, className }: FilesCardProps) {
   const draft = screen === "draft";
   const thin = draft ? thinDraft : undefined;
+  const readOnlyCancel = screen === "reviewed" && thinReadOnlyLayer !== undefined ? thinReadOnlyCancel : undefined;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent withAskAlpha={draft} {...screenMark(draft ? "reviewed" : screen)} data-alpha-thin-layer={screen === "withheld" ? undefined : thin?.layer ?? thinReadOnlyLayer} aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
@@ -57,7 +60,7 @@ export function FilesCard({ open, onOpenChange, screen = "reviewed", thinDraft, 
         {children}
         {cancelLabel || confirmLabel ? (
           <div className="mt-4.5 flex flex-wrap justify-end gap-2.5">
-            {cancelLabel ? <DialogClose data-consequence="none" className={filesCardCancel} data-alpha-thin-control={thin?.back}>{cancelLabel}</DialogClose> : null}
+            {cancelLabel ? <DialogClose ref={readOnlyCancel?.ref} data-consequence="none" className={filesCardCancel} data-alpha-thin-control={thin?.back ?? readOnlyCancel?.destination}>{cancelLabel}</DialogClose> : null}
             {confirmLabel ? <button ref={thin?.confirmRef} type="button" className={filesCardConfirm} data-alpha-thin-control={thin ? "" : undefined} data-consequence={consequence ?? (draft ? "outward" : undefined)} disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
           </div>
         ) : null}

@@ -296,6 +296,10 @@ pure def lawAWaitingDraftLeads(s: Notes, draft: int, fresh: bool): bool =
 
 ### The owner narrows the list to a folder, and clears the filter
 
+In standalone Notes, Ask Alpha can press Clear filter on the current folder
+chip while the list is settled. The unfiltered rows appear on the same shelf
+from the same reading. The offer withholds the folder name and note rows.
+
 ```quint
 pure def canFilterBy(s: Notes, folder: int): bool =
   s.selection == NoSelection and folder != s.filter and folder != 0 and hasFolder(s.folders, folder)
@@ -457,6 +461,16 @@ pure def lawEachKindHasItsView(kind: Kind): bool =
 > As the owner, I want to pin, move and file my notes, and to keep as a note
 > what another app hands me, with each change written once, over the
 > revision I saw, and never at odds with my folders.
+
+In standalone Notes, Ask Alpha can use Notes options to open Rename folder
+for the folder the owner selected. It can fill Folder name in that draft
+and cancel to the same selected folder. The offer carries only the public
+labels. The owner still decides whether to save a rename or delete a folder.
+An update to the rows of the same Notes list keeps its observed Notes options
+button usable. Leaving the list, changing the filtered folder or changing
+the owner or folder shelf retires the offer.
+When a read removes New folder from the open menu, its next appearance
+requires a fresh observation before Ask Alpha can press it.
 
 ### A change makes sense only for the notes and folders as they are, and names the revision it builds on
 
@@ -700,6 +714,13 @@ pure def sometimesAProposalDeclined(s: Notes): bool = s.declined and s.read.stat
 
 > As the owner, I want to select several notes from the list and move
 > them to Recently deleted together after reviewing my selection.
+
+In standalone Notes, Ask Alpha can press Select in Notes options and Done
+while choosing notes. Both controls keep the same loaded shelf, folder,
+and rows. A change in selected notes retires Done until the current
+selection is offered again, even when the number selected is the same.
+Only the fixed Select notes title and Done control are visible to the
+agent during selection.
 
 ### The owner selects from the visible list and reviews the selection before deleting
 
