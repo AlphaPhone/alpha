@@ -140,6 +140,12 @@ pure def readFor(day: int, s: Calendar): Viewed =
 Retry after a failed read, and opening Calendar, both read the anchored day
 again.
 
+On standalone Calendar's Day timeline with only the already authorized phone
+calendar available, Ask Alpha can press the visible Retry after the day read
+fails. Calendar confirms the press only when the next read finishes and the
+same timeline shows that day without its error. The screen offer leaves the
+calendar's entries and provider details on the phone.
+
 ```quint
 pure def canRefresh(s: Calendar): bool = P::allows(s.access) or s.connected
 
@@ -814,9 +820,13 @@ day found whose title, place or notes hold every word typed, case-folded,
 and names the window from the first of last month through the end of next
 month. Empty standalone Search without a connected calendar says Not connected
 with or without a query. The Calendars sheet lists the agent's calendar and the
-phone's, each with its switch. Only a wide screen offers Search, the layouts and
-the Calendars sheet: on a phone, Calendar's header holds the month, Today and New
-event, and the month dialog only its days.
+phone's, each with its switch. A wide screen offers Search in the header and
+Calendars with its layouts in the date chooser. On a narrow screen Calendars
+appears in the day header when the owner is signed in or phone calendar access
+is granted. Ask Alpha can open Calendars from either visible button and use
+Close calendars in the sheet. It confirms the same owner, day and layout on
+return. The screen offer here consists of the fixed Calendars title and its
+dismissal. The owner uses the calendar switches and the account controls.
 
 ```quint
 pure def canOpenSearch(s: Calendar): bool = s.overlay == NoOverlay and s.open == 0 and s.reminder == 0 and s.front and uncovered(s)

@@ -57,9 +57,8 @@ import org.json.JSONObject;
 public abstract class AlphaBaseActivity extends BridgeActivity {
     private static final String TAG = "AlphaThinApp";
     private static final String BACK_EVENT = "window.dispatchEvent(new Event('alpha-back'))";
-    private static final long SCREEN_OFFER_DURATION_MS = 120_000;
     private static final long SCREEN_READBACK_DURATION_MS = 1_200;
-    private static final long SCREEN_FOCUSED_READBACK_DURATION_MS = 4_000;
+    private static final long SCREEN_FOCUSED_READBACK_DURATION_MS = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS;
     private static final long SCREEN_READBACK_INTERVAL_MS = 40;
 
     private final Map<String, IAlphaActionCallback> pendingActions = new ConcurrentHashMap<>();
@@ -222,7 +221,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 var reviews = ThinNotesObservation.reviewOffer(profile, offered, review == null ? null : review.toString());
                 if (!reviews.isEmpty()) extras.putString(ThinNotesObservation.REVIEW_OFFER, review.toString());
                 thinScreenOffer = new ThinScreenOffer(profile, assistant, page, visit,
-                    SystemClock.elapsedRealtime() + SCREEN_OFFER_DURATION_MS, offered, reviews);
+                    SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS, offered, reviews);
             }
             if (extras.isEmpty()) {
                 complete.accept(List.of());
@@ -305,17 +304,52 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String dispatch = "window.alphaThinScreen?.perform(" + handle + input + ") ?? null";
         String readback = "window.alphaThinScreen?.status(" + handle + ") ?? null";
         boolean needsFocus = ThinNotesObservation.needsActionFocus(offered.profile(), offered.offer().layer(), target.role(), target.label());
-        boolean longerReadback = needsFocus || "camera".equals(offered.profile().app().id());
-        long expires = SystemClock.uptimeMillis() + (longerReadback ? SCREEN_FOCUSED_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS);
+        long expires = SystemClock.uptimeMillis() + screenReadbackDuration(offered.profile(), offered.offer(), target, needsFocus, reviewed);
         if (needsFocus) {
             long request = thinScreenRequest;
+            boolean startsMedia = ThinNotesObservation.startsMediaPlayback(offered.profile(), offered.offer().layer(),
+                target.role(), target.label());
             whenScreenFocused(offered, signal, expires, () -> {
-                if (request != thinScreenRequest) complete.accept(screenResult("refused"));
-                else checkThinScreenResult(offered, dispatch, readback, expires, signal, true, complete);
+                if (request != thinScreenRequest) {
+                    complete.accept(screenResult("refused"));
+                    return;
+                }
+                long readbackExpires = startsMedia ? SystemClock.uptimeMillis() + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS : expires;
+                checkThinScreenResult(offered, dispatch, readback, readbackExpires, signal, true, complete);
             }, complete);
         } else {
             checkThinScreenResult(offered, dispatch, readback, expires, signal, false, complete);
         }
+    }
+
+    static long screenReadbackDuration(ThinNotesObservation.Profile profile, ThinNotesObservation.Offer offer,
+        ThinNotesObservation.Control target, boolean needsFocus, boolean reviewed) {
+        String layer = offer.layer();
+        String role = target.role();
+        String label = target.label();
+        boolean longerReadback = needsFocus || "camera".equals(profile.app().id())
+            || ThinNotesObservation.fillsWalletPassField(profile, layer, role, label)
+            || ThinNotesObservation.handlesFilesScan(profile, layer, role, label)
+            || (reviewed && ThinNotesObservation.finishesNotesEditor(profile, layer, role, label))
+            || (reviewed && ThinNotesObservation.ticksNotesChecklistItem(profile, layer, role, label))
+            || ThinNotesObservation.stopsNotesRecording(profile, layer, role, label)
+            || ThinNotesObservation.opensLocalMessageDraft(profile, layer, role, label)
+            || ThinNotesObservation.savesNewMessageBody(profile, layer, role, label)
+            || ThinNotesObservation.loadsMoreMessageContacts(profile, layer, role, label)
+            || ThinNotesObservation.loadsOlderConversations(profile, layer, role, label)
+            || ThinNotesObservation.clearsMessagesSearch(profile, layer, role, label)
+            || ThinNotesObservation.retriesMessagesThreads(profile, layer, role, label)
+            || ThinNotesObservation.loadsMoreInbox(profile, layer, role, label)
+            || ThinNotesObservation.readsInboxFolder(profile, layer, role, label)
+            || ThinNotesObservation.refreshesInbox(profile, layer, role, label)
+            || ThinNotesObservation.retriesCalendarDay(profile, layer, role, label)
+            || ThinNotesObservation.readsContactsList(profile, layer, role, label)
+            || ThinNotesObservation.retriesWorkflowRun(profile, layer, role, label)
+            || ThinNotesObservation.clearsPhotoFilter(profile, layer, role, label)
+            || ThinNotesObservation.readsSlackSearch(profile, layer, role, label)
+            || ThinNotesObservation.readsTelegramList(profile, layer, role, label)
+            || ThinNotesObservation.refreshesFiles(profile, layer, role, label);
+        return longerReadback ? SCREEN_FOCUSED_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS;
     }
 
     private boolean thinOfferCurrent(ThinScreenOffer offered, CancellationSignal signal) {
@@ -345,7 +379,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                     SCREEN_READBACK_INTERVAL_MS);
                 return;
             }
-            var reviewed = ThinNotesObservation.preparedReview(result);
+            var reviewed = ThinNotesObservation.preparedReview(offered.profile(), offered.offer(), result);
             if (reviewed == null) {
                 complete.accept(screenResult("refused"));
                 return;
@@ -403,25 +437,14 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     private void checkThinScreenResult(ThinScreenOffer offered, String script, String readback, long expires,
         CancellationSignal signal, boolean needsFocus, Consumer<Bundle> complete) {
-        BooleanSupplier current = () -> observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)
+        long request = thinScreenRequest;
+        BooleanSupplier current = () -> request == thinScreenRequest
+            && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)
             && (!needsFocus || windowFocused && hasWindowFocus());
-        if (!current.getAsBoolean()) {
-            complete.accept(screenResult("uncertain"));
-            return;
-        }
-        offered.page().evaluateJavascript(script, result -> {
-            String status = "uncertain";
-            if (current.getAsBoolean()) {
-                if ("\"pending\"".equals(result) && SystemClock.uptimeMillis() < expires) {
-                    mainHandler.postDelayed(() -> checkThinScreenResult(offered, readback, readback, expires, signal, needsFocus, complete),
-                        SCREEN_READBACK_INTERVAL_MS);
-                    return;
-                }
-                if ("\"applied\"".equals(result)) status = "applied";
-                else if ("\"refused\"".equals(result)) status = "refused";
-            }
-            complete.accept(screenResult(status));
-        });
+        ThinScreenResult.waitFor(script, readback, expires, new ThinScreenResult.Schedule(
+            SystemClock::uptimeMillis, mainHandler::postAtTime, mainHandler::removeCallbacks), current,
+            (javascript, reply) -> offered.page().evaluateJavascript(javascript, reply::accept),
+            result -> complete.accept(screenResult(result)));
     }
 
     private static Bundle screenResult(String status) {

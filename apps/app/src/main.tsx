@@ -31,7 +31,9 @@ function holdMovesBack(page: HTMLElement) {
 
 holdMovesBack(document.documentElement);
 
-const root = createRoot(document.getElementById("root")!);
+const rootElement = document.getElementById("root");
+if (!rootElement) throw new Error("Missing #root element");
+const root = createRoot(rootElement);
 
 /** Alpha's code, fetched once the mark is drawn: what the page loads before anything else shows is only the mark. */
 const opening = () => Promise.all([import("./App.tsx"), import("./boot.tsx"), import("./platform/device.vibe"), import("./platform/platform.vibe")]);
@@ -58,10 +60,11 @@ async function show([{ App }, { boot }, { native }, { browserPlatform, phonePlat
   return previous?.dispose();
 }
 
-import.meta.hot?.accept(["./App.tsx", "./boot.tsx", "./platform/device.vibe", "./platform/platform.vibe"], (saved) => {
+const hot = import.meta.hot;
+hot?.accept(["./App.tsx", "./boot.tsx", "./platform/device.vibe", "./platform/platform.vibe"], (saved) => {
   if (code === undefined) return;
   const next = code.map((module, at) => saved[at] ?? module) as Code;
-  if (typeof next[0].App !== "function" || typeof next[1].boot !== "function") return import.meta.hot!.invalidate("App.tsx or boot.tsx no longer exports App or boot");
+  if (typeof next[0].App !== "function" || typeof next[1].boot !== "function") return hot.invalidate("App.tsx or boot.tsx no longer exports App or boot");
   code = next;
   void show(next);
 });

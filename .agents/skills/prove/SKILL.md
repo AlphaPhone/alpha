@@ -99,18 +99,11 @@ a body.
 
 **What a proof can call:**
 
-- `ProofLib.<Name>(...)` from `vibestack/proof/lib.dfy`, of which every unit that
-  has a proof file gets what the file calls and what that uses: `Filter` (a heap-free view of `Std.Collections.Seq.Filter`,
-  see below), `Distinct`, `DistinctBy`, and lemmas about filters
-  (`FilterNil`, `FilterCons`, `FilterAppend`, `FilterMember`, `FilterSubset`,
-  `FilterNone`, `FilterOne`, `FilterTwo`, `FilterCountOneIffUnique`,
-  `FilterDistinctCountOne`, `FilterKeepsDistinctBy`, `FilterLengthPointwise`,
-  `FilterPointwise`, `FilterSamePredicate`, `FilterImpLength`,
-  `FilterOfFilterLength`, `FilterOfFilterShorter`), distinctness and sets
-  (`DistinctByConcat`, `SubsetCard`) and folds (`FoldLeftAppend`,
-  `FoldLeftInflationary`, `FoldLeftAboveEach`, `FoldLeftMax`,
-  `FoldLeftPointwise`, `FoldLeftConcatEmpty`, `FoldLeftConcatMember`,
-  `FoldLeftConcatDistinctBy`, `FoldLeftDedupMember`, `FoldLeftDedupDistinct`).
+- `ProofLib.<Name>(...)` from `vibestack/proof/lib.dfy` (in a project,
+  `node_modules/vibestack/dist/proof/lib.dfy`): `Filter`, a heap-free view of
+  `Std.Collections.Seq.Filter` (see below), and lemmas about filters,
+  distinctness, sets and folds. A unit with a proof file gets what the file
+  calls and what that uses.
   Read the file for what each states. A lemma general enough for any project
   belongs there, with its proof; one about your spec belongs in your proof
   file.
@@ -121,7 +114,7 @@ a body.
   gives `<module>_<law>(args) == true`, and `<module>_<transition>_ensures(s, …)`
   gives each rule of that module for `<module>_<transition>(s, …)`, under its
   `inv` and guard, so a machine that holds another need not prove its rules
-  again (`vibestack/fixtures/office.md`). (In a `src` unit, those of the module
+  again (`selftest/fixtures/office.md`). (In a `src` unit, those of the module
   it imports are `<fn>_ensures`.)
 - The laws of the unit's [opaque functions](../../../SPEC.md#opaque-functions), assumed:
   `<law>_ensures(args)`.
@@ -155,8 +148,8 @@ supply one to replace it.
 3. Run `pnpm check`. Dafny's messages point into the `.dfy`; the log has
    them all.
 
-`vibestack/fixtures/highest.md` is the smallest example: its law needs induction
-over a fold, and `vibestack/fixtures/highest.proof.dfy` proves it (the selftest runs it):
+`selftest/fixtures/highest.md` is the smallest example: its law needs induction
+over a fold, and `selftest/fixtures/highest.proof.dfy` proves it (the selftest runs it):
 
 ```dafny
 lemma lawTheHighestIsAtLeastTheStart_ensures(xs: seq<int>, start: int)
@@ -172,7 +165,7 @@ Put logic in the spec when you can: it is then simulated, proved and
 generated. For pure logic that Quint cannot express, such as a loop over an
 event log, write TypeScript under `src/` with
 [LemmaScript](https://github.com/midspiral/LemmaScript) annotations.
-`vibestack/examples/order/src/ledger.ts` is the worked example.
+`examples/order/src/ledger.ts` is the worked example.
 
 - Any `.ts` file under `src/` that contains `//@` is proved by
   `pnpm check`, as the unit `src-<path>`; under an owner's `src/`, as

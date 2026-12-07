@@ -24,9 +24,22 @@ refuses a save of a version that is no longer the newest.
 
 In standalone Workflows, Ask Alpha can open Add to Workflows, expand More
 options, and open Steps. It can fill the draft Name and Text for the
-Supplied text step and add that step through the visible form. Back keeps
-the draft as the owner's Back does. The offer carries control names only.
-The review, its Save, and generation remain with the owner.
+Supplied text step and add it through the visible form. With an earlier step
+in the same draft, it can choose Compose text in an empty Step editor, fill
+Prefix and Suffix, and press Add step using the current Input from selection.
+With at least two earlier steps, it can fill Input from with the displayed
+step number. The existing editor shows the selection before confirming it.
+An owner edit ends an earlier offer. Choosing an input keeps it in the
+editor and does not add, save or run a step.
+When the owner opens Input from, Ask Alpha can describe the picker and
+press a visible Step option. The real picker closes and the same editor
+shows the selected step. Closing or reopening the picker ends an offer.
+When the owner opens Step, Ask Alpha describes the visible operations.
+It can press Supplied text or Compose text in the empty editable draft
+when the Step field could select them. The same editor shows the chosen
+operation after the picker closes. Editing the draft retires those presses.
+Back keeps both steps in the local draft. The offer carries control names
+only. Generation remains with the owner.
 
 ### The builder holds the owner, the workflow being written and its version, the agent's offer, the draft, its name, steps and schedule, the phone's list to choose from, the review and the save
 
@@ -246,6 +259,14 @@ pure def sometimesNotesAreChosen(b: Builder): bool = b.steps.some(s => s.op == T
 A schedule is set only by the owner; a draft the agent writes never brings
 one.
 
+The standalone Steps builder can offer the available preset choices,
+the days of a Custom schedule and its Time field to Ask Alpha. A press
+or fill changes the same owner's open draft. The Time receipt confirms
+the machine's time and the value drawn in that field. Leaving the draft
+retires the offer. The offer uses the fixed Time label and carries no
+time value or time zone. Saving or running the workflow is a separate
+owner action.
+
 ```quint
 pure def canSetPreset(b: Builder, preset: S::Preset): bool =
   unlocked(b) and S::canPickPreset(b.when, preset) and (preset == S::Manual or b.schedules)
@@ -373,6 +394,18 @@ pure def sometimesTheDraftConflicts(b: Builder): bool = b.draft.sync == D::Confl
 > As the owner, I want to see exactly what will be saved and confirm it,
 > the agent to apply my save once, on the version I edited, and to be told
 > when Alpha cannot tell whether it did.
+
+When the kept workflow draft can be reviewed, Ask Alpha can press
+Review workflow to open its normal save review. The agent can describe
+that review by its fixed title and press Cancel to return to the same
+kept draft. For a new manual or scheduled workflow made of supplied or composed text,
+Ask Alpha can offer Save workflow for approval on the phone. That approval
+names the exact kept draft, its trigger and the resident Workflows
+destination. A scheduled trigger shows its selected days, local time and
+time zone. The normal save is sent once, only from that same live review.
+A missing answer leaves the save unconfirmed. The draft's name and schedule
+stay private to the owner. Sending an unconfirmed request again remains
+with the owner.
 
 ### Saving is reviewed on a named draft kept on the phone, with steps all offered, while no run of it is unfinished
 

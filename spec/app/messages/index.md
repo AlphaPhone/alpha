@@ -170,6 +170,16 @@ afresh, so an answer to what was typed before is refused, but the phone is
 read only once [typing pauses](../../kit/read.md), and the rows shown stay
 until it answers. A cleared search lists the conversations at once.
 
+In the standalone search, Ask Alpha can use Clear search on the current
+settled query. The same search box stays open and empty while the newest
+list for that cleared search comes back. Older reads still cannot replace
+it. The query and its results stay private to Messages.
+
+Ask Alpha can press the visible Retry button after a standalone conversation
+list or search read fails with SMS access held. Retry keeps the current
+search, and its outcome is confirmed when the next read is loaded in the
+same view. A changed search or departed view retires the earlier offer.
+
 ```quint
 pure def narrowed(s: Messages): bool = s.sought or s.chip != AllThreads
 
@@ -253,6 +263,12 @@ pure def alwaysTheSearchIsOpenOnlyInFront(s: Messages): bool = s.searching impli
 ```
 
 ### "Older conversations" reads further only when the phone said there are more
+
+Ask Alpha can press the visible Older conversations button in the current
+standalone unfiltered list. A successful read keeps the same mounted list
+and its original rows in order as the next page appears. A changed search or
+list visit retires the earlier offer. Conversation rows and search text stay
+private to Messages.
 
 ```quint
 pure def canOlderThreads(s: Messages): bool = showingPane(s, Threads) and s.moreThreads and s.list.status == R::Loaded
@@ -462,6 +478,9 @@ pure def stepNoticeOpensItsConversation(before: Messages, via: str, after: Messa
 In a New message the first Back closes its recipient picker. The next
 returns to the list, keeping the owner's unsent New draft. In a
 conversation that lists its people, the first Back closes the list.
+
+In the standalone Messages app, the owner's draft field stays visible in a
+conversation and in New message while the native Ask Alpha bar is visible.
 
 ```quint
 pure def canBack(s: Messages): bool = s.front and s.pane != Threads and not(s.confirming)
@@ -836,6 +855,13 @@ New draft comes back with its text and pictures, and a kept recipient stays
 only alongside kept text or pictures: a draft that holds recipients alone
 opens with To empty.
 
+With an empty current draft slot, standalone Messages asks Core to confirm
+that the matching earlier encrypted slot is empty. Core answers only whether
+that slot is present, empty or unavailable. If the earlier draft is present
+or Core cannot confirm the read, Messages leaves the earlier draft and any
+pending send intact. The same check applies when opening an empty draft for
+an existing conversation.
+
 Message from a contact card or voicemail opens this same New draft. Where To
 is then empty it fills To with the selected number; where a recipient stayed
 with kept text or pictures, it leaves that recipient and the text in place
@@ -940,6 +966,15 @@ removes it. A contact with several numbers is offered once for each.
 Tapping a tag selects it, with a control that removes it. Turning to the
 message closes the contacts, and a number typed in To becomes a tag; Send
 waits while To holds typing. Several recipients make one group message.
+
+In a standalone New draft with empty Message and To fields and no recipient
+or picture, Ask Alpha can offer to fill Message with reviewed single-line
+text. The owner reviews the exact text before it is saved. The same New
+draft displays the kept text and stays unaddressed. Its earlier offer
+expires if the owner edits the draft or To, or leaves the visit.
+The edit writes only the local draft and leaves focus in place. It can be
+offered when the call state is unknown. A call reported live retires the
+offer before the draft write.
 
 ```quint
 pure def canEditNewDraft(s: Messages, visit: int, revision: int, thread: int): bool =
@@ -1052,6 +1087,11 @@ keeps the choices shown and asks afresh, so an answer to what was typed
 before is refused, but the phone is read only once
 [typing pauses](../../kit/read.md), and the choices shown stay until it
 answers.
+
+Ask Alpha can press More contacts in the standalone New draft with address
+book access held and To still empty. The next page keeps the current picker
+and earlier contact rows in order, without choosing a recipient. The contact
+rows and address-book cursor stay private to Messages.
 
 ```quint
 pure def canFindChoices(s: Messages): bool = holdsChoices(s) and P::allows(s.book)

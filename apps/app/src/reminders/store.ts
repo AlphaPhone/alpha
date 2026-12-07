@@ -62,7 +62,7 @@ export function priorityToSpec(priority: ReminderPriority): Priority {
     case "low": return "LowPriority";
     case "medium": return "MediumPriority";
     case "high": return "HighPriority";
-    default: return "NoPriority";
+    case "none": return "NoPriority";
   }
 }
 
@@ -72,7 +72,7 @@ export function specToPriority(priority: Priority): ReminderPriority {
     case "LowPriority": return "low";
     case "MediumPriority": return "medium";
     case "HighPriority": return "high";
-    default: return "none";
+    case "NoPriority": return "none";
   }
 }
 

@@ -274,8 +274,18 @@ pure def view(s: Trash): View =
 ### Looking at the Trash reads its list when it is free and Alpha may read the storage; leaving it, or losing access, drops the list but what a job or the moment to undo still holds
 
 Files is told whether Alpha may read the storage, and so is the Trash.
+Standalone Files offers a press on its visible Trash button at the
+settled start page. The receipt waits for the exact new read to settle and
+the Trash to show it. An ordinary Trash list is current and readable, with
+no item or confirmation open, nothing marked and no job in progress. It
+offers the public title Trash and the header button Files. Pressing Files
+returns to the same start page and drops the Trash read. The screen offer
+withholds item labels, paths and the restore and erase controls.
 
 ```quint
+pure def ordinaryList(s: Trash): bool =
+  seen(s) and fresh(s) and s.details == 0 and not(s.erasing.showing) and s.marked.length() == 0
+
 pure def unseen(open: bool, allowed: bool, s: Trash): Trash =
   { ...s, open: open, allowed: allowed, listing: R::drop(s.listing), erasing: V::dismiss(s.erasing), marked: List(), details: 0,
     entries: s.entries.select(e => s.job.entries.includes(e) or s.binned.includes(e)) }
@@ -335,6 +345,12 @@ Trash names the item as it was deleted and shows its original storage
 location, size for a file and time remaining, as the phone last read them.
 Back closes the erase confirmation first, then these details, then the
 Trash. A job or loss of the item closes its details.
+
+A card opened from the ordinary Trash list has the public title Trash
+item and offers its Cancel button to Ask Alpha in Launcher and standalone
+Files. Cancel confirms when that card closes and the same Trash listing
+returns without another storage operation. File details and the Restore
+and Delete now controls remain in the owner's view.
 
 ```quint
 pure def canOpenItemDetails(s: Trash, entry: Entry, by: Actor): bool =
@@ -496,6 +512,13 @@ pure def sometimesAnItemIsComingBack(s: Trash): bool = busy(s) and s.job.kind ==
 > only what I was shown and confirmed, knowing it cannot be undone.
 
 ### The owner is shown what will be erased, one item, the marked items or everything listed, and a change to the list voids the confirmation
+
+From the ordinary Trash list, an open review of one item or of emptying
+the Trash offers its public title and Cancel to Ask Alpha in Launcher and
+standalone Files. Cancel applies to the exact current review and returns
+to the same mounted Trash listing. A changed list or reopened review
+retires the earlier offer. The owner can still cancel a stale review.
+The affected items and the permanent action stay in the owner's view.
 
 ```quint
 pure def canAskToErase(s: Trash, entry: Entry, by: Actor): bool =

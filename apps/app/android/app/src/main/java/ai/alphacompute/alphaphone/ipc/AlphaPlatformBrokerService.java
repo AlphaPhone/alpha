@@ -11,7 +11,9 @@ import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
+import ai.alphacompute.ipc.IAlphaSavedNoteVisit;
 import ai.alphacompute.ipc.PfdStreams;
+import ai.alphacompute.ipc.SavedNoteSpeech;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.plugins.securestore.nativeonly.SecureSlotPolicy.Caller;
 import ai.eliza.plugins.securestore.nativeonly.SecureSlotPolicy.ExchangeOutcome;
@@ -34,6 +36,7 @@ import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,6 +49,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -63,6 +67,7 @@ public final class AlphaPlatformBrokerService extends Service {
     private final RemoteCallbackList<IAlphaEventCallback> signInObservers = new RemoteCallbackList<>();
     private final AtomicLong signInEventSeq = new AtomicLong();
     private final List<SpeechCapture> activeSpeechCaptures = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean recognizingSavedNote = new AtomicBoolean(false);
 
     private LargeBodyGrant grants;
     private CloudRequests cloudRequests;
@@ -190,14 +195,45 @@ public final class AlphaPlatformBrokerService extends Service {
             if (pluginName == null || pluginName.isBlank() || method == null || method.isBlank()) {
                 return pluginErrorEnvelope("INVALID", "Plugin name and method are required");
             }
+            if (AlphaIpcContract.LEGACY_MESSAGES_DRAFT_PLUGIN.equals(pluginName)) {
+                if (!policy.isLegacyMessagesDraftPresenceAllowed(callingPkg, method)) {
+                    return pluginErrorEnvelope("UNAUTHORIZED", "Installed Messages draft check not permitted");
+                }
+                try {
+                    return AlphaCorePluginDispatch.legacyMessagesDraftPresence(AlphaPlatformBrokerService.this, argsJson);
+                } catch (JSONException | IllegalArgumentException invalid) {
+                    return pluginErrorEnvelope("INVALID", "Invalid installed Messages draft check");
+                }
+            }
             if ("AlphaDevice".equals(pluginName) && "setAgentGoogleConsent".equals(method)
                 && !policy.isGoogleConsentAllowed(callingPkg)) {
                 return pluginErrorEnvelope("UNAUTHORIZED", "Google consent change not permitted for " + callingPkg);
+            }
+            if ("AlphaVoiceCloud".equals(pluginName) && "transcribeSavedNote".equals(method)) {
+                return pluginErrorEnvelope("UNAUTHORIZED", "A saved note must supply its owned audio window");
             }
             if ("AlphaVoiceCloud".equals(pluginName) || "ElizaCloudSpeech".equals(pluginName)) {
                 return invokeSpeechPluginSync(pluginName, method, argsJson);
             }
             return AlphaCorePluginDispatch.invokeSyncJson(AlphaPlatformBrokerService.this, policy, pluginName, method, argsJson);
+        }
+
+        @Override public String transcribeSavedNoteWindow(String request, ParcelFileDescriptor audio, int bytes, IAlphaSavedNoteVisit visit) {
+            try (audio) {
+                if (!SavedNoteSpeech.admits(verifyPackageOrNull(), request, bytes) || audio == null || visit == null) {
+                    return pluginErrorEnvelope("UNAUTHORIZED", "The Notes recording window was refused");
+                }
+                if (!recognizingSavedNote.compareAndSet(false, true)) {
+                    return pluginErrorEnvelope("BUSY", "A Notes recording is already being transcribed");
+                }
+                try {
+                    return recognizeSavedNoteWindow(request, audio, bytes, visit);
+                } finally {
+                    recognizingSavedNote.set(false);
+                }
+            } catch (IOException unavailable) {
+                return pluginErrorEnvelope("UNAVAILABLE", "The Notes recording window is unavailable");
+            }
         }
 
         @Override public void registerSignInObserver(IAlphaEventCallback cb) {
@@ -440,6 +476,47 @@ public final class AlphaPlatformBrokerService extends Service {
             return pluginErrorEnvelope("TIMEOUT", "Core speech request timed out");
         } finally {
             activeSpeechCaptures.remove(capture);
+        }
+    }
+
+    private String recognizeSavedNoteWindow(String request, ParcelFileDescriptor audio, int bytes, IAlphaSavedNoteVisit visit) {
+        var pending = new CompletableFuture<String>();
+        BooleanSupplier current = () -> {
+            try {
+                return !pending.isDone() && visit.current();
+            } catch (RemoteException lost) {
+                return false;
+            }
+        };
+        try {
+            if (!current.getAsBoolean()) return pluginErrorEnvelope("RETIRED", "The Notes view changed");
+            ensureSpeechHost().transcribeSavedNoteWindow(request, cancelled -> {
+                if (cancelled.getAsBoolean() || !current.getAsBoolean()) throw new IOException();
+                try (var input = new ParcelFileDescriptor.AutoCloseInputStream(audio)) {
+                    byte[] wav = input.readNBytes(bytes);
+                    if (wav.length == bytes && !cancelled.getAsBoolean() && current.getAsBoolean()) return wav;
+                    Arrays.fill(wav, (byte) 0);
+                    throw new IOException();
+                }
+            }, data -> {
+                if (!current.getAsBoolean()) {
+                    pending.complete(pluginErrorEnvelope("RETIRED", "The Notes view changed"));
+                    return;
+                }
+                try {
+                    pending.complete(new JSONObject().put("ok", true).put("result", data).toString());
+                } catch (JSONException invalid) {
+                    pending.complete(pluginErrorEnvelope("INVALID", "The transcript was unavailable"));
+                }
+            }, (code, reason) -> pending.complete(pluginErrorEnvelope(code, reason)));
+            return pending.get(SavedNoteSpeech.TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return pluginErrorEnvelope("RETIRED", "The Notes request was interrupted");
+        } catch (Exception unavailable) {
+            return pluginErrorEnvelope("UNAVAILABLE", "The Notes transcript was unavailable");
+        } finally {
+            pending.cancel(false);
         }
     }
 

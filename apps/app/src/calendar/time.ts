@@ -119,7 +119,11 @@ export function plainHttps(url: string): boolean {
 
 /** Open `url` outside Alpha, where it is a plain HTTPS address without credentials; whether it was handed on. @throws {never} */
 export function openLink(url: string): boolean {
-  return plainHttps(url) && globalThis.open?.(new URL(url).href, "_blank", "noopener") !== undefined;
+  if (!plainHttps(url)) return false;
+  const opened = globalThis.open?.(new URL(url).href, "_blank");
+  if (!opened) return false;
+  opened.opener = null;
+  return true;
 }
 
 /** The local minutes since midnight of `ms`. @throws {never} */

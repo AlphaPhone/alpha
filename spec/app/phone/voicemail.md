@@ -215,6 +215,12 @@ pure def audioFetched(s: Voicemail, ticket: int, ok: bool, recognizer: bool): Mo
 `live` is Phone's fact that a call is live. Playing marks the voicemail
 heard.
 
+In standalone Phone, after the owner has played the open voicemail and its
+heard status is confirmed, Ask Alpha can press Pause or Play when Phone
+knows no call is live. The same audio must actually pause or play before
+Phone confirms. The offer gives only that control and keeps the caller,
+audio and transcript private. Playing again in this visit marks nothing.
+
 ```quint
 pure def canPlay(s: Voicemail, live: bool): bool =
   s.open and s.audio.status == R::Loaded and s.playback != Playing and not(s.confirming) and not(removing(s)) and not(live)

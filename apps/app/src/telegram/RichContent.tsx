@@ -385,31 +385,40 @@ function renderEntityNode(
       if (href === undefined) return <Fragment key={key}>{renderChildren(insideInteractive)}</Fragment>;
       return <a key={key} href={href} className={linkClass}>{renderChildren(true)}</a>;
     }
-    case "mention":
-      return !insideInteractive && handlers.onOpenMention ? (
-        <button key={key} type="button" onClick={() => handlers.onOpenMention!(slice)} className={interactiveTextClass}>
+    case "mention": {
+      const { onOpenMention } = handlers;
+      return !insideInteractive && onOpenMention ? (
+        <button key={key} type="button" onClick={() => onOpenMention(slice)} className={interactiveTextClass}>
           {renderChildren(true)}
         </button>
       ) : <span key={key} className="font-medium">{renderChildren(insideInteractive)}</span>;
-    case "mentionName":
-      return !insideInteractive && handlers.onOpenUserId && entity.userId !== undefined ? (
-        <button key={key} type="button" onClick={() => handlers.onOpenUserId!(entity.userId!)} className={interactiveTextClass}>
+    }
+    case "mentionName": {
+      const { onOpenUserId } = handlers;
+      const { userId } = entity;
+      return !insideInteractive && onOpenUserId && userId !== undefined ? (
+        <button key={key} type="button" onClick={() => onOpenUserId(userId)} className={interactiveTextClass}>
           {renderChildren(true)}
         </button>
       ) : <span key={key} className="font-medium">{renderChildren(insideInteractive)}</span>;
+    }
     case "hashtag":
-    case "cashtag":
-      return !insideInteractive && handlers.onSearchTag ? (
-        <button key={key} type="button" onClick={() => handlers.onSearchTag!(slice)} className={interactiveTextClass}>
+    case "cashtag": {
+      const { onSearchTag } = handlers;
+      return !insideInteractive && onSearchTag ? (
+        <button key={key} type="button" onClick={() => onSearchTag(slice)} className={interactiveTextClass}>
           {renderChildren(true)}
         </button>
       ) : <span key={key} className="font-medium">{renderChildren(insideInteractive)}</span>;
-    case "botCommand":
-      return !insideInteractive && handlers.onRunBotCommand ? (
-        <button key={key} type="button" onClick={() => handlers.onRunBotCommand!(slice)} className={interactiveTextClass}>
+    }
+    case "botCommand": {
+      const { onRunBotCommand } = handlers;
+      return !insideInteractive && onRunBotCommand ? (
+        <button key={key} type="button" onClick={() => onRunBotCommand(slice)} className={interactiveTextClass}>
           {renderChildren(true)}
         </button>
       ) : <span key={key} className="font-medium">{renderChildren(insideInteractive)}</span>;
+    }
     case "customEmoji":
       return (
         <span key={key} data-telegram-custom-emoji={entity.documentId ?? ""} className="inline-block align-baseline">
@@ -508,10 +517,10 @@ export function TelegramWebPageCard({
           {webPage.description}
         </span>
       ) : null}
-      {readyPhoto !== undefined ? (
+      {readyPhoto !== undefined && photo !== undefined ? (
         <img
           src={readyPhoto.src}
-          alt={webPage.title || telegramMediaLabel(photo!)}
+          alt={webPage.title || telegramMediaLabel(photo)}
           className="mt-0.5 block max-h-44 w-full rounded-md object-cover"
         />
       ) : null}

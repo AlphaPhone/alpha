@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { scheduler } from "node:timers/promises";
+import { sleepMs } from "../../lib/sleep.ts";
 import { type Adb, ALPHA_PACKAGE } from "../qa/device-adb.ts";
 
 /** Alpha's private files on the phone, where a debug build looks for what was pushed to it. */
@@ -69,7 +69,7 @@ export async function runningAgent(adb: Adb, seconds: number): Promise<RunningAg
     const script = /\s(\/\S+\/agent\.mjs)\s+serve\b/.exec(args)?.[1];
     if (script !== undefined) return { script, runner: /--socket \S+\/local-agent\.sock\b/.test(args) ? "local" : "service" };
     if (waited >= seconds) return undefined;
-    await scheduler.wait(2000);
+    await sleepMs(2000);
   }
 }
 

@@ -1,6 +1,10 @@
 package ai.alphacompute.thinapp;
 
+import ai.alphacompute.ipc.NotePlaybackGate;
+import ai.alphacompute.runtime.NativeSavedNoteAudio;
 import ai.eliza.plugins.media.RecordingStore;
+import ai.eliza.plugins.media.RecordingWindow;
+import ai.eliza.voice.RecordingPcm;
 import android.Manifest;
 import android.app.Activity;
 import android.app.KeyguardManager;
@@ -21,17 +25,20 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import java.io.File;
+import java.io.IOException;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 
 /** Standalone {@code AlphaNotes} plugin providing voice-note recording, encrypted audio storage, playback, and sharing. */
 @CapacitorPlugin(name = "AlphaNotes", permissions = {
     @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO })
 })
-public final class ThinNotesPlugin extends Plugin {
+public final class ThinNotesPlugin extends Plugin implements NativeSavedNoteAudio {
     private static final String AUDIO_PREFIX = "note-audio-metadata:v1:";
     private static final String PREFS_NAME = "alpha-thin-notes-audio";
     private static final String KEY_ALIAS = "alpha-thin-notes-audio-v1";
@@ -40,8 +47,10 @@ public final class ThinNotesPlugin extends Plugin {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService files = Executors.newSingleThreadExecutor();
+    private final NotePlaybackGate playRequests = new NotePlaybackGate();
     private final ThinNoteRecorder.Listener recorderListener = this::recordingChanged;
     private volatile boolean front = true;
+    private volatile Object speechVisit = new Object();
     private volatile boolean closed;
     private String lastRecordingState = "";
     private MediaPlayer player;
@@ -130,6 +139,8 @@ public final class ThinNotesPlugin extends Plugin {
 
     @Override protected void handleOnPause() {
         front = false;
+        speechVisit = new Object();
+        playRequests.retire();
         main.post(() -> endedPlayback(false));
         super.handleOnPause();
     }
@@ -230,6 +241,29 @@ public final class ThinNotesPlugin extends Plugin {
         );
     }
 
+    @Override public Window readWindow(String recordingId, String noteId, Long offsetMs, Long durationMs, BooleanSupplier retired) throws Exception {
+        Object visit = speechVisit;
+        BooleanSupplier live = () -> !closed && front && speechVisit == visit && !locked() && !inCall(getContext()) && !retired.getAsBoolean();
+        if (!live.getAsBoolean()) throw new IOException();
+        try (RecordingWindow window = RecordingWindow.open(recordings(), getContext().getCacheDir(),
+            "noteId", recordingId, noteId, offsetMs, durationMs, () -> !live.getAsBoolean())) {
+            if (window.empty) throw new IOException();
+            byte[] wav = RecordingPcm.decode(window.file, () -> !live.getAsBoolean());
+            BooleanSupplier sameWindow = () -> {
+                if (!live.getAsBoolean()) return false;
+                try {
+                    window.check();
+                    return true;
+                } catch (Exception changed) {
+                    return false;
+                }
+            };
+            if (sameWindow.getAsBoolean()) return new Window(wav, sameWindow);
+            Arrays.fill(wav, (byte) 0);
+            throw new IOException();
+        }
+    }
+
     @PluginMethod public void retain(PluginCall call) {
         onDisk(call, () -> {
             String audioId = recordingId(call);
@@ -258,6 +292,8 @@ public final class ThinNotesPlugin extends Plugin {
     }
 
     @PluginMethod public void play(PluginCall call) {
+        long generation = playRequests.capture();
+        String requestId = call.getString("requestId");
         onDisk(call, () -> {
             String id = RecordingStore.id(call.getString("audioId"));
             RecordingStore store = recordings();
@@ -268,6 +304,10 @@ public final class ThinNotesPlugin extends Plugin {
             }
             File file = store.playable(id);
             onMain(call, () -> {
+                if (!playRequests.current(generation)) {
+                    call.resolve(new JSObject().put("ok", false));
+                    return;
+                }
                 if (!front || locked() || inCall(getContext())) {
                     call.reject("Playback is unavailable");
                     return;
@@ -280,11 +320,14 @@ public final class ThinNotesPlugin extends Plugin {
                 try {
                     next.setDataSource(file.getAbsolutePath());
                     next.setOnPreparedListener(ready -> {
-                        if (player != ready) return;
+                        if (player != ready || !playRequests.current(generation)) return;
                         try {
                             int from = Math.max(0, call.getInt("offsetMs", 0));
                             if (from > 0) ready.seekTo(Math.min(ready.getDuration(), from));
                             ready.start();
+                            if (NotePlaybackGate.validRequestId(requestId) && playRequests.current(generation) && ready.isPlaying()) {
+                                notifyListeners("playbackStarted", new JSObject().put("requestId", requestId));
+                            }
                         } catch (RuntimeException unavailable) {
                             endedPlayback(false);
                         }
@@ -317,6 +360,7 @@ public final class ThinNotesPlugin extends Plugin {
     }
 
     @PluginMethod public void halt(PluginCall call) {
+        playRequests.retire();
         onMain(call, () -> {
             endedPlayback(true);
             call.resolve(new JSObject().put("ok", true));
@@ -406,6 +450,7 @@ public final class ThinNotesPlugin extends Plugin {
 
     @Override protected void handleOnDestroy() {
         closed = true;
+        playRequests.retire();
         try {
             recorder().clearListener(recorderListener);
         } catch (RuntimeException unavailable) {

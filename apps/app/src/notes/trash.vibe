@@ -42,6 +42,17 @@ effect function listed(owner: number, ticket: number): Trash.Event!!(Agent | Not
   return { type: "listed", ticket, ok: true, entries }
 }
 
+/** Waits for the read that opened Recently deleted, or for that visit to leave. */
+export effect function trashReadLoaded(request: Extract<Trash.Effect, { readonly tag: "Lists" }>): boolean!!(Trash.Machine) {
+  const machine = try Trash.Machine
+  const current = (state: Trash.Trash) => state.showing && state.owner === request.owner && state.read.ticket === request.ticket
+  const ended = (state: Trash.Trash) => !current(state) || state.read.status !== "Loading"
+  const before = try machine.get()
+  const after = ended(before) ? before : Option.getOrUndefined(Option.flatten(try Effect.timeoutOption(
+    Stream.runHead(Stream.filter(machine.changes, ended)), "4 seconds")))
+  return after !== undefined && current(after) && after.read.status === "Loaded"
+}
+
 effect function action(fx: Extract<Trash.Effect, { readonly tag: "Does" }>): Trash.Event!!(Agent | NoteStore | NoteContent) {
   const { owner, ticket, act, subject, revision, asOf } = fx
   const failed: Trash.Event = { type: "finished", ticket, verdict: "Denied", revision }

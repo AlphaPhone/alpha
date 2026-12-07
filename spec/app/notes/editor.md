@@ -170,6 +170,41 @@ clears the warning when it leaves nothing unsaved. Nothing is typed into a note
 on its way to Recently deleted. Switching between text and a checklist
 counts as an edit and is kept and saved the same way.
 
+Ask Alpha can fill the visible New item field of the current saved
+checklist in standalone Notes. It uses the same pending text as owner
+typing, without adding or saving the item. The owner's Add item, Done,
+Back and format controls keep their existing behavior.
+Ask Alpha can replace the saved checklist's Title after the owner approves
+that value. The same title field shows the replacement while the items and
+pending New item remain as they were. The normal writer keeps the edit.
+An existing checklist Item field can also be replaced with owner approval.
+The screen distinguishes repeated Item labels by their order without giving
+away their text. Filling one preserves its tick, every other row and the pending item.
+Check item and Uncheck item identify the row by its position. An approved toggle
+changes only that item’s tick and the normal writer keeps the change.
+Ask Alpha can press Add item after the owner approves the exact pending text
+on that saved checklist. Only the owner’s local review shows the checklist
+title and pending text. The same editor shows one new unticked row and an empty
+New item field. The ordinary writer saves the edit on its own schedule.
+In an embedded Notes editor the generic screen bridge can describe Add item.
+The agent press uses the exact review in the Notes APK. The owner can tap Add
+item in the editor.
+The checklist's More button opens the same Note actions menu as a saved
+text note, with the pending item still in the field. Ask Alpha can describe
+the menu title and press Share note to open the same saved note’s preview.
+Ask Alpha can press Done in a saved text note or checklist after the owner
+approves that exact press. The saved checklist also offers its Back to notes
+button with the same approval requirement. Both controls keep the editor's
+normal close behavior, including adding a pending nonblank item before closing.
+After approval, Turn into text on a saved checklist shows the item texts in
+order in the same note, followed by its pending nonblank item. The normal
+format change replaces the checklist rows and keeps the new draft for saving.
+Turn into checklist on an eligible saved text note prepares a local owner
+review showing every proposed unchecked item in order. It explains that
+blank lines produce no item and lines over 500 characters are shortened.
+The approved button draws exactly those items in the same note. When a
+complete preview cannot fit, the owner can still use the editor’s Format button.
+
 ```quint
 pure val keepWithin: int = 1000
 

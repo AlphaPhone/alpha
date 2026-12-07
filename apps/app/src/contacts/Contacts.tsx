@@ -5,7 +5,7 @@ import { CONTACT_MAX_ADDRESS, CONTACT_MAX_NAME, CONTACT_MAX_NOTES, CONTACT_MAX_N
 import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Trash2, Users, X, createLucideIcon } from "lucide-react";
 import { memo, use, useCallback, useMemo, useRef } from "react";
 import { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe";
-import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, clearFilter, listFailed, listedEmpty, maxEach, noMatches, pending, readable, refused, shown, uncertain } from "../../gen/app__contacts.ts";
+import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, canLoadMore, clearFilter, listFailed, listedEmpty, loadMore, maxEach, noMatches, pending, readable, refresh, refused, shown, uncertain } from "../../gen/app__contacts.ts";
 import { useMachine as useContacts } from "../../gen/app__contacts.react.ts";
 import type { Machine as PhoneMachine, Tab } from "../../gen/app__phone.effect.vibe";
 import { clear } from "../../gen/app__phone.ts";
@@ -15,8 +15,10 @@ import type { Voicemail } from "../../gen/app__phone__voicemail.ts";
 import { useMachine as useVoicemail } from "../../gen/app__phone__voicemail.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell } from "../../gen/app__shell.ts";
+import { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
 import { contactChatActionsId } from "../assistant/contact-chat-id.ts";
 import { attachFromContact, searchFromContact } from "../assistant/contact-search.ts";
+import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { returnPhoneTab } from "../comms/index.vibe";
 import { PhoneTabs, telephonyHeader } from "../comms/ui.tsx";
 import { callerInitials, displayNumber } from "../comms/index.vibe";
@@ -45,8 +47,13 @@ const rowsOf = (book: Book) => book.rows;
 const soughtOf = (book: Book) => book.sought;
 const cardOf = (book: Book) => book.card;
 const visitOfList = (state: ContactsState) => JSON.stringify([state.list.ticket, state.chip, state.sought]);
-const ordinaryList = (state: ContactsState) => readable(state) && state.list.status === "Loaded" && state.form === "Shut"
+const idleList = (state: ContactsState) => readable(state) && state.form === "Shut"
   && !state.opened && !state.brought && !state.confirming && !pending(state) && !uncertain(state);
+const ordinaryList = (state: ContactsState) => idleList(state) && state.list.status === "Loaded";
+const unfilteredGrantedList = (state: ContactsState) => idleList(state) && state.access.grant === "Granted"
+  && !state.sought && state.chip === "Everyone";
+const returnsToKeptList = (state: ContactsState) => readable(state) && shown(state) && state.list.status === "Loaded"
+  && state.form === "Shut" && !state.brought && !state.confirming && !pending(state) && !uncertain(state);
 
 /** What Contacts counts, as the screens read it: told of each change. */
 function useBook(runtime: ContactsProps["runtime"]) {
@@ -55,7 +62,7 @@ function useBook(runtime: ContactsProps["runtime"]) {
 
 /** One contact in the list, drawn again only when what it shows changes. */
 const ContactRow = memo(function ContactRow({ id, name, enabled, open }: { id: string; name: string; enabled: boolean; open: (id: string) => void }) {
-  return <ListRow aria-label={name} title={<span className="block truncate font-semibold">{name}</span>}
+  return <ListRow aria-label={name} data-alpha-contacts-row="" title={<span className="block truncate font-semibold">{name}</span>}
     className="min-h-15 gap-3 px-5 py-1.5 [contain-intrinsic-size:auto_3.75rem] [content-visibility:auto]" leading={<Avatar name={name} className="size-11 text-base font-bold" />}
     disabled={!enabled} onClick={() => open(id)} />;
 });
@@ -70,6 +77,8 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const phone = usePhone(runtime).state;
   const unheard = useVoicemail(runtime, unheardOf).state;
   const returningRef = useRef<{ tab: Tab } | undefined>(undefined);
+  const retryGuardRef = useRef<((latest: ContactsState) => boolean) | undefined>(undefined);
+  const moreGuardRef = useRef<((latest: ContactsState) => boolean) | undefined>(undefined);
   const shell = useShell(runtime, shellOf, shallow).state;
   const firstPageBack = useFirstPageBack(alpha);
   const standalone = use(StandaloneView) === "Contacts";
@@ -108,6 +117,60 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const contactVisit = state.editable && (standalone || opened?.notes !== undefined) ? cardVisit : undefined;
   const listVisit = visitOfList(state);
   const listLoaded = ordinaryList(state) && listed.length === state.rows ? listVisit : undefined;
+  const listBodyVisit = standalone && !fromPhone ? listLoaded : undefined;
+  const bindListRead = (
+    kind: "refresh" | "loadMore",
+    guardRef: { current: ((latest: ContactsState) => boolean) | undefined },
+    button: HTMLButtonElement | null,
+  ) => {
+    const paging = kind === "loadMore";
+    const eligible = (latest: ContactsState) => unfilteredGrantedList(latest) && (paging ? canLoadMore(latest) : listFailed(latest));
+    const visit = standalone && !fromPhone && eligible(state) ? listVisit : undefined;
+    if (!button || visit === undefined) return undefined;
+    return thinScreenDestination(button, () => {
+      const list = button.closest("[data-alpha-thin-layer='contacts-list']");
+      const notice = button.closest("[role='note']");
+      if (!list || (!paging && !notice)) return undefined;
+      const read = () => runtime.runSync(Effect.flatMap(ContactsMachine, (machine) => machine.get()));
+      const before = read();
+      const held = book.snapshot();
+      const mountedRows = () => Array.from(list.querySelectorAll("[data-alpha-contacts-list-body] [data-alpha-contacts-row]"));
+      const original = paging ? mountedRows() : [];
+      const current = (latest: ContactsState) => {
+        const visible = book.snapshot();
+        return eligible(latest) && visitOfList(latest) === visit && shallow(latest.access, before.access)
+          && visible.sought === held.sought && visible.rows === held.rows && visible.next === held.next && list.contains(button);
+      };
+      if (!current(before) || (paging && (held.next === undefined || listBodyVisit !== visit || original.length !== before.rows))) return undefined;
+      const expected = visitOfList((paging ? loadMore(before) : refresh(before)).state);
+      guardRef.current = current;
+      return (drawn) => {
+        const after = read();
+        const visible = book.snapshot();
+        if (drawn !== list || !ordinaryList(after) || visitOfList(after) !== expected
+          || !shallow(after.access, before.access) || visible.sought !== held.sought || visible.rows === held.rows || visible.rows.length !== after.rows
+          || drawn.querySelector("[data-alpha-contacts-list-body]")?.getAttribute("data-alpha-contacts-list-body") !== expected) return false;
+        if (!paging) return notice?.isConnected === false;
+        const drawnRows = new Set(mountedRows());
+        return visible.next !== held.next && after.rows > before.rows && drawnRows.size === after.rows
+          && held.rows.every((row, index) => visible.rows[index]?.id === row.id) && original.every((row) => drawnRows.has(row));
+      };
+    }, visit, "read");
+  };
+  const retryEvent = { type: "refresh" } as const;
+  const moreEvent = { type: "loadMore" } as const;
+  const thinRetry = standalone && !fromPhone && unfilteredGrantedList(state) && listFailed(state);
+  const thinMore = standalone && !fromPhone && unfilteredGrantedList(state) && canLoadMore(state);
+  const pressRetry = () => {
+    const current = retryGuardRef.current;
+    retryGuardRef.current = undefined;
+    void runtime.runPromiseExit(Effect.flatMap(ContactsMachine, (machine) => machine.send(retryEvent, current)));
+  };
+  const pressMore = () => {
+    const current = moreGuardRef.current;
+    moreGuardRef.current = undefined;
+    void runtime.runPromiseExit(Effect.flatMap(ContactsMachine, (machine) => machine.send(moreEvent, current)));
+  };
   const clearEvent = { type: "clearFilter" } as const;
   const canClear = can(clearEvent);
   const clearVisit = standalone && !fromPhone && listLoaded !== undefined && query !== "" && canClear
@@ -130,6 +193,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
     }, listVisit);
   };
   const backVisit = standalone && !editing && cardVisit !== undefined ? listVisit : undefined;
+  const launcherCard = !standalone && !fromPhone && !editing && !state.brought;
   const contactLayer = contactVisit === undefined && backVisit === undefined ? undefined : state.form === "Changing" ? "contacts-edit" : "contacts-detail";
   const phoneTabs = !state.opened && fromPhone;
   const back = firstPageBack ? () => void alpha.back() : undefined;
@@ -178,7 +242,8 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
       data-alpha-thin-ready={state.opened || editing ? contactLayer && cardVisit : listVisit}
       data-alpha-contacts-list-loaded={standalone ? listLoaded : undefined} className="flex min-h-0 flex-1 flex-col">
       <Layers>
-        <Under covered={state.opened || editing} className={dockClearance}>
+        <Under covered={state.opened || editing}
+          data-alpha-contacts-kept-list={!standalone && !fromPhone && state.list.status === "Loaded" ? listVisit : undefined} className={dockClearance}>
           {!phoneTabs && header}
           {!state.opened && notices}
           {!state.opened && state.sought && query !== "" && (
@@ -192,12 +257,19 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
               </Chip>
             </div>
           )}
-          {can({ type: "loadMore" }) && <div className="flex shrink-0 justify-center"><Button variant="secondary" size="icon" aria-label="More contacts" onClick={() => void send({ type: "loadMore" })}><ChevronDown className="size-5" /></Button></div>}
+          {can(moreEvent) && <div className="flex shrink-0 justify-center">
+            <Button variant="secondary" size="icon" aria-label="More contacts" ref={thinMore ? (button) => bindListRead("loadMore", moreGuardRef, button) : undefined}
+              data-alpha-thin-control={thinMore ? "contacts-list" : undefined} onClick={pressMore}><ChevronDown className="size-5" /></Button>
+          </div>}
           {state.list.status === "Loading" && state.rows === 0 && <div className="flex justify-center py-8"><Spinner label="Reading contacts" /></div>}
-          {listFailed(state) && <Banner variant="destructive" action={can({ type: "refresh" }) && <Button size="sm" variant="outline" onClick={() => void send({ type: "refresh" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
-          {(listedEmpty(state) || noMatches(state)) && <EmptyState icon={<Users />} title={noMatches(state) ? "No matches" : "No contacts"} />}
+          {listFailed(state) && <Banner variant="destructive" action={can(retryEvent) && (
+            <Button size="sm" variant="outline" data-alpha-thin-control={thinRetry ? "contacts-list" : undefined}
+              ref={thinRetry ? (button) => bindListRead("refresh", retryGuardRef, button) : undefined} onClick={pressRetry}>Retry</Button>
+          )}>Couldn’t load contacts</Banner>}
+          {(listedEmpty(state) || noMatches(state)) && <EmptyState icon={<Users />} title={noMatches(state) ? "No matches" : "No contacts"}
+            data-alpha-contacts-list-body={listBodyVisit} />}
           {state.rows > 0 && (
-            <ListGroup aria-label="Contacts" surface="plain">
+            <ListGroup aria-label="Contacts" surface="plain" data-alpha-contacts-list-body={listBodyVisit}>
               {groups.map(([letter, rows]) => (
                 <div key={letter}>
                   {state.rows >= 20 && <h2 className="px-6 pt-3 pb-0.5 text-caption font-semibold text-muted-foreground">{letter}</h2>}
@@ -209,7 +281,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
         </Under>
         {state.opened && <Over inert={editing} aria-hidden={editing || undefined}>
           <div className="flex flex-1 flex-col">{notices}<Card runtime={runtime} safe={safe} route={route}
-            contactVisit={contactLayer === "contacts-detail" ? contactVisit : undefined} backVisit={backVisit} /></div>
+            contactVisit={contactLayer === "contacts-detail" ? contactVisit : undefined} backVisit={backVisit} launcherCard={launcherCard} /></div>
         </Over>}
         {!fromPhone && editor}
       </Layers>
@@ -233,11 +305,43 @@ const MailGlyph = createLucideIcon({ name: "ContactMail", node: [["path", { key:
 const NotesGlyph = createLucideIcon({ name: "NotesGlyph", node: [["path", { key: "page", d: "M4 3h16v18H4zM8 7h8M8 11h8M8 15h5" }]] });
 
 /** One contact as the phone holds it now; compact while Alpha's sheet is open over it. */
-function Card({ runtime, safe, route, contactVisit, backVisit }: ContactsProps & { safe: boolean; route: number | undefined; contactVisit?: string; backVisit?: string }) {
+function Card({ runtime, safe, route, contactVisit, backVisit, launcherCard }: ContactsProps & {
+  safe: boolean; route: number | undefined; contactVisit?: string; backVisit?: string; launcherCard: boolean;
+}) {
   const { state, can, send } = useContacts(runtime, whole, outsideTheForm);
   const compact = useCommsDock(runtime).open;
-  const card = useStore(useBook(runtime), cardOf);
+  const book = useBook(runtime);
+  const card = useStore(book, cardOf);
   if (!state) return null;
+  const close = { type: "closeContact" } as const;
+  const launcherBack = launcherCard && route !== undefined && returnsToKeptList(state) && card?.id === state.contact;
+  const closeCard = (button: HTMLButtonElement) => {
+    if (!launcherBack) { void send(close); return; }
+    const page = button.closest("[data-alpha-shell-page]");
+    const detail = button.closest('[data-alpha-contacts-card-screen][data-state="open"]');
+    const list = page?.querySelector("[data-alpha-contacts-kept-list]");
+    if (!page || !detail || !list) { reportScreenPress(button, Promise.resolve(false)); return; }
+    const held = book.snapshot();
+    const visit = visitOfList(state);
+    const inSameList = (latest: ContactsState) => {
+      const shell = runtime.runSync(Effect.flatMap(ShellMachine, (machine) => machine.get()));
+      const kept = book.snapshot();
+      return shell.route === route && shell.trail.at(-1) === "Contacts" && shell.trail.at(-2) !== "Phone"
+        && shallow(latest.access, state.access) && latest.rows === state.rows && visitOfList(latest) === visit
+        && held.rows === kept.rows && held.rows.length === latest.rows && kept.sought === held.sought && kept.next === held.next
+        && page.contains(list) && list.getAttribute("data-alpha-contacts-kept-list") === visit;
+    };
+    const current = (latest: ContactsState) => returnsToKeptList(latest) && inSameList(latest)
+      && latest.contact === state.contact && latest.card.ticket === state.card.ticket && held.card === card && book.snapshot().card === card
+      && page.contains(detail) && detail.contains(button);
+    const moved = runtime.runPromiseExit(Effect.flatMap(ContactsMachine, (machine) => machine.send(close, current)));
+    reportScreenPress(button, moved.then((result) => Exit.isSuccess(result) && (() => {
+      const latest = runtime.runSync(Effect.flatMap(ContactsMachine, (machine) => machine.get()));
+      const seen = seeScreen(button.ownerDocument);
+      return !detail.isConnected && ordinaryList(latest) && inSameList(latest)
+        && !list.matches('[inert],[aria-hidden="true"]') && seen?.root === page;
+    })));
+  };
   const reach = (how: Reach, number: string) => {
     if (route === undefined) return;
     const request = { how, route, contact: state.contact, card: state.card.ticket, number };
@@ -250,12 +354,13 @@ function Card({ runtime, safe, route, contactVisit, backVisit }: ContactsProps &
   const showing = shown(state) && card !== undefined;
   const initials = card ? callerInitials(card.displayName) : "";
   return (
-    <div data-alpha-contact-detail="" data-alpha-compact={compact} className="flex flex-1 flex-col">
+    <div data-alpha-contact-detail="" data-alpha-contacts-card-screen={launcherCard ? "" : undefined}
+      data-state={launcherCard ? launcherBack ? "open" : "closed" : undefined} data-alpha-compact={compact} className="flex flex-1 flex-col">
       <div data-host-chrome="" className="mt-[var(--alpha-safe-top)] flex min-h-11 items-center gap-1 px-2">
         {can({ type: "returnBrought" }) ? <Button variant="ghost" size="icon" aria-label="Back to messages" onClick={() => void send({ type: "returnBrought" })}><ChevronLeft /></Button>
-          : can({ type: "closeContact" }) && <Button variant="ghost" size="icon" aria-label="Back to contacts"
+          : can(close) && <Button key={launcherBack ? state.card.ticket : undefined} variant="ghost" size="icon" aria-label="Back to contacts"
             data-alpha-thin-control={backVisit === undefined ? undefined : "contacts-list"} data-alpha-thin-ready={backVisit}
-            onClick={() => void send({ type: "closeContact" })}><ChevronLeft /></Button>}
+            data-screen-press-receipt={launcherBack ? "" : undefined} onClick={(event) => closeCard(event.currentTarget)}><ChevronLeft /></Button>}
         {compact && showing && <>
           <span aria-hidden className="mr-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-secondary font-display text-sm">{initials}</span>
           <h1 className="min-w-0 flex-1 truncate font-display text-xl font-light">{card.displayName}</h1>
@@ -326,14 +431,19 @@ const problems: Record<NonNullable<Book["problem"]>, string> = {
 };
 
 const nameField = "min-h-14 rounded-tile border-0 bg-secondary px-4.5 py-3 text-lg focus-visible:outline-none";
+const contactValueLabels = { phones: "Phone", emails: "Email" } as const;
+type ContactValueGroup = keyof typeof contactValueLabels;
+type ContactValueLabel = (typeof contactValueLabels)[ContactValueGroup];
+
+const slotLabel = (kind: ContactValueLabel, at: number) => at === 0 ? kind : `${kind} ${at + 1}`;
 
 interface ContactValuesProps {
-  kind: "Phone" | "Email";
+  kind: ContactValueLabel;
   values: readonly string[];
   /** The contact as the phone holds it, whose number or address keeps its type when the form saves it. */
   base: ContactDetail | undefined;
   locked: boolean;
-  thinDraft: boolean;
+  thinDraft: "new" | "existing" | undefined;
   change: (values: readonly string[]) => void;
 }
 
@@ -344,18 +454,19 @@ function ContactValues({ kind, values, base, locked, thinDraft, change }: Contac
   const slots = values.map((value, index) => {
     const type = (phone ? base?.phoneNumbers.find((one) => one.number === value)?.type
       : base?.emailAddresses.find((one) => one.address === value)?.type) ?? defaultType;
-    const label = phone ? phoneFieldLabel(type, index === 0) : emailFieldLabel(type, index === 0);
+    const label = thinDraft === "new" ? slotLabel(kind, index)
+      : phone ? phoneFieldLabel(type, index === 0) : emailFieldLabel(type, index === 0);
     return { value, type, label };
   });
-  const firstIsUniqueDefault = thinDraft && slots[0]?.type === defaultType && slots.filter(({ label }) => label === kind).length === 1;
+  const firstIsUniqueDefault = thinDraft === "existing" && slots[0]?.type === defaultType && slots.filter(({ label }) => label === kind).length === 1;
   return (
     <>
       {slots.map(({ value, type, label }, at) => {
-        const thinField = at === 0 && firstIsUniqueDefault;
+        const thinField = thinDraft === "new" || at === 0 && firstIsUniqueDefault;
         const remaining = values.filter((_, index) => index !== at);
         return (
           // eslint-disable-next-line @eslint-react/no-array-index-key -- The editor keeps focus on the slot when its value changes.
-          <div key={at} data-screen-withheld={thinDraft && !thinField ? "" : undefined} className="flex min-h-14 items-center gap-2 rounded-tile bg-secondary pr-1.5 pl-4.5">
+          <div key={at} data-screen-withheld={thinDraft !== undefined && !thinField ? "" : undefined} className="flex min-h-14 items-center gap-2 rounded-tile bg-secondary pr-1.5 pl-4.5">
             <Input className="h-14.5 border-0 bg-transparent px-0.5 py-px text-lg shadow-none focus-visible:outline-none" type={phone ? "tel" : "email"} autoComplete="off" disabled={locked}
               data-alpha-thin-control={thinField ? "" : undefined} data-screen-value-withheld={thinField ? "" : undefined}
               maxLength={phone ? CONTACT_MAX_NUMBER : CONTACT_MAX_ADDRESS} aria-label={label} placeholder={label} value={value}
@@ -373,12 +484,12 @@ function ContactValues({ kind, values, base, locked, thinDraft, change }: Contac
 function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contactVisit?: string; standalone: boolean }) {
   const { state, can, send } = useContacts(runtime);
   const phone = usePhone(runtime).state;
-  const { card, form, problem, editBase, refusedWrite, draftRevision } = useStore(useBook(runtime));
+  const book = useBook(runtime);
+  const { card, form, problem, editBase, refusedWrite, draftRevision } = useStore(book);
   if (!state || !phone) return null;
   const safe = clear(phone);
   const locked = pending(state);
   const canSave = problem !== "stale" && problem !== "not-found" && can({ type: "save", clear: safe });
-  const addBlankSlot = (next: Form) => runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ form: next })));
   const update = (next: Form, part: Part) => {
     const sheet = sheetOf(next);
     const count = part === "Names" ? sheet.names : part === "Phones" ? sheet.phones : part === "Emails" ? sheet.emails : sheet.notes;
@@ -397,10 +508,34 @@ function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contact
     && can({ type: "fill", part: standalone ? "Names" : "Notes", count: 0 });
   const thinIdentity = standalone && existingDraft;
   const thinNewFields = standalone && newDraft && editBase === undefined && readable(state) && state.editable && !locked && !uncertain(state);
-  const thinValues = thinIdentity || thinNewFields;
+  const thinValues = thinNewFields ? "new" : thinIdentity ? "existing" : undefined;
   const thinNotes = existingDraft || thinNewFields;
   const reviewDetail = newDraft ? reviewedContactNames(form) : undefined;
-  const add = "h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground";
+  const addField = (group: ContactValueGroup) => {
+    const length = form[group].length;
+    if (length >= maxEach) return null;
+    const label = contactValueLabels[group];
+    const next = { ...form, [group]: [...form[group], ""] };
+    const bind = (button: HTMLButtonElement | null) => {
+      if (!button || !thinNewFields) return;
+      const source = String(draftRevision);
+      return thinScreenDestination(button, () => {
+        const editor = button.form;
+        const before = book.snapshot();
+        if (!editor || before.form !== form || before.draftRevision !== draftRevision || editor.dataset.alphaDraftRevision !== source) return undefined;
+        return (anchor) => {
+          if (anchor !== editor) return false;
+          const after = book.snapshot();
+          const field = editor.querySelector<HTMLInputElement>(`input[aria-label="${slotLabel(label, length)}"][data-alpha-thin-control]`);
+          return after.form === next && after.draftRevision === draftRevision + 1
+            && editor.dataset.alphaDraftRevision === String(after.draftRevision) && field?.value === "" && !field.disabled;
+        };
+      }, source);
+    };
+    return <Button type="button" variant="ghost" disabled={locked} data-alpha-thin-control={thinNewFields ? "contacts-new" : undefined}
+      ref={thinNewFields ? bind : undefined} className="h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground"
+      onClick={() => runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ form: next })))}>Add {label.toLowerCase()}</Button>;
+  };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <form aria-label={title} data-alpha-thin-layer={newDraft ? "contacts-new" : undefined}
@@ -439,8 +574,8 @@ function Editor({ runtime, contactVisit, standalone }: ContactsProps & { contact
             disabled={locked} value={form.notes} onChange={(event) => update({ ...form, notes: event.target.value }, "Notes")} />
             : <p data-alpha-contact-notes-unavailable="" className="rounded-tile bg-secondary px-4.5 py-3.5 text-base leading-normal text-muted-foreground">Notes are read-only here.</p>}
           <div className="flex flex-wrap gap-2.5">
-            {form.phones.length < maxEach && <Button type="button" variant="ghost" disabled={locked} className={add} onClick={() => addBlankSlot({ ...form, phones: [...form.phones, ""] })}>Add phone</Button>}
-            {form.emails.length < maxEach && <Button type="button" variant="ghost" disabled={locked} className={add} onClick={() => addBlankSlot({ ...form, emails: [...form.emails, ""] })}>Add email</Button>}
+            {addField("phones")}
+            {addField("emails")}
           </div>
         </div>
       </form>

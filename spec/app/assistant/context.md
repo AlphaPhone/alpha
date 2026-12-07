@@ -568,8 +568,61 @@ Note and Back to notes. Each requires review because filling can trigger
 autosave and going back can flush the current draft. The review applies to
 one current control and the exact requested value. A fill receipt confirms
 the draft was filled. The Notes editor still owns save and its result.
+An owner-opened saved checklist can offer New item and More. Filling New
+item confirms the pending field without adding a row or saving the note.
+More opens the same Note actions menu as a saved text note and keeps the
+pending item. An owner edit to the pending field requires a new offer.
+Done in a saved text note or checklist requires approval because closing
+can save changes. The approved action uses the editor's own Done button
+and confirms the return to the same Notes list. It does not report the
+outcome of a save.
+Add item on a saved checklist requires approval for the exact pending item.
+The checklist title and pending item appear on the local owner review card.
+The receipt confirms the new row and empty New item field in the same editor.
+The normal Notes writer reports any storage failure separately.
+Back to notes in the saved checklist also requires approval. It keeps the
+ordinary close behavior and confirms the return to that Notes list.
+Turn into text requires approval and confirms the same editor showing the
+converted text. The contents stay out of the screen description and the
+normal writer handles saving the new format.
+Turn into checklist uses the Notes APK’s local review of all resulting items
+and confirms that the same saved note editor draws them. The resident receives
+only the action label. If the complete result cannot be reviewed or the text
+draft changes, Ask Alpha does not convert it.
+The newly converted checklist can still be identified while its writer is
+busy. During that time Notes can withhold the edit controls and show only the
+fixed Checklist label.
+Filling Title on a saved checklist also needs approval for the exact
+replacement. The receipt checks the same Title field while the items stay
+in place. The title value stays out of screen descriptions.
+An approved fill of an existing checklist Item changes that row's text while
+keeping its tick and the neighboring rows. The Item labels distinguish the
+rows by order without carrying the previous text in the description.
+Check item and Uncheck item need approval for one row and confirm its visible
+checkmark. Their labels use the row’s position and keep its text on the phone.
 Note titles, contents, privately entered values, recording, linked
 editors, deletion, and review surfaces stay on the phone.
+In the current saved plain-text or checklist editor, Ask Alpha can press
+More, read the fixed Note actions title, and press Share note to open the
+local preview. Close share returns to the same mounted Note actions menu.
+The owner chooses the destination from the preview.
+In a saved voice note, Close share returns to the same voice note and its
+More control during or after playback. The action leaves playback and all
+share destinations with the owner.
+An owner-opened link note or idle voice note can offer More and Back to notes.
+More reports the fixed Note actions title while its choices stay with the
+owner. Back returns to the same loaded list. Neither action opens a link
+or uses playback.
+Ask Alpha can see the fixed Voice note title and press Play recording or
+Stop recording playback for the current saved voice note. The receipt waits
+for the phone to confirm that the same recording has started or stopped and
+then for the note to display the corresponding Stop or Play control.
+When a saved voice note already has an unadded transcript, Ask Alpha can
+press Review transcript and Cancel whether the same recording is at rest or
+playing. The Notes APK shares the review title and Cancel. The receipt
+confirms the same note and staged transcript after dismissal, keeping the
+contents with the owner. Playback continues on the same request or finishes
+on its own.
 The packaged WebView Clock app can offer Add city from World Clock and
 Search cities from the open city picker. Filling the field filters the
 picker without adding a city or sharing the search value.
@@ -583,6 +636,9 @@ Slack offers Back to conversations for a loaded conversation in the
 current workspace's list with an empty draft. If the owner types while
 Slack is closing, the phone keeps the new draft open. A return settles
 when the same account's list and its original filter are drawn again.
+An ordinary loaded Slack thread with an empty reply draft offers Back to
+channel. The same workspace's conversation confirms the return when it is
+drawn again. A thread visit and its reply draft stay on the phone.
 The account and list identity used to check the return stays in
 memory. The offers use fixed control labels. Account and conversation
 names, message history, typed values, thread and reply composers, edits,
@@ -604,12 +660,21 @@ public title alongside its controls when that title matches the exact
 packaged app and foreground layer. The labels, roles, disabled state and
 consequence come from the drawn controls. A disabled control can be described without
 giving the assistant an action. A consequential control can require an
-owner review. Workflows can change draft filters and apply them together,
-and Inbox can choose which mailbox folder to show. The elected Assistant carries these
+owner review. Workflows can change draft filters and apply them together.
+Its standalone Steps builder can change a schedule preset or custom day
+and fill the draft's Time using a fixed label. The time and zone stay on
+the phone. Inbox can choose which mailbox folder to show. On the same loaded
+mailbox, Inbox can open Search email, fill its visible Search mail draft and
+go Back to inbox. The owner submits a search. The elected Assistant carries these
 observations from the actual app and can dispatch a named field, button,
 tab, toggle, link or option only when that exact displayed control offers
 an action. An open review or sensitive surface withholds its controls and
-content.
+content. The original native offer and its renderer handle each last at
+most three minutes, within the original Core screen turn's deadline.
+Leaving that visit, changing the control, withdrawing screen access or
+using the offer can end it sooner. A late proposal never takes a new
+handle for the old turn. If its screen or proposal has expired before the
+phone can start the action, Ask Alpha says the action did not start.
 An ordinary, loaded Photos album reports that a photo album is open and
 can offer Back to albums. The button returns through the current album's
 own handler and confirms when the Albums list has loaded. The offer follows
@@ -618,8 +683,43 @@ name, count or image.
 The native Alpha OS Settings hub offers its visible Phone Use & APK
 Control, Notification summaries, Sandboxed Google Play, and Themes &
 navigation links as navigation buttons. Each subpage offers Back once it
-is visible. A Phone Use profile review withholds the offer. Settings
-authorization stays at the owner surface.
+is visible. A Phone Use profile preview replaces the parent offer. Settings
+authorization stays at the owner surface. In Themes & navigation, Ask
+Alpha describes the fully visible choice labels and their drawn selection.
+Scrolling out of those labels or a selection change retires the earlier
+description. When the phone saves appearance locally, Ask Alpha can press
+one fully visible theme through its selector. The same mounted row must
+show the chosen theme before Alpha confirms the change. The owner handles
+system overlay and navigation policy changes and checks system overlay status.
+The native Notifications page describes the fully visible shade switches
+and summarization modes with their drawn state. Ask Alpha can press Smart
+bundles and confirms after the same switch shows the new setting. The
+owner controls summarization, model routing and per-app notification access.
+Phone Use reports its visible accessibility switch and execution display
+choices with their drawn state. Ask Alpha can open the visible **Preview
+diff for Focus Mode** or **Preview diff for Recording Mode** through the
+same handler as the owner's button. The phone confirms only when the
+matching preview heading is visible on the same Phone Use page. When that
+heading and **Cancel** are fully visible, Ask Alpha can name the heading and
+press **Cancel** for that exact opening through the owner's dismiss handler.
+It confirms after the preview clears on the same Phone Use visit and leaves
+the active profile and settings unchanged. The diff contents, Apply and
+restore stay with the owner. Sandboxed Play reports its visible install
+or removal controls and the state shown on the install button. These
+installation and removal controls stay with the owner. Ask Alpha can use
+Back from either uncovered page.
+Private setting values, package audit details and installation errors stay
+in native Settings.
+In native Messages, Attach opens the options on the current ordinary
+conversation. The options offer Close attachments. Alpha waits for the
+sheet to appear or for the same composer to return, with the unsent
+message intact. The options never offer an attachment send, expose
+conversation contents or bypass withholding for verification messages.
+When the owner opens native Phone contact details, Ask Alpha reports the
+fixed title and the visible Close contact details button. The press
+dismisses that exact sheet and confirms after the same search and tab
+return. Contact details and call and favorite controls stay with the
+owner.
 In packaged Files, Create on an open
 new-folder draft can prepare a review for the elected Alpha assistant. The
 card shows the owner the exact proposed name and parent. Its words and
@@ -651,7 +751,9 @@ their open search fields without attaching the search query to the turn.
 When Maps needs the owner to sign in, its search draft still offers the
 same visible field. Any Cloud search still requires an account.
 Calendar can also open its date chooser, fill its month or year, and
-pick a day without changing any event.
+pick a day without changing any event. A standalone new-event draft for
+This phone's calendar can offer its Video link switch. The owner completes
+the event or opens it in Android Calendar.
 Photos can switch between its Library and Albums. On an open clip, the
 floating sheet yields focus so Photos can open Edit video for that same
 clip and confirm when its new editor is ready. Settings can open
@@ -663,9 +765,30 @@ to General. The owner reads the phone facts and manages Android settings,
 channels and notification collection through the page. Notifications
 opened from App permissions goes back to Privacy.
 The packaged Phone and Messages views offer local Phone tab navigation and a Messages
-search draft. Camera can switch between Photo and Video when it has a live
-preview and confirms the mode. Browser can fill a blank tab's address and
-open a new tab through its own controls. On a current normal secure loaded
+search draft. The ordinary Messages list after its read can offer New message.
+On Android that press can wait up to four seconds for protected local
+storage and the same draft's actual To field to open.
+The new draft offers the labeled To field and Back, without sharing names,
+numbers, contact matches, the draft body or Send. A To fill changes the
+uncommitted search text through the normal typing handler. It cannot include
+recipient separators or select, commit or save a recipient. The first Back
+closes recipient picking while staying on the same draft. The next confirms
+the returned Messages list. Changing the query or leaving the draft retires
+the offer. When the phone reports that SMS read access is unavailable,
+the settled Messages list can still offer New message, its local To field
+and Back. The list's read permission and Settings controls stay with the
+owner, and no conversation rows or recipients are shared. In a loaded
+standalone conversation with an ordinary single
+phone recipient, the app can report the fixed Conversation title. Back can
+return to the same conversation list while the mounted reply is empty and
+settled. Displayed address, name, messages, and composer contents stay on
+the phone. An incomplete or verification-code conversation withholds its
+offer. A reply, attachment, send in progress or open message menu retires
+the Back offer. Camera can switch between Photo and Video when it has a live
+preview and confirms the mode. On an idle native Video preview with a light,
+Camera can offer Light off and Light on and confirms the same preview's
+light write. Browser can fill a blank tab's address and open a new tab
+through its own controls. On a current normal secure loaded
 tab, Edit address opens the local Address draft. Clear address empties the
 current draft in place on a blank or loaded tab. Cancel editing returns to
 the same tab and page, if any. The screen offer withholds original and draft
@@ -674,27 +797,44 @@ The loaded tab's switcher can open a new normal tab at its blank Address
 editor, with the previous tabs and their pages kept.
 The loaded Browser menu offers Close menu, which returns to the same page.
 It also offers Find in page, whose search field and Close find in page
-stay bound to that page. The screen offer withholds the query and matches.
+stay bound to that page. When the signed Browser offers both Previous match
+and Next match with action handles, Core can use those two buttons on that
+same Find in page view. The screen offer withholds the query and matches.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.
-In AlphaCore's floating Ask Alpha sheet, a request started by the Android
-Assistant gesture can carry the same Notes list description while See
-screen is on and the sheet and foreground activity stay current. The same
+In AlphaCore's floating Ask Alpha sheet, the Android Assistant gesture or
+a tap on the floating Ask Alpha pill or microphone opens the elected
+Assistant's session. It can carry the same Notes list description while See
+screen is on and the sheet and foreground activity stay current. A pill tap
+that cannot open that session still opens ordinary chat. The same
 rule applies to native Phone navigation, search and new contact drafts. Core
 reads the offer when the owner sends and gives the resident the same
-view and revision in both the observation and the description. Closing
-the sheet or turning See screen off ends that permission. The launcher and
+view and revision in both the observation and the description. Opening the
+native sheet can start WebView engine preparation asynchronously on an owned
+view. The hidden screen worker opens when a live request needs it after the
+engine is ready. A request retired during startup cannot reach that worker.
+Closing
+the sheet or turning See screen off ends that permission. The complete
+owner request **Hide Ask Alpha** or **Press Hide Ask Alpha** uses the
+visible Hide control of the current floating sheet when it is idle and
+unlocked. It closes that sheet through the same handler as tapping Hide.
+**What controls are on the Ask Alpha sheet?** uses the current sheet's
+drawn header and composer to name their visible controls and the screen
+sharing setting. This local answer reads only those controls. Neither
+request sends a chat turn or reads the app behind the sheet. The launcher and
 Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
 settled outcome before the phone sends a receipt. Core reports that
-outcome in its answer. If an explicit named press or fill for an owned app
-cannot start because Core has no live offer during that Assist visit, Core
-says it cannot see the active app screen. If the resident grounds a direct
+outcome in its answer. If an explicit named press or fill for a signed
+Alpha app has no live offer, Core says it cannot see the active app screen
+or asks the owner to turn on See screen. If the resident grounds a direct
 request in the description and the current offer has no action for that
-control, Core says that control is unavailable. Ordinary questions still go
-to chat.
+control, Core says that control is unavailable. When the live screen is
+available and the resident cannot report whether it can take the screen
+description, Core says the screen request could not be completed. Ordinary
+questions still go to chat.
 A password, one-time-code or payment-card field is
 never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every
@@ -747,11 +887,21 @@ from input only while Ask Alpha stands over it is marked
 `data-screen-shown`, and `data-screen-lowers` only while that is Ask Alpha
 at full height). Home under Talk beside it in landscape is described as it
 draws, its controls disabled, since nothing a press does lowers Talk. A
-sensitive screen sends no
-description, and neither do Wallet, Passwords or Approvals, whatever they
-show: a turn from one of those views states its screen sensitive, as a
+sensitive screen sends no description. Passwords and Approvals withhold the
+view: a turn from one of those views states its screen sensitive, as a
 sensitive screen's turn does, so the agent is told the view is private and
-names nothing on it. When there is more than fits, the controls on the visible part of the
+names nothing on it. On the unobstructed Wallet page, the description is
+**Wallet sections**, the visible **Crypto** and **Passes & Cards** tabs and
+their selection. Ask Alpha can press the other tab using the page's own
+selection and confirms after that tab is drawn selected. On **Passes & Cards**,
+its enabled **Add pass** opens the ordinary manual **Add to Passes** sheet.
+Ask Alpha can press **Close add pass** or fill **Pass title** while that manual
+draft is pristine. A fill changes only the retained local input and refuses
+payment-card data. Close returns to the same Passes & Cards tab. The manual
+sheet describes only its fixed title and these controls. Wallet balances,
+addresses, pass contents, payment controls, file import, bank links, barcode,
+NFC, saving and the owner's other Wallet sheets stay outside the description.
+When there is more than fits, the controls on the visible part of the
 screen are kept first, then text is cut, and the description says it was
 cut; a very large page is read only up to a bound, and the description
 says so too.
@@ -776,7 +926,7 @@ and a photo's "Remove from
 favorites" only unmarks it, as "Favorite" marks it again.
 
 ```quint
-type ScreenView = OrdinaryView | HomeView | WithheldView
+type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | WithheldView
 
 pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
   observed and not(sensitive) and shown != WithheldView and peer.takes
@@ -832,6 +982,12 @@ Unicode line and paragraph separators are refused. A reviewed thin fill
 can carry line feeds and tabs in the Note body or Message composer of
 their exact reviewed draft.
 
+The phone dispatches a thin app's screen action once. Within its existing
+deadline it can ask the same foreground activity and screen visit again
+for the outcome of that exact attempt. A new screen reading retires the
+old result. If the phone cannot confirm the outcome in time, it reports
+that the action is unconfirmed.
+
 A press or fill of a control that is not consequential, or a press of a
 consequential button answering a `data-screen-asks` question in front,
 proposed for the owner's own message whose words name it, choose that
@@ -847,6 +1003,9 @@ that names the control ("Press “Delete”") and where it stands (the layer,
 tab and heading in front, the group it sits in, and its fields and their
 contents). The control runs only after the owner approves and only while
 it stands where the card showed it.
+While the screen is current, when Core cannot match a pending screen review
+to a single proposal or prepare its approval card, it tells the owner that
+the card could not be shown and the screen action did not run.
 An Inbox draft field stays bound to the composer session, account and
 draft in front at the time of the request. An offered rewrite also stops
 if that draft's revision changes before approval.
@@ -865,7 +1024,7 @@ when it runs the step, and the model does not check it.
 
 ```quint
 pure def screenStepAllowed(sensitive: bool, shown: ScreenView, stillAsked: bool, explicitHomePress: bool): bool =
-  not(sensitive) and stillAsked and (shown == OrdinaryView or (shown == HomeView and explicitHomePress))
+  not(sensitive) and stillAsked and (shown == OrdinaryView or shown == WalletSections or shown == WalletPassDraft or (shown == HomeView and explicitHomePress))
 
 pure def lawOnlyTheOwnersNamedPressWorksOnHome(peer: Peer, explicitHomePress: bool): bool =
   (describesScreen(true, false, HomeView, peer) iff peer.takes)

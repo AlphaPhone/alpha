@@ -66,8 +66,9 @@ export const themeCss = (tokens: Tokens) =>
     ], "  ")}}\n`
 
 const [start, end] = ["<!-- tokens:start -->", "<!-- tokens:end -->"]
+const cell = (value: string) => value.replace(/\r?\n|\r/g, " ").replaceAll("|", "\\|")
 const table = (head: string[], rows: string[][]) =>
-  [head, head.map(() => "---"), ...rows].map((row) => `| ${row.join(" | ")} |`).join("\n")
+  [head, head.map(() => "---"), ...rows].map((row) => `| ${row.map(cell).join(" | ")} |`).join("\n")
 
 /** `design.md` with its token table regenerated; prose outside the markers is kept. */
 export function syncDoc(doc: string, tokens: Tokens): string {

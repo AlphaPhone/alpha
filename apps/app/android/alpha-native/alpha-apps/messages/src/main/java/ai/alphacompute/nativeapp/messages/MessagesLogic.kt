@@ -56,6 +56,8 @@ data class NewChatDraft(
 
 enum class NewChatField { RECIPIENT, PHONE_NUMBER, MESSAGE }
 
+class MessageAttachmentVisit internal constructor(val threadId: String)
+
 data class MessagesUiState(
     val threads: List<MessageThread> = emptyList(),
     val dataSource: MessagesDataSource = MessagesDataSource.PERMISSION_REQUIRED,
@@ -64,7 +66,7 @@ data class MessagesUiState(
     val searchQuery: String = "",
     val composerText: String = "",
     val newChatDraft: NewChatDraft? = null,
-    val showAttachSheet: Boolean = false,
+    val attachmentVisit: MessageAttachmentVisit? = null,
     val digestDismissed: Boolean = false,
     val lastSendError: String? = null,
 ) {
@@ -333,6 +335,7 @@ class MessagesStore(
                 threads = updated,
                 activeThreadId = threadId,
                 composerText = "",
+                attachmentVisit = null,
                 lastSendError = null,
             )
         }
@@ -343,7 +346,7 @@ class MessagesStore(
             it.copy(
                 activeThreadId = null,
                 composerText = "",
-                showAttachSheet = false,
+                attachmentVisit = null,
                 lastSendError = null,
             )
         }
@@ -377,7 +380,10 @@ class MessagesStore(
 
     fun setNewChatDialogOpen(open: Boolean) {
         _uiState.update { state ->
-            state.copy(newChatDraft = if (open) state.newChatDraft ?: NewChatDraft() else null)
+            state.copy(
+                newChatDraft = if (open) state.newChatDraft ?: NewChatDraft() else null,
+                attachmentVisit = state.attachmentVisit.takeUnless { open },
+            )
         }
     }
 
@@ -393,7 +399,10 @@ class MessagesStore(
     }
 
     fun setAttachSheetOpen(open: Boolean) {
-        _uiState.update { it.copy(showAttachSheet = open) }
+        _uiState.update { state ->
+            val visit = if (open) state.attachmentVisit ?: state.activeThread?.let { MessageAttachmentVisit(it.id) } else null
+            state.copy(attachmentVisit = visit)
+        }
     }
 
     /**
@@ -421,7 +430,7 @@ class MessagesStore(
             _uiState.update { state ->
                 state.copy(
                     composerText = if (explicitBody != null && state.composerText.isBlank()) body else state.composerText,
-                    showAttachSheet = false,
+                    attachmentVisit = null,
                     lastSendError = "Message could not be sent via carrier. Check signal or SIM and try again.",
                 )
             }
@@ -459,7 +468,7 @@ class MessagesStore(
             state.copy(
                 threads = updated,
                 composerText = if (explicitBody == null) "" else state.composerText,
-                showAttachSheet = false,
+                attachmentVisit = null,
                 lastSendError = null,
             )
         }
@@ -526,6 +535,7 @@ class MessagesStore(
                 threads = listOf(created) + state.threads,
                 activeThreadId = newId,
                 newChatDraft = null,
+                attachmentVisit = null,
                 composerText = if (userInitiatedSend) "" else initialMessage.trim(),
             )
         }

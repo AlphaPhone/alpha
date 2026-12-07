@@ -2,16 +2,18 @@
 import { Effect, Exit } from "effect";
 import { Button, Dialog, DialogContent, DialogTitle, EmptyState, Input, Spinner, cn } from "@repo/ui";
 import { ChevronLeft, Clock as ClockIcon, Share2 } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import { type RefCallback, use, useState, useSyncExternalStore } from "react";
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__clock.react.ts";
 import { type Event, type Handoff, type Receipt, busy, maxLabel, maxSnooze } from "../../gen/app__workflows__clock.ts";
 import type { Machine } from "../../gen/app__workflows__clock.effect.vibe";
 import type { Resident, Shown } from "../runtime/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import { AlarmLabel, reviewAlarm, setAlarmLabel } from "./clock.vibe";
 
 type ClockProps = Pick<Shown<Resident | Machine | AlarmLabel>, "runtime"> & {
   restoreFocus: () => void;
+  thinClose?: { readonly destination: string; readonly bind: RefCallback<HTMLButtonElement> } | undefined;
 };
 
 const actions = [
@@ -48,8 +50,9 @@ function reviewText(kind: Handoff, time: string, label: string, snooze: number, 
 }
 
 /** Review a Clock handoff inside Workflows. Clock reports only whether it opened. */
-export function ClockPage({ runtime, restoreFocus }: ClockProps) {
+export function ClockPage({ runtime, restoreFocus, thinClose }: ClockProps) {
   const machine = useMachine(runtime);
+  const standalone = use(StandaloneView) === "Workflows";
   const labelService = runtime.runSync(AlarmLabel);
   const label = useSyncExternalStore(labelService.subscribe, labelService.snapshot, labelService.snapshot);
   const [snoozeInput, setSnoozeInput] = useState<string | null>(null);
@@ -67,6 +70,7 @@ export function ClockPage({ runtime, restoreFocus }: ClockProps) {
   return <Dialog open modal={false} onOpenChange={(open) => { if (!open) tell(close); }}>
     <DialogContent withAskAlpha
       aria-label="Clock alarms" aria-labelledby={undefined} aria-describedby={undefined}
+      data-alpha-thin-layer={thinClose === undefined ? undefined : "workflows-clock-alarms"}
       className="absolute inset-0 mx-0 max-h-none max-w-none translate-y-0 gap-0 overflow-hidden rounded-none bg-background px-6 pt-[max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] text-foreground shadow-none"
       onInteractOutside={(event) => event.preventDefault()}
       onCloseAutoFocus={(event) => {
@@ -77,12 +81,13 @@ export function ClockPage({ runtime, restoreFocus }: ClockProps) {
       }}>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <header className="mb-6 flex items-center gap-3">
-          <Button variant="ghost" size="icon" aria-label="Close Clock" disabled={!machine.can(close)} onClick={() => tell(close)}>
+          <Button variant="ghost" size="icon" aria-label="Close Clock" disabled={!machine.can(close)} onClick={() => tell(close)}
+            ref={thinClose?.bind} data-alpha-thin-control={thinClose?.destination}>
             <ChevronLeft />
           </Button>
           <DialogTitle className="font-display text-home-display leading-normal font-light">Alarms</DialogTitle>
         </header>
-        {!state.clock ? <EmptyState icon={<ClockIcon />} title="Clock unavailable" /> : <>
+        <div className="contents" data-screen-withheld={standalone ? "" : undefined}>{!state.clock ? <EmptyState icon={<ClockIcon />} title="Clock unavailable" /> : <>
           <div className="mb-6 grid grid-cols-2 gap-2">
             {actions.map(([kind, title]) => {
               const pick = { type: "pick", wanted: kind } as const;
@@ -148,7 +153,7 @@ export function ClockPage({ runtime, restoreFocus }: ClockProps) {
           </section>}
           {disabled && <Spinner aria-label="Opening Clock" />}
           {receipt !== "NoReceipt" && <p role="status" className="mt-4.5 text-sm leading-relaxed">{receipts[receipt]}</p>}
-        </>}
+        </>}</div>
       </div>
     </DialogContent>
   </Dialog>;

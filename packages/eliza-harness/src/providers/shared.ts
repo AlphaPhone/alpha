@@ -98,7 +98,7 @@ export async function createProviderServer<S>(config: ProviderServerConfig<S>): 
     serializeState: config.serializeState,
     defaultFaultBody: config.defaultFaultBody,
     onReset: config.onReset ? (params, ctx) => config.onReset?.(params, ctx) : undefined,
-    onControl: config.onControl ? (req, res, ctx) => config.onControl!(req, res, ctx) : undefined,
+    onControl: config.onControl ? ((onControl) => (req, res, ctx) => onControl(req, res, ctx))(config.onControl) : undefined,
     onRequest: (req, res, ctx) => config.onRequest(req, res, ctx),
   });
   return { origin: running.origin, port: running.port, stop: () => running.stop() };

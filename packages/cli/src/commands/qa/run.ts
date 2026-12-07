@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { scheduler } from "node:timers/promises";
+import { sleepMs } from "../../lib/sleep.ts";
 import { getChangedFiles } from "vibestack/qa";
 import { list, record, text } from "./device-data.ts";
 import { type CaseResult, type Check, type Observed, judged, unjudged } from "./evaluate.ts";
@@ -452,7 +452,7 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
     const watching = (async () => {
       while (running) {
         tell();
-        await scheduler.wait(1_000);
+        await sleepMs(1_000);
       }
     })();
     await Promise.all(shares.map((share, at) => {

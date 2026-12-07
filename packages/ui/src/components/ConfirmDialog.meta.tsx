@@ -16,7 +16,9 @@ export const meta: ComponentMeta<ConfirmDialogProps> = {
       await expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
       await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
       await expect([onConfirm.mock.calls.length, onCancel.mock.calls.length]).toEqual([1, 0]);
-      await userEvent.click(dialog.previousElementSibling!);
+      const backdrop = dialog.previousElementSibling;
+      if (!backdrop) throw new Error("Missing confirm dialog backdrop");
+      await userEvent.click(backdrop);
       await expect(onCancel.mock.calls.length).toBe(0);
       await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
       await userEvent.keyboard("{Escape}");

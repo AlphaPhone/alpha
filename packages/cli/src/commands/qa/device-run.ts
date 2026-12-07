@@ -1,5 +1,5 @@
 import path from "node:path";
-import { scheduler } from "node:timers/promises";
+import { sleepMs } from "../../lib/sleep.ts";
 import { type Adb, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pressKey, type ScreenPoint, shellWord, tap, wakeAndUnlock } from "./device-adb.ts";
 import { record, text } from "./device-data.ts";
 import { type CardControl, openPage, type Page, type PageCard, type PageState } from "./device-page.ts";
@@ -113,7 +113,7 @@ export async function until(look: () => Promise<PageState>, done: (state: PageSt
   for (;;) {
     const state = await look();
     if (done(state) || performance.now() >= end) return state;
-    await scheduler.wait(POLL_MS);
+    await sleepMs(POLL_MS);
   }
 }
 
@@ -122,7 +122,7 @@ export async function steady(look: () => Promise<PageState>, pick: (state: PageS
   const end = performance.now() + limitMs;
   let last = await look();
   for (;;) {
-    await scheduler.wait(350);
+    await sleepMs(350);
     const state = await look();
     const [before, now] = [pick(last), pick(state)];
     if (before === undefined && now === undefined) return state;
@@ -301,7 +301,7 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
     const end = performance.now() + 6000;
     let row = await page.locate(open);
     while (row === undefined && performance.now() < end) {
-      await scheduler.wait(POLL_MS);
+      await sleepMs(POLL_MS);
       row = await page.locate(open);
     }
     if (row === undefined) return needsSetup(qa, `${start.view} shows nothing that reads "${open}"`);
@@ -362,7 +362,7 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
     if (settled || now - began >= session.timeoutMs) break;
     polls += 1;
     if (polls % 12 === 0) await pressKey(adb, "WAKEUP");
-    await scheduler.wait(POLL_MS);
+    await sleepMs(POLL_MS);
   }
   const waitedMs = Math.round(performance.now() - began);
   await wakeAndUnlock(adb);
@@ -375,7 +375,7 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     turn = await readTurn({ adb, rootDir: session.rootDir, stateDir: session.stateDir, work: path.join(session.outDir, ".store"), prompt: qa.prompt, since });
     if (turn !== undefined && (turn.reply !== "" || turn.failureKind !== "" || turn.operations.length > 0 || turn.steps.length > 0)) break;
-    await scheduler.wait(2000);
+    await sleepMs(2000);
   }
   const agentLog = await agentLogSince(adb, logSize);
   const operation = (turn?.operations ?? []).map((one) => one.type).join(", ");
@@ -388,7 +388,7 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   if (lowered.minimize !== undefined && viewScreenshot !== undefined) {
     await tap(adb, lowered.minimize.at);
     await until(look, (now) => now.minimize === undefined, 3000);
-    await scheduler.wait(600);
+    await sleepMs(600);
     await adb.capture("screencap -p", viewScreenshot);
   }
   const observed = observedOf(qa, { state, turn, cards, began: started });
@@ -430,7 +430,7 @@ async function cameraAtStart(adb: Adb, page: Page): Promise<string | undefined> 
     const found = await page.control(step.label);
     if (found === undefined || (step.choice && found.checked)) continue;
     await tap(adb, found.at);
-    await scheduler.wait(1500);
+    await sleepMs(1500);
   }
   const unset = [
     ...((await page.control("Switch to front camera")) === undefined ? ["the back lens"] : []),
@@ -447,7 +447,7 @@ async function openPageSoon(adb: Adb): Promise<Page> {
       return await openPage(adb);
     } catch (error: unknown) {
       if (attempt === 2) throw error;
-      await scheduler.wait(1500);
+      await sleepMs(1500);
     }
   }
 }
@@ -457,11 +457,11 @@ async function onPhone(session: DeviceSession, qa: QaCase, fresh: boolean, start
   if (!(await wakeAndUnlock(adb))) return unfinished(qa, "The phone stayed locked after a swipe up.", started);
   if (fresh) {
     await pressKey(adb, "HOME");
-    await scheduler.wait(1200);
+    await sleepMs(1200);
   }
   if (!(await focusedWindow(adb)).startsWith(`${ALPHA_PACKAGE}/`)) {
     await pressKey(adb, "HOME");
-    await scheduler.wait(1500);
+    await sleepMs(1500);
     const focus = await focusedWindow(adb);
     if (!focus.startsWith(`${ALPHA_PACKAGE}/`)) return unfinished(qa, `Alpha is not in front after Home: ${focus || "no focused window"}.`, started);
   }

@@ -26,6 +26,7 @@ import { AccountShelf } from "../src/account/bridge.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
+import { shownSection } from "../src/account/sections.vibe";
 import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
@@ -777,6 +778,32 @@ describe("Account", () => {
     }];
     await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "refresh", signIn })));
     await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1 && g.note === "Quiet");
+  });
+
+  it("explains that connecting Google needs an Alpha account while keeping the local model separate, and hides the hint once signed in (spec/app/account/google.md, \"Story: Connect a Google account\")", async () => {
+    const signedOutHint = "Sign in to your Alpha account to connect Google for Gmail and Calendar. Your on-device AI model stays separate.";
+    onTestFinished(() => {
+      shownSection.set(undefined);
+    });
+    const { alpha, runtime } = await bootAccount({ signedIn: false, googleAccounts: [] });
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
+    await openAccountSheet(alpha);
+    await drawn(() => { shownSection.set("google"); });
+    await vi.waitFor(() => {
+      const dialog = document.querySelector('[role="dialog"]')?.textContent ?? "";
+      expect(dialog).toContain(signedOutHint);
+      expect(button("Connect Google")?.disabled).toBe(true);
+    });
+
+    await drawn(() => { shownSection.set("overview"); });
+    await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account > 0 && s.work === "Resting");
+    await drawn(() => { shownSection.set("google"); });
+    await vi.waitFor(() => {
+      const dialog = document.querySelector('[role="dialog"]')?.textContent ?? "";
+      expect(dialog).not.toContain(signedOutHint);
+      expect(button("Connect Google")?.disabled).toBe(false);
+    });
   });
 
   it("reviews and archives kept records after an agent storage failure and renders Account sheet UI (spec/app/account/records.md, \"Story: Restart after a failure that kept records\")", async () => {

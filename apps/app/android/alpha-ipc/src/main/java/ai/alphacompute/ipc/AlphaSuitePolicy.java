@@ -203,6 +203,12 @@ public final class AlphaSuitePolicy {
         return AlphaIpcContract.CORE_PACKAGE.equals(packageName);
     }
 
+    public boolean isLegacyMessagesDraftPresenceAllowed(String packageName, String method) {
+        AppRule messages = ruleForId("messages");
+        return AlphaIpcContract.LEGACY_MESSAGES_DRAFT_PRESENCE.equals(method)
+            && messages != null && "app".equals(messages.surface()) && messages.applicationId().equals(packageName);
+    }
+
     /** Whether {@code packageName} may invoke the named {@code ElizaSignIn} broker method. */
     public boolean isSignInMethodAllowed(String packageName, String method) {
         if (!isKnownPackage(packageName) || method == null || method.isEmpty()) return false;

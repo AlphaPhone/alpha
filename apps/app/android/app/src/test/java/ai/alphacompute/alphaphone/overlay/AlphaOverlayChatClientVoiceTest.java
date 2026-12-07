@@ -57,6 +57,7 @@ import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowKeyguardManager;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSettings;
+import org.robolectric.shadows.ShadowSystemClock;
 
 /**
  * Verifies native floating overlay voice capture, collapse cancellation, recordingId resolution,
@@ -137,6 +138,29 @@ public final class AlphaOverlayChatClientVoiceTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
+    public void aCoreScreenTurnDoesNotReopenItsDeadlineWhilePreparingAnAction() throws JSONException {
+        var visible = new AtomicBoolean(true);
+        var shown = new AtomicBoolean(false);
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill Album name with a synthetic title", visible::get,
+            ignored -> {}, (title, detail, callback) -> shown.set(true), () -> () -> {});
+        ShadowSystemClock.advanceBy(Duration.ofMillis(127_600));
+        assertTrue(turn.current());
+        visible.set(false);
+        assertFalse(turn.current());
+        visible.set(true);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(52_399));
+        assertTrue(turn.current());
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1));
+        assertFalse(turn.current());
+        assertNull(turn.yieldFocus());
+        var approval = new ArrayList<Boolean>();
+        turn.review("Fill Album name", "A synthetic title", null, approval::add);
+        assertFalse(shown.get());
+        assertEquals(List.of(false), approval);
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
     public void aNoteDraftReviewIsOnlyForTheExactOfferedEditAndCanRunOnce() throws JSONException {
         var choose = new AtomicReference<Consumer<Boolean>>();
         var results = new ArrayList<Boolean>();
@@ -145,10 +169,10 @@ public final class AlphaOverlayChatClientVoiceTest {
         var request = new JSONObject().put("lease", UUID.randomUUID().toString()).put("role", "field")
             .put("label", "Title").put("value", "First draft");
         var previous = AlphaNativeScreen.Operation.parse(request);
-        turn.review(previous.draftReviewTitle(), previous.draftReviewDetail("notes"), previous, results::add);
+        turn.review(previous.draftReviewTitle(), previous.draftReviewDetail("notes", "notes-editor"), previous, results::add);
         Consumer<Boolean> oldApproval = choose.get();
         var exact = AlphaNativeScreen.Operation.parse(request.put("value", "Current draft"));
-        turn.review(exact.draftReviewTitle(), exact.draftReviewDetail("notes"), exact, results::add);
+        turn.review(exact.draftReviewTitle(), exact.draftReviewDetail("notes", "notes-editor"), exact, results::add);
         oldApproval.accept(true);
         assertFalse(turn.consumeActionReview(previous));
         assertFalse(turn.consumeActionReview(exact));
@@ -158,34 +182,72 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(turn.consumeActionReview(anotherLease));
         assertTrue(turn.consumeActionReview(exact));
         assertFalse(turn.consumeActionReview(exact));
-        assertEquals(List.of(false, true), results);
+        var done = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", UUID.randomUUID().toString())
+            .put("role", "button").put("label", "Done"));
+        var back = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Back to notes"));
+        assertEquals("Press “Done”", done.draftReviewTitle());
+        assertEquals("Notes\n\nDone closes the editor and can save the current changes.", done.draftReviewDetail("notes", "notes-checklist-draft"));
+        turn.review(done.draftReviewTitle(), done.draftReviewDetail("notes", "notes-checklist-draft"), done, results::add);
+        assertFalse(turn.consumeActionReview(done));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(back));
+        assertTrue(turn.consumeActionReview(done));
+        assertFalse(turn.consumeActionReview(done));
+        var add = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Add item"));
+        var addPreview = new AlphaNativeScreen.ReviewPreview(UUID.randomUUID().toString(), "Add checklist item", "Checklist “Groceries”. Item “Local peaches”.");
+        turn.prepared(addPreview);
+        turn.review(addPreview.title(), addPreview.detail(), null, results::add);
+        assertFalse(turn.consumeReview(addPreview.nonce()));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(add));
+        assertFalse(turn.consumeReview(UUID.randomUUID().toString()));
+        assertTrue(turn.consumeReview(addPreview.nonce()));
+        assertFalse(turn.consumeReview(addPreview.nonce()));
+        var format = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Turn into text"));
+        String formatDetail = format.draftReviewDetail("notes", "notes-checklist-draft");
+        assertEquals("Notes\n\nThis turns the checklist and pending item into text and can save the note automatically.", formatDetail);
+        turn.review(format.draftReviewTitle(), formatDetail, format, results::add);
+        assertFalse(turn.consumeActionReview(format));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(add));
+        assertTrue(turn.consumeActionReview(format));
+        assertFalse(turn.consumeActionReview(format));
+        var tick = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Check item 2"));
+        var untick = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", done.lease())
+            .put("role", "button").put("label", "Uncheck item 2"));
+        String tickDetail = tick.draftReviewDetail("notes", "notes-checklist-draft");
+        assertEquals("Notes\n\nThis changes the item’s checkmark and can save the checklist automatically.", tickDetail);
+        turn.review(tick.draftReviewTitle(), tickDetail, tick, results::add);
+        assertFalse(turn.consumeActionReview(tick));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(untick));
+        assertTrue(turn.consumeActionReview(tick));
+        assertFalse(turn.consumeActionReview(tick));
+        assertEquals(List.of(false, true, true, true, true, true), results);
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     public void unavailableOwnedScreenAnswersTheCommandAndLeavesOtherTurnsToChat() {
-        var admitted = new AtomicBoolean(false);
-        var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> false, admitted::get,
-            turn -> { throw new AssertionError("No live offer to act on"); },
-            () -> { throw new AssertionError("No live action to focus"); });
         String fill = "Fill Title with After allowing access";
-        assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(fill, null, true));
-        assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(fill, access, true));
+        assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(fill, false, true));
 
-        admitted.set(true);
-        for (String prompt : List.of(fill, "Press Save", "tap back", "Click New note", "Press *", "Press #",
+        for (String prompt : List.of(fill, "Press Save", "tap back", "Click New note", "Press *", "Press #", "Press 10 min",
             "fill title with lowercase labels")) {
             assertEquals("I couldn’t see the active app screen. Reopen Ask Alpha and try again.",
-                AlphaOverlayChatClient.missingOwnedScreenReply(prompt, access, true));
+                AlphaOverlayChatClient.missingOwnedScreenReply(prompt, true, true));
         }
         assertEquals("Turn on See screen to use the app’s controls.",
-            AlphaOverlayChatClient.missingOwnedScreenReply(fill, access, false));
+            AlphaOverlayChatClient.missingOwnedScreenReply(fill, true, false));
         for (String prompt : List.of("Fill me in with today’s news", "Press release ideas", "Tap into these ideas",
             "Explain how to fill Title with this text", "Fill Title with", "Fill Title with first\nsecond")) {
-            assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(prompt, access, true));
+            assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(prompt, true, true));
         }
-        admitted.set(false);
-        assertNull(AlphaOverlayChatClient.missingOwnedScreenReply("Tap Back", access, true));
+        assertNull(AlphaOverlayChatClient.missingOwnedScreenReply("Tap Back", false, true));
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

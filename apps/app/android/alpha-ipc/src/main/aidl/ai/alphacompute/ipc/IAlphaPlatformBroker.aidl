@@ -3,6 +3,7 @@ package ai.alphacompute.ipc;
 import android.os.ParcelFileDescriptor;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaEventCallback;
+import ai.alphacompute.ipc.IAlphaSavedNoteVisit;
 
 interface IAlphaPlatformBroker {
     void cloudRequest(
@@ -26,4 +27,5 @@ interface IAlphaPlatformBroker {
     void unregisterSignInObserver(IAlphaEventCallback cb);
     boolean launchSiblingApp(String targetPackage, String uri, String extrasJson);
     boolean openAlphaOverlay(String entrySource, String initialQuery, boolean startVoice);
+    String transcribeSavedNoteWindow(String requestId, in ParcelFileDescriptor audio, int byteCount, IAlphaSavedNoteVisit visit);
 }

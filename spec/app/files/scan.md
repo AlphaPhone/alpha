@@ -511,6 +511,19 @@ Keep text is an explicit draft edit. Save PDF starts the ordinary numbered
 save with the reviewed layer. Only a confirmed or unconfirmed write can
 then keep that layer in the draft. A refusal leaves the review available.
 
+Ask Alpha sees the scanner's public title and can press Searchable PDF
+when the owner can. The same owner handler starts the next text review.
+Ask Alpha confirms the press when that review and its Cancel searchable PDF
+button are shown over the same scanner and ordered pages. The same owner
+Cancel handler retires that review. Ask Alpha confirms it when the review
+closes and the same scanner and ordered pages are shown again.
+When a reviewed line is visible, Ask Alpha can fill its exact Page and
+line label with one line of text. It confirms the value only in the same
+rendered line of the same review. Editing or replacing that review retires
+an earlier offer. Page images, recognized and corrected words, and
+storage controls remain in the owner’s view. Only the owner can Keep text
+or save the PDF.
+
 ```quint
 pure def pdfAvailable(s: Scan): bool =
   editable(s) and s.pages.length() > 0 and not(s.written.includes(imagesOf(s.pages))) and s.text.reading.status != R::Loading

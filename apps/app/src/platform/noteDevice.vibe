@@ -2,8 +2,9 @@
 import type { NotesTrashRecordingCleanup } from "@elizaos/plugin-notes-client"
 import type { Command } from "../../gen/app__notes__recording.effect.vibe"
 import type { Grant } from "../../gen/kit__permission.ts"
-import { fresh } from "../runtime/index.vibe"
+import { createShelf, fresh, shelfChanges } from "../runtime/index.vibe"
 import { registered } from "./device.vibe"
+import { subscribePluginListener } from "./capacitor.ts"
 import { Agent } from "./agent.vibe"
 import { ownerAt } from "./owner.vibe"
 import { noteClientFor } from "./notes.vibe"
@@ -19,6 +20,7 @@ module native {
   import { plugin as capacitorPlugin } from "./capacitor.ts"
 
   export type Earlier = "records" | "trash" | "folders"
+  export type NotesEvent = "recordingChanged" | "openRequested" | "playbackStarted"
 
   export interface NotesPlugin {
     permission(): Promise<unknown>
@@ -29,7 +31,7 @@ module native {
     retain(input: { readonly recordingId: string; readonly noteId: string }): Promise<unknown>
     discard(input: { readonly recordingId: string }): Promise<void>
     describe(input: { readonly audioId: string }): Promise<unknown>
-    play(input: { readonly audioId: string; readonly noteId: string; readonly offsetMs: number }): Promise<unknown>
+    play(input: { readonly audioId: string; readonly noteId: string; readonly offsetMs: number; readonly requestId: string }): Promise<unknown>
     halt(): Promise<unknown>
     purge(input: NotesTrashRecordingCleanup): Promise<unknown>
     consumeOpen(): Promise<unknown>
@@ -37,7 +39,7 @@ module native {
     share(input: { readonly channel: "Email" | "Messages"; readonly title: string; readonly text: string }): Promise<unknown>
     settings(): Promise<unknown>
     readPrevious(input: { readonly area: Earlier }): Promise<unknown>
-    addListener(event: "recordingChanged" | "openRequested", received: (value: unknown) => void): Promise<PluginListenerHandle>
+    addListener(event: NotesEvent, received: (value: unknown) => void): Promise<PluginListenerHandle>
   }
 
   /** Alpha's registered device recorder. @throws {never} */
@@ -71,11 +73,13 @@ const Permission = Schema.Struct({ grant: Schema.String })
 const RecordedReply = Schema.Struct({ audioId: Schema.NonEmptyString, noteId: Schema.NonEmptyString, durationMs: Schema.Int })
 const Heard = Schema.Struct({ text: Schema.String.check(Schema.isMaxLength(8000)), local: Schema.Literal(true) })
 const Played = Schema.Struct({ ok: Schema.Boolean })
+schema PlaybackStarted { requestId: string }
 const Offered = Schema.Struct({ open: Schema.Boolean })
 const EarlierPresence = Schema.Struct({ present: Schema.Boolean })
 const EarlierText = Schema.Struct({ text: Schema.NullOr(Schema.String) })
 export type Tape = typeof TapeReply.Type
 export type Recorded = typeof RecordedReply.Type
+type Playback = { readonly request: string, readonly nativeRequest: string, readonly started: boolean }
 
 export error RecordingUnavailable
 
@@ -87,6 +91,7 @@ export service NoteDevice {
   readonly canTranscribe: boolean
   readonly changed: Stream.Stream<Tape>
   readonly openAsked: Stream.Stream<void>
+  readonly playbackStarts: Stream.Stream<string>
   permission(): Grant!!
   request(): Grant!!
   status(ownerDigest?: string): Tape!RecordingUnavailable
@@ -99,7 +104,8 @@ export service NoteDevice {
   transcriptionReady(audioId: string, noteId: string): boolean!!
   transcribe(window: SavedNoteWindow): string!RecordingUnavailable
   clearTranscriptAudio(): void!!
-  play(audioId: string, noteId: string, offsetMs: number): boolean!!
+  play(audioId: string, noteId: string, offsetMs: number, request: string): boolean!!
+  playbackStarted(request: string): boolean!!
   halt(): boolean!!
   canPurge(audioId: string): boolean
   purge(receipt: NotesTrashRecordingCleanup): boolean!!
@@ -149,8 +155,11 @@ export const noteDevice = Layer.effect(NoteDevice, effect {
     (remove) => sync(remove),
   )))
   const openAsked = listen<void>("openRequested", (_raw, emit) => emit(undefined))
+  const playback = createShelf<Playback | undefined>(undefined)
+  const playbackStarts = Stream.map(Stream.filter(shelfChanges(playback), (item): item is Playback => item?.started === true),
+    (item) => item.request)
   return {
-    available, onWeb: browser !== undefined, canPurge, canPlay: api !== undefined || browser !== undefined, canTranscribe, changed, openAsked,
+    available, onWeb: browser !== undefined, canPurge, canPlay: api !== undefined || browser !== undefined, canTranscribe, changed, openAsked, playbackStarts,
     permission: () => granted(browser === undefined ? read(Permission, (native) => native.permission()) : web(() => browser.permission())),
     request: () => granted(browser === undefined ? read(Permission, (native) => native.requestMicrophone()) : web(() => browser.request())),
     status: (ownerDigest?: string) => browser !== undefined ? web(() => browser.status(ownerDigest))
@@ -193,12 +202,38 @@ export const noteDevice = Layer.effect(NoteDevice, effect {
       const raw = try tryPromise({ try: (signal) => readSavedNote(window, requestId, signal), catch: absent })
       return (try decoded(Heard, raw)).text
     },
-    play: (audioId: string, noteId: string, offsetMs: number) => browser === undefined
-      ? Effect.catch(Effect.map(read(Played, (native) => native.play({ audioId, noteId, offsetMs })), ({ ok }) => ok), () => succeed(false))
-      : Effect.orElseSucceed(tryPromise(() => browser.play(audioId, noteId, offsetMs)), () => false),
-    halt: () => browser === undefined
-      ? Effect.catch(Effect.map(read(Played, (native) => native.halt()), ({ ok }) => ok), () => succeed(false))
-      : sync(() => browser.halt()),
+    effect play(audioId: string, noteId: string, offsetMs: number, request: string) {
+      const requestId = fresh()
+      playback.set({ request, nativeRequest: requestId, started: false })
+      const active = () => playback.get()?.nativeRequest === requestId
+      const started = () => {
+        const current = playback.get()
+        if (current?.nativeRequest === requestId && !current.started) playback.set({ ...current, started: true })
+      }
+      const stopWatching = api === undefined ? undefined : subscribePluginListener((active) => api.addListener("playbackStarted", (raw) => {
+        if (!active()) return
+        const report = Schema.decodeUnknownOption(PlaybackStarted)(raw)
+        if (Option.isSome(report) && report.value.requestId === requestId) started()
+      }))
+      const playing = browser === undefined
+        ? Effect.orElseSucceed(Effect.map(read(Played, (native) => active()
+            ? native.play({ audioId, noteId, offsetMs, requestId }) : Promise.resolve({ ok: false })), ({ ok }) => ok), () => false)
+        : Effect.orElseSucceed(tryPromise(() => browser.play(audioId, noteId, offsetMs, started)), () => false)
+      return try Effect.ensuring(playing, sync(() => {
+        if (active()) playback.reset()
+        stopWatching?.()
+      }))
+    },
+    playbackStarted: (request: string) => sync(() => {
+      const current = playback.get()
+      return current?.request === request && current.started
+    }),
+    effect halt() {
+      playback.reset()
+      if (browser !== undefined) return try sync(() => browser.halt())
+      const result = read(Played, (native) => native.halt()) catch () => undefined
+      return result?.ok === true
+    },
     purge: (receipt: NotesTrashRecordingCleanup) => Semaphore.withPermit(purges, effect {
       if (!canPurge(receipt.audioId)) return false
       if (browser !== undefined) {

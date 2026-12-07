@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { scheduler } from "node:timers/promises";
+import { sleepMs } from "../../lib/sleep.ts";
 import { record, text } from "./device-data.ts";
 import { locked } from "./shell.ts";
 
@@ -79,7 +79,7 @@ export async function stopServices(root: string): Promise<boolean> {
   const found = await runningServices(root);
   if (found === undefined) return false;
   await asked(found, "POST", "/stop");
-  for (let waited = 0; waited < 100 && fs.existsSync(found.file); waited += 1) await scheduler.wait(200);
+  for (let waited = 0; waited < 100 && fs.existsSync(found.file); waited += 1) await sleepMs(200);
   return true;
 }
 
@@ -114,7 +114,7 @@ async function startedServices(root: string, said: (line: string) => void): Prom
     child.unref();
     fs.closeSync(out);
     while (child.exitCode === null) {
-      await scheduler.wait(500);
+      await sleepMs(500);
       const ready = read(file);
       if (ready !== undefined && ready.pid === child.pid && await asked(ready, "GET", "/health")) return { ...ready, startedMs: Date.now() - started };
       if (Date.now() - started > 420_000) throw new Error(`the QA services did not start in 7 minutes: see ${log}`);

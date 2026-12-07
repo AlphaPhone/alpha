@@ -826,7 +826,7 @@ export class AlphaAppsStore {
         }
         break;
       }
-      default: {
+      case undefined: {
         if (patch.status !== undefined) {
           const status = normalizeTimerStatus(patch.status, next.status);
           const remaining = patch.remainingMs === undefined ? next.remainingMs : clampInt(patch.remainingMs, 0, 86_400_000);

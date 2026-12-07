@@ -11,6 +11,12 @@ holds it, offers its volumes at the start, and starts the
 > told while it loads, when it could not be read or is empty, and move or
 > copy only into a folder as I was shown it.
 
+When the owner opens New folder inside a loaded Copy to or Move to
+picker, Ask Alpha can fill the visible Name field and press Cancel in
+Launcher and standalone Files. Cancel returns to the same picker,
+folder read and selection. The name stays in that draft, and these
+controls start no storage operation. Create remains the owner's action.
+
 ### The sheet holds whether it is open, the path it shows from a volume down, its reading, and the folders and names that reading found
 
 The path is empty while the sheet shows the volumes.
@@ -66,6 +72,11 @@ pure def alwaysAnUnreadFolderShowsNothing(d: Sheet): bool =
 ```
 
 ### The destination is the folder showing, as it was last read, with the folders above it and the names in it
+
+When the owner opens Copy to or Move to in standalone Files and its destination
+folder has loaded, Ask Alpha can describe the open sheet and press its visible Cancel.
+The receipt waits for the same source folder and selection to reappear.
+The offer carries only Cancel, with no folder names or operation confirmation.
 
 ```quint
 pure def ready(d: Sheet): bool = d.open and d.trail.length() > 0 and d.reading.status == R::Loaded

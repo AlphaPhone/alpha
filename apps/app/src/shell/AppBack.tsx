@@ -1,7 +1,7 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
 import { Button, cn } from "@repo/ui";
 import { ChevronLeft } from "lucide-react";
-import { type ReactNode, createContext, use } from "react";
+import { type ReactNode, type Ref, createContext, use } from "react";
 import { type AppPage, type Shell, drawsAppBack } from "../../gen/app__shell.ts";
 import { useMachineSelector as useShellSelector } from "../../gen/app__shell.react.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
@@ -50,16 +50,17 @@ export function useFirstPageBack(alpha: Alpha): boolean {
  * unified launcher mode. `label` names it, "Back" unless the app's own header names it otherwise. `thinDestination`
  * names the next screen of an in-app Back.
  */
-export function AppBack({ alpha, className, firstPage = false, standaloneHide = false, label = "Back", thinDestination }: {
+export function AppBack({ alpha, className, firstPage = false, standaloneHide = false, label = "Back", thinDestination, ref }: {
   alpha: Alpha;
   className?: string;
   firstPage?: boolean;
   standaloneHide?: boolean;
   label?: string;
   thinDestination?: string;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   const standalone = useStandaloneAppSurface();
   const draws = useBack(alpha, firstPage ? "FirstPage" : "InnerPage");
   if (!draws || (standalone && (firstPage || standaloneHide))) return null;
-  return <Button variant="ghost" size="icon" aria-label={label} data-alpha-thin-control={thinDestination} className={cn("rounded-lg", className)} onClick={() => void alpha.back()}><ChevronLeft /></Button>;
+  return <Button variant="ghost" size="icon" aria-label={label} data-alpha-thin-control={thinDestination} ref={ref} className={cn("rounded-lg", className)} onClick={() => void alpha.back()}><ChevronLeft /></Button>;
 }

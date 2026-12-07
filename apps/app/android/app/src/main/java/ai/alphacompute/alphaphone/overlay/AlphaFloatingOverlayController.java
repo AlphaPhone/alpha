@@ -25,6 +25,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
 import android.util.DisplayMetrics;
@@ -52,6 +53,8 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import java.util.Locale;
 import java.util.Set;
+import java.util.StringJoiner;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
@@ -77,6 +80,7 @@ public final class AlphaFloatingOverlayController implements
     private static final int FALLBACK_NAV_BAR_HEIGHT_DP = 24;
     private static final long KEYGUARD_POLL_MS = 1_000L;
     static final long PENDING_EXPAND_TTL_MS = 5_000L;
+    private static final long PILL_ASSIST_WAIT_MS = 1_500L;
 
     private static final Set<String> PERMISSION_CONTROLLERS = Set.of(
         "com.android.permissioncontroller",
@@ -201,6 +205,8 @@ public final class AlphaFloatingOverlayController implements
         CONTROL_ACTIVE
     }
 
+    record PillEntry(String token, boolean startVoice, long expires) {}
+
     private static final Object INSTANCE_LOCK = new Object();
     private static volatile AlphaFloatingOverlayController instance;
 
@@ -256,6 +262,7 @@ public final class AlphaFloatingOverlayController implements
 
     private FrameLayout sheetScrim;
     private LinearLayout sheetCard;
+    private TextView hideSheetControl;
     private TextView sheetTitleView;
     private TextView sheetCollapseButton;
     private LinearLayout composerBar;
@@ -274,6 +281,7 @@ public final class AlphaFloatingOverlayController implements
     private TextView activeAssistantBubble;
     private AlphaOverlayChatClient.ScreenSnapshot capturedScreen;
     private volatile AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
+    private PillEntry pillEntry;
     private LinearLayout screenReviewRow;
     private Consumer<Boolean> pendingScreenReview;
     private Object screenFocusYield;
@@ -363,6 +371,45 @@ public final class AlphaFloatingOverlayController implements
     /** Expands the Ask Alpha sheet from {@code ROLE_ASSISTANT}, voice trigger, or external assist gesture. */
     public void expandFromAssist(String entrySource, String initialQuery, boolean startVoice) {
         expandFromAssist(initialQuery, startVoice, null);
+    }
+
+    private boolean pillVisible() {
+        return mode == Mode.PILL && rootView != null && rootView.isShown() && !isDeviceLocked();
+    }
+
+    boolean hasPillEntry(String token) {
+        return pillEntry != null && pillEntry.token().equals(token) && SystemClock.uptimeMillis() < pillEntry.expires()
+            && pillVisible();
+    }
+
+    PillEntry takePillEntry(String token) {
+        if (!hasPillEntry(token)) return null;
+        PillEntry opening = pillEntry;
+        pillEntry = null;
+        return opening;
+    }
+
+    void cancelPillEntry() {
+        pillEntry = null;
+    }
+
+    private void openPill(boolean startVoice) {
+        if (Build.VERSION.SDK_INT < 33 || !pillVisible()) {
+            expandFromAssist(null, startVoice, null);
+            return;
+        }
+        PillEntry opening = new PillEntry(UUID.randomUUID().toString(), startVoice, SystemClock.uptimeMillis() + PILL_ASSIST_WAIT_MS);
+        pillEntry = opening;
+        if (AlphaVoiceInteractionService.showFloatingScreen(appContext, opening.token())) {
+            mainHandler.postAtTime(() -> {
+                if (pillEntry != opening) return;
+                cancelPillEntry();
+                if (pillVisible()) expandFromAssist(null, startVoice, null);
+            }, opening.expires());
+        } else {
+            cancelPillEntry();
+            expandFromAssist(null, startVoice, null);
+        }
     }
 
     void expandFromAssist(String initialQuery, boolean startVoice, AlphaVoiceInteractionSession.CoreAssistVisit visit) {
@@ -494,6 +541,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void endAssist() {
+        cancelPillEntry();
         if (screenFocusYield != null) {
             screenFocusYield = null;
             updateWindowParamsForCurrentMode(false);
@@ -865,6 +913,7 @@ public final class AlphaFloatingOverlayController implements
         pillCancelButton = null;
         sheetScrim = null;
         sheetCard = null;
+        hideSheetControl = null;
         sheetTitleView = null;
         sheetCollapseButton = null;
         composerBar = null;
@@ -953,7 +1002,7 @@ public final class AlphaFloatingOverlayController implements
         pill.setElevation(dp(6));
         pill.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(28)));
         pill.setClickable(true);
-        pill.setOnClickListener(view -> expandFromAssist(null, false, null));
+        pill.setOnClickListener(view -> openPill(false));
 
         ImageView mark = new ImageView(hostContext);
         mark.setImageResource(R.drawable.app_icon);
@@ -991,7 +1040,7 @@ public final class AlphaFloatingOverlayController implements
         mic.setBackground(roundedRect(activePalette.accentTint(), activePalette.accentTint(), 0, dp(16)));
         mic.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         mic.setPadding(dp(6), dp(6), dp(6), dp(6));
-        mic.setOnClickListener(view -> expandFromAssist(null, true, null));
+        mic.setOnClickListener(view -> openPill(true));
         pill.addView(mic, new LinearLayout.LayoutParams(dp(32), dp(32)));
         pillMicButton = mic;
 
@@ -1076,13 +1125,14 @@ public final class AlphaFloatingOverlayController implements
         seeScreenChip = seeChip;
 
         TextView collapseBtn = new TextView(hostContext);
-        collapseBtn.setContentDescription("Collapse Ask Alpha");
+        collapseBtn.setContentDescription("Hide Ask Alpha");
         collapseBtn.setText("Hide");
         collapseBtn.setTextColor(activePalette.secondary());
         collapseBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         collapseBtn.setPadding(dp(10), dp(6), dp(6), dp(6));
-        collapseBtn.setOnClickListener(view -> collapseToPill());
+        collapseBtn.setOnClickListener(view -> collapseSheet());
         header.addView(collapseBtn);
+        hideSheetControl = collapseBtn;
         sheetCollapseButton = collapseBtn;
         card.addView(header);
 
@@ -1264,6 +1314,7 @@ public final class AlphaFloatingOverlayController implements
         if (inputField == null || turnInFlight) return;
         String text = inputField.getText() == null ? "" : inputField.getText().toString().trim();
         if (text.isEmpty()) return;
+        if (handleLocalSheetRequest(text)) return;
         turnInFlight = true;
         inputField.setText("");
         appendMessageBubble(true, text);
@@ -1289,6 +1340,40 @@ public final class AlphaFloatingOverlayController implements
                 visit::hasAdmittedOwnedApp, visit::run,
                 () -> yieldScreenFocus(visit));
         chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes, core);
+    }
+
+    private boolean handleLocalSheetRequest(String request) {
+        boolean hide = "Hide Ask Alpha".equalsIgnoreCase(request) || "Press Hide Ask Alpha".equalsIgnoreCase(request);
+        boolean read = "What controls are on the Ask Alpha sheet?".equalsIgnoreCase(request)
+            || "What controls are on the Ask Alpha sheet".equalsIgnoreCase(request);
+        if (!hide && !read) return false;
+        if (mode != Mode.SHEET || pendingScreenReview != null || screenFocusYield != null || keyguardHidden
+            || sensitiveHidden || isDeviceLocked() || !shownOnSheet(inputField)) return true;
+        if (hide) {
+            if (shownOnSheet(hideSheetControl) && hideSheetControl.isEnabled()) {
+                inputField.setText("");
+                hideSheetControl.performClick();
+            }
+            return true;
+        }
+        var controls = new StringJoiner(", ", "The Ask Alpha sheet shows ", ".");
+        if (shownOnSheet(seeScreenChip)) {
+            controls.add("Screen hidden".contentEquals(seeScreenChip.getText()) ? "Screen hidden"
+                : seeScreenEnabled ? "See screen (on)" : "See screen (off)");
+        }
+        if (shownOnSheet(hideSheetControl)) controls.add("Hide Ask Alpha");
+        controls.add("Message Alpha");
+        if (shownOnSheet(sheetMicButton)) controls.add("Voice dictation");
+        if (shownOnSheet(sendButton)) controls.add("Send");
+        inputField.setText("");
+        appendMessageBubble(true, request);
+        appendMessageBubble(false, controls.toString());
+        scrollToLatestMessage();
+        return true;
+    }
+
+    private static boolean shownOnSheet(View control) {
+        return control != null && control.isAttachedToWindow() && control.isShown();
     }
 
     private TextView appendMessageBubble(boolean user, String text) {

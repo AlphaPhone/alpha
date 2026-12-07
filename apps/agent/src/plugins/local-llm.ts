@@ -657,8 +657,8 @@ async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | unde
 }
 
 const menuQuestion = /^(?:what|which) menu is (?:open|visible|in front)(?: of (?:this|the|my) (?:[a-z]+ )?(?:preview|screen|view|app))?\??$/iu;
-const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can you see)(?: on (?:this|the|my) screen)?\??$/iu;
-const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:this|the|my) screen)?|what(?: is|['’]s) (?:visible )?on (?:this|the|my) screen)\??$/iu;
+const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can you see)(?: on (?:(?:this|the|my) )?screen)?\??$/iu;
+const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:(?:this|the|my) )?screen)?|what(?: is|['’]s) (?:visible )?on (?:(?:this|the|my) )?screen)\??$/iu;
 const unqualifiedQuestion = /^what (?:do|can) you see\??$/iu;
 const controlList = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
 const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
@@ -668,22 +668,76 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["browser-switcher", "Tabs"],
     ["browser-menu", "Browser menu"],
     ["browser-find", "Find in page"],
+    ["browser-library", "Browser library"],
   ])],
-  ["clock", new Map([["clock-alarm-edit", "Edit alarm"]])],
+  ["calendar", new Map([
+    ["calendar-new-event", "New event"],
+    ["calendar-calendars", "Calendars"],
+    ["Calendars", "Calendars"],
+  ])],
+  ["clock", new Map([["clock-alarm-edit", "Edit alarm"], ["clock-alarm-draft", "New alarm"], ["clock-add-city", "Add city"]])],
+  ["phone", new Map([["phone-voicemail-playback", "Voicemail playback"], ["phone-contact-details", "Contact details"]])],
+  ["contacts", new Map([
+    ["contacts-detail", "Contact details"],
+    ["contacts-new", "New contact"],
+    ["contacts-edit", "Edit contact"],
+  ])],
   ["files", new Map([
     ["files-preview-details", "File details"],
     ["files-filter", "Filter files"],
+    ["files-trash", "Trash"],
+    ["files-trash-item", "Trash item"],
+    ["files-trash-empty-review", "Empty Trash"],
+    ["files-trash-delete-review", "Delete permanently"],
+    ["files-selection", "File selection"],
+    ["files-selection-empty", "File selection"],
+    ["files-selection-single", "File selection"],
+    ["files-selection-details", "File details"],
+    ["files-copy-to", "Copy to"],
+    ["files-move-to", "Move to"],
+    ["files-scan-document", "Scan document"],
+    ["files-scan-text", "Scan text"],
+    ["files-scan-searchable-review", "Review text"],
+    ["files-destination-folder-draft", "New folder"],
   ])],
-  ["inbox", new Map([["inbox-list", "Message list"], ["inbox-message", "Message details"]])],
+  ["inbox", new Map([["inbox-list", "Message list"], ["inbox-list-unreachable", "Gmail connection error"], ["inbox-message", "Message details"], ["inbox-search", "Search mail"], ["inbox-attachment", "Attachment"], ["inbox-options", "Mail options"]])],
+  ["messages", new Map([["messages-new", "New message"], ["messages-conversation", "Conversation"], ["messages-attachments", "Attachments"]])],
   ["maps", new Map([
+    ["maps-search", "Map search"],
+    ["maps-credits", "Map credits"],
     ["maps-place", "Place details"],
     ["maps-place-name", "Rename place"],
     ["maps-directions", "Directions"],
   ])],
+  ["notes", new Map([
+    ["notes-options", "Notes options"],
+    ["notes-editor-actions", "Note actions"],
+    ["notes-detail-actions", "Note actions"],
+    ["notes-checklist-draft", "Checklist"],
+    ["notes-share", "Share"],
+    ["notes-voice-note", "Voice note"],
+    ["notes-voice-playback", "Voice note"],
+    ["notes-voice-transcribing", "Voice transcription"],
+    ["notes-voice-transcript-review", "Review transcript"],
+    ["notes-selection-empty", "Select notes"],
+    ["notes-selection", "Select notes"],
+    ["notes-folder-rename", "Rename folder"],
+    ["notes-previous-list", "Previous notes"],
+    ["notes-previous-note", "Previous note"],
+    ["notes-trash", "Recently deleted"],
+  ])],
   ["photos", new Map([
     ["photos-crop", "Crop photo"],
+    ["photos-clip-viewer", "Video"],
+    ["photos-clip-editor", "Edit video"],
     ["photos-albums-tools", "Photos tools"],
+    ["photos-album-tools", "Photos tools"],
+    ["photos-selection-tools", "Photos tools"],
+    ["photos-selection", "Select items"],
+    ["photos-selected-items", "Select items"],
+    ["photos-add-to-album", "Add to album"],
     ["photos-new-album", "New album"],
+    ["photos-rename-album", "Rename album"],
     ["photos-photo-info", "Photo info"],
     ["photos-video-info", "Video info"],
   ])],
@@ -691,12 +745,46 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-sound", "Sound"],
     ["settings-battery", "Battery"],
     ["settings-notifications", "Notifications"],
+    ["settings-display", "Display"],
+    ["settings-network", "Network"],
+    ["settings-privacy-notifications", "Notifications"],
+    ["settings-privacy", "Privacy"],
+    ["settings-privacy-calendar", "Calendar"],
+    ["settings-privacy-inbox", "Inbox"],
     ["settings-activity", "Agent activity"],
     ["settings-app-permissions", "App permissions"],
+    ["settings-os-themes", "Themes & navigation"],
+    ["settings-os-notifications", "Notifications"],
+    ["settings-os-phone-use", "Phone Use"],
+    ["settings-os-focus-preview", "Preview: Focus Mode"],
+    ["settings-os-recording-preview", "Preview: Recording Mode"],
+    ["settings-os-sandboxed-play", "Sandboxed Play"],
+  ])],
+  ["slack", new Map([["slack-thread", "Thread"]])],
+  ["telegram", new Map([
+    ["telegram-chat", "Chat"],
+    ["telegram-chat-options", "Chat options"],
+    ["telegram-chat-search", "Search in chat"],
+    ["telegram-new-chat", "New chat"],
+    ["telegram-profile", "Profile"],
+    ["telegram-file", "File"],
+  ])],
+  ["wallet", new Map([
+    ["wallet-sections", "Wallet sections"],
+    ["wallet-add-pass", "Add to Passes"],
   ])],
   ["workflows", new Map([
+    ["workflows-digests", "Scheduled digests"],
+    ["workflows-digest-draft", "Schedule digest"],
     ["workflows-run-details", "Run details"],
     ["workflows-run-history", "Run history"],
+    ["workflows-clock-alarms", "Clock alarms"],
+    ["workflows-filters", "Filter workflows"],
+    ["workflows-step-input-options", "Input from"],
+    ["workflows-step-operation-options", "Step"],
+    ["workflows-save-review", "Review workflow"],
+    ["workflows-generated-draft", "Generated workflow draft"],
+    ["workflows-drafting", "Drafting workflow"],
   ])],
 ]);
 
@@ -706,11 +794,23 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
   const panel = title === screen.text ? title : undefined;
   const fileMenu = screen.view === "files" && screen.layer === "files-preview-options" ? "File actions" : undefined;
   if (askingMenu) {
-    const menu = panel === "Browser menu" || panel === "Photos tools" ? panel : fileMenu;
+    const menu = panel === "Browser menu" || panel === "Photos tools" || panel === "Chat options"
+      || panel === "Notes options" || panel === "Note actions" ? panel : fileMenu;
     return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   }
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
-  const labels = screen.controls.map(({ label, disabled }) => disabled ? `${label} (disabled)` : label);
+  const phoneUse = panel === "Phone Use" && screen.layer === "settings-os-phone-use";
+  const sandboxedPlay = panel === "Sandboxed Play" && screen.layer === "settings-os-sandboxed-play";
+  const notifications = panel === "Notifications" && screen.layer === "settings-os-notifications";
+  const labels = screen.controls.map(({ label, role, value, disabled }) => {
+    const state = (notifications || phoneUse) && role === "toggle" && (value === "on" || value === "off") ? value
+      : ((panel === "Themes & navigation" || notifications || phoneUse) && role === "option"
+        || panel === "Wallet sections" && role === "tab") ? value === "selected" ? "selected" : "not selected" : undefined;
+    if (!disabled) return state === undefined ? label : `${label} (${state})`;
+    if (sandboxedPlay && (label === "Installing…" || label === "Installed in /data/app")) return label;
+    if (phoneUse || sandboxedPlay) return `${label} (${state === undefined ? "" : `${state}, `}owner control)`;
+    return `${label} (disabled)`;
+  });
   const scene = album ? "A photo album is open in Photos."
     : fileMenu === undefined ? `The current view is ${view}.` : `I can see the ${fileMenu} menu in ${view}.`;
   const listed = labels.length > 0 ? `I can see ${controlList.format(labels)}.` : undefined;
@@ -801,7 +901,7 @@ async function exactScreenTool(
   if (command === undefined || !offersNamedScreenAction(proposals[0], command.type)) return undefined;
   const operation = turn.admit(command)?.operation;
   if (operation?.type !== command.type || operation.label !== command.label) return undefined;
-  const id = `${EXACT_SCREEN_CALL}${randomUUID()}`;
+  const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
   calls.set(turn, { id, operation });
   return {
     text: "", finishReason: "tool_calls",
