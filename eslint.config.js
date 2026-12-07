@@ -145,8 +145,8 @@ export default withWorkspaceBarrels(defineConfig(
         { type: "package", pattern: ["packages/*", "apps/*"], capture: ["name"] },
         { type: "studio", pattern: "vibestack/studio" },
         { type: "tool", pattern: "vibestack" },
-        { type: "script", pattern: "scripts" },
-        { type: "root-test", pattern: "test" },
+        { type: "script", pattern: "scripts", partialMatch: false },
+        { type: "root-test", pattern: "test", partialMatch: false },
       ],
     },
     rules: {
