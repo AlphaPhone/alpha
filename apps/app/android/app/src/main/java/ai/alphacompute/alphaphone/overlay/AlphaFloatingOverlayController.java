@@ -1391,10 +1391,10 @@ public final class AlphaFloatingOverlayController implements
         String literal = request.substring(separator + 1);
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
         EditText composer = visit.field();
-        if (literal.isBlank() || !composerCanBeFilled(visit) || !TextUtils.equals(composer.getText(), request)) return true;
+        if (literal.isBlank() || !seeScreenEnabled || !currentComposer(visit) || !TextUtils.equals(composer.getText(), request)) return true;
         var window = composer.getWindowToken();
         composer.setText(literal);
-        if (!composerCanBeFilled(visit) || composer.getWindowToken() != window) return true;
+        if (!seeScreenEnabled || !currentComposer(visit) || composer.getWindowToken() != window) return true;
         if (!TextUtils.equals(composer.getText(), literal)) {
             composer.setText(request);
             composer.setSelection(composer.length());
@@ -1406,11 +1406,11 @@ public final class AlphaFloatingOverlayController implements
         return true;
     }
 
-    private boolean composerCanBeFilled(ComposerVisit visit) {
+    private boolean currentComposer(ComposerVisit visit) {
         var composer = visit.field();
         var sheet = visit.sheet();
         var assist = visit.assist();
-        return mode == Mode.SHEET && seeScreenEnabled && !turnInFlight && pendingScreenReview == null && screenFocusYield == null
+        return mode == Mode.SHEET && !turnInFlight && pendingScreenReview == null && screenFocusYield == null
             && pendingLeasePackage.isEmpty() && !keyguardHidden && !sensitiveHidden && !isDeviceLocked()
             && visit.presentation() != null && visit.presentation() == sheetPresentation
             && assist == coreAssistVisit && (assist == null || assist.open()) && sheet == sheetCard && composer == inputField
@@ -1422,7 +1422,8 @@ public final class AlphaFloatingOverlayController implements
         boolean hide = "Hide Ask Alpha".equalsIgnoreCase(request) || "Press Hide Ask Alpha".equalsIgnoreCase(request);
         boolean read = "What controls are on the Ask Alpha sheet?".equalsIgnoreCase(request)
             || "What controls are on the Ask Alpha sheet".equalsIgnoreCase(request);
-        if (!hide && !read) return false;
+        boolean pressSharing = "Press See screen".equalsIgnoreCase(request);
+        if (!hide && !read && !pressSharing) return false;
         if (mode != Mode.SHEET || pendingScreenReview != null || screenFocusYield != null || keyguardHidden
             || sensitiveHidden || isDeviceLocked() || !shownOnSheet(inputField)) return true;
         if (hide) {
@@ -1430,6 +1431,19 @@ public final class AlphaFloatingOverlayController implements
                 inputField.setText("");
                 hideSheetControl.performClick();
             }
+            return true;
+        }
+        if (pressSharing) {
+            var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
+            TextView chip = seeScreenChip;
+            if (!currentComposer(visit) || !shownOnSheet(chip) || !chip.isEnabled()
+                || chip.getWindowToken() != visit.field().getWindowToken()) return true;
+            boolean shared = seeScreenEnabled;
+            chip.performClick();
+            if (!currentComposer(visit) || chip != seeScreenChip || shared == seeScreenEnabled) return true;
+            visit.field().setText("");
+            appendMessageBubble(false, seeScreenEnabled ? "See screen is on." : "See screen is off.");
+            scrollToLatestMessage();
             return true;
         }
         var controls = new StringJoiner(", ", "The Ask Alpha sheet shows ", ".");

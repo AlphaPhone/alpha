@@ -91,6 +91,23 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(2, messages.getChildCount());
             assertEquals("Filled Message Alpha.", ((TextView) messages.getChildAt(1)).getText());
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+
+            composer.setText("Press See screen");
+            assertTrue(send.performClick());
+            assertEquals("Screen off", sharing.getText());
+            assertEquals("", composer.getText().toString());
+            assertEquals("See screen is off.", ((TextView) messages.getChildAt(2)).getText());
+
+            composer.setText(protectedCommand);
+            assertTrue(send.performClick());
+            assertEquals(protectedCommand, composer.getText().toString());
+            assertEquals(3, messages.getChildCount());
+
+            composer.setText("Press See screen");
+            assertTrue(send.performClick());
+            assertEquals("See screen", sharing.getText());
+            assertEquals("See screen is on.", ((TextView) messages.getChildAt(3)).getText());
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
         }
     }
 }
