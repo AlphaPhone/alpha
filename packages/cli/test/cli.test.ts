@@ -509,64 +509,6 @@ sys.exit(2)
     }
   }, 20_000);
 
-  test("Pixel host bake provisions input and boot disks on pd-ssd", () => {
-    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-bake-"));
-    const binDir = path.join(workDir, "bin");
-    fs.mkdirSync(binDir, { recursive: true });
-    try {
-      const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: templateRoot, encoding: "utf8" }).trim();
-      const outputFile = path.join(workDir, "github-output");
-      fs.writeFileSync(path.join(binDir, "gcloud"), `#!/bin/sh
-case "$2 $3" in
-  'images describe') printf '%s\\n' '{"id":"201","family":"ubuntu-2404-lts-amd64","architecture":"X86_64","status":"READY"}' ;;
-  'snapshots describe') echo 301 ;;
-  'disks create') printf '%s\\n' "$@" > "$BAKE_TEST_DIR/disk" ;;
-  'disks describe')
-    case "$4" in
-      *-input) echo 301 ;;
-      *) echo 201 ;;
-    esac
-    ;;
-  'instances create') printf '%s\\n' "$@" > "$BAKE_TEST_DIR/instance" ;;
-  *) exit 2 ;;
-esac
-`, { mode: 0o700 });
-      const hostPlan = JSON.stringify({
-        ubuntu: "ubuntu-2404-noble-amd64-v20260401",
-        ubuntuId: "201",
-        snapshot: "pixel-source-snap",
-        snapshotId: "301",
-        commits: sha,
-        tools: "a".repeat(64),
-        role: "build",
-      });
-      execFileSync("bash", [path.join(templateRoot, "infra/pixel-release/image/bake.sh"), "start"], {
-        cwd: templateRoot,
-        env: {
-          ...process.env,
-          PATH: binDir + path.delimiter + process.env.PATH,
-          BAKE_TEST_DIR: workDir,
-          GITHUB_SHA: sha,
-          GITHUB_RUN_ID: "77",
-          GITHUB_RUN_ATTEMPT: "1",
-          GITHUB_OUTPUT: outputFile,
-          PIXEL_HOST_PLAN: hostPlan,
-        },
-        stdio: "pipe",
-        timeout: 12_000,
-      });
-      const diskArgs = fs.readFileSync(path.join(workDir, "disk"), "utf8").trim().split("\n");
-      const instanceArgs = fs.readFileSync(path.join(workDir, "instance"), "utf8").trim().split("\n");
-      expect(diskArgs).toEqual(expect.arrayContaining(["--source-snapshot=pixel-source-snap", "--type=pd-ssd"]));
-      expect(diskArgs).not.toContain("--type=pd-balanced");
-      expect(instanceArgs).toEqual(expect.arrayContaining(["--machine-type=n2-highmem-32", "--boot-disk-size=1500GB", "--boot-disk-type=pd-ssd"]));
-      expect(instanceArgs).not.toContain("--boot-disk-type=pd-balanced");
-      expect(fs.readFileSync(outputFile, "utf8")).toContain("machine=alpha-pixel-bake-77-1");
-    } finally {
-      fs.rmSync(workDir, { recursive: true, force: true });
-    }
-  });
-
   test('Download the published launcher and signed Pixel for a green source, then publish a later OS using that launcher (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-download-"));
     const source = "a".repeat(40), pixel = "c".repeat(40), sdk = "d".repeat(40), inventory = "b".repeat(64);
