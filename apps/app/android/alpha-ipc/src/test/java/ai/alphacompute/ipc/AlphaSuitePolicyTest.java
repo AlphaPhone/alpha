@@ -134,6 +134,15 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(wallet, receive.replace("Close receive", "Copy Ethereum address")));
         assertNull(ThinNotesObservation.offer(wallet, receive.replace("\"id\"", "\"value\"")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(wallet.app(), ThinNotesObservation.ACTION), receive));
+
+        var transfer = details.replace("wallet-pass-detail", "wallet-transfer-draft").replace("Close pass", "Close transfer draft");
+        var drafting = ThinNotesObservation.offer(wallet, transfer);
+        assertNotNull(drafting);
+        assertEquals("Send", drafting.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(close, "button", "Close transfer draft", null, false)), drafting.controls());
+        assertNull(ThinNotesObservation.offer(wallet, transfer.replace("Close transfer draft", "Review")));
+        assertNull(ThinNotesObservation.offer(wallet, transfer.replace("\"id\"", "\"value\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(wallet.app(), ThinNotesObservation.ACTION), transfer));
     }
 
     @Test public void admitsOnlyTheFixedActionsForTheSignedPhotosSelectionAndAlbumChooser() {

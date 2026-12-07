@@ -284,7 +284,8 @@ export function Wallet({ runtime, alpha }: WalletProps) {
         </TabsContent>
       </Tabs>
       {state.receiving && <Receive ledger={held} offered={alone && activeTab === "crypto" && under.state.stage === "Closed"} />}
-      {state.custody !== "SignInRequired" && (under.state.stage === "Writing" || under.state.stage === "Asking") && <Send ledger={held} sending={under} />}
+      {state.custody !== "SignInRequired" && (under.state.stage === "Writing" || under.state.stage === "Asking")
+        && <Send ledger={held} sending={under} offerClose={alone && activeTab === "crypto" && !state.receiving} />}
       {state.custody !== "SignInRequired" && (under.state.stage === "Opening" || under.state.stage === "Reviewing" || under.state.stage === "Stale" || (under.state.stage === "Deciding" && under.state.approving)) && <Review sending={under} />}
     </section>
   );

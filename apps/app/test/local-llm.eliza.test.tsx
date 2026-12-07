@@ -171,6 +171,11 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         operation: { type: "screen_press", label: "Close receive" },
       },
       {
+        text: "Press Close transfer draft", view: "wallet", layer: "wallet-transfer-draft",
+        controls: [{ role: "button", label: "Close transfer draft" }],
+        operation: { type: "screen_press", label: "Close transfer draft" },
+      },
+      {
         text: "Press Retry map", view: "maps", layer: "maps-browse",
         controls: [{ role: "button", label: "Search" }, { role: "button", label: "Retry map" }],
         operation: { type: "screen_press", label: "Retry map" },
@@ -811,6 +816,8 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Pass details is open in Wallet. I can see Close pass." },
         { view: "wallet", layer: "wallet-receive", title: "Receive", button: "Close receive",
           reply: "Receive is open in Wallet. I can see Close receive." },
+        { view: "wallet", layer: "wallet-transfer-draft", title: "Send", button: "Close transfer draft",
+          reply: "Send is open in Wallet. I can see Close transfer draft." },
         { view: "settings", layer: "settings-os-notifications", title: "Notifications", button: "Back",
           options: [{ role: "toggle" as const, label: "Notification summaries", value: "on" },
             { role: "toggle" as const, label: "Smart bundles", value: "off" },

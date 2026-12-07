@@ -28,7 +28,11 @@ export type SheetContentProps = Omit<ComponentProps<typeof DialogPrimitive.Conte
   /** Names a close button beside the title; leave out where the sheet's own actions close it. */
   closeLabel?: string;
   /** Attaches a reference or a screen-action marker to the close button beside the title. */
-  closeButtonProps?: Pick<ComponentProps<typeof Button>, "ref"> & { "data-alpha-thin-control"?: string; "data-screen-press-receipt"?: string };
+  closeButtonProps?: Pick<ComponentProps<typeof Button>, "ref"> & {
+    "data-alpha-thin-control"?: string;
+    "data-screen-press-receipt"?: string;
+    "data-consequence"?: "none";
+  };
 };
 
 const panelLook = "gap-3 border-t border-border/60 bg-popover px-5 pt-7 pb-[max(--spacing(9.5),var(--alpha-safe-bottom))] text-popover-foreground shadow-lift in-data-[alpha-covered]:pt-6 in-data-[alpha-covered]:pb-4 in-data-[alpha-native-keyboard=true]:pt-6 in-data-[alpha-native-keyboard=true]:pb-4 dark:border-border dark:shadow-lift-dark";

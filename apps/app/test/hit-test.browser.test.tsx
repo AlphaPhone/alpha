@@ -6894,11 +6894,30 @@ describe("Browser hit-test", () => {
 
     const beforeSheet = thinOffer()?.controls.find(({ label }) => label === "Passes & Cards")?.id;
     expect(beforeSheet).toBeDefined();
-    await page.getByRole("button", { name: "Send", exact: true }).click();
-    await expect.element(page.getByRole("textbox", { name: "Recipient", exact: true })).toBeVisible();
+    // spec/app/wallet/transfer.md, "The send form opens when nothing else is under way, and closes without asking anything"
+    const sendButton = page.getByRole("button", { name: "Send", exact: true });
+    const transferDraft = page.getByRole("dialog", { name: "Send", exact: true });
+    const recipient = transferDraft.getByRole("textbox", { name: "Recipient", exact: true });
+    await sendButton.click();
+    await expect.element(recipient).toHaveValue("");
+    expect(thinBridge()?.perform(beforeSheet ?? "")).toBe("refused");
+    expect(thinOffer()).toMatchObject({ layer: "wallet-transfer-draft", controls: [{ role: "button", label: "Close transfer draft", id: expect.any(String) }] });
+    await actThin("Close transfer draft");
+    await expect.element(transferDraft).not.toBeInTheDocument();
+    expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
+    await sendButton.click();
+    await expect.element(recipient).toBeVisible();
+    const blankClose = thinOffer()?.controls[0]?.id ?? "";
+    await recipient.fill("Owner private recipient fixture");
+    await transferDraft.getByRole("textbox", { name: "Amount", exact: true }).fill("1");
+    await expect.element(transferDraft.getByRole("button", { name: "Review", exact: true })).toBeEnabled();
+    expect(thinBridge()?.perform(blankClose)).toBe("refused");
     expect(thinOffer()).toBeUndefined();
     expect(seeScreen(document)?.controls).toEqual([]);
-    expect(thinBridge()?.perform(beforeSheet ?? "")).toBe("refused");
+    await expect.element(recipient).toHaveValue("Owner private recipient fixture");
+    await transferDraft.getByRole("button", { name: "Close transfer draft", exact: true }).click();
+    await expect.element(transferDraft).not.toBeInTheDocument();
+    expect(world.wallet.askings).toEqual([]);
     expect(world.wallet.operations).toEqual([]);
   }, 30_000);
 
@@ -6981,6 +7000,23 @@ describe("Browser hit-test", () => {
     await expect.element(crypto).toHaveAttribute("aria-selected", "true");
     expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
     expect(world.settings.copied).toEqual([]);
+
+    // spec/app/wallet/transfer.md, "The send form opens when nothing else is under way, and closes without asking anything"
+    await page.getByRole("region", { name: "Ask Alpha", exact: true }).getByRole("button", { name: "Minimize chat", exact: true }).click();
+    await page.getByRole("region", { name: "Wallet", exact: true }).getByRole("button", { name: "Send", exact: true }).click();
+    const transferDraft = page.getByRole("dialog", { name: "Send", exact: true });
+    const transferDock = transferDraft.getByRole("region", { name: "Ask Alpha", exact: true });
+    await expect.element(transferDraft.getByRole("textbox", { name: "Recipient", exact: true })).toHaveValue("");
+    await transferDock.getByRole("button", { name: "Open conversation", exact: true }).click();
+    await ask("wallet-close-transfer-draft", { type: "screen_press", label: "Close transfer draft" });
+    expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
+      view: "wallet", layer: "wallet-transfer-draft", text: "Send", controls: [{ role: "button", label: "Close transfer draft" }],
+    } });
+    await expect.element(transferDraft).not.toBeInTheDocument();
+    await expect.element(crypto).toHaveAttribute("aria-selected", "true");
+    expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
+    expect(world.wallet.askings).toEqual([]);
+    expect(world.wallet.operations).toEqual([]);
   }, 30_000);
 
   async function walletPassDetail(standalone: boolean) {

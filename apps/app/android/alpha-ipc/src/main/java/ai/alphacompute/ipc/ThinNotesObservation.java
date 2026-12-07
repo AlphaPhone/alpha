@@ -54,6 +54,7 @@ public final class ThinNotesObservation {
     private static final String WALLET_ADD_PASS = "wallet-add-pass";
     private static final String WALLET_PASS_DETAIL = "wallet-pass-detail";
     private static final String WALLET_RECEIVE = "wallet-receive";
+    private static final String WALLET_TRANSFER_DRAFT = "wallet-transfer-draft";
     private static final Map<String, Integer> WALLET_PASS_TEXT_LIMITS = Map.of("Pass title", 120, "Issuer", 100, "Subtitle", 140);
     private static final List<String> WALLET_TABS = List.of("Crypto", "Passes & Cards");
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
@@ -297,13 +298,14 @@ public final class ThinNotesObservation {
                 return new Offer(revision.longValue(), layer, List.of(new Control(id, "button", "Close calendars", null, false)), "Calendars");
             }
             if (wallet || WALLET_SECTIONS.equals(layer) || WALLET_ADD_PASS.equals(layer)
-                    || WALLET_PASS_DETAIL.equals(layer) || WALLET_RECEIVE.equals(layer)) {
+                    || WALLET_PASS_DETAIL.equals(layer) || WALLET_RECEIVE.equals(layer) || WALLET_TRANSFER_DRAFT.equals(layer)) {
                 if (!wallet || !APP_ACTION.equals(profile.carrier())) return null;
                 return switch (layer) {
                     case WALLET_SECTIONS -> walletSections(revision.longValue(), controls);
                     case WALLET_ADD_PASS -> walletAddPass(revision.longValue(), controls);
                     case WALLET_PASS_DETAIL -> walletCloseOnly(revision.longValue(), layer, controls, "Close pass", "Pass details");
                     case WALLET_RECEIVE -> walletCloseOnly(revision.longValue(), layer, controls, "Close receive", "Receive");
+                    case WALLET_TRANSFER_DRAFT -> walletCloseOnly(revision.longValue(), layer, controls, "Close transfer draft", "Send");
                     default -> null;
                 };
             }
