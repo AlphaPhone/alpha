@@ -181,14 +181,19 @@ public final class RemoteVoiceCloudPlugin extends CorePluginProxy {
     }
 
     private void recognizeSavedNote(IAlphaPlatformBroker broker, String request, NativeSavedNoteAudio.Window owned, PluginCall call) throws Exception {
-        byte[] wav = owned.wav();
+        if (!(owned instanceof NativeSavedNoteAudio.Samples samples)) {
+            if (!owned.current().getAsBoolean()) throw new IOException();
+            call.resolve(new JSObject().put("text", ""));
+            return;
+        }
+        byte[] wav = samples.wav();
         try {
-            if (!owned.current().getAsBoolean() || !SavedNoteSpeech.admits(getContext().getPackageName(), request, wav.length)) throw new IOException();
+            if (!samples.current().getAsBoolean() || !SavedNoteSpeech.admits(getContext().getPackageName(), request, wav.length)) throw new IOException();
             try (var payload = PfdStreams.pipe(wav)) {
                 String reply = broker.transcribeSavedNoteWindow(request, payload.bodyFd(), wav.length, new IAlphaSavedNoteVisit.Stub() {
-                    @Override public boolean current() { return owned.current().getAsBoolean(); }
+                    @Override public boolean current() { return samples.current().getAsBoolean(); }
                 });
-                if (!owned.current().getAsBoolean()) throw new IOException();
+                if (!samples.current().getAsBoolean()) throw new IOException();
                 resolveCoreReply(call, reply);
             }
         } finally {
