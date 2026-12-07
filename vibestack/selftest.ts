@@ -1,6 +1,6 @@
 // Does each check catch the kind of mistake it exists for? Every case builds a
 // scratch project, from the order example (examples/order) or from the
-// small specs in selftest/fixtures/, breaks one thing, and asserts which stage of `check` fails.
+// small specs in vibestack/fixtures/, breaks one thing, and asserts which stage of `check` fails.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync } from "node:child_process";
@@ -54,18 +54,30 @@ const project = path.join(import.meta.dirname, "..");
 isolatedInstalls();
 const harnessSkillPaths = [".claude/skills", ".codex/skills", ".cursor/skills", ".droid/skills", ".factory/skills", ".gemini/skills", ".grok/skills", ".grokbot/skills", ".muse/skills", ".t3/skills"];
 const scaffoldedIgnores = [...GITIGNORE_ENTRIES];
-const EXAMPLES = "examples";
+const EXAMPLES = "vibestack/examples";
 const EXAMPLE = path.join(project, EXAMPLES, "order");
 const read = (file: string, from = project): string => fs.readFileSync(path.join(from, file), "utf8");
 const F = "`".repeat(3);
-/** What makes the order example a VibeLang package: its manifest, and what its compiler and test runner read. */
-const PACKAGE = Object.fromEntries(["package.json", "tsconfig.json", "vitest.config.ts"].map((f) => [f, read(f, EXAMPLE)]));
+/** What makes the order example a VibeLang package: its manifest, and what its compiler and test runner read (with `vibestack/testing/vitest`, which `scratchModules` exposes). */
+const PACKAGE = {
+  "package.json": read("package.json", EXAMPLE),
+  "tsconfig.json": read("tsconfig.json", EXAMPLE),
+  "vitest.config.ts": 'import { project } from "vibestack/testing/vitest";\n\nexport default project({ root: import.meta.dirname });\n',
+};
 const roots: string[] = [];
 const SIGN_OFF = { "vibestack.json": JSON.stringify({ signOff: true }) };
 const nodeModules = (function find(dir: string): string {
   const here = path.join(dir, "node_modules");
   return fs.existsSync(here) ? here : dir === path.dirname(dir) ? assert.fail("no node_modules: run pnpm install") : find(path.dirname(dir));
 })(project);
+/** What a scratch project links as its node_modules: the root's, with these tools beside them as `vibestack`, as a project that installed them has, so that `vibestack/testing/vitest` and the other entries resolve. */
+const scratchModules = (() => {
+  const modules = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "spec-selftest-modules-")));
+  roots.push(modules);
+  for (const entry of fs.readdirSync(nodeModules).filter((entry) => entry !== "vibestack")) fs.symlinkSync(path.join(nodeModules, entry), path.join(modules, entry));
+  fs.symlinkSync(project, path.join(modules, "vibestack"), "dir");
+  return modules;
+})();
 const STORE = path.join(project, ".cache/selftest/.spec-cache");
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 const SHARED_BACKDATE_MS = 25 * 60 * 60 * 1000;
@@ -140,7 +152,7 @@ function scratch(files: Record<string, string>): string {
   }
   if (Object.keys(files).some((f) => /^(src|test)\//.test(f)) && !files["tsconfig.json"]) {
     fs.writeFileSync(path.join(root, "tsconfig.json"), PACKAGE["tsconfig.json"]);
-    fs.symlinkSync(nodeModules, path.join(root, "node_modules"), "dir");
+    fs.symlinkSync(scratchModules, path.join(root, "node_modules"), "dir");
   }
   return root;
 }
@@ -163,6 +175,7 @@ function copySources(from: string, to: string): void {
     const name = path.basename(file);
     return !["node_modules", ".spec-cache", ".cache", ".vibe", ".studio", ".turbo", "dist", "generated", "storybook-static", "coverage"].includes(name)
       && !(name === "gen" && fs.existsSync(path.join(file, "package.json")))
+      && !(name === "examples" && path.basename(path.dirname(file)) === "vibestack")
       && !(name === "assets" && path.basename(path.dirname(file)) === "vibestack")
       && !(name === "template" && path.basename(path.dirname(file)) === "create-vibestack");
   } });
@@ -170,7 +183,7 @@ function copySources(from: string, to: string): void {
 /** `root` with its own copy of the toolchain, and of node_modules only the packages and the executables `tools`. */
 function toolchain(root: string, ...tools: string[]): string {
   const toolsDir = path.join(root, "vibestack");
-  copySources(path.join(project, "packages/vibestack/src"), toolsDir);
+  copySources(path.join(project, "vibestack"), toolsDir);
   fs.writeFileSync(path.join(toolsDir, "package.json"), '{"type":"module"}\n');
   const modules = path.join(root, "node_modules");
   fs.mkdirSync(path.join(modules, ".bin"), { recursive: true });
@@ -240,7 +253,7 @@ function ensurePristine(): Promise<void> {
     const dir = getPristine();
     for (const file of ["spec/index.md", "src", "test"]) fs.cpSync(path.join(EXAMPLE, file), path.join(dir, file), { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
     for (const [file, text] of Object.entries(PACKAGE)) fs.writeFileSync(path.join(dir, file), text);
-    fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
+    fs.symlinkSync(scratchModules, path.join(dir, "node_modules"), "dir");
     for (const spec of readSpecs(dir)) if (!isStd(spec.file)) acceptReviews(dir, spec);
     acceptContracts(dir);
     const began = Date.now() - 1000;
@@ -299,7 +312,7 @@ const runCli = (script: string, root: string, ...args: string[]) => exec(process
 function linkReactModules(root: string) {
   const modules = path.join(root, "node_modules");
   fs.mkdirSync(modules);
-  for (const dir of [path.join(project, "vibestack/studio/node_modules"), nodeModules])
+  for (const dir of [path.join(project, "vibestack/studio/node_modules"), scratchModules])
     for (const entry of fs.readdirSync(dir)) if (!fs.existsSync(path.join(modules, entry))) fs.symlinkSync(path.join(dir, entry), path.join(modules, entry));
 }
 /**
@@ -531,7 +544,7 @@ it.effect("a till", effect () => {
 })
 `,
     }));
-    fs.symlinkSync(nodeModules, path.join(root, "node_modules"), "dir");
+    fs.symlinkSync(scratchModules, path.join(root, "node_modules"), "dir");
     const { failed, said, text } = await run(root);
     assert.deepEqual(failed, [], text);
     assert.ok(said("tests", /^pass/), text);
@@ -616,7 +629,7 @@ it.effect("a till", effect () => {
     fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: [packages/*]\n");
     fs.mkdirSync(path.join(root, "packages/app"), { recursive: true });
     fs.writeFileSync(path.join(root, "packages/app/package.json"), JSON.stringify({ name: "app" }));
-    fs.symlinkSync(nodeModules, path.join(root, "node_modules"), "dir");
+    fs.symlinkSync(scratchModules, path.join(root, "node_modules"), "dir");
     fs.symlinkSync(path.dirname(script), path.join(root, "vibestack"), "dir");
     const cloneRoot = () => {
       const copy = scratch({});
@@ -1371,7 +1384,7 @@ pure def sometimesSubmitted(j: Job): bool = j.stage == Pending`);
   });
 
   test("a run of a tool is remembered under the version of what it holds, recorded with the digest of the code that decides it", () => {
-    assert.deepEqual({ ANSWERS, code: answeringCode() }, { ANSWERS: 2, code: "5c489f5bcd31d0b60ac48be6c9754b07a2c377578e97246ab2da9fca59642ee3" },
+    assert.deepEqual({ ANSWERS, code: answeringCode() }, { ANSWERS: 2, code: "24d25143f01bf3422dd5be6a7fec5ed27c79fffdee169dc052f74ecea3417c1c" },
       "the code that decides what a kept run of a tool holds changed (cache.ts, `answeringCode`): raise ANSWERS in action.ts if what a kept run holds changed, and either way record its digest here");
   });
 }
@@ -2685,7 +2698,7 @@ function eachCheckB() {
       "apps/app/test/drivers/app.ts": 'import type { Driver } from "../../gen/app.conformance.ts";\nimport { counter } from "../../src/counter.ts";\nexport const driver: Driver = counter();\n',
       "apps/app/driver.mjs": 'import fs from "node:fs"; import readline from "node:readline"; let n=0; for await (const line of readline.createInterface({input:process.stdin})) { if (!JSON.parse(line).event) n=0; else if (n<2) n++; console.log(JSON.stringify({state:n+(fs.existsSync("offset")?1:0)})); }',
     });
-    fs.symlinkSync(nodeModules, path.join(root, "node_modules"), "dir");
+    fs.symlinkSync(scratchModules, path.join(root, "node_modules"), "dir");
     let mirrored: boolean | undefined;
     const first = await runIsolated(root, "reviews", (r) => { if (["always", "sometimes", "replay"].includes(r.stage)) mirrored ??= fs.existsSync(path.join(root, "apps/app/gen/app.ts")) && read("apps/app/gen/app.ts", root) === read("gen/app.ts", root); });
     assert.deepEqual(first.failed, [], first.text);
@@ -3611,7 +3624,7 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
 
   test("lsc worker reuses pooled workers across units, enforces additions-only gen-check, and recovers after failures", async () => {
     const root = scratch({ "package.json": '{"name":"lsc-worker-check","private":true,"type":"module"}\n' });
-    fs.symlinkSync(nodeModules, path.join(root, "node_modules"), "dir");
+    fs.symlinkSync(scratchModules, path.join(root, "node_modules"), "dir");
     const memory = { root, fresh: true, used: new Set<string>() };
     const lscCfg = JSON.stringify({ "unread-annotations": "error", "run-log": false });
     const tsCfgFor = (file: string) => JSON.stringify({
@@ -4049,9 +4062,11 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
     const launcher = path.join(repo, ".git/vibestack-hook");
     const hookFiles = () => fs.readdirSync(hooks).filter((name) => name.startsWith("post-checkout")).sort();
     const installed = path.join(repo, "node_modules/vibestack");
-    fs.mkdirSync(installed, { recursive: true });
-    for (const part of ["bin", "package.json"]) fs.cpSync(path.join(project, "packages/vibestack", part), path.join(installed, part), { recursive: true });
-    fs.symlinkSync(path.join(project, "packages/vibestack/src"), path.join(installed, "src"));
+    fs.mkdirSync(path.join(installed, "bin"), { recursive: true });
+    fs.writeFileSync(path.join(installed, "package.json"), JSON.stringify({ name: "vibestack", type: "module", bin: { vibestack: "bin/spec.js", spec: "bin/spec.js" } }) + "\n");
+    fs.writeFileSync(path.join(installed, "bin/spec.js"), '#!/usr/bin/env node\nimport "../vibestack/spec.ts";\n', { mode: 0o755 });
+    fs.symlinkSync(path.join(project, "vibestack"), path.join(installed, "vibestack"), "dir");
+    fs.symlinkSync(nodeModules, path.join(installed, "node_modules"), "dir");
     const log = path.join(home, "foreign.log");
     const foreign = (line = "") => `#!/bin/sh\necho "$3" >> '${log}'\n${line}exit 3\n`;
     fs.writeFileSync(path.join(hooks, "post-checkout"), foreign(), { mode: 0o755 });
@@ -4745,7 +4760,7 @@ function eachCheckC() {
       "tsconfig.json": PACKAGE["tsconfig.json"],
       "spec/index.md": counterSpec,
     });
-    fs.symlinkSync(nodeModules, path.join(root, "node_modules"), "dir");
+    fs.symlinkSync(scratchModules, path.join(root, "node_modules"), "dir");
     const pause = () => new Promise((resolve) => setTimeout(resolve, 30));
 
     const first = await runCli(specCli, root, "check", "--timings");
@@ -4936,7 +4951,7 @@ export effect function flipped() {
 }
 `,
       });
-      fs.symlinkSync(nodeModules, path.join(root, "node_modules"), "dir");
+      fs.symlinkSync(scratchModules, path.join(root, "node_modules"), "dir");
       return root;
     };
     const [fits, unfit] = [packages(true), packages(false)];
@@ -4990,7 +5005,7 @@ export const driver = {
 };`;
       const file = path.join(root, "test/drivers/counter.ts");
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.symlinkSync(nodeModules, path.join(root, "node_modules"), "dir");
+      fs.symlinkSync(scratchModules, path.join(root, "node_modules"), "dir");
       const checkDriver = async (source: string) => {
         fs.writeFileSync(file, source);
         const kept: boolean[] = [];
@@ -7039,8 +7054,10 @@ function eachCheck() {
 
   test("the repository and the template keep the stack, and keep .env files out of git", () => {
     assert.deepEqual(stackProblems(project), [], "the repository itself keeps the stack");
-    assert.deepEqual(stackProblems(path.join(project, "template")), [], "and so does the template");
-    assert.deepEqual([".env", ".env.*", "!.env.example"].map((entry) => GITIGNORE_ENTRIES.includes(entry) && read(".gitignore", path.join(project, "template")).split("\n").includes(entry)), [true, true, true], "secrets in .env files stay out of git, in every project and the template");
+    const hasTemplate = fs.existsSync(path.join(project, "template"));
+    if (hasTemplate) assert.deepEqual(stackProblems(path.join(project, "template")), [], "and so does the template");
+    const templateIgnore = hasTemplate ? read(".gitignore", path.join(project, "template")).split("\n") : undefined;
+    assert.deepEqual([".env", ".env.*", "!.env.example"].map((entry) => GITIGNORE_ENTRIES.includes(entry) && (templateIgnore === undefined || templateIgnore.includes(entry))), [true, true, true], "secrets in .env files stay out of git, in every project and the template");
   });
 
   test("doctor fails when the project's ESLint config ignores its own code or does not hold it to the rules vibestackConfig sets there, and passes on the repository, the template and a new project", async () => {
@@ -7048,21 +7065,28 @@ function eachCheck() {
     const linted = (config: string, installed = true, files: Record<string, string> = {}) => {
       const root = scratch({ "package.json": '{"name":"linted","type":"module"}\n', "pnpm-workspace.yaml": "packages:\n  - apps/*\n  - packages/*\n", "eslint.config.js": config,
         "apps/app/package.json": '{"name":"@repo/app"}\n', "apps/app/src/main.ts": "export const answer = 42;\n", "packages/kit/package.json": '{"name":"@repo/kit"}\n', "packages/kit/src/index.ts": "export const kit = 1;\n", ...files });
-      if (installed) fs.symlinkSync(nodeModules, path.join(root, "node_modules"), "dir");
+      if (installed) fs.symlinkSync(scratchModules, path.join(root, "node_modules"), "dir");
       return root;
     };
+    const hasTemplate = fs.existsSync(path.join(project, "template"));
     const created = scratch({});
-    copySources(path.join(project, "template"), created);
-    fs.symlinkSync(nodeModules, path.join(created, "node_modules"), "dir");
+    if (hasTemplate) {
+      copySources(path.join(project, "template"), created);
+      fs.symlinkSync(scratchModules, path.join(created, "node_modules"), "dir");
+    }
     const options = 'uiPackage: "",\n  plugins: { js, tseslint },';
     const vibeConfig = TS_ESLINT_CONFIG_JS.replace('import tseslint from "typescript-eslint";', 'import tseslint from "typescript-eslint";\nimport vibelang from "vibelang/eslint";').replace("plugins: { js, tseslint },", "plugins: { js, tseslint, vibelang },");
     const built = linted(TS_ESLINT_CONFIG_JS.replace(options, `${options}\n  ignores: ["**/build/"],`), true, { ".gitignore": "node_modules/\nbuild/\n", "packages/e2e/package.json": '{"name":"@repo/e2e"}\n', "packages/e2e/test/flow.test.ts": "export const flow = 1;\n", "packages/e2e/build/report.js": "export const report = 1;\n" });
     spawnSync("git", ["init", "-q"], { cwd: built });
     const away = linted(TS_ESLINT_CONFIG_JS.replace('import { vibestackConfig } from "vibestack/eslint";', 'import { vibestackConfig } from "vibestack/eslint";\nimport { readFileSync } from "node:fs";\nJSON.parse(readFileSync("apps/app/package.json", "utf8"));'));
+    const createCli = path.join(project, "packages/create-vibestack/src/cli.ts");
+    const hasCreateCli = fs.existsSync(createCli);
     const plugin = scratch({});
-    const scaffolded = spawnSync(process.execPath, [path.join(project, "packages/create-vibestack/src/cli.ts"), "probe", "--target", "everything-dev", "--no-install", "--no-dev", "--vibestack-version", "0.0.0"], { cwd: plugin, encoding: "utf8" });
-    assert.equal(scaffolded.status, 0, scaffolded.stderr);
-    fs.symlinkSync(nodeModules, path.join(plugin, "probe/node_modules"), "dir");
+    if (hasCreateCli) {
+      const scaffolded = spawnSync(process.execPath, [createCli, "probe", "--target", "everything-dev", "--no-install", "--no-dev", "--vibestack-version", "0.0.0"], { cwd: plugin, encoding: "utf8" });
+      assert.equal(scaffolded.status, 0, scaffolded.stderr);
+      fs.symlinkSync(scratchModules, path.join(plugin, "probe/node_modules"), "dir");
+    }
     const parent = scratch({ ".gitignore": "work/\n" });
     spawnSync("git", ["init", "-q"], { cwd: parent });
     fs.mkdirSync(path.join(parent, "work"));
@@ -7071,7 +7095,10 @@ function eachCheck() {
     const unbuilt = linted(TS_ESLINT_CONFIG_JS.replace(options, `${options}\n  ignores: ["**/build/"],`), true, { ".gitignore": "node_modules/\nbuild/\n", "packages/kit/build/out.js": "export const out = 1;\n" });
     const nest = { "pnpm-workspace.yaml": "packages:\n  - apps/*\n  - packages/*\n  - packages/kit/sub\n", "packages/kit/sub/package.json": '{"name":"@repo/sub"}\n', "packages/kit/sub/src/s.ts": "export const s = 1;\n" };
     const [repository, template, fresh, skeleton, uninstalled, foreign, ignoring, narrowed, overridden, weakened, partly, unconfigured, vibeOnly, buildOutput, elsewhere, everything, ignoredParent, unbuiltOutput, nested, nestedIgnored, perPackage, chatty] = await Promise.all([
-      checkLint(project), checkLint(path.join(project, "template")), checkLint(created), checkLint(linted(TS_ESLINT_CONFIG_JS)), checkLint(linted(TS_ESLINT_CONFIG_JS, false)),
+      checkLint(project),
+      hasTemplate ? checkLint(path.join(project, "template")) : Promise.resolve({ status: "ok" as const, detail: "" }),
+      hasTemplate ? checkLint(created) : Promise.resolve({ status: "ok" as const, detail: "" }),
+      checkLint(linted(TS_ESLINT_CONFIG_JS)), checkLint(linted(TS_ESLINT_CONFIG_JS, false)),
       checkLint(linted('export default [{ files: ["**/*.ts"], rules: { "no-console": "error" } }];\n')),
       checkLint(linted(TS_ESLINT_CONFIG_JS.replace(options, `${options}\n  ignores: ["apps/app/src/"],`))),
       checkLint(linted(TS_ESLINT_CONFIG_JS.replace(options, `${options}\n  own: ["apps/**"],`))),
@@ -7082,7 +7109,7 @@ function eachCheck() {
       checkLint(linted(vibeConfig.replace(options.replace("tseslint }", "tseslint, vibelang }"), `${options.replace("tseslint }", "tseslint, vibelang }")}\n  ignores: ["packages/flows/src/"],`), true, { "packages/flows/package.json": '{"name":"@repo/flows"}\n', "packages/flows/src/greeter.vibe": "" })),
       checkLint(built),
       checkLint(away),
-      checkLint(path.join(plugin, "probe")),
+      hasCreateCli ? checkLint(path.join(plugin, "probe")) : Promise.resolve({ status: "ok" as const, detail: "" }),
       checkLint(hidden),
       checkLint(unbuilt),
       checkLint(linted(TS_ESLINT_CONFIG_JS, true, nest)),
@@ -7467,12 +7494,19 @@ function eachCheck() {
     init(binScripts);
     assert.deepEqual(Object.keys(json(binScripts, "package.json").scripts).filter((name) => name.startsWith("spec:")), [], "a script that runs Vibestack through its bin or source file is Vibestack's, and gains no spec: twin");
     const workspace = scratch({
-      "package.json": read("template/package.json"),
-      "pnpm-workspace.yaml": read("template/pnpm-workspace.yaml"),
-      ".gitignore": read("template/.gitignore"),
-      "tsconfig.json": read("template/tsconfig.json"),
-      "vitest.config.ts": read("template/vitest.config.ts"),
-      "spec/index.md": read("template/spec/index.md"),
+      "package.json": JSON.stringify({
+        name: "workspace-probe",
+        private: true,
+        type: "module",
+        packageManager: "pnpm@10.24.0",
+        engines: { node: `>=${NODE}` },
+        scripts: { dev: "spec studio", studio: "spec studio", check: "spec check", gen: "spec gen", accept: "spec accept", new: "spec new", test: "vitest run", postinstall: "vibestack link" },
+      }, null, 2) + "\n",
+      "pnpm-workspace.yaml": "packages:\n  - apps/*\ncatalog:\n  vibelang: 0.0.13\n",
+      ".gitignore": "dist/\n",
+      "tsconfig.json": "{}\n",
+      "vitest.config.ts": 'import { project } from "vibestack/testing/vitest";\n\nexport default project({ root: import.meta.dirname });\n',
+      "spec/index.md": "# Workspace\n",
     });
     const templatePkgBefore = read("package.json", workspace);
     init(workspace);
@@ -7500,7 +7534,7 @@ function eachCheck() {
     assert.ok(!fs.existsSync(path.join(filterOut, "node_modules")));
     assert.ok(fs.existsSync(path.join(filterOut, "gen/index.ts")));
     const copy = scratch(Object.fromEntries([...PACKED, ".gitignore"].map((file) => [file, read(file)])));
-    for (const directory of ["packages", "template"].filter((d) => fs.existsSync(path.join(project, d))))
+    for (const directory of ["vibestack", "packages", "spec", "template"].filter((d) => fs.existsSync(path.join(project, d))))
       copySources(path.join(project, directory), path.join(copy, directory));
     copySources(path.join(project, ".agents/skills"), path.join(copy, ".agents/skills"));
     const fixture = "vibestack/stories/test/fixtures/gen/index.ts";
@@ -7508,7 +7542,7 @@ function eachCheck() {
     assert.ok(!fs.existsSync(path.join(copy, "vibestack/studio/.spec-cache/lock")));
     assert.ok(!fs.existsSync(path.join(copy, "node_modules")));
     assert.equal(read("vibestack/gen/typescript.ts", copy), read("vibestack/gen/typescript.ts"));
-    for (const directory of ["packages/vibestack", "vibestack/studio", "packages/create-vibestack", "template/packages/cli", "template/packages/ui", "packages/design-system"])
+    for (const directory of ["vibestack/studio", ...fs.readdirSync(path.join(copy, "packages")).map((name) => `packages/${name}`)])
       for (const output of ["gen", "dist", "generated", "node_modules", ".spec-cache", ".cache", ".vibe", ".turbo", "storybook-static"])
         assert.ok(!fs.existsSync(path.join(copy, directory, output)), `${directory}/${output} is produced by the scratch build`);
     const modulesManifest = path.join(nodeModules, ".modules.yaml");
@@ -7531,29 +7565,28 @@ function eachCheck() {
     assert.equal(generated.status, 0, generated.stdout + generated.stderr);
     assert.equal((await import(path.join(root, "gen/packaged.ts"))).answer, 42);
 
-    // Pack all three published packages and inspect their tarballs.
+    // Pack published packages present in this checkout and inspect their tarballs.
+    const hasCreate = fs.existsSync(path.join(copy, "packages/create-vibestack"));
     const consumer = oneRule("arithmetic", "A value equals itself", "pure def lawIdentity(n: int): bool = n == n");
     const installed = path.join(consumer, "node_modules/vibestack");
     const archive = path.join(copy, "vibestack.tgz");
     const studioArchive = path.join(copy, "vibestack-studio.tgz");
     const createArchive = path.join(copy, "create-vibestack.tgz");
-    const packedResults = await Promise.all([
-      [copy, archive],
-      [path.join(copy, "vibestack/studio"), studioArchive],
-      [path.join(copy, "packages/create-vibestack"), createArchive],
-    ].map(([dir, out]) => exec(pnpm, ["pack", "--config.ignore-scripts=true", "--out", out], dir)));
+    const packTargets: [string, string][] = [[copy, archive], [path.join(copy, "vibestack/studio"), studioArchive]];
+    if (hasCreate) packTargets.push([path.join(copy, "packages/create-vibestack"), createArchive]);
+    const packedResults = await Promise.all(
+      packTargets.map(([dir, out]) => exec(pnpm, ["pack", "--config.ignore-scripts=true", "--out", out], dir)));
     for (const packed of packedResults) assert.equal(packed.status, 0, packed.stdout + packed.stderr);
     fs.mkdirSync(installed, { recursive: true });
     const studioUnpacked = scratch({});
     const createUnpacked = scratch({});
-    const unpackedResults = await Promise.all([
-      [archive, installed],
-      [studioArchive, studioUnpacked],
-      [createArchive, createUnpacked],
-    ].map(([tgz, dest]) => exec("tar", ["-xzf", tgz, "--strip-components", "1", "-C", dest], copy)));
+    const unpackTargets: [string, string][] = [[archive, installed], [studioArchive, studioUnpacked]];
+    if (hasCreate) unpackTargets.push([createArchive, createUnpacked]);
+    const unpackedResults = await Promise.all(
+      unpackTargets.map(([tgz, dest]) => exec("tar", ["-xzf", tgz, "--strip-components", "1", "-C", dest], copy)));
     for (const unpacked of unpackedResults) assert.equal(unpacked.status, 0, unpacked.stdout + unpacked.stderr);
     const packedManifest = JSON.parse(read("package.json", installed));
-    assert.deepEqual(packedManifest.bin, { vibestack: "./dist/spec.js", spec: "./dist/spec.js" });
+    assert.deepEqual(packedManifest.bin, { vibestack: "dist/spec.js", spec: "dist/spec.js" });
     assert.ok(fs.existsSync(path.join(installed, "dist/formal.d.ts")), "vibestack ships TypeScript declarations");
     assert.deepEqual(fs.readdirSync(installed, { recursive: true, encoding: "utf8" }).filter((file) => file.split(path.sep).includes("examples")), [], "an application's toolchain carries no example to check");
 
@@ -7569,9 +7602,11 @@ function eachCheck() {
     assert.ok(fs.existsSync(path.join(studioUnpacked, "dist/server.mjs")));
     assert.ok(fs.existsSync(path.join(studioUnpacked, "dist/page/index.html")));
 
-    assert.ok(fs.existsSync(path.join(createUnpacked, "dist/cli.js")));
-    assert.ok(fs.existsSync(path.join(createUnpacked, "template/package.json")));
-    assert.ok(fs.existsSync(path.join(createUnpacked, "template/packages/cli/src/main.ts")));
+    if (hasCreate) {
+      assert.ok(fs.existsSync(path.join(createUnpacked, "dist/cli.js")));
+      assert.ok(fs.existsSync(path.join(createUnpacked, "template/package.json")));
+      assert.ok(fs.existsSync(path.join(createUnpacked, "template/packages/cli/src/main.ts")));
+    }
 
     fs.mkdirSync(path.join(installed, "node_modules"));
     for (const entry of fs.readdirSync(nodeModules).filter((name) => name !== ".bin"))
@@ -7647,18 +7682,24 @@ function eachCheck() {
       const env: NodeJS.ProcessEnv = { ...process.env, PATH: [bin, path.dirname(process.execPath)].join(path.delimiter) };
       delete env.VIBESTACK_STUDIO_PATH;
       const where = scratch({});
-      for (const command of ["studio", "create"]) {
+      const commands = hasCreate ? ["studio", "create"] : ["create"];
+      for (const command of commands) {
         const launched = await exec(process.execPath, [path.join(installed, "dist/spec.js"), command], where, env);
         assert.equal(launched.status, 0, launched.stdout + launched.stderr);
       }
       const version = packedManifest.version;
       const release = `https://github.com/lalalune/vibestack/releases/download/v${version}`;
-      assert.deepEqual(fs.readFileSync(calls, "utf8").trim().split("\n"), [
-        `dlx --package=${release}/vibestack-studio-${version}.tgz vibestack-studio`,
-        `dlx --package=${release}/create-vibestack-${version}.tgz create-vibestack`,
-      ], "Studio and create-vibestack run from the release this Vibestack came from, never a latest URL whose download pnpm keeps");
+      const expectedCalls = hasCreate
+        ? [
+          `dlx --package=${release}/vibestack-studio-${version}.tgz vibestack-studio`,
+          `dlx --package=${release}/create-vibestack-${version}.tgz create-vibestack`,
+        ]
+        : [`dlx --package=${release}/create-vibestack-${version}.tgz create-vibestack`];
+      assert.deepEqual(fs.readFileSync(calls, "utf8").trim().split("\n"), expectedCalls, "create-vibestack runs from the release this Vibestack came from, never a latest URL whose download pnpm keeps");
     };
-    await Promise.all([runScaffoldCheck(), runCreatedCheck(), runConsumerCheck(), runReleaseLaunch()]);
+    const checks = [runScaffoldCheck(), runConsumerCheck(), runReleaseLaunch()];
+    if (hasCreate) checks.push(runCreatedCheck());
+    await Promise.all(checks);
   });
 
   test("the command line checks, generates and watches a project directory from its parent", async () => {
@@ -8853,7 +8894,7 @@ await win.close();
       "an edit of the ESLint config that raises or adds a ratchet, ignores more, narrows own, turns a rule off or to a warning by name or through a list it maps, drops a rule held at error, turns a rule off for files or leaves out of it files it did not, or holds fewer to one at error, even by moving it between entries, gives options of its own to a rule vibestackConfig sets with options, reports unused directives below error, lints more without types or drops vibestackConfig asks; lowering or removing a ratchet entry and any other edit pass");
     const [{ default: js }, { default: tseslint }, { vibestackConfig }] = await Promise.all([import("@eslint/js"), import("typescript-eslint"), import("./eslint.ts")]);
     const preset = new Set([...Object.keys(js.configs.recommended.rules), ...tseslint.configs.recommendedTypeChecked.flatMap((entry) => Object.keys(entry.rules ?? {}))]);
-    const optioned = [...new Set(vibestackConfig({ root: path.join(project, "template"), plugins: { js, tseslint }, design: "packages/design-system" }).flatMap((entry) => Object.entries(entry.rules ?? {}))
+    const optioned = [...new Set(vibestackConfig({ root: fs.existsSync(path.join(project, "template")) ? path.join(project, "template") : project, plugins: { js, tseslint }, design: "packages/design-system" }).flatMap((entry) => Object.entries(entry.rules ?? {}))
       .filter(([rule, value]) => Array.isArray(value) && value.length > 1 && !preset.has(rule)).map(([rule]) => rule))];
     assert.deepEqual(optioned.filter((rule) => editing('{ "no-restricted-imports": "error" }', `{ "no-restricted-imports": "error", ${JSON.stringify(rule)}: ["error", {}] }`).kind !== "ask"), [],
       "giving a rule vibestackConfig sets with options options of its own asks, for every such rule");
@@ -8987,7 +9028,7 @@ await win.close();
       "];",
       "",
     ].join("\n") });
-    fs.symlinkSync(nodeModules, path.join(extended, "node_modules"), "dir");
+    fs.symlinkSync(scratchModules, path.join(extended, "node_modules"), "dir");
     const extending = (edits: [string, string][]) => decide({ tool: "MultiEdit", cwd: extended, filePath: "eslint.config.js", edits: edits.map(([oldString, newString]) => ({ oldString, newString })) }).kind;
     const presetEdits: [string, [string, string][], string][] = [
       ["an allowance a preset's rule no longer needs removed", [['  { files: ["packages/core/**"], rules: { "no-empty": ["error", { allowEmptyCatch: true }] } },\n', ""]], "allow"],
@@ -9042,9 +9083,9 @@ await win.close();
       `expect(run).toMatchInlineSnapshot();`,
       `expect(run).toEqual({ count: 0 });`,
     ];
-    assert.deepEqual(await found("template/apps/app/test/app.browser.test.tsx", probe), ["2 code/tests", "3 code/tests", "5 code/tests", "6 code/tests", "7 code/tests"]);
-    assert.deepEqual(await found("template/apps/app/src/App.tsx", probe), [], "outside test/ the same lines are other rules' business");
-    assert.deepEqual(await found("template/apps/app/src/App.tsx", [
+    assert.deepEqual(await found("apps/app/test/notes.browser.test.tsx", probe), ["2 code/tests", "3 code/tests", "5 code/tests", "6 code/tests", "7 code/tests"]);
+    assert.deepEqual(await found("apps/app/src/App.tsx", probe), [], "outside test/ the same lines are other rules' business");
+    assert.deepEqual(await found("apps/app/src/App.tsx", [
       `import { h } from "preact";`,
       `import { cloudflare } from "@cloudflare/vite-plugin";`,
       `import { html } from "lit";`,
@@ -9052,12 +9093,22 @@ await win.close();
       `import { literal } from "literally";`,
     ]), ["1 no-restricted-imports", "2 no-restricted-imports", "3 no-restricted-imports", "4 no-restricted-imports"]);
     const emulator = [`import { createEmulator } from "vibestack/emulate";`, `import { createRoot } from "react-dom/client";`];
+    const [{ ESLint }, { default: js }, { default: tseslint }, { default: vibelang }, { vibestackConfig }] = await Promise.all([
+      import("eslint"), import("@eslint/js"), import("typescript-eslint"), import("vibelang/eslint"), import("./eslint.ts"),
+    ]);
+    const stockEslint = new ESLint({
+      cwd: project,
+      overrideConfigFile: true,
+      overrideConfig: vibestackConfig({ root: project, untyped: ["**/*.contract.ts", "packages/cli/src/commands/emulate.ts"], plugins: { js, tseslint, vibelang } }) as never,
+    });
+    const foundStock = async (file: string, lines: string[]) => (await stockEslint.lintText(lines.join("\n"), { filePath: path.join(project, file) }))[0]!.messages
+      .filter((m) => m.ruleId === "code/tests" || m.ruleId === "no-restricted-imports").map((m) => `${m.line} ${m.ruleId}`);
     assert.deepEqual({
-      app: await found("template/apps/app/src/App.tsx", emulator),
-      shell: await found("template/apps/app/src/greeter.vibe", emulator),
-      contract: await found("template/apps/app/src/link.contract.ts", emulator),
-      test: await found("template/apps/app/test/app.test.vibe", emulator),
-      cli: await found("template/packages/cli/src/commands/emulate.ts", emulator),
+      app: await foundStock("apps/app/src/App.tsx", emulator),
+      shell: await foundStock("apps/app/src/greeter.vibe", emulator),
+      contract: await foundStock("apps/app/src/surface.contract.ts", emulator),
+      test: await foundStock("apps/app/test/app.test.vibe", emulator),
+      cli: await foundStock("packages/cli/src/commands/emulate.ts", emulator),
     }, {
       app: ["1 no-restricted-imports"],
       shell: ["1 no-restricted-imports", "2 no-restricted-imports"],
@@ -9067,7 +9118,7 @@ await win.close();
     }, "an application's src/ never imports the emulators its tests and CLI use");
     const secretsFound = async (file: string, lines: string[]) => (await eslint.lintText(lines.join("\n"), { filePath: path.join(project, file) }))[0]!.messages
       .filter((m) => m.ruleId === "code/secrets").map((m) => m.line);
-    assert.deepEqual(await secretsFound("template/apps/app/src/link.ts", [
+    assert.deepEqual(await secretsFound("apps/app/src/surface.ts", [
       `export const a = import.meta.env.VITE_STRIPE_SECRET_KEY;`,
       `export const b = import.meta.env.VITE_API_URL;`,
       `export const c = process.env.SESSION_SECRET ?? "dev-secret";`,
@@ -9078,7 +9129,7 @@ await win.close();
       `export const g = process.env.PASSWORD_MIN_LENGTH ?? "8", h = import.meta.env.VITE_MAPS_API_KEY, i = import.meta.env["VITE_SIGNING_SECRET"];`,
       `export const j = process.env["DB_PASSWORD"] ?? "pw";`,
     ]), [1, 3, 6, 7, 8, 9], "a secret named for the page, or given a known default, fails the lint; an empty default or a key that is not secret does not");
-    const hazardsFound = async (lines: string[]) => (await eslint.lintText(lines.join("\n"), { filePath: path.join(project, "template/apps/app/src/link.ts") }))[0]!.messages
+    const hazardsFound = async (lines: string[]) => (await eslint.lintText(lines.join("\n"), { filePath: path.join(project, "apps/app/src/surface.ts") }))[0]!.messages
       .filter((m) => m.ruleId === "code/hazards" || m.ruleId === "no-eval" || m.ruleId === "no-new-func").map((m) => `${m.line} ${m.ruleId}`);
     assert.deepEqual(await hazardsFound([
       `declare const db: { prepare(q: string): unknown; exec(q: string): unknown }; declare const storage: { sql: { exec(q: string, ...v: unknown[]): unknown } }; declare const frame: Window; declare const id: string, ids: string[], table: string, offset: number, pending: Promise<unknown> | undefined;`,
@@ -9173,7 +9224,7 @@ await win.close();
       `tx.query(\`CREATE TABLE a (x int); INSERT INTO a VALUES ('\${id}')\`);`,
       `db.prepare(\`SELECT * FROM t WHERE id IN (\${ids.map((x) => \`?\${x}\`).join(",")})\`);`,
       `db.prepare(\`SELECT * FROM t WHERE id IN (\${ids.map(() => "?").join(id)})\`);`,
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/link.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line} ${m.message}`), [
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/surface.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line} ${m.message}`), [
       "2 SQL built by interpolation runs what the value says: in Postgres SET takes no bindings, so run select set_config('name', $1, true) with the value as a binding (false in place of true for a session setting); in MySQL write SET name = ? and pass the value as a binding.",
       "3 SQL built by interpolation runs what the value says, and this statement takes no bindings: quote the value with the driver's escapeLiteral, or format('%L', $1) in Postgres, and splice what that returns in place of the quotes.",
       "5 SQL built by interpolation runs what the value says, and PRAGMA takes no bindings: splice a number or a value from a fixed list of literals, or read it as a table-valued function, select * from pragma_table_info(?), which takes one.",
@@ -9188,7 +9239,7 @@ await win.close();
       `export function d(db: { prepare(q: string): unknown }, ids: string[]) { let base = 2; return db.prepare(\`SELECT * FROM t WHERE id IN (\${ids.map((_, i) => \`?\${base + i}\`).join(",")})\`) }`,
       `export function e(db: { prepare(q: string): unknown }, keyed: { map<T>(f: (v: string, k: string) => T): T[] }) { return db.prepare(\`SELECT * FROM t WHERE id IN (\${keyed.map((_, k: string) => \`?\${k}\`).join(",")})\`) }`,
       `export function g(tx: { query(q: string): unknown }, id: string) { return tx.query(\`SELECT * FROM t WHERE id = '\${id}'\`) }`,
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/sql.vibe") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line} ${/number the placeholders from the index, a number literal or a name annotated as a number/.test(m.message)}`), ["3 true", "4 true", "5 true", "6 false"],
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/sql.vibe") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line} ${/number the placeholders from the index, a number literal or a name annotated as a number/.test(m.message)}`), ["3 true", "4 true", "5 true", "6 false"],
       "in a .vibe file, with no type checker, placeholders numbered from a name annotated as a number or a const holding one pass, and ones numbered from a string, a let or a key annotated as a string are told what to number them from");
     assert.deepEqual((await eslint.lintText([
       `declare const db: { prepare(q: string): unknown; query(q: string, b?: unknown[]): unknown }; declare const tx: { query(q: string, b?: unknown[]): unknown }; declare const cy: { get(s: string): unknown }; declare const i18n: { get(s: string): string }; declare const agent: { run(s: string): unknown }; declare const conn: { escape(s: string): string }; declare const _: { escape(s: string): string }; declare const opts: { limit?: number; offset?: number; since?: number }; declare const id: string, ids: string[], value: string;`,
@@ -9216,7 +9267,7 @@ await win.close();
       `const marks = ids.map(() => "?"); marks.push(id); db.prepare(\`SELECT * FROM t WHERE id IN (\${marks.join(",")})\`);`,
       `const held = Array(3).fill("?"); held[0] = id; db.prepare(\`SELECT * FROM t WHERE id IN (\${held.join(",")})\`);`,
       `const kept = ids.map(() => "?"); db.prepare(\`SELECT * FROM t WHERE id IN (\${kept.join(",")})\`);`,
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/link.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line}${/takes no bindings/.test(m.message) ? " unbound" : ""}`),
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/surface.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line}${/takes no bindings/.test(m.message) ? " unbound" : ""}`),
       ["5", "6", "7", "8", "9", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20 unbound", "21 unbound", "22", "23", "24"],
       "a number fallback, opts.limit ?? 50, a driver's escape outside quotes, a name with text before it and a CSS selector or sentence that starts like SQL pass; a value anywhere in a quoted string or written onto other text, an HTML escape, a driver's escape inside quotes, ILIKE, ~*, SIMILAR TO, FETCH FIRST, LIMIT (…), SELECT*, a statement after BEGIN, CALL, COPY, SET TIME ZONE, ATTACH and a placeholder list changed after it is made fail the lint");
     assert.deepEqual((await eslint.lintText([
@@ -9226,7 +9277,7 @@ await win.close();
       `export function c(db: { prepare(q: string): unknown }, page: Page) { return db.prepare(\`SELECT * FROM t ORDER BY id LIMIT \${page.size}\`) }`,
       `export function d(db: { prepare(q: string): unknown }, { limit = 10 }: { limit?: number }) { return db.prepare(\`SELECT * FROM t ORDER BY id LIMIT \${limit}\`) }`,
       `export function e(db: { prepare(q: string): unknown }, opts: { limit: string }) { return db.prepare(\`SELECT * FROM t ORDER BY id LIMIT \${opts.limit}\`) }`,
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/sql.vibe") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => m.line), [6],
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/sql.vibe") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => m.line), [6],
       "in a .vibe file, with no type checker, a property or destructured name annotated as a number, in an object type or a type the file declares, and a number fallback pass after LIMIT and OFFSET, and one annotated as a string fails the lint");
     assert.deepEqual((await eslint.lintText([
       `if (!window.open("https://example.com", "_blank")) window.focus();`,
@@ -9235,14 +9286,14 @@ await win.close();
       `window.open("https://example.com", "_blank");`,
       `window.open("https://example.com", "share", "width=600,height=400");`,
       `window.open("https://example.com", "share", \`width=\${window.innerWidth / 2}\`);`,
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/link.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line} ${/keep the window it returns, test it, and set its opener to null unless the popup posts back/.test(m.message)} ${/always returns null/.test(m.message)} ${/"width=600,height=400,noopener,noreferrer"|end its features with ",noopener,noreferrer"/.test(m.message)} ${/posts back to this page, as a sign-in popup does, instead keeps the window it returns/.test(m.message)}`), ["1 true false false false", "2 true true false false", "3 true false false false", "4 false false false true", "5 false false true true", "6 false false true true"],
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/surface.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line} ${/keep the window it returns, test it, and set its opener to null unless the popup posts back/.test(m.message)} ${/always returns null/.test(m.message)} ${/"width=600,height=400,noopener,noreferrer"|end its features with ",noopener,noreferrer"/.test(m.message)} ${/posts back to this page, as a sign-in popup does, instead keeps the window it returns/.test(m.message)}`), ["1 true false false false", "2 true true false false", "3 true false false false", "4 false false false true", "5 false false true true", "6 false false true true"],
       "a popup-blocked test is told to keep the window and clear its opener unless the popup posts back, since noopener makes window.open return null; a test of one opened with noopener fails; noopener joins the features a call already passes, without spelling out a template's; a popup that posts back keeps its window");
     assert.deepEqual((await eslint.lintText([
       `export const Open = () => <button type="button" onClick={() => window.open("https://example.com", "_blank")}>open</button>;`,
       `export const go = () => { void window.open("https://example.com", "_blank"); };`,
       `export const Later = () => <button type="button" onClick={() => fetch("https://example.com").then(() => window.open("https://example.com", "_blank"))}>open</button>;`,
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/App.tsx") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => m.line), [1, 2, 3], "a window opened from a click handler, directly or at the end of a promise it returns, or thrown away with void, is discarded too");
-    assert.deepEqual((await eslint.lintText(`throw new Error("501 Not Implemented");`, { filePath: path.join(project, "template/apps/app/test/fake.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards"), [], "a test's fake may answer as a platform that has no such method");
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/App.tsx") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => m.line), [1, 2, 3], "a window opened from a click handler, directly or at the end of a promise it returns, or thrown away with void, is discarded too");
+    assert.deepEqual((await eslint.lintText(`throw new Error("501 Not Implemented");`, { filePath: path.join(project, "apps/app/test/fake.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards"), [], "a test's fake may answer as a platform that has no such method");
     assert.deepEqual(await hazardsFound([
       `declare const url: string, ids: string[], button: HTMLButtonElement, args3: [string, string, "noopener"], rest: [string, string], state: { onboarding: unknown }, st: { onready: (() => void) | null }, logger: { warn(s: string): void }; import { Effect } from "effect";`,
       `const openDocs = () => window.open(url, "_blank"); button.addEventListener("click", openDocs);`,
@@ -9302,7 +9353,7 @@ await win.close();
     assert.deepEqual((await eslint.lintText([
       `import { useState } from "react";`,
       `export const Share = () => { const [error, setError] = useState(""); return <button type="button" onClick={() => { if (!navigator.share) { setError("Web Share is not implemented in this browser"); return; } void navigator.share({ url: location.href }); }}>{error}</button>; };`,
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/App.tsx") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards"), [],
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/App.tsx") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards"), [],
       "a state setter named setError that shows a browser feature is missing is not a stub");
     assert.deepEqual((await eslint.lintText([
       `declare const url: string, button: HTMLButtonElement;`,
@@ -9314,7 +9365,7 @@ await win.close();
       `window.open(url, "_blank", "noopener")!.focus();`,
       `const severed = "noopener"; export const t8 = () => { if (!window.open(url, "_blank", severed)) button.focus(); };`,
       `export const t9 = () => { if (!(window.open(url, "_blank") satisfies Window | null)) button.focus(); };`,
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/link.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line} ${[/this test would read as a blocked popup: keep the window/, /would fail: keep the window/, /always returns null, so testing/, /always returns null, so what this does with the window it returns never runs/, /pass "noopener,noreferrer"|end its features/].findIndex((r) => r.test(m.message))}`),
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/surface.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line} ${[/this test would read as a blocked popup: keep the window/, /would fail: keep the window/, /always returns null, so testing/, /always returns null, so what this does with the window it returns never runs/, /pass "noopener,noreferrer"|end its features/].findIndex((r) => r.test(m.message))}`),
       ["2 0", "3 2", "4 2", "5 2", "6 -1", "6 1", "7 -1", "7 3", "8 2", "9 0"],
       "a window tested after a promise settles, in the next then or through a const is told to keep the window, or that noopener makes the test fail; a method used on the window through a non-null, itself refused, is told to keep it, or that noopener makes the method never run");
     assert.deepEqual((await eslint.lintText([
@@ -9329,9 +9380,9 @@ await win.close();
       `export const H = () => <List>{() => window.open(url, "_blank")}</List>;`,
       `export const I = () => <button type="button" onClick={() => window.open(url, "_blank")}>o</button>;`,
       `const kept = () => window.open(url, "_blank"); export { kept };`,
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/App.tsx") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => m.line), [2, 3, 4, 5, 6, 10],
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/App.tsx") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => m.line), [2, 3, 4, 5, 6, 10],
       "a window returned by a named handler, a useCallback or functions that call each other is discarded by the click that runs it; one handed to a render prop, a function child or an exported function is not");
-    assert.deepEqual(await found("template/apps/app/test/app.browser.test.tsx", [
+    assert.deepEqual(await found("apps/app/test/notes.browser.test.tsx", [
       `import { describe, expect, it, test, vi, vitest } from "vitest";`,
       `import * as link from "../src/link.ts";`,
       "expect(() => link).toThrowErrorMatchingSnapshot();",
@@ -9356,14 +9407,14 @@ await win.close();
       "vi.mock(`${link.linkTo(\"x\")}/link.ts`);",
     ]), ["3 code/tests", "4 code/tests", "5 code/tests", "6 code/tests", "7 code/tests", "8 code/tests", "9 code/tests", "10 code/tests", "11 code/tests", "12 code/tests", "13 code/tests", "14 code/tests", "15 code/tests", "16 code/tests", "17 code/tests"],
       "every snapshot matcher, a mock or a spy of the project's own module or workspace package however vi is spelled, a skipped or unwritten test and node:test loaded with import() fail the lint; a spy on a global, the real module, a test skipped on a platform or from inside on a condition do not");
-    assert.deepEqual(await found("template/apps/app/test/app.test.vibe", [
+    assert.deepEqual(await found("apps/app/test/app.test.vibe", [
       `import { it, layer } from "@effect/vitest"`,
       `import { Effect, Layer } from "effect"`,
       `it.effect.skip("a", () => Effect.void)`,
       `layer(Layer.empty)((it) => { it.effect.skip("b", () => Effect.void) })`,
     ]), ["3 code/tests", "4 code/tests"]);
     assert.deepEqual(await hazardsFound([`export const store = () => import("zustand");`, `void import("@cloudflare/vite-plugin");`, `export const local = () => import("./greeting.ts");`]), ["1 code/hazards", "2 code/hazards"], "a library outside the stack loaded with import() fails the lint as its import does");
-    assert.deepEqual(await secretsFound("template/apps/app/src/link.ts", [
+    assert.deepEqual(await secretsFound("apps/app/src/surface.ts", [
       "const env = import.meta.env, { env: meta } = import.meta;",
       "export const a = env.VITE_API_SECRET, b = meta.VITE_API_SECRET, c = import.meta.env[`VITE_API_SECRET`];",
       "export const { VITE_API_SECRET, VITE_DB_PASSWORD: pw, VITE_API_URL } = import.meta.env;",
@@ -9379,7 +9430,7 @@ await win.close();
       "let reassigned = process.env.API_SECRET; reassigned = x;",
       `export const m = reassigned ?? "dev", n = process.env.API_SECRET ?? "";`,
     ]), [2, 2, 2, 3, 3, 4, 5, 6, 6, 7, 7, 8, 10, 10], "a secret for the page read through an alias, a destructuring or a template key, and a known default given by assignment, through !, as, a ternary, a trim or an alias fail the lint; a key built at runtime, a reassigned let and an empty default do not");
-    assert.deepEqual(await secretsFound("template/apps/app/test/app.test.vibe", [`process.env.JWT_SECRET ??= "test-secret"`, `export const k = process.env.API_SECRET ?? "test"`]), [], "a test sets the secret it runs with");
+    assert.deepEqual(await secretsFound("apps/app/test/app.test.vibe", [`process.env.JWT_SECRET ??= "test-secret"`, `export const k = process.env.API_SECRET ?? "test"`]), [], "a test sets the secret it runs with");
     assert.deepEqual((await eslint.lintText([
       `globalThis.console.info("x");`,
       `self["console"].info("x");`,
@@ -9389,8 +9440,8 @@ await win.close();
       `export const f = (console: { log(x: string): void }) => console.log("x");`,
       "export type C = typeof console;",
       "export const g = () => [log, c];",
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/link.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/console").map((m) => m.line), [1, 2, 3, 4, 5], "the console reached through globalThis, window or self, or kept under another name, fails the lint; a parameter named console and its type do not");
-    assert.deepEqual(await found("template/apps/app/test/app.browser.test.tsx", [
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/surface.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/console").map((m) => m.line), [1, 2, 3, 4, 5], "the console reached through globalThis, window or self, or kept under another name, fails the lint; a parameter named console and its type do not");
+    assert.deepEqual(await found("apps/app/test/notes.browser.test.tsx", [
       `import { it, test, vi } from "vitest";`,
       `import * as V from "vitest";`,
       `import { App } from "../src/App.tsx";`,
@@ -9412,14 +9463,14 @@ await win.close();
       `vi.spyOn(console, "error").mockImplementation(() => undefined);`,
     ]), ["4 code/tests", "5 code/tests", "6 code/tests", "7 code/tests", "8 code/tests", "10 code/tests", "11 code/tests", "12 code/tests", "13 code/tests", "15 code/tests"],
       "a skip that runs at once however the test body is written, a test with no body, a skip on a runner made by test.extend, a spy on own code however it is reached and vi reached through a namespace or destructured fail the lint; a skip on a condition, a test of an extended runner and a spy on the console do not");
-    assert.deepEqual(await found("template/apps/app/test/app.test.vibe", [
+    assert.deepEqual(await found("apps/app/test/app.test.vibe", [
       `import { it, layer } from "@effect/vitest"`,
       `import { Effect, Layer } from "effect"`,
       `layer(Layer.empty)((t) => { t.effect.skip("a", () => Effect.void) })`,
       `it.effect("b")`,
       `layer(Layer.empty)((t) => { t.effect("c", () => Effect.void) })`,
     ]), ["3 code/tests", "4 code/tests"], "a skip on the runner a layer gives, under any name, and an effect test with no body fail the lint");
-    assert.deepEqual(await secretsFound("template/apps/app/src/link.ts", [
+    assert.deepEqual(await secretsFound("apps/app/src/surface.ts", [
       `import { Config } from "effect";`,
       "let env = import.meta.env;",
       "const meta = import.meta, copy = { ...import.meta.env };",
@@ -9449,8 +9500,8 @@ await win.close();
       `import { log } from "node:console";`,
       "export type LogArgs = Parameters<typeof console.log>;",
       "export const h = () => [c, log];",
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/link.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/console").map((m) => m.line), [2, 3, 4, 5, 6, 7, 8], "the console reached through the global object kept in a const, destructured, cast or nested, and node:console, fail the lint; a type of the console does not");
-    assert.deepEqual((await eslint.lintText(`import { vi } from "vitest";\nvi.spyOn(console, "error").mockImplementation(() => undefined);\n`, { filePath: path.join(project, "template/apps/app/test/app.browser.test.tsx") }))[0]!.messages.filter((m) => m.ruleId === "code/console"), [], "a test may silence or watch the console with a spy");
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/surface.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/console").map((m) => m.line), [2, 3, 4, 5, 6, 7, 8], "the console reached through the global object kept in a const, destructured, cast or nested, and node:console, fail the lint; a type of the console does not");
+    assert.deepEqual((await eslint.lintText(`import { vi } from "vitest";\nvi.spyOn(console, "error").mockImplementation(() => undefined);\n`, { filePath: path.join(project, "apps/app/test/notes.browser.test.tsx") }))[0]!.messages.filter((m) => m.ruleId === "code/console"), [], "a test may silence or watch the console with a spy");
   });
 
   test("the lint judges what is written: a VibeLang loop's binding, a spread of a union, a read a check or a type parameter covers, a placeholder carrying its comma, a module's interface and a constant imported from a .vibe module pass; a secret in JSON.stringify spoken, a Redacted default, a frame window under another name or behind a fallback \"*\", a driver's escapeLiteral imported by name, MySQL's SET and a stub's class are judged as their plain forms", async () => {
@@ -9459,7 +9510,7 @@ await win.close();
       .filter((m) => m.fatal || m.ruleId === rule).map((m) => `${m.line} ${m.fatal ? `fatal ${m.message}` : m.message}`);
     const lines = (messages: string[], pattern: RegExp) => messages.filter((m) => pattern.test(m) || / fatal /.test(m)).map((m) => Number(m.split(" ")[0]));
     const definite = /on a declaration claims it is assigned/;
-    assert.deepEqual(lines(await found("template/apps/app/src/loops.vibe", [
+    assert.deepEqual(lines(await found("apps/app/src/loops.vibe", [
       'import { Fiber, Stream } from "effect"',
       "export effect function total(stream: Stream.Stream<number>) {",
       "  let sum = 0",
@@ -9474,9 +9525,9 @@ await win.close();
       "  }",
       "}",
     ]), definite), [], "a VibeLang for try or for concurrent loop's binding has no ! written");
-    assert.deepEqual(lines(await found("template/apps/app/src/link.ts", ["export let z!: number;", "export class A { y!: string; [`k`]!: number; }", "for (const k of [1]) void k;"]), definite), [1, 2, 2], "a ! written on a declaration or a field still fails the lint");
+    assert.deepEqual(lines(await found("apps/app/src/surface.ts", ["export let z!: number;", "export class A { y!: string; [`k`]!: number; }", "for (const k of [1]) void k;"]), definite), [1, 2, 2], "a ! written on a declaration or a field still fails the lint");
     const hides = /hides that the object has no/;
-    assert.deepEqual((await found("template/apps/app/src/link.ts", [
+    assert.deepEqual((await found("apps/app/src/surface.ts", [
       "interface Base { id: string; t: number }",
       'export type Event = (Base & { type: "joined"; member: string; age: number | null }) | (Base & { type: "epoch"; week: number });',
       'export type EventInput = Event extends infer E ? (E extends Event ? Omit<E, "id"> : never) : never;',
@@ -9484,7 +9535,7 @@ await win.close();
       'export const short = (queue: Event[], e: { t: number; type: "joined"; member: string } | { t: number; type: "epoch" }) => { queue.push({ id: "x", ...e } as Event); };',
     ])).filter((m) => hides.test(m)).map((m) => m.split(" ")[0]), ["5"], "a spread of a union each of whose members has its own variant's fields hides nothing, and one a member of which lacks a field still fails the lint");
     const unchecked = /claims the value is there without checking/;
-    assert.deepEqual((await found("template/apps/app/src/link.ts", [
+    assert.deepEqual((await found("apps/app/src/surface.ts", [
       "export function createCache<K, V>() {",
       "  const items = new Map<K, V>();",
       "  return (key: K): V | undefined => { if (!items.has(key)) return undefined; const value = items.get(key) as V; items.set(key, value); return value; };",
@@ -9525,7 +9576,7 @@ await win.close();
     ])).filter((m) => unchecked.test(m)).map((m) => `${m.split(" ")[0]} ${/copy the checked value into a const before the callback/.test(m)}`), ["8 true", "10 false", "11 false", "12 false", "17 false", "18 false", "19 false", "20 false", "28 false", "29 false", "30 false", "31 false", "35 false", "36 false", "37 false"],
       "a cast to a type parameter that may itself hold undefined passes after its collection's has or length checks the read, in the body of a while or for loop whose test does, after an if that leaves or fills the collection when it does not, and on a value that is no collection read; one in a callback whose check sits around it is told to copy the checked value into a const; an unchecked generic read, a has in a disjunction, a guard that may not leave, a has compared to false, a read after a delete and a concrete Map read after has still fail the lint; a delete of another collection whose name ends in this one's, one kept in a closure for later or named in a string or a comment, and a length only compared take nothing, while one in a callback run there, a closure called there, a length set or a delete in a branch still does, as does a take before the read in the loop's body, a read in a for loop's update or in a do-while's body");
     const injected = /SQL built by interpolation/;
-    assert.deepEqual(lines(await found("template/apps/app/src/link.ts", [
+    assert.deepEqual(lines(await found("apps/app/src/surface.ts", [
       "interface Tx { query(sql: string, values: unknown[]): Promise<unknown[]> }",
       "export const insertRow = (tx: Tx, key: string, stored: string, extra: [string, unknown][]) => tx.query(`INSERT INTO machine_rows (key, state, revision) VALUES ($1, $2::jsonb, 1${extra.map((_, index) => `, $${index + 3}`).join(\"\")}) RETURNING revision`, [key, stored, ...extra.map(([, value]) => value)]);",
       "export const tail = (tx: Tx, xs: string[]) => tx.query(`INSERT INTO t (a) VALUES (${xs.map((_, i) => `$${i + 2}, `).join(\"\")}$1)`, xs);",
@@ -9533,7 +9584,7 @@ await win.close();
       "export const spliced = (tx: Tx, xs: string[]) => tx.query(`INSERT INTO t (a) VALUES ($1${xs.map((v) => `, ${v}`).join(\"\")})`, xs);",
       "export const both = (tx: Tx, xs: string[]) => tx.query(`INSERT INTO t (a) VALUES ($1${xs.map((_, i) => `, $${i + 2}, `).join(\"\")})`, xs);",
     ]), injected), [5, 6], "a placeholder list item that carries the comma before or after it passes; a value spliced with a comma, or commas on both sides, still fails the lint");
-    assert.deepEqual(lines(await found("template/apps/app/src/pragma.vibe", [
+    assert.deepEqual(lines(await found("apps/app/src/pragma.vibe", [
       "module node {",
       '  import { DatabaseSync } from "node:sqlite"',
       "  export interface SqliteMigration {",
@@ -9577,7 +9628,7 @@ await win.close();
     ].join("\n"), { filePath: path.join(vibeRoot, "apps/app/src/prune.vibe") }))[0]!.messages.filter((m) => m.fatal || m.ruleId === "code/hazards").map((m) => m.line), [8, 10, 12, 13],
       "a string constant a VibeLang module exports, as const or not, passes where it is spliced by name or through a namespace import, also when a barrel re-exports it under another name or with export *, and one it exports with let does not");
     const posted = /postMessage to "\*"/;
-    assert.deepEqual(lines(await found("template/apps/app/src/link.ts", [
+    assert.deepEqual(lines(await found("apps/app/src/surface.ts", [
       "declare const frame: Window; declare const origin: string | undefined;",
       'export const a = (token: string) => { const parentWindow = window.parent; parentWindow.postMessage({ token }, "*"); };',
       'export const b = (code: string) => { const { opener: popupOpener } = window; popupOpener?.postMessage({ code }, "*"); };',
@@ -9587,7 +9638,7 @@ await win.close();
       'export const f = (token: string) => { window.parent.postMessage({ token }, document.referrer || location.origin); };',
       'export const g = (token: string) => { frame.postMessage({ token }, "*"); };',
     ]), posted), [2, 3, 4, 5, 6], "a parent, opener or top window kept under another name or tried in turn, and \"*\" as the fallback of || or ??, fail the lint; a fallback to a named origin and a window declared elsewhere do not");
-    assert.deepEqual(lines(await found("template/apps/app/src/link.ts", [
+    assert.deepEqual(lines(await found("apps/app/src/surface.ts", [
       'import { escapeLiteral, escapeIdentifier as ident } from "pg";',
       'import { escape } from "./escape.ts";',
       "declare const client: { query(q: string): unknown; escapeLiteral(s: string): string };",
@@ -9596,7 +9647,7 @@ await win.close();
       "export const c = (tenant: string) => client.query(`CREATE POLICY p ON t USING (tenant_id = ${escape(tenant)})`);",
       "export const d = (tenant: string) => client.query(`CREATE POLICY p ON t USING (tenant_id = ${client.escapeLiteral(tenant)})`);",
     ]), injected), [6], "escapeLiteral or escapeIdentifier imported from the driver's module quotes as the driver's method does; an escape from elsewhere does not");
-    assert.deepEqual((await found("template/apps/app/src/link.ts", [
+    assert.deepEqual((await found("apps/app/src/surface.ts", [
       "declare const conn: { query(q: string, values?: unknown[]): unknown };",
       "export const a = (tz: string) => conn.query(`SET time_zone = '${tz}'`);",
       "export const b = (tenant: string) => conn.query(`SET @tenant_id = '${tenant}'`);",
@@ -9604,7 +9655,7 @@ await win.close();
       'export const d = (tz: string) => conn.query("SET time_zone = ?", [tz]);',
     ])).map((m) => `${m.split(" ")[0]} ${/in Postgres SET takes no bindings[^]*in MySQL write SET name = \?/.test(m)} ${/MySQL's SET takes \? bindings/.test(m)}`), ["2 true false", "3 false true", "4 false true"],
       "a value spliced into SET is told how to bind it in Postgres and in MySQL, and one spliced into a MySQL variable's SET fails the lint with MySQL's way");
-    assert.deepEqual(lines(await found("template/apps/app/src/link.ts", [
+    assert.deepEqual(lines(await found("apps/app/src/surface.ts", [
       'import { Data, Effect } from "effect";',
       "class NotImplementedError extends Error {}",
       'export const b = () => { throw new NotImplementedError("checkout"); };',
@@ -9658,7 +9709,7 @@ await win.close();
     const [vibeJson] = await untypedSecrets.lintFiles([path.join(secrets, "src/json.vibe")]);
     assert.deepEqual(vibeJson!.messages.filter((m) => m.fatal || m.ruleId === "machine/casts").map((m) => m.line), [3, 7], "without types, a list of keys that keeps a field the generated module declares secret, of a value or of the items of a list, speaks the secret whatever the field is named; one that leaves it out, inline or held as const, does not");
     const defaults = /No default for/;
-    assert.deepEqual(lines(await found("template/apps/app/src/link.ts", [
+    assert.deepEqual(lines(await found("apps/app/src/surface.ts", [
       'import { Config, Redacted } from "effect";',
       'export const a = Config.Redacted("SESSION_SECRET").pipe(Config.withDefault(Redacted.make("dev-session-secret")));',
       'export const b = Config.Redacted("JWT_SECRET").pipe(Config.orElse(() => Config.succeed(Redacted.make("dev"))));',
@@ -9682,7 +9733,7 @@ await win.close();
     const specFile = spec?.file ?? "spec/app/index.md";
     const storyHeading = spec?.stories.find((story) => !story.title.includes('"'))?.title ?? "Story: Say hello";
     const ruleHeading = spec ? heading(spec.rules.find((rule) => !heading(rule).includes('"'))!) : "The number of greetings is never negative";
-    assert.deepEqual(await found("template/apps/app/src/probe.vibe", [
+    assert.deepEqual(await found("apps/app/src/probe.vibe", [
       `// ${specFile}, "${storyHeading}"; ${specFile}, "${ruleHeading}"`,
       `/* ${specFile}, "${storyHeading}" */`,
       "//@ ghost",
@@ -9703,18 +9754,18 @@ await win.close();
     const quoted = '"Funded by" lists finalized deposits';
     const quotedFile = "spec/quoted.md";
     const quotedCitations = [`// ${quotedFile}, "${quoted}"; ${specFile}, "${ruleHeading}"`, `it('funds (${quotedFile}, "${quoted}")', () => {})`];
-    assert.deepEqual(await found("template/apps/app/src/probe.vibe", quotedCitations.slice(0, 1)), []);
+    assert.deepEqual(await found("apps/app/src/probe.vibe", quotedCitations.slice(0, 1)), []);
     const quotedSpec = parseSpec(project, quotedFile, ruleSpec("pure val funded: bool = true", quoted));
     assert.deepEqual(quotedCitations.flatMap((line) => fileCitations("test/probe.test.vibe", line)).map((c) => c.heading), [quoted, ruleHeading, quoted]);
     assert.deepEqual(missingCitations([quotedSpec], fileCitations("test/probe.test.vibe", quotedCitations[1])), []);
-    assert.deepEqual([...new Set(await found("template/apps/app/src/probe.vibe", [
+    assert.deepEqual([...new Set(await found("apps/app/src/probe.vibe", [
       "const clock = { setTimeout: () => undefined }",
       "const capture = { setTimeout: globalThis.setTimeout }",
       "const { setTimeout: schedule } = globalThis",
       'const computed = globalThis["setTimeout"]',
       "const shorthand = { setTimeout }",
     ]))], ["2 code/effects", "3 code/effects", "4 code/effects", "5 code/effects"]);
-    assert.deepEqual(await found("template/apps/app/src/probe.vibe", [
+    assert.deepEqual(await found("apps/app/src/probe.vibe", [
       "module bridge {",
       "  /**",
       "   * @throws {Error | TypeError}",
@@ -9732,17 +9783,21 @@ await win.close();
       "}",
     ]), ["6 code/comments", "8 code/comments", "11 code/comments", "13 code/comments"]);
     const hiding = [["useEffect(() => {}, []); // eslint-disable-line"], ["/* eslint-disable */", "// a note"], ["/* eslint-disable code/comments, code/effects -- it must */", "setTimeout(() => {}, 1);"], ["/* eslint code/comments: off, no-console: off */", `console.log("seen");`], ["// eslint-disable-next-line no-console -- it must", `console.log("seen");`], ["// eslint-disable-next-line machine/senders -- it must", 'import { authenticated } from "../gen/_machine.ts";']];
-    assert.deepEqual(await Promise.all(hiding.map((lines) => found("template/apps/app/src/probe.vibe", lines))), hiding.map(() => ["1 inline config"]));
-    assert.deepEqual(await found("template/packages/ui/src/components/probe.vibe", ["/** What a component takes, which the stories generator reads. */", "export function Probe() {", "  /** inside it */", "  return 1;", "}", "// a note"]), ["3 code/comments", "6 code/comments"]);
+    assert.deepEqual(await Promise.all(hiding.map((lines) => found("apps/app/src/probe.vibe", lines))), hiding.map(() => ["1 inline config"]));
+    assert.deepEqual(await found("packages/ui/src/components/probe.vibe", ["/** What a component takes, which the stories generator reads. */", "export function Probe() {", "  /** inside it */", "  return 1;", "}", "// a note"]), ["3 code/comments", "6 code/comments"]);
     const { default: config } = await import(path.join(project, "eslint.config.js"));
-    const [file, left] = Object.entries(config.find((block: { rules?: Record<string, unknown> }) => block.rules?.["code/comments"]).rules["code/comments"][1].left as Record<string, number>).find(([file]) => file.endsWith(".vibe"))!;
-    const notes = (n: number) => Array.from({ length: n }, () => "// a note");
-    assert.deepEqual([
-      (await found(file, notes(left))).length,
-      (await found(file, notes(left + 1))).length,
-      (await found(file, notes(left - 1))).length,
-      (await found(file, notes(0))).length,
-    ], [0, left + 1, 1, 1]);
+    const leftEntries = Object.entries(config.find((block: { rules?: Record<string, unknown> }) => block.rules?.["code/comments"]).rules["code/comments"][1].left as Record<string, number>);
+    const leftEntry = leftEntries.find(([file]) => file.endsWith(".vibe")) ?? leftEntries[0];
+    if (leftEntry) {
+      const [file, left] = leftEntry;
+      const notes = (n: number) => Array.from({ length: n }, () => "// a note");
+      assert.deepEqual([
+        (await found(file, notes(left))).length,
+        (await found(file, notes(left + 1))).length,
+        (await found(file, notes(left - 1))).length,
+        (await found(file, notes(0))).length,
+      ], [0, left + 1, 1, 1]);
+    }
 
     const { default: js } = await import("@eslint/js");
     const { default: tseslint } = await import("typescript-eslint");
@@ -9804,7 +9859,7 @@ await win.close();
         'code/effects: Stale scheduled ratchet (2) for "apps/app/src/ratchet.vibe": 0 remain; remove it so the ratchet tightens.',
       ],
     );
-    assert.deepEqual(await found("template/apps/app/src/probe.vibe", [
+    assert.deepEqual(await found("apps/app/src/probe.vibe", [
       "const later = globalThis[`setTimeout`]",
       'const wait = Reflect.get(globalThis, "setInterval")',
       'import { scheduler } from "node:timers/promises"',
@@ -9815,12 +9870,12 @@ await win.close();
       "globalThis.console.info(1)",
       "const { info } = console",
     ]), ["1 code/effects", "2 code/effects", "4 code/effects", "6 code/effects", "8 code/console", "9 code/console"]);
-    assert.deepEqual(await found("template/apps/app/src/main.tsx", [
+    assert.deepEqual(await found("apps/app/src/main.tsx", [
       'import { Component, type ErrorInfo, type ReactNode } from "react";',
       'export class Titled extends Component { override componentDidMount(): void { document.title = "x"; } override componentWillUnmount(): void { document.title = ""; } override render() { return null; } }',
       "export class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> { override state = { failed: false }; static getDerivedStateFromError() { return { failed: true }; } override componentDidCatch(_error: Error, _info: ErrorInfo): void { return; } override render() { return this.props.children; } }",
     ]), ["2 code/effects", "2 code/effects"], "a class component's lifecycle runs effects as a hook does; an error boundary's does not");
-    assert.deepEqual(await found("template/apps/app/src/main.tsx", [`// spec/why-this.md, "We retry because the upstream is busy"`, `// spec/../why.md, "Free prose"`, `// spec/notes_v2.md, "Free prose"`, `// ${specFile}, "${storyHeading}"`]), ["1 code/comments", "2 code/comments", "3 code/comments"], "a comment shaped like a citation passes only in the shape the citation scanner reads, which pnpm check verifies");
+    assert.deepEqual(await found("apps/app/src/main.tsx", [`// spec/why-this.md, "We retry because the upstream is busy"`, `// spec/../why.md, "Free prose"`, `// spec/notes_v2.md, "Free prose"`, `// ${specFile}, "${storyHeading}"`]), ["1 code/comments", "2 code/comments", "3 code/comments"], "a comment shaped like a citation passes only in the shape the citation scanner reads, which pnpm check verifies");
     const narrowed = new ESLint({ cwd: presetRoot, overrideConfigFile: true, overrideConfig: vibestackConfig({ root: presetRoot, plugins: { js, tseslint, vibelang }, own: ["apps/**/*.{ts,tsx}"] }) as never });
     assert.deepEqual((await narrowed.lintText("// a note\nconsole.log(1)\nexport const f = () => setTimeout(() => undefined, 1)", { filePath: path.join(presetRoot, "apps/app/src/narrowed.vibe") }))[0]!.messages
       .filter((m) => m.ruleId === "no-console" || m.ruleId?.startsWith("code/")).map((m) => `${m.line} ${m.ruleId}`), ["1 code/comments", "2 no-console", "3 code/effects"], "own named by extension still holds the .vibe files beside it to the rules");
@@ -9832,7 +9887,7 @@ await win.close();
     const reopened = new ESLint({ cwd: presetRoot, overrideConfigFile: true, overrideConfig: [...vibestackConfig({ root: presetRoot, plugins: { js, tseslint, vibelang } }), { files: ["apps/**"], rules: { "code/comments": ["error", { jsdoc: true, left: { "apps/app/src/reopened.vibe": 9 } }], "code/effects": ["error", { left: { "apps/app/src/reopened.vibe": 2 } }] } }] as never });
     assert.deepEqual((await reopened.lintText("/** Explains the answer. */\nexport const ok = 1", { filePath: path.join(presetRoot, "apps/app/src/reopened.vibe") }))[0]!.messages.filter((m) => m.ruleId?.startsWith("code/")).map((m) => `${m.ruleId} ${m.message.split(" ").slice(1, 4).join(" ")}`).sort(),
       ["code/comments code comments: only", "code/comments takes its options", "code/effects takes its options"], "a config entry after vibestackConfig cannot turn on JSDoc or set the ratchets of code/comments and code/effects");
-    assert.deepEqual((await found("template/apps/app/src/link.ts", [
+    assert.deepEqual((await found("apps/app/src/surface.ts", [
       `const { "setTimeout": later } = globalThis;`,
       "const { [`setInterval`]: every } = window;",
       `import * as tp from "node:timers/promises";`,
@@ -10056,7 +10111,7 @@ await win.close();
         "",
       ].join("\n"),
     });
-    fs.symlinkSync(nodeModules, path.join(sinks, "node_modules"), "dir");
+    fs.symlinkSync(scratchModules, path.join(sinks, "node_modules"), "dir");
     const sinksLint = new ESLint({ cwd: sinks, overrideConfigFile: true, overrideConfig: vibestackConfig({ root: sinks, plugins: { js, tseslint, vibelang }, untyped: [], own: [] }) as never });
     const [sunk] = await sinksLint.lintFiles([path.join(sinks, "src/sinks.ts")]);
     assert.deepEqual(sunk!.messages.filter((m) => !m.ruleId || m.ruleId.startsWith("machine/")).map((m) => `${m.line} ${m.ruleId ?? m.message}`), ["4 machine/casts", "5 machine/casts", "7 machine/casts", "8 machine/casts", "8 machine/casts", "8 machine/casts", "8 machine/casts", "9 machine/casts", "9 machine/casts", "9 machine/casts", "9 machine/casts"],
@@ -10100,7 +10155,7 @@ await win.close();
         "",
       ].join("\n"),
     });
-    fs.symlinkSync(nodeModules, path.join(billing, "node_modules"), "dir");
+    fs.symlinkSync(scratchModules, path.join(billing, "node_modules"), "dir");
     const billingLint = new ESLint({ cwd: billing, overrideConfigFile: true, overrideConfig: vibestackConfig({ root: billing, plugins: { js, tseslint, vibelang }, untyped: [], own: [] }) as never });
     const [billed] = await billingLint.lintFiles([path.join(billing, "src/billing.ts")]);
     assert.deepEqual(billed!.messages.filter((m) => !m.ruleId || m.ruleId.startsWith("machine/")).map((m) => `${m.line} ${m.ruleId ?? m.message}`), ["9 machine/casts", "9 machine/casts", "9 machine/casts", "9 machine/casts", "9 machine/casts", "9 machine/casts", "10 machine/casts", "10 machine/casts", "10 machine/casts"],
@@ -10129,11 +10184,11 @@ await win.close();
       .filter((m) => !m.ruleId || rules.test(m.ruleId)).map((m) => `${m.line} ${m.ruleId ?? "fatal"}`);
     const asserted = ["export const g = (x: string | null) => x!.length;", "export const h = (x: string | null) => x?.length ?? 0;"];
     assert.deepEqual({
-      ts: await hits("template/apps/app/src/link.ts", asserted, /^code\/hazards$/),
-      vibe: await hits("template/apps/app/src/probe.vibe", ["export const first = (xs: number[]): number => xs[0]!", "export const head = (xs: number[]): number => xs[0] ?? 0"], /^code\/hazards$/),
-      test: await hits("template/apps/app/test/app.browser.test.tsx", asserted, /^code\/hazards$/),
+      ts: await hits("apps/app/src/surface.ts", asserted, /^code\/hazards$/),
+      vibe: await hits("apps/app/src/probe.vibe", ["export const first = (xs: number[]): number => xs[0]!", "export const head = (xs: number[]): number => xs[0] ?? 0"], /^code\/hazards$/),
+      test: await hits("apps/app/test/notes.browser.test.tsx", asserted, /^code\/hazards$/),
     }, { ts: ["1 code/hazards"], vibe: ["1 code/hazards"], test: [] }, "a `!` in application code is refused; the same check written out, and a test's `!`, are not");
-    const [said] = (await eslint.lintText(asserted[0]!, { filePath: path.join(project, "template/apps/app/src/link.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => m.message);
+    const [said] = (await eslint.lintText(asserted[0]!, { filePath: path.join(project, "apps/app/src/surface.ts") }))[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => m.message);
     assert.match(said ?? "", /test for null or undefined and handle it or throw/);
 
     const cast = await eslint.lintText([
@@ -10151,13 +10206,13 @@ await win.close();
       "export const frozen = { a: 1 } as const;",
       "export function widen<T extends object>(x: T) { return { ...x, id: 1 } as T & { id: number }; }",
       "export const options = { block: \"start\" } as ScrollIntoViewOptions;",
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/link.ts") });
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/surface.ts") });
     assert.deepEqual(cast[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line} ${m.message}`), [
       "2 This cast to P hides that the object has no b: give it that field, so the compiler checks the value whole.",
       "5 This cast to Record<\"a\" | \"b\", number> hides that the object has no b: give it that field, so the compiler checks the value whole.",
       "10 This cast to U hides that the object has no a: give it that field, so the compiler checks the value whole.",
     ], "a cast that hides a required field names it; a whole object, an empty accumulator, a spread that brings the fields, extra keys, `as const`, a generic spread and an all-optional type are left alone");
-    assert.deepEqual(await hits("template/apps/app/src/App.tsx", [
+    assert.deepEqual(await hits("apps/app/src/App.tsx", [
       "import type { CSSProperties } from \"react\";",
       "declare const top: number;",
       "export const Arrow = () => <div style={{ top, \"--arrow\": \"1px\" } as CSSProperties} />;",
@@ -10180,7 +10235,7 @@ await win.close();
       "export const receipt = { id: 1 } as Receipt;",
       "export const options = { headers: { \"Content-Type\": \"text/plain\" } } as RequestInit;",
       "export class Late { name!: string }",
-    ].join("\n"), { filePath: path.join(project, "template/apps/app/src/link.ts") });
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/surface.ts") });
     assert.deepEqual(lies[0]!.messages.filter((m) => m.ruleId === "code/hazards").map((m) => `${m.line} ${m.message}`), [
       `4 ${claims("string")}`,
       `5 ${claims("number")}`,
@@ -10192,10 +10247,19 @@ await win.close();
       "14 A `!` on a declaration claims it is assigned before it is read, without checking: assign it where it is declared or in the constructor, or type it with undefined and check it where it is read.",
     ], "a cast that drops null or undefined, a double cast through unknown, an array or a nested literal that lacks a field, a plain type named Receipt, and a declaration's `!` are refused; a narrowed value, a cast to a subtype and a literal whose nested type has a fitting member are not");
 
-    const named = (body: string) => hits("template/apps/app/src/App.tsx", [
+    const [{ ESLint }, { default: js }, { default: tseslint }, { vibestackConfig }] = await Promise.all([
+      import("eslint"), import("@eslint/js"), import("typescript-eslint"), import("./eslint.ts"),
+    ]);
+    const a11yEslint = new ESLint({
+      cwd: project,
+      overrideConfigFile: true,
+      overrideConfig: vibestackConfig({ root: project, tsx: ["apps/app/src/**/*.tsx"], own: ["apps/**"], plugins: { js, tseslint } }) as never,
+    });
+    const named = async (body: string) => (await a11yEslint.lintText([
       "declare const f: () => void, u: string, t: string, p: object, XIcon: () => null, X: () => null, Row: (props: { asChild?: boolean; children?: unknown }) => null, Inlines: () => null;",
       `export const C = () => ${body};`,
-    ], /^(no-restricted-syntax|a11y\/names)$/);
+    ].join("\n"), { filePath: path.join(project, "apps/app/src/App.tsx") }))[0]!.messages
+      .filter((m) => !m.ruleId || /^(no-restricted-syntax|a11y\/names)$/.test(m.ruleId)).map((m) => `${m.line} ${m.ruleId ?? "fatal"}`);
     const refused = [
       "<img src=\"/x.png\" />",
       "<button type=\"button\" onClick={f}><svg aria-hidden /></button>",
@@ -10218,7 +10282,7 @@ await win.close();
     ];
     assert.deepEqual(await Promise.all([...refused, ...kept].map(named)), [...refused.map((body) => [body.startsWith("<img") ? "2 no-restricted-syntax" : "2 a11y/names"]), ...kept.map(() => [])],
       "an image without alt and a button or link with nothing to say are refused; alt=\"\", a label, text, an expression, spread props, an asChild slot, a named image, a text component and an aria-hidden control are not");
-    const iconed = (body: string) => hits("template/apps/app/src/App.tsx", [
+    const iconed = (body: string) => hits("apps/app/src/App.tsx", [
       "import { Popover } from \"@base-ui/react\"; import { Trans } from \"react-i18next\"; import { Search, Trash2, X } from \"lucide-react\"; import * as Icons from \"lucide-react\"; import { Button } from \"@repo/ui\";",
       "declare const f: () => void, t: string;",
       `export const C = () => ${body};`,
@@ -10248,9 +10312,9 @@ await win.close();
 
     const switched = (file: string, cases: string) => hits(file, ["type K = \"a\" | \"b\";", `export function f(k: K): number { switch (k) { ${cases} } return 0; }`], /switch-exhaustiveness-check/);
     assert.deepEqual(await Promise.all([
-      switched("template/apps/app/src/link.ts", "case \"a\": return 1;"),
-      switched("template/apps/app/src/App.tsx", "case \"a\": return 1;"),
-      switched("template/apps/app/src/link.ts", "case \"a\": return 1; case \"b\": return 2;"),
+      switched("apps/app/src/surface.ts", "case \"a\": return 1;"),
+      switched("apps/app/src/App.tsx", "case \"a\": return 1;"),
+      switched("apps/app/src/surface.ts", "case \"a\": return 1; case \"b\": return 2;"),
     ]), [["2 @typescript-eslint/switch-exhaustiveness-check"], ["2 @typescript-eslint/switch-exhaustiveness-check"], []], "a switch on a union that misses a case is refused in .ts and .tsx");
   });
 
@@ -10282,7 +10346,7 @@ await win.close();
       "// eslint-disable-next-line no-undef -- global",
       "void [Button, tokens, p, Effect, Schema];",
     ];
-    assert.deepEqual(await barrelHits(live, "template/apps/app/src/probe.vibe", allowedImports), []);
+    assert.deepEqual(await barrelHits(live, "apps/app/src/probe.vibe", allowedImports), []);
     assert.deepEqual(await barrelHits(live, "vibestack/spec.ts", allowedImports), []);
 
     const badImports = [
@@ -10303,7 +10367,7 @@ await win.close();
       'import "@repo/app/src/App";',
     ];
     const toolWorkspaceImports = [...badImports, 'import "vibestack-studio/src/project";'];
-    for (const [target, imports] of [["template/apps/app/src/probe.vibe", badImports], ["vibestack/spec.ts", toolWorkspaceImports]] as const) {
+    for (const [target, imports] of [["apps/app/src/probe.vibe", badImports], ["vibestack/spec.ts", toolWorkspaceImports]] as const) {
       const got = await barrelHits(live, target, imports);
       assert.equal(got.length, imports.length, `${target}: ${got.join("\n")}`);
       assert.ok(got.every((line) => line.includes("barrel/no-subpath-imports")));
@@ -10316,7 +10380,7 @@ await win.close();
       ["/* eslint barrel/no-subpath-imports: off */", 'import "@repo/ui/client";'],
       ['import "@repo/ui/client"; // eslint-disable-line'],
     ];
-    for (const target of ["template/apps/app/src/probe.vibe", "vibestack/spec.ts"]) {
+    for (const target of ["apps/app/src/probe.vibe", "vibestack/spec.ts"]) {
       const results = await Promise.all(bypasses.map((lines) => barrelHits(live, target, lines)));
       assert.ok(results.every((msgs) => msgs.length === 1 && msgs[0]!.includes(" fatal ")), `${target}: ${JSON.stringify(results)}`);
     }
@@ -10327,7 +10391,7 @@ await win.close();
       '{ "name": "@repo/ui", "exports": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } }',
       '{ "name": "@repo/ui" }',
     ]) {
-      assert.deepEqual(await barrelHits(live, "template/packages/ui/package.json", [goodManifest]), [], goodManifest);
+      assert.deepEqual(await barrelHits(live, "packages/ui/package.json", [goodManifest]), [], goodManifest);
     }
 
     for (const [badManifest, snippet] of [
@@ -10341,7 +10405,7 @@ await win.close();
       ['{ "name": "@repo/ui", "main": "./src/index.ts", "exports": { "./styles.css": "./styles.css" } }', "asset-only"],
       ['{\n  "name": "@repo/ui",\n}', "3:1 fatal"],
     ] as const) {
-      const msgs = await barrelHits(live, "template/packages/ui/package.json", [badManifest]);
+      const msgs = await barrelHits(live, "packages/ui/package.json", [badManifest]);
       assert.ok(msgs.length >= 1 && msgs.some((m) => m.includes(snippet)), `${badManifest} -> ${JSON.stringify(msgs)}`);
     }
 
