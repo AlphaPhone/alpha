@@ -22,7 +22,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import ai.alphacompute.alphaphone.R;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.json.JSONObject;
@@ -112,9 +114,16 @@ public final class AlphaFloatingOverlayControllerTest {
             AlphaOverlayChatClient initialClient = getField(overlay, "chatClient");
             initialClient.close();
             var recognized = new ArrayList<Consumer<JSONObject>>();
+            var voiceCalls = new ArrayList<String>();
+            var permissionDenied = new AtomicBoolean();
             try (var speech = new AlphaOverlayChatClient(host, overlay, (plugin, method, id, options, resolve, reject) -> {
+                voiceCalls.add(method);
                 switch (method) {
-                    case "startRecording", "stopRecording" -> resolve.accept(new JSONObject(Map.of("recordingId", id)));
+                    case "startRecording" -> {
+                        if (permissionDenied.get()) reject.accept("permission-denied", "Microphone permission denied.");
+                        else resolve.accept(new JSONObject(Map.of("recordingId", id)));
+                    }
+                    case "stopRecording" -> resolve.accept(new JSONObject(Map.of("recordingId", id)));
                     case "transcribeLocalRecording" -> recognized.add(resolve);
                 }
                 return true;
@@ -122,8 +131,29 @@ public final class AlphaFloatingOverlayControllerTest {
                 setField(overlay, "chatClient", speech);
                 View mic = getField(overlay, "sheetMicButton");
                 View hide = getField(overlay, "hideSheetControl");
-                composer.setText("");
-                assertTrue(mic.performClick());
+                TextView voiceStatus = getField(overlay, "voiceStatusView");
+                String dictation = "Press Voice dictation";
+                mic.setEnabled(false);
+                composer.setText(dictation);
+                assertTrue(send.performClick());
+                assertEquals(dictation, composer.getText().toString());
+                assertTrue(voiceCalls.isEmpty());
+
+                mic.setEnabled(true);
+                permissionDenied.set(true);
+                assertTrue(send.performClick());
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals("", composer.getText().toString());
+                assertEquals("Microphone permission denied.", voiceStatus.getText());
+                assertEquals(List.of("startRecording"), voiceCalls);
+                assertEquals(3, messages.getChildCount());
+
+                permissionDenied.set(false);
+                composer.setText(dictation);
+                assertTrue(send.performClick());
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals("", composer.getText().toString());
+                assertEquals("Listening...", voiceStatus.getText());
                 assertTrue(mic.performClick());
                 recognized.get(0).accept(new JSONObject(Map.of("text", "Press See screen")));
                 assertEquals("Press See screen", composer.getText().toString());
@@ -160,6 +190,25 @@ public final class AlphaFloatingOverlayControllerTest {
                 recognized.get(3).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
                 assertTrue(composer.isShown());
                 assertEquals("Typed draft", composer.getText().toString());
+                assertEquals(6, messages.getChildCount());
+
+                int nextCall = voiceCalls.size();
+                composer.setText(dictation);
+                assertTrue(send.performClick());
+                composer.setText(dictation);
+                assertTrue(send.performClick());
+                assertEquals(List.of("startRecording", "stopRecording", "transcribeLocalRecording"),
+                    voiceCalls.subList(nextCall, voiceCalls.size()));
+                recognized.get(4).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
+                assertTrue(composer.isShown());
+                assertEquals("", composer.getText().toString());
+
+                assertTrue(mic.performClick());
+                assertTrue(mic.performClick());
+                int afterRecognition = voiceCalls.size();
+                recognized.get(5).accept(new JSONObject(Map.of("text", dictation)));
+                assertEquals(dictation, composer.getText().toString());
+                assertEquals(afterRecognition, voiceCalls.size());
                 assertEquals(6, messages.getChildCount());
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
             }

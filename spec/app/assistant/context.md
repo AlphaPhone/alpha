@@ -823,7 +823,10 @@ unlocked. It closes that sheet through the same handler as tapping Hide.
 drawn header and composer to name their visible controls and the screen
 sharing setting. Typing and submitting **Press See screen** uses that sheet's
 visible sharing toggle and confirms the changed setting when the control can
-be used. A microphone recording belongs to the sheet that started it. If the
+be used. Typing and submitting **Press Voice dictation** removes that command
+from the current composer and uses the sheet's visible microphone control,
+with the normal microphone permission and capture status. A microphone
+recording belongs to the sheet that started it. If the
 sheet closes, a new recording starts, or the owner edits the composer before
 recognition finishes, the old result cannot put text into the composer or send
 a request. Dictation uses the same sheet's empty composer.

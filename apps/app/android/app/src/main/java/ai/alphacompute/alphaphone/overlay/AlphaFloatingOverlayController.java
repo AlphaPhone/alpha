@@ -73,6 +73,7 @@ public final class AlphaFloatingOverlayController implements
 
     private static final String TAG = "AlphaFloatingOverlay";
     private static final String LOCAL_COMPOSER_FILL = "Fill Message Alpha with";
+    private static final String VOICE_DICTATION = "Voice dictation";
     static final String NATIVE_OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String NATIVE_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     private static final Uri ACTIVE_THEME_URI = Uri.parse("content://ai.alphacompute.os.settings.theme/active");
@@ -1280,7 +1281,7 @@ public final class AlphaFloatingOverlayController implements
         inputField = input;
 
         ImageButton mic = new ImageButton(hostContext);
-        mic.setContentDescription("Voice dictation");
+        mic.setContentDescription(VOICE_DICTATION);
         mic.setImageResource(R.drawable.alpha_widget_mic);
         mic.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
         mic.setBackgroundColor(Color.TRANSPARENT);
@@ -1365,6 +1366,10 @@ public final class AlphaFloatingOverlayController implements
         String request = inputField.getText() == null ? "" : inputField.getText().toString();
         String text = request.trim();
         if (text.isEmpty()) return;
+        if (("Press " + VOICE_DICTATION).equalsIgnoreCase(text)) {
+            if (!speakReply) pressVoiceDictation(request);
+            return;
+        }
         if (!speakReply) {
             chatClient.retireVoiceCapture();
             if (handleLocalComposerFill(request)) return;
@@ -1432,6 +1437,24 @@ public final class AlphaFloatingOverlayController implements
             && sheet.getWindowToken() != null && sheet.getWindowToken() == composer.getWindowToken();
     }
 
+    private boolean currentComposerControl(ComposerVisit visit, View control) {
+        return currentComposer(visit) && shownOnSheet(control) && control.isEnabled()
+            && control.getWindowToken() == visit.field().getWindowToken();
+    }
+
+    private void pressVoiceDictation(String command) {
+        var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
+        ImageButton mic = sheetMicButton;
+        if (!currentComposerControl(visit, mic) || !TextUtils.equals(visit.field().getText(), command)) return;
+        EditText composer = visit.field();
+        composer.setText("");
+        if (mic != sheetMicButton || !currentComposerControl(visit, mic) || composer.length() != 0) return;
+        if (!mic.performClick() && currentComposer(visit) && composer.length() == 0) {
+            composer.setText(command);
+            composer.setSelection(composer.length());
+        }
+    }
+
     private boolean handleLocalSheetRequest(String request, boolean typed) {
         boolean hide = "Hide Ask Alpha".equalsIgnoreCase(request) || "Press Hide Ask Alpha".equalsIgnoreCase(request);
         boolean read = "What controls are on the Ask Alpha sheet?".equalsIgnoreCase(request)
@@ -1451,8 +1474,7 @@ public final class AlphaFloatingOverlayController implements
             if (!typed) return true;
             var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
             TextView chip = seeScreenChip;
-            if (!currentComposer(visit) || !shownOnSheet(chip) || !chip.isEnabled()
-                || chip.getWindowToken() != visit.field().getWindowToken()) return true;
+            if (!currentComposerControl(visit, chip)) return true;
             boolean shared = seeScreenEnabled;
             chip.performClick();
             if (!currentComposer(visit) || chip != seeScreenChip || shared == seeScreenEnabled) return true;
@@ -1468,7 +1490,7 @@ public final class AlphaFloatingOverlayController implements
         }
         if (shownOnSheet(hideSheetControl)) controls.add("Hide Ask Alpha");
         controls.add("Message Alpha");
-        if (shownOnSheet(sheetMicButton)) controls.add("Voice dictation");
+        if (shownOnSheet(sheetMicButton)) controls.add(VOICE_DICTATION);
         if (shownOnSheet(sendButton)) controls.add("Send");
         inputField.setText("");
         appendMessageBubble(true, request);
