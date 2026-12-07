@@ -16,6 +16,93 @@ import "../src/main.css";
 const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
 const read = () => host.alphaThinScreen?.read();
 
+type NotesScene = ReturnType<typeof scene> & { phone: true; image: true };
+type ReviewFixture = ReturnType<typeof textReview>;
+type RegionLocator = ReturnType<typeof page.getByRole>;
+
+function attachDevelopedRecording(world: ReturnType<typeof scene>) {
+  const { audioId, noteId, durationMs } = developedRecording;
+  world.notes.audio.set(audioId, { noteId, durationMs });
+  world.notes.notes = world.notes.notes.map((item) => item.id === noteId && item.format !== undefined
+    ? { ...item, format: { ...item.format, data: { ...item.format.data, audioId } } }
+    : item);
+  return developedRecording;
+}
+
+async function openLauncherNotes(
+  operationId: string,
+  action: Parameters<typeof textReview>[2],
+  options: { readonly now?: number; readonly prepare?: (world: NotesScene) => void; readonly openNote?: string } = {},
+) {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world: NotesScene = { ...scene(), phone: true, image: true, ...(options.now === undefined ? {} : { now: options.now }) };
+  holdHomeRole(world);
+  options.prepare?.(world);
+  const review = textReview(world.notes.owner, operationId, action);
+  world.telephony.textReview = review;
+  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
+  const asking = assistant.runtime(alpha);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  if (options.openNote !== undefined) {
+    await page.getByRole("button", { name: `Open ${options.openNote}`, exact: true }).click();
+  }
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  return { world, review, alpha, asking, close };
+}
+
+async function sendScreenPress(
+  session: {
+    readonly world: NotesScene;
+    readonly review: ReviewFixture;
+    readonly alpha: Awaited<ReturnType<typeof openOver>>["alpha"];
+    readonly asking: ReturnType<typeof assistant.runtime>;
+  },
+  dock: RegionLocator,
+  label: string | undefined,
+  id: string | undefined,
+  replyText: string,
+  waitComplete = true,
+) {
+  const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+  if (open.query() !== null) await open.click();
+  await dock.getByRole("textbox", { name: "Message Alpha" }).fill(label === undefined ? "What is on this screen?" : `Press ${label}`);
+  session.world.ask.metadata = [];
+  session.world.ask.nextReplyChunks = [replyText];
+  session.world.ask.nextActions = () => {
+    if (id === undefined || label === undefined) return [];
+    if (id === session.review.proposal.id) return bindDirect(session.world, session.review);
+    alsoPending(session.review, id, { type: "screen_press", label }, lastOwnerTurn(session.world).messageId);
+    return [directProposal(id)];
+  };
+  await dock.getByRole("button", { name: "Send", exact: true }).click();
+  if (waitComplete) await until(session.alpha, session.asking, Conversation, (state) => state.turn.reply === "Complete");
+}
+
+async function startActiveRecording(world: ReturnType<typeof scene>) {
+  await page.getByRole("button", { name: "Record voice note", exact: true }).click();
+  const recorder = page.getByRole("region", { name: "Voice recording", exact: true });
+  await expect.element(recorder.getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
+  await expect.poll(() => world.notes.tape.state).toBe("recording");
+  world.notes.tape.durationMs = 3_000;
+  world.notes.tapeChanged();
+  await expect.element(recorder.getByText("Recording", { exact: true })).toBeVisible();
+  return { recorder, retained: recorder.element() };
+}
+
+async function expectEditorActionsMenu(actions: RegionLocator, trigger: Element) {
+  await expect.element(actions).toBeVisible();
+  expect(actions.element().id).toBe(trigger.getAttribute("aria-controls"));
+  const shareNote = page.getByRole("menuitem", { name: "Share note", exact: true });
+  await expect.element(shareNote).toBeVisible();
+  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [
+    { id: expect.any(String) as unknown, role: "button", label: "Share note" },
+  ] }) as unknown });
+  return shareNote;
+}
+
 it('Keeps the exact checklist Add item review in the mounted Notes editor (spec/app/notes/editor.md, "Story: Write a note")', async () => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
@@ -58,47 +145,30 @@ it('Keeps the exact checklist Add item review in the mounted Notes editor (spec/
 });
 
 it('Works Launcher voice transcription (spec/app/notes/voice.md, "Story: Read and use the transcript")', async () => {
-  onTestFinished(closeAll);
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
   const noteId = "launcher-voice";
   const audioId = "launcher-voice-audio";
   const title = "Launcher recording";
   const durationMs = 4_000;
-  const review = textReview(world.notes.owner, "generate-launcher-transcript", { type: "screen_press", label: "Generate transcript" });
-  world.telephony.textReview = review;
-  world.notes.notes.unshift(note(noteId, title, "", world.now, { kind: "voice", data: { audioId, durationMs, segments: [{ durationMs }] } }));
-  world.notes.audio.set(audioId, { noteId, durationMs });
   const held = Promise.withResolvers<string>();
   const words = "The private rehearsal starts at noon.";
   let requests = 0;
-  world.voice.noteTranscription = () => ++requests === 1 ? Promise.resolve("") : held.promise;
-  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
-  const asking = assistant.runtime(alpha);
-  await coverLifted(alpha);
-  await setAskFirst(alpha, false);
-  await page.getByRole("button", { name: "Notes", exact: true }).click();
-  await page.getByRole("button", { name: `Open ${title}`, exact: true }).click();
-  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const session = await openLauncherNotes("generate-launcher-transcript", { type: "screen_press", label: "Generate transcript" }, {
+    openNote: title,
+    prepare: (prepared) => {
+      prepared.notes.notes.unshift(note(noteId, title, "", prepared.now, { kind: "voice", data: { audioId, durationMs, segments: [{ durationMs }] } }));
+      prepared.notes.audio.set(audioId, { noteId, durationMs });
+      prepared.voice.noteTranscription = () => ++requests === 1 ? Promise.resolve("") : held.promise;
+    },
+  });
+  const { world, review, alpha, asking, close } = session;
   const noteRegion = page.getByRole("region", { name: title, exact: true });
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
   const askToPress = async (label: "Generate transcript" | "Try again" | "Cancel transcription" | "Review transcript" | "Cancel", id: string, scope = ask) => {
-    const open = scope.getByRole("button", { name: "Open conversation", exact: true });
-    if (open.query() !== null) await open.click();
-    await scope.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Working on this recording."];
-    world.ask.nextActions = () => {
-      if (id === review.proposal.id) return bindDirect(world, review);
-      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
-      return [directProposal(id)];
-    };
-    await scope.getByRole("button", { name: "Send", exact: true }).click();
+    await sendScreenPress(session, scope, label, id, "Working on this recording.", false);
     await expect.poll(() => world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([
       expect.objectContaining({ role: "button", label }),
     ]));
-    expect(JSON.stringify(world.ask.metadata.at(-1))).not.toContain(words);
+    expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toContain(words);
     await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
   };
   await expect.element(noteRegion.getByRole("button", { name: "Generate transcript", exact: true })).toBeEnabled();
@@ -155,35 +225,17 @@ async function pressNamed(label: string) {
 }
 
 it('Works Launcher Notes Share (spec/app/notes/actions.md, "Story: Share a note")', async () => {
-  onTestFinished(closeAll);
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
   const title = "Launcher share test";
   const body = "Private draft text that stays in Notes.";
-  world.notes.notes.unshift(note("launcher-share-note", title, body, world.now));
-  const review = textReview(world.notes.owner, "open-share-actions", { type: "screen_press", label: "More" });
-  world.telephony.textReview = review;
-  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
-  const asking = assistant.runtime(alpha);
-  await coverLifted(alpha);
-  await setAskFirst(alpha, false);
-  await page.getByRole("button", { name: "Notes", exact: true }).click();
-  await page.getByRole("button", { name: `Open ${title}`, exact: true }).click();
-  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const session = await openLauncherNotes("open-share-actions", { type: "screen_press", label: "More" }, {
+    openNote: title,
+    prepare: (prepared) => {
+      prepared.notes.notes.unshift(note("launcher-share-note", title, body, prepared.now));
+    },
+  });
+  const { world, review, alpha, close } = session;
   const askToPress = async (label: "More" | "Share note" | "Close share", id: string, scope = page.getByRole("region", { name: "Ask Alpha", exact: true })) => {
-    const open = scope.getByRole("button", { name: "Open conversation", exact: true });
-    if (open.query() !== null) await open.click();
-    await scope.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Opening the available Notes control."];
-    world.ask.nextActions = () => {
-      if (id === review.proposal.id) return bindDirect(world, review);
-      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
-      return [directProposal(id)];
-    };
-    await scope.getByRole("button", { name: "Send", exact: true }).click();
-    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+    await sendScreenPress(session, scope, label, id, "Opening the available Notes control.");
     await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: id, outcome: "applied" }));
   };
   const revision = world.notes.revision;
@@ -210,24 +262,12 @@ it('Works Launcher Notes Share (spec/app/notes/actions.md, "Story: Share a note"
 
 // spec/app/notes/voice.md, "Story: Share the text of a saved voice note"
 it('Launcher voice playback (spec/app/notes/voice.md, "Story: Listen to a voice note")', async () => {
-  onTestFinished(closeAll);
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
-  const { audioId, noteId, durationMs } = developedRecording;
-  world.notes.audio.set(audioId, { noteId, durationMs });
-  world.notes.notes = world.notes.notes.map((item) => item.id === noteId && item.format !== undefined
-    ? { ...item, format: { ...item.format, data: { ...item.format.data, audioId } } }
-    : item);
-  const review = textReview(world.notes.owner, "play-launcher-voice", { type: "screen_press", label: "Play recording" });
-  world.telephony.textReview = review;
-  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
-  const asking = assistant.runtime(alpha);
-  await coverLifted(alpha);
-  await setAskFirst(alpha, false);
-  await page.getByRole("button", { name: "Notes", exact: true }).click();
-  await page.getByRole("button", { name: "Open Design sync", exact: true }).click();
-  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const { audioId, noteId } = developedRecording;
+  const session = await openLauncherNotes("play-launcher-voice", { type: "screen_press", label: "Play recording" }, {
+    openNote: "Design sync",
+    prepare: attachDevelopedRecording,
+  });
+  const { world, review, alpha, close } = session;
   const detail = page.getByRole("region", { name: "Design sync", exact: true });
   const more = detail.getByRole("button", { name: "More", exact: true });
   const play = detail.getByRole("button", { name: "Play recording", exact: true });
@@ -236,18 +276,7 @@ it('Launcher voice playback (spec/app/notes/voice.md, "Story: Listen to a voice 
     label: "Play recording" | "Stop recording playback" | "Close share", id: string,
     ask = page.getByRole("region", { name: "Ask Alpha", exact: true }),
   ) => {
-    const open = ask.getByRole("button", { name: "Open conversation", exact: true });
-    if (open.query() !== null) await open.click();
-    await ask.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Working on this recording."];
-    world.ask.nextActions = () => {
-      if (id === review.proposal.id) return bindDirect(world, review);
-      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
-      return [directProposal(id)];
-    };
-    await ask.getByRole("button", { name: "Send", exact: true }).click();
-    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+    await sendScreenPress(session, ask, label, id, "Working on this recording.");
     expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls",
       expect.arrayContaining([expect.objectContaining({ label, role: "button" })]));
   };
@@ -308,35 +337,13 @@ it('Launcher voice playback (spec/app/notes/voice.md, "Story: Listen to a voice 
 
 // spec/app/notes/voice.md, "Story: Leave a voice note"
 it('Launcher Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note")', async () => {
-  onTestFinished(closeAll);
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
-  const review = textReview(world.notes.owner, "open-link-actions", { type: "screen_press", label: "More" });
-  world.telephony.textReview = review;
   const openPage = vi.spyOn(window, "open").mockReturnValue(null);
   onTestFinished(() => openPage.mockRestore());
-  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
-  const asking = assistant.runtime(alpha);
-  await coverLifted(alpha);
-  await setAskFirst(alpha, false);
-  await page.getByRole("button", { name: "Notes", exact: true }).click();
-  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const session = await openLauncherNotes("open-link-actions", { type: "screen_press", label: "More" });
+  const { world, review, alpha, close } = session;
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
   const reply = async (label?: "More" | "Back to notes" | "Cancel", id?: string, scope = ask) => {
-    const open = scope.getByRole("button", { name: "Open conversation", exact: true });
-    if (open.query() !== null) await open.click();
-    await scope.getByRole("textbox", { name: "Message Alpha" }).fill(label === undefined ? "What is on this screen?" : `Press ${label}`);
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Checking Notes."];
-    world.ask.nextActions = () => {
-      if (id === undefined || label === undefined) return [];
-      if (id === review.proposal.id) return bindDirect(world, review);
-      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
-      return [directProposal(id)];
-    };
-    await scope.getByRole("button", { name: "Send", exact: true }).click();
-    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+    await sendScreenPress(session, scope, label, id, "Checking Notes.");
     if (id !== undefined) {
       await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: id, outcome: "applied" }));
     }
@@ -393,43 +400,14 @@ it('Launcher Notes details (spec/app/notes/linkNote.md, "Story: Leave a link not
 
 // spec/app/notes/recording.md, "Story: Discard a recording"
 it('Launcher recorder commands (spec/app/notes/recording.md, "Story: Record a voice note")', async () => {
-  onTestFinished(closeAll);
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
-  const review = textReview(world.notes.owner, "pause-launcher-tape", { type: "screen_press", label: "Pause" });
-  world.telephony.textReview = review;
-  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
-  const asking = assistant.runtime(alpha);
-  await coverLifted(alpha);
-  await setAskFirst(alpha, false);
-  await page.getByRole("button", { name: "Notes", exact: true }).click();
-  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
-  await page.getByRole("button", { name: "Record voice note", exact: true }).click();
-  const recorder = page.getByRole("region", { name: "Voice recording", exact: true });
-  await expect.element(recorder.getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
-  await expect.poll(() => world.notes.tape.state).toBe("recording");
-  world.notes.tape.durationMs = 3_000;
-  world.notes.tapeChanged();
-  await expect.element(recorder.getByText("Recording", { exact: true })).toBeVisible();
-  const retained = recorder.element();
+  const session = await openLauncherNotes("pause-launcher-tape", { type: "screen_press", label: "Pause" });
+  const { world, review, alpha, close } = session;
+  const { recorder, retained } = await startActiveRecording(world);
   const native = world.notes.tape.recordingId;
   const revision = world.notes.revision;
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const send = async (label: "Pause" | "Resume" | "Keep", id: string) => {
-    const open = ask.getByRole("button", { name: "Open conversation", exact: true });
-    if (open.query() !== null) await open.click();
-    await ask.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Checking the recorder."];
-    world.ask.nextActions = () => {
-      if (id === review.proposal.id) return bindDirect(world, review);
-      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
-      return [directProposal(id)];
-    };
-    await ask.getByRole("button", { name: "Send", exact: true }).click();
-    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
-  };
+  const send = (label: "Pause" | "Resume" | "Keep", id: string) =>
+    sendScreenPress(session, ask, label, id, "Checking the recorder.");
   const check = async (label: "Pause" | "Resume", id: string, before: "recording" | "paused", drawn: "Recording" | "Paused", succeeds: boolean) => {
     const acknowledgement = Promise.withResolvers<void>();
     void acknowledgement.promise.catch(() => undefined);
@@ -498,14 +476,7 @@ it('Standalone recorder commands (spec/app/notes/recording.md, "Story: Record a 
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
   const { close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
-  await page.getByRole("button", { name: "Record voice note", exact: true }).click();
-  const recorder = page.getByRole("region", { name: "Voice recording", exact: true });
-  await expect.element(recorder.getByRole("button", { name: "Pause", exact: true })).toBeEnabled();
-  await expect.poll(() => world.notes.tape.state).toBe("recording");
-  world.notes.tape.durationMs = 3_000;
-  world.notes.tapeChanged();
-  await expect.element(recorder.getByText("Recording", { exact: true })).toBeVisible();
-  const retained = recorder.element();
+  const { recorder, retained } = await startActiveRecording(world);
   const tape = world.notes.tape.recordingId;
   const offer = read()?.offer;
   expect(offer).toMatchObject({ layer: "notes-recording-active", controls: [{ role: "button", label: "Pause", id: expect.any(String) as unknown }] });
@@ -550,18 +521,8 @@ it('Standalone recorder commands (spec/app/notes/recording.md, "Story: Record a 
 });
 
 it('Launcher Notes selection (spec/app/notes/index.md, "Story: Select and delete notes")', async () => {
-  onTestFinished(closeAll);
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
-  const review = textReview(world.notes.owner, "enter-launcher-selection", { type: "screen_press", label: "Select" });
-  world.telephony.textReview = review;
-  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
-  const asking = assistant.runtime(alpha);
-  await coverLifted(alpha);
-  await setAskFirst(alpha, false);
-  await page.getByRole("button", { name: "Notes", exact: true }).click();
-  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const session = await openLauncherNotes("enter-launcher-selection", { type: "screen_press", label: "Select" });
+  const { world, review, alpha, close } = session;
   const shelf = page.getByRole("region", { name: "Notes", exact: true });
   const options = shelf.getByRole("button", { name: "Notes options", exact: true });
   await expect.element(options).toBeEnabled();
@@ -572,19 +533,8 @@ it('Launcher Notes selection (spec/app/notes/index.md, "Story: Select and delete
   const revision = world.notes.revision;
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
   const minimize = ask.getByRole("button", { name: "Minimize chat", exact: true });
-  const send = async (dock: typeof ask, label: "Select" | "Done", id: string) => {
-    const open = dock.getByRole("button", { name: "Open conversation", exact: true });
-    if (open.query() !== null) await open.click();
-    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Checking the Notes selection."];
-    world.ask.nextActions = () => {
-      if (id === review.proposal.id) return bindDirect(world, review);
-      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
-      return [directProposal(id)];
-    };
-    await dock.getByRole("button", { name: "Send", exact: true }).click();
-  };
+  const send = (dock: typeof ask, label: "Select" | "Done", id: string) =>
+    sendScreenPress(session, dock, label, id, "Checking the Notes selection.", false);
   await options.click();
   const select = page.getByRole("menuitem", { name: "Select", exact: true });
   const menuAsk = page.getByRole("dialog").filter({ has: select }).getByRole("region", { name: "Ask Alpha", exact: true });
@@ -863,22 +813,13 @@ async function openNotesOptionsMenu() {
 
 // spec/app/notes/previous.md, "Story: Look at the notes from before"
 it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
-  onTestFinished(closeAll);
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true };
-  holdHomeRole(world);
   const title = "Private earlier Launcher memo";
   const body = "Private text from the earlier library";
   const store = { records: [{ id: "old-launcher", kind: "text" as const, title, body }], trash: [], failing: true };
-  world.notes.previous = store;
-  const review = textReview(world.notes.owner, "failed-earlier-open", { type: "screen_press", label: "Previous notes" });
-  world.telephony.textReview = review;
-  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
-  const asking = assistant.runtime(alpha);
-  await coverLifted(alpha);
-  await setAskFirst(alpha, false);
-  await page.getByRole("button", { name: "Notes", exact: true }).click();
-  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+  const session = await openLauncherNotes("failed-earlier-open", { type: "screen_press", label: "Previous notes" }, {
+    prepare: (prepared) => { prepared.notes.previous = store; },
+  });
+  const { world, review, alpha, close } = session;
   const options = page.getByRole("button", { name: "Notes options", exact: true });
   await expect.element(options).toBeEnabled();
   const original = options.element();
@@ -887,19 +828,7 @@ it('Launcher Previous notes (spec/app/notes/previous.md, "Story: Leave the notes
   const menuAsk = page.getByRole("dialog").filter({ has: option }).getByRole("region", { name: "Ask Alpha", exact: true });
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
   const askToPress = async (label: "Previous notes" | "Back to previous notes" | "Return to Notes" | "Try again", id: string) => {
-    const dock = label === "Previous notes" ? menuAsk : ask;
-    const open = dock.getByRole("button", { name: "Open conversation", exact: true });
-    if (open.query() !== null) await open.click();
-    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Checking Previous notes."];
-    world.ask.nextActions = () => {
-      if (id === review.proposal.id) return bindDirect(world, review);
-      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
-      return [directProposal(id)];
-    };
-    await dock.getByRole("button", { name: "Send", exact: true }).click();
-    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
+    await sendScreenPress(session, label === "Previous notes" ? menuAsk : ask, label, id, "Checking Previous notes.");
     const observed = (label === "Try again" ? ["Return to Notes", label] : [label]).map((name) => ({ role: "button", label: name }));
     expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", label === "Previous notes" ? expect.arrayContaining(observed) : observed);
     expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private/u);
@@ -1034,11 +963,7 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true };
-  const { audioId, noteId, durationMs } = developedRecording;
-  world.notes.audio.set(audioId, { noteId, durationMs });
-  world.notes.notes = world.notes.notes.map((item) => item.id === noteId && item.format !== undefined
-    ? { ...item, format: { ...item.format, data: { ...item.format.data, audioId } } }
-    : item);
+  const { audioId, noteId } = attachDevelopedRecording(world);
   const reviewClip = { noteId: "held-transcript-note", audioId: "held-transcript-audio", durationMs: 5_000, title: "Private field recording" };
   const transcriptWords = "The private meeting moves to Thursday.";
   const stoppedTranscription = Promise.withResolvers<string>();
@@ -1492,43 +1417,26 @@ it('Works Notes details (spec/app/notes/linkNote.md, "Story: Leave a link note";
 });
 
 it('Launcher Recently deleted (spec/app/notes/trash.md, "Story: Leave Recently deleted")', async () => {
-  onTestFinished(closeAll);
-  await page.viewport(390, 844);
-  const world = { ...scene(), phone: true, image: true, now: Date.UTC(2026, 0, 5, 12) };
-  holdHomeRole(world);
   const title = "Private Launcher deleted memo";
   const body = "Private Launcher deleted body";
-  const entry = { note: note("launcher-deleted", title, body, world.now - 120_000), deletedAt: new Date(world.now - 60_000).toISOString() };
-  world.notes.trash.push(entry);
+  let entry: NotesScene["notes"]["trash"][number] | undefined;
+  const session = await openLauncherNotes("failed-launcher-trash", { type: "screen_press", label: "Recently deleted" }, {
+    now: Date.UTC(2026, 0, 5, 12),
+    prepare: (prepared) => {
+      entry = { note: note("launcher-deleted", title, body, prepared.now - 120_000), deletedAt: new Date(prepared.now - 60_000).toISOString() };
+      prepared.notes.trash.push(entry);
+    },
+  });
+  const { world, review, alpha, close } = session;
   const revision = world.notes.revision;
-  const review = textReview(world.notes.owner, "failed-launcher-trash", { type: "screen_press", label: "Recently deleted" });
-  world.telephony.textReview = review;
-  const { alpha, close } = await openOver(fakeWorld(world), only("home", "assistant", "notice", "view:Notes"), { world, surface: { mode: "monolith" } });
-  const asking = assistant.runtime(alpha);
-  await coverLifted(alpha);
-  await setAskFirst(alpha, false);
-  await page.getByRole("button", { name: "Notes", exact: true }).click();
-  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
   const options = page.getByRole("button", { name: "Notes options", exact: true });
   await expect.element(options).toBeEnabled();
   const original = options.element();
   const item = page.getByRole("menuitem", { name: "Recently deleted", exact: true });
   const menuAsk = page.getByRole("dialog").filter({ has: item }).getByRole("region", { name: "Ask Alpha", exact: true });
   const ask = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  const askToPress = async (label: "Recently deleted" | "Back to notes" | "Cancel", id: string, dock: typeof ask) => {
-    const open = dock.getByRole("button", { name: "Open conversation", exact: true });
-    if (open.query() !== null) await open.click();
-    await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
-    world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["Checking the Recently deleted view."];
-    world.ask.nextActions = () => {
-      if (id === review.proposal.id) return bindDirect(world, review);
-      alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
-      return [directProposal(id)];
-    };
-    await dock.getByRole("button", { name: "Send", exact: true }).click();
-    await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
-  };
+  const askToPress = (label: "Recently deleted" | "Back to notes" | "Cancel", id: string, dock: typeof ask) =>
+    sendScreenPress(session, dock, label, id, "Checking the Recently deleted view.");
   const trash = page.getByRole("region", { name: "Recently deleted", exact: true });
   const back = trash.getByRole("button", { name: "Back to notes", exact: true });
   await options.click();
@@ -1717,14 +1625,8 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   const freshMore = offered("More");
   expect(freshMore?.id).toBeDefined();
   await press(freshMore?.id ?? "");
-  await expect.element(actions).toBeVisible();
-  expect(actions.element().id).toBe(trigger.getAttribute("aria-controls"));
-  const shareNote = page.getByRole("menuitem", { name: "Share note", exact: true });
-  await expect.element(shareNote).toBeVisible();
+  const shareNote = await expectEditorActionsMenu(actions, trigger);
   await expect.element(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
-  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [
-    { id: expect.any(String) as unknown, role: "button", label: "Share note" },
-  ] }) as unknown });
   const actionsMenu = actions.element();
   const previewItem = shareNote.element();
   expect(host.alphaThinScreen?.perform(staleOpen)).toBe("refused");
@@ -1972,13 +1874,7 @@ it('Types a pending item in a saved checklist (spec/app/notes/editor.md, "Story:
   await expect.element(actions).not.toBeInTheDocument();
   expect(host.alphaThinScreen?.perform(earlierMenu)).toBe("refused");
   await pressNamed("More");
-  await expect.element(actions).toBeVisible();
-  expect(actions.element().id).toBe(trigger.getAttribute("aria-controls"));
-  const shareNote = page.getByRole("menuitem", { name: "Share note", exact: true });
-  await expect.element(shareNote).toBeVisible();
-  expect(read()).toEqual({ offer: expect.objectContaining({ layer: "notes-editor-actions", controls: [
-    { id: expect.any(String) as unknown, role: "button", label: "Share note" },
-  ] }) as unknown });
+  await expectEditorActionsMenu(actions, trigger);
   const originalMenu = actions.element();
   await pressNamed("Share note");
   await expect.element(page.getByRole("button", { name: "Close share", exact: true })).toBeVisible();

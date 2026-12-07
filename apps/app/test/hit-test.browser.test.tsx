@@ -68,6 +68,22 @@ async function dismissAskAndSheet(alpha: Awaited<ReturnType<typeof open>>["alpha
   await expect.element(sheet).not.toBeInTheDocument();
 }
 
+async function withHeldProposals(
+  alpha: Awaited<ReturnType<typeof open>>["alpha"],
+  review: ReturnType<typeof textReview>,
+  run: () => Promise<void>,
+) {
+  const held = Promise.withResolvers<void>();
+  review.proposalsGate = held.promise;
+  try {
+    await run();
+  } finally {
+    review.proposalsGate = undefined;
+    held.resolve();
+  }
+  await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+}
+
 async function openHomeEditBar(world: Scene, review: ReturnType<typeof textReview>) {
   world.telephony.textReview = review;
   const { alpha } = await open(world, only("home", "assistant", "notice"));
@@ -443,11 +459,7 @@ describe("Browser hit-test", () => {
     await page.getByRole("button", { name: "Add city", exact: true }).click();
     await expect.element(search).toHaveValue("");
     await dock.getByRole("button", { name: "Open conversation" }).click();
-    await userEvent.keyboard("{Escape}");
-    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
-    await expect.element(sheet).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-    await expect.element(sheet).not.toBeInTheDocument();
+    await dismissAskAndSheet(alpha, sheet);
   });
 
   // spec/app/home/index.md, "Story: What Alpha's agent may do on Home"
@@ -535,21 +547,15 @@ describe("Browser hit-test", () => {
     const turns: NonNullable<typeof world.ask.metadata> = [];
     world.ask.metadata = turns;
     const first = sheet.element();
-    const held = Promise.withResolvers<void>();
     const beforeReads = review.pendingReads;
-    review.proposalsGate = held.promise;
-    try {
+    await withHeldProposals(alpha, review, async () => {
       await askForFiles();
       await expect.poll(() => review.pendingReads).toBeGreaterThan(beforeReads);
       await dismissAskAndSheet(alpha, sheet);
       await add.click();
       await expect.element(files).toBeEnabled();
       expect(sheet.element()).not.toBe(first);
-    } finally {
-      review.proposalsGate = undefined;
-      held.resolve();
-    }
-    await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+    });
     expect(review.claims).not.toContain("portrait-add-files-old");
     expect(localStorage.getItem(savedKey)).toBe(written(kept));
     Object.assign(review.proposal, { id: "portrait-add-files", state: "pending" });
@@ -1461,6 +1467,12 @@ describe("Browser hit-test", () => {
     await expect.element(prompt).toBeVisible();
     await actThin("What should it do?", submitted);
     const generate = sheet.getByRole("button", { name: "Draft workflow", exact: true });
+    const cancelToRetainedDraft = async () => {
+      await actThin("Cancel");
+      await expect.element(sheet).not.toBeInTheDocument();
+      expect(name.element()).toBe(retainedName);
+      expect(draftSteps.getByRole("listitem").element()).toBe(retainedStep);
+    };
     try {
       await generate.click();
       await received.promise;
@@ -1472,10 +1484,7 @@ describe("Browser hit-test", () => {
       const loading = seeScreen(document);
       expect(loading?.controls.map(({ control }) => control.label)).toEqual(["Cancel"]);
       expect([loading?.text, JSON.stringify(thinOffer())].join(" ")).not.toMatch(/Private|Draft workflow|What should it do/u);
-      await actThin("Cancel");
-      await expect.element(sheet).not.toBeInTheDocument();
-      expect(name.element()).toBe(retainedName);
-      expect(draftSteps.getByRole("listitem").element()).toBe(retainedStep);
+      await cancelToRetainedDraft();
       await actThin("Describe to Alpha");
       await expect.element(prompt).toHaveValue(submitted);
     } finally {
@@ -1516,10 +1525,7 @@ describe("Browser hit-test", () => {
     expect(sheet.element()).toBe(retainedPortal);
     expect(prompt.element()).toBe(retainedPrompt);
     await expect.element(prompt).toHaveValue(submitted);
-    await actThin("Cancel");
-    await expect.element(sheet).not.toBeInTheDocument();
-    expect(name.element()).toBe(retainedName);
-    expect(draftSteps.getByRole("listitem").element()).toBe(retainedStep);
+    await cancelToRetainedDraft();
     await expect.element(name).toHaveValue("Retained workflow fixture");
     await expect.element(draftSteps.getByRole("listitem")).toHaveTextContent("Supplied text");
 
@@ -5244,11 +5250,9 @@ describe("Browser hit-test", () => {
       ]);
       await expect.element(panel).toBeVisible();
       expect(panel.element()).not.toBe(original);
-      const held = Promise.withResolvers<void>();
       const previousReads = review.pendingReads;
-      review.proposalsGate = held.promise;
       let replacement: Element | undefined;
-      try {
+      await withHeldProposals(alpha, review, async () => {
         await request("launcher-map-credits-retired");
         await expect.poll(() => review.pendingReads).toBeGreaterThan(previousReads);
         const retired = panel.element();
@@ -5261,11 +5265,7 @@ describe("Browser hit-test", () => {
         await expect.element(panel).toBeVisible();
         replacement = panel.element();
         expect(replacement).not.toBe(retired);
-      } finally {
-        review.proposalsGate = undefined;
-        held.resolve();
-      }
-      await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+      });
       expect(review.claims).not.toContain("launcher-map-credits-retired");
       expect(panel.element()).toBe(replacement);
       expect([map.element(), drawn.querySelector("canvas.maplibregl-canvas"), credits.element(), mapActivity()]).toEqual([drawn, canvas, trigger, activity]);

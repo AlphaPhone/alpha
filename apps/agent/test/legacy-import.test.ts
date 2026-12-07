@@ -83,19 +83,17 @@ const LATER_TASK_ID = "99999999-9999-4999-8999-999999999993";
 const REL_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const COMP_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
 
-const tempDirs: string[] = [];
+const createdDirectories = new Set<string>();
 
 function makeTempDir(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
+  const created = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  createdDirectories.add(created);
+  return created;
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir !== undefined) fs.rmSync(dir, { recursive: true, force: true });
-  }
+  for (const dir of createdDirectories) fs.rmSync(dir, { recursive: true, force: true });
+  createdDirectories.clear();
 });
 
 async function loadElizaStorageTools() {
