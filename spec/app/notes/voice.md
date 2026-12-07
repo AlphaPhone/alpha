@@ -118,6 +118,8 @@ The Notes APK selects each bounded recording window from its own encrypted
 store and sends it through a native descriptor to the signed Core recognizer.
 Core accepts only the live Notes window, and only the corresponding words
 return to Notes. An abandoned visit retires both the window and its result.
+A final window beyond the encoded audio contributes no words, since the
+recorder can retain a longer elapsed duration than the file encodes.
 
 ```quint
 pure def canTranscribe(v: VoiceNote, by: Actor): bool =
