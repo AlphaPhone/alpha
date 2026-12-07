@@ -21,6 +21,15 @@
       "PTY_SESSION"
     ],
     "refused": {
+      "INBOX": "The assistant uses Alpha's individual Inbox read and reviewed draft actions.",
+      "INBOX_APPROVE": "Approving an Inbox operation stays with the owner.",
+      "INBOX_ARCHIVE": "Archiving stays with the owner's Inbox controls.",
+      "INBOX_LIST_MESSAGES": "The assistant lists messages through Alpha's Inbox read action.",
+      "INBOX_REPLY": "The assistant drafts replies for owner review through Alpha's Inbox compose action.",
+      "INBOX_SEARCH": "The assistant searches mail through Alpha's Inbox read action.",
+      "INBOX_SNOOZE": "Snoozing stays with the owner's Inbox controls.",
+      "INBOX_SUMMARIZE": "The assistant starts an Inbox summary with Alpha's Inbox read action.",
+      "INBOX_TRIAGE": "The owner's Inbox controls handle triage.",
       "MAPS_SAVED_REMOVE": "Removal from saved places stays with the owner's Maps controls.",
       "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action."
     }
