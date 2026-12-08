@@ -197,9 +197,10 @@ it.each(["Launcher", "standalone Files"] as const)('Plays and pauses local audio
     if (player === null) throw new Error("Files did not mount the recording");
     await expect.poll(() => player.readyState).toBeGreaterThanOrEqual(HTMLMediaElement.HAVE_METADATA);
     const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
-    const dock = page.locator("[data-alpha-assistant-host]").getByRole("region", { name: "Ask Alpha", exact: true });
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
     const press = async (label: "Play audio" | "Pause audio", operation: string) => {
       if (launcher !== undefined) {
+        expect(dock.element().closest("[data-alpha-assistant-host]")?.closest("main")).toBe(player.closest("[data-alpha-view='Files']")?.closest("main"));
         const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
         world.telephony.textReview = review;
         const open = dock.getByRole("button", { name: "Open conversation", exact: true });
@@ -657,6 +658,11 @@ it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (sp
       document.documentElement.style.removeProperty("--alpha-native-inset-top");
     }
     const openScanner = async () => {
+      if (!launcher) {
+        await tools.click({ timeout: 4_000 });
+        await page.getByRole("menuitem", { name: "Scan document", exact: true }).click({ timeout: 4_000 });
+        return;
+      }
       const button = tools.element();
       if (!(button instanceof HTMLButtonElement)) throw new Error("Files tools is not a button");
       button.focus();
