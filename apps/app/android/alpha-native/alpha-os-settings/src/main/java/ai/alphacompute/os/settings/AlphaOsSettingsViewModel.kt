@@ -105,7 +105,14 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private val appContext = application.applicationContext
     private val client = AlphaOsClient(context = appContext)
     private val platformBridge = AndroidSettingsPlatformBridge(context = appContext)
-    private val accountController = AccountBillingController(bridge = platformBridge)
+    private val accountController = AccountBillingController(
+        bridge = platformBridge,
+        onSignOutCompleted = {
+            if (!providerKeysController.state.value.hasSavedLlmKey && client.state.value.localAi.installedCount == 0) {
+                oobePreferences.setDeviceConfiguredFlag(false)
+            }
+        },
+    )
     private val updatesController = SystemUpdatesController(
         bridge = platformBridge,
         deviceAdapter = AndroidSystemUpdatesDeviceAdapter(appContext),
@@ -264,7 +271,13 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun refreshAccountBilling() = accountController.refresh()
+    fun refreshAccountBilling() = accountController.refresh(force = true)
+
+    fun onSettingsResumed() = accountController.onActivityResumed()
+
+    fun reconnectResidentAgent() = accountController.reconnectResidentAgent()
+
+    fun upgradeGoogleMailLease() = accountController.upgradeGoogleMailLease()
 
     fun openAccountSignIn() = accountController.openSignIn()
 

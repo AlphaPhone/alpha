@@ -4,6 +4,7 @@ import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsJsonValue
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import java.net.URI
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -14,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -121,6 +123,15 @@ data class GoogleAccountLink(
     val canUseCalendar: Boolean,
 )
 
+enum class AgentRecoveryStatus {
+    IDLE,
+    SIGNED_OUT,
+    RECONNECTING,
+    VERIFIED,
+    CONNECTED_UNVERIFIED,
+    NEEDS_RETRY,
+}
+
 data class EmailSignInFlowState(
     val active: Boolean = false,
     val email: String = "",
@@ -136,6 +147,7 @@ data class AccountBillingUiState(
     val busyAction: String? = null,
     val platformConnected: Boolean = false,
     val agentConnected: Boolean = false,
+    val agentRecoveryStatus: AgentRecoveryStatus = AgentRecoveryStatus.IDLE,
     val residentOwner: ResidentOwnerInfo? = null,
     val signIn: SignInAccountInfo = SignInAccountInfo(),
     val profile: CloudUserProfile? = null,
@@ -144,6 +156,9 @@ data class AccountBillingUiState(
     val invoices: List<BillingInvoiceItem> = emptyList(),
     val referral: ReferralSummary? = null,
     val googleAccounts: List<GoogleAccountLink> = emptyList(),
+    val awaitingGoogleReturn: Boolean = false,
+    val awaitingSignInReturn: Boolean = false,
+    val googleLeaseUpgradeNeeded: Boolean = false,
     val agentGmailChangesAllowed: Boolean = false,
     val agentCalendarEditsAllowed: Boolean = false,
     val cloudPolicyNotice: String? = null,
@@ -179,6 +194,8 @@ class AccountBillingController(
     private val bridge: SettingsPlatformBridge,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val idempotencyKeyProvider: () -> String = { UUID.randomUUID().toString() },
+    private val onSignOutCompleted: () -> Unit = {},
+    private val retryDelayMs: Long = 250L,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val _state = MutableStateFlow(AccountBillingUiState())
@@ -187,17 +204,37 @@ class AccountBillingController(
     private var refreshJob: Job? = null
     private var actionJob: Job? = null
     private var unsubscribeEvents: (() -> Unit)? = null
+    private var lastSyncedCredentialId: String? = null
+    private var wasSignedOutBeforeLogin: Boolean = false
 
     fun start() {
         bridge.start()
         if (unsubscribeEvents == null) {
             unsubscribeEvents = bridge.observePlatformEvents { eventName, _ ->
-                if (eventName == "signInSettled" || eventName == "billingReturned") {
-                    refresh()
+                when (eventName) {
+                    "signInSettled" -> {
+                        _state.update { it.copy(awaitingSignInReturn = false) }
+                        refresh(force = true, triggerAgentRehandshake = true)
+                    }
+                    "billingReturned" -> refresh(force = true)
                 }
             }
         }
         refresh()
+    }
+
+    fun onActivityResumed() {
+        val current = _state.value
+        if (current.awaitingGoogleReturn || current.awaitingSignInReturn) {
+            val triggerRehandshake = current.awaitingSignInReturn
+            _state.update {
+                it.copy(
+                    awaitingGoogleReturn = false,
+                    awaitingSignInReturn = false,
+                )
+            }
+            refresh(force = true, triggerAgentRehandshake = triggerRehandshake)
+        }
     }
 
     fun close() {
@@ -212,8 +249,11 @@ class AccountBillingController(
         _state.update { it.copy(statusMessage = null, errorMessage = null) }
     }
 
-    fun refresh() {
-        if (refreshJob?.isActive == true) return
+    fun refresh(force: Boolean = false, triggerAgentRehandshake: Boolean = false) {
+        if (!force && refreshJob?.isActive == true) return
+        if (force) {
+            refreshJob?.cancel()
+        }
         _state.update { current ->
             current.copy(
                 loading = true,
@@ -228,13 +268,40 @@ class AccountBillingController(
             val signInInfo = parseSignInStatus(signInRaw)
             val platformReachable = signInRaw != null || bridge.isPlatformConnected
 
-            val agentMeReply = bridge.agentRequest("GET", PATH_AUTH_ME)
-            val residentOwner = if (agentMeReply.isSuccess) {
-                parseResidentOwner(agentMeReply.body)
-            } else {
-                null
+            val newCredentialId = signInInfo.credentialId?.takeIf { it.isNotBlank() }
+            val credentialChanged = signInInfo.signedIn && (
+                wasSignedOutBeforeLogin ||
+                    (lastSyncedCredentialId != null && newCredentialId != null && newCredentialId != lastSyncedCredentialId)
+                )
+            val needsRehandshake = signInInfo.signedIn && (credentialChanged || triggerAgentRehandshake)
+
+            if (credentialChanged) {
+                _state.update { current ->
+                    current.copy(
+                        profile = null,
+                        plan = null,
+                        offers = emptyList(),
+                        invoices = emptyList(),
+                        referral = null,
+                        googleAccounts = emptyList(),
+                        residentOwner = null,
+                        googleLeaseUpgradeNeeded = false,
+                    )
+                }
             }
-            val agentReachable = agentMeReply.errorCode != "disconnected" || bridge.isAgentConnected
+
+            val rehandshakeOutcome = if (needsRehandshake) {
+                performAgentRehandshake()
+            } else {
+                probeAgentIdentity()
+            }
+            val residentOwner = rehandshakeOutcome.owner
+            val agentReachable = rehandshakeOutcome.agentConnected
+            val recoveryStatus = if (!signInInfo.signedIn) {
+                AgentRecoveryStatus.SIGNED_OUT
+            } else {
+                rehandshakeOutcome.status
+            }
 
             var profile: CloudUserProfile? = null
             var plan: BillingPlanSummary? = null
@@ -242,7 +309,9 @@ class AccountBillingController(
             var invoices: List<BillingInvoiceItem> = emptyList()
             var referral: ReferralSummary? = null
             var googleAccounts: List<GoogleAccountLink> = emptyList()
+            var refreshedGoogleAccounts = false
             var policyNotice: String? = null
+            var leaseUpgradeNeeded = false
             var cloudSignedOut = false
 
             if (platformReachable) {
@@ -311,27 +380,47 @@ class AccountBillingController(
                         path = PATH_GOOGLE_ACCOUNTS,
                         expectedCredentialId = signInInfo.credentialId,
                     )
-                    googleAccounts = if (googleReply.isSuccess) {
-                        parseGoogleAccounts(googleReply.body)
-                    } else {
-                        val statusReply = bridge.cloudRequest(
-                            method = "GET",
-                            path = PATH_GOOGLE_STATUS,
-                            expectedCredentialId = signInInfo.credentialId,
-                        )
-                        if (statusReply.isSuccess) {
-                            parseGoogleSingleStatus(statusReply.body)
-                        } else {
+                    googleAccounts = when {
+                        googleReply.isSuccess -> {
+                            refreshedGoogleAccounts = true
+                            parseGoogleAccounts(googleReply.body)
+                        }
+                        isMailLeaseRefusal(googleReply) -> {
+                            leaseUpgradeNeeded = true
                             emptyList()
+                        }
+                        else -> {
+                            val statusReply = bridge.cloudRequest(
+                                method = "GET",
+                                path = PATH_GOOGLE_STATUS,
+                                expectedCredentialId = signInInfo.credentialId,
+                            )
+                            if (statusReply.isSuccess) {
+                                refreshedGoogleAccounts = true
+                                parseGoogleSingleStatus(statusReply.body)
+                            } else {
+                                if (isMailLeaseRefusal(statusReply)) {
+                                    leaseUpgradeNeeded = true
+                                }
+                                emptyList()
+                            }
                         }
                     }
                 }
             }
 
             val resolvedSignIn = if (cloudSignedOut) {
-                signInInfo.copy(signedIn = false)
+                signInInfo.copy(signedIn = false, credentialId = null)
             } else {
                 signInInfo
+            }
+
+            if (resolvedSignIn.signedIn) {
+                lastSyncedCredentialId = resolvedSignIn.credentialId?.takeIf { it.isNotBlank() } ?: lastSyncedCredentialId
+                wasSignedOutBeforeLogin = false
+            } else {
+                lastSyncedCredentialId = null
+                wasSignedOutBeforeLogin = true
             }
 
             _state.update { current ->
@@ -340,7 +429,8 @@ class AccountBillingController(
                     loading = false,
                     platformConnected = platformReachable,
                     agentConnected = agentReachable,
-                    residentOwner = residentOwner,
+                    agentRecoveryStatus = if (cloudSignedOut) AgentRecoveryStatus.SIGNED_OUT else recoveryStatus,
+                    residentOwner = if (cloudSignedOut) null else residentOwner,
                     signIn = resolvedSignIn,
                     profile = if (cloudSignedOut) null else profile,
                     plan = if (cloudSignedOut) null else plan,
@@ -348,6 +438,12 @@ class AccountBillingController(
                     invoices = if (cloudSignedOut) emptyList() else invoices,
                     referral = if (cloudSignedOut) null else referral,
                     googleAccounts = if (cloudSignedOut) emptyList() else googleAccounts,
+                    awaitingGoogleReturn = if (cloudSignedOut || !resolvedSignIn.signedIn || refreshedGoogleAccounts) {
+                        false
+                    } else {
+                        current.awaitingGoogleReturn
+                    },
+                    googleLeaseUpgradeNeeded = if (cloudSignedOut) false else leaseUpgradeNeeded,
                     cloudPolicyNotice = policyNotice,
                 )
             }
@@ -358,10 +454,16 @@ class AccountBillingController(
         launchAction("sign-in") {
             val reply = invokeSignInMethod("openSignIn", "{}")
             if (reply != null && reply.bool("ok") != false && reply.str("error").isNullOrBlank()) {
-                _state.update { it.copy(statusMessage = "Opened Alpha Cloud sign-in.") }
+                _state.update {
+                    it.copy(
+                        awaitingSignInReturn = true,
+                        statusMessage = "Opened Alpha Cloud sign-in.",
+                    )
+                }
             } else {
                 _state.update {
                     it.copy(
+                        awaitingSignInReturn = false,
                         errorMessage = reply?.str("message")
                             ?: "Alpha Core sign-in is unavailable. Start Alpha Core and try again.",
                     )
@@ -372,13 +474,15 @@ class AccountBillingController(
 
     fun startGoogleSignIn() {
         launchAction("google-sign-in") {
+            _state.update { it.copy(awaitingSignInReturn = true) }
             val reply = invokeSignInMethod("startGoogle", PRODUCTION_ENV_JSON)
             if (reply != null && reply.str("error").isNullOrBlank()) {
                 _state.update { it.copy(statusMessage = "Continue signing in with Google in your browser.") }
-                refresh()
+                refresh(force = true, triggerAgentRehandshake = true)
             } else {
                 _state.update {
                     it.copy(
+                        awaitingSignInReturn = false,
                         errorMessage = reply?.str("message") ?: "Unable to start Google sign-in.",
                     )
                 }
@@ -488,11 +592,12 @@ class AccountBillingController(
                 _state.update {
                     it.copy(
                         emailSignIn = EmailSignInFlowState(),
-                        statusMessage = "Signed in to Alpha Cloud.",
+                        awaitingSignInReturn = false,
+                        statusMessage = "Signed in to Alpha Cloud. Reconnecting Resident Agent...",
                         errorMessage = null,
                     )
                 }
-                refresh()
+                refresh(force = true, triggerAgentRehandshake = true)
             } else {
                 _state.update {
                     it.copy(
@@ -508,26 +613,73 @@ class AccountBillingController(
 
     fun signOut() {
         launchAction("sign-out") {
+            refreshJob?.cancel()
+            val stoppedAgent = bridge.agentLifecycle("stop").isSuccess
             val reply = invokeSignInMethod("signOut", PRODUCTION_ENV_JSON)
-            val err = reply?.str("error")
-            if (reply != null && err.isNullOrBlank()) {
+            if (isSignOutConfirmed(reply)) {
+                bridge.setAgentGoogleConsent(gmailChanges = false, calendarEdits = false)
+                lastSyncedCredentialId = null
+                wasSignedOutBeforeLogin = true
+                bridge.reconnectAgent()
                 _state.update {
                     it.copy(
-                        signIn = it.signIn.copy(signedIn = false, userId = null, organizationId = null, credentialId = null),
+                        signIn = it.signIn.copy(
+                            signedIn = false,
+                            userId = null,
+                            organizationId = null,
+                            credentialId = null,
+                            keyExpiresAtMs = null,
+                        ),
                         profile = null,
                         plan = null,
                         offers = emptyList(),
                         invoices = emptyList(),
                         referral = null,
                         googleAccounts = emptyList(),
-                        statusMessage = "Signed out of Alpha Cloud.",
+                        residentOwner = null,
+                        agentRecoveryStatus = AgentRecoveryStatus.SIGNED_OUT,
+                        agentGmailChangesAllowed = false,
+                        agentCalendarEditsAllowed = false,
+                        awaitingGoogleReturn = false,
+                        awaitingSignInReturn = false,
+                        googleLeaseUpgradeNeeded = false,
+                        cloudPolicyNotice = null,
+                        emailSignIn = EmailSignInFlowState(),
+                        statusMessage = "Signed out of Alpha Cloud. Session tokens cleared.",
                         errorMessage = null,
                     )
                 }
+                onSignOutCompleted()
             } else {
+                if (stoppedAgent) {
+                    bridge.agentLifecycle("start")
+                }
                 _state.update {
                     it.copy(errorMessage = reply?.str("message") ?: "Sign-out could not be completed.")
                 }
+            }
+        }
+    }
+
+    fun reconnectResidentAgent() {
+        launchAction("reconnect-agent") {
+            val outcome = performAgentRehandshake()
+            _state.update { current ->
+                current.copy(
+                    agentConnected = outcome.agentConnected,
+                    residentOwner = outcome.owner,
+                    agentRecoveryStatus = outcome.status,
+                    statusMessage = when (outcome.status) {
+                        AgentRecoveryStatus.VERIFIED -> "Resident Agent reconnected and verified."
+                        AgentRecoveryStatus.CONNECTED_UNVERIFIED -> "Resident Agent reconnected."
+                        else -> null
+                    },
+                    errorMessage = if (outcome.status == AgentRecoveryStatus.NEEDS_RETRY) {
+                        "Resident Agent did not respond yet. Start Alpha Core and try reconnecting again."
+                    } else {
+                        null
+                    },
+                )
             }
         }
     }
@@ -732,8 +884,11 @@ class AccountBillingController(
 
     fun connectGoogleAccount() {
         launchAction("connect-google") {
+            val returnState = idempotencyKeyProvider()
+            val redirectUrl = "$GOOGLE_CONNECT_RETURN_BASE?state=$returnState"
             val body = SettingsJson.obj(
                 "capabilities" to SettingsJson.stringArray(DEFAULT_GOOGLE_CAPABILITIES),
+                "redirectUrl" to SettingsJson.quote(redirectUrl),
             )
             val reply = bridge.cloudRequest(
                 method = "POST",
@@ -745,11 +900,36 @@ class AccountBillingController(
                 reportCloudFailure(reply, "Could not start Google account connection.")
                 return@launchAction
             }
-            val authUrl = SettingsJson.parseObject(reply.body)?.str("authUrl")
-            if (!authUrl.isNullOrBlank() && openVerifiedUrl(authUrl)) {
-                _state.update { it.copy(statusMessage = "Opened Google consent page. Return here after approving.") }
+            val rawAuthUrl = SettingsJson.parseObject(reply.body)?.str("authUrl")
+            val verifiedGoogleUrl = parseGoogleAuthUrl(rawAuthUrl)
+            if (verifiedGoogleUrl != null && openVerifiedUrl(verifiedGoogleUrl)) {
+                _state.update {
+                    it.copy(
+                        awaitingGoogleReturn = true,
+                        statusMessage = "Opened Google consent page. Return here to refresh your Google accounts.",
+                    )
+                }
             } else {
                 _state.update { it.copy(errorMessage = "Google authorization URL was missing or invalid.") }
+            }
+        }
+    }
+
+    fun upgradeGoogleMailLease() {
+        launchAction("google-mail-lease") {
+            val reply = invokeSignInMethod("upgradeMailLease", PRODUCTION_ENV_JSON)
+            if (reply != null && reply.str("error").isNullOrBlank()) {
+                _state.update {
+                    it.copy(
+                        googleLeaseUpgradeNeeded = false,
+                        statusMessage = "Verified sign-in for Google mail access. Refreshing accounts...",
+                    )
+                }
+                refresh(force = true)
+            } else {
+                _state.update {
+                    it.copy(errorMessage = reply?.str("message") ?: "Could not verify Google mail sign-in.")
+                }
             }
         }
     }
@@ -774,7 +954,7 @@ class AccountBillingController(
                     statusMessage = "Google account disconnected.",
                 )
             }
-            refresh()
+            refresh(force = true)
         }
     }
 
@@ -795,6 +975,62 @@ class AccountBillingController(
                 }
             }
         }
+    }
+
+    private data class AgentHandshakeOutcome(
+        val owner: ResidentOwnerInfo?,
+        val agentConnected: Boolean,
+        val status: AgentRecoveryStatus,
+    )
+
+    private suspend fun performAgentRehandshake(): AgentHandshakeOutcome {
+        _state.update { it.copy(agentRecoveryStatus = AgentRecoveryStatus.RECONNECTING) }
+        bridge.reconnectAgent()
+        val restartReply = bridge.agentLifecycle("restart")
+        if (!restartReply.isSuccess && !restartReply.isPolicyDenied && restartReply.errorCode != "unsupported") {
+            bridge.agentLifecycle("start")
+        }
+        var lastOutcome = AgentHandshakeOutcome(null, bridge.isAgentConnected, AgentRecoveryStatus.NEEDS_RETRY)
+        for (attempt in 0 until AGENT_REHANDSHAKE_ATTEMPTS) {
+            lastOutcome = probeAgentIdentity()
+            if (lastOutcome.status == AgentRecoveryStatus.VERIFIED) {
+                return lastOutcome
+            }
+            if (lastOutcome.status == AgentRecoveryStatus.CONNECTED_UNVERIFIED && attempt >= 1) {
+                return lastOutcome
+            }
+            if (attempt + 1 < AGENT_REHANDSHAKE_ATTEMPTS && retryDelayMs > 0L) {
+                delay(retryDelayMs)
+            }
+        }
+        return lastOutcome
+    }
+
+    private suspend fun probeAgentIdentity(): AgentHandshakeOutcome {
+        val meReply = bridge.agentRequest("GET", PATH_AUTH_ME)
+        if (meReply.isSuccess) {
+            val owner = parseResidentOwner(meReply.body)
+            return AgentHandshakeOutcome(
+                owner = owner,
+                agentConnected = true,
+                status = if (owner != null) AgentRecoveryStatus.VERIFIED else AgentRecoveryStatus.CONNECTED_UNVERIFIED,
+            )
+        }
+        val statusReply = bridge.agentRequest("GET", PATH_AGENT_STATUS)
+        val statusJson = bridge.agentStatusJson()
+        val parsedState = SettingsJson.parseObject(statusJson)?.str("state")?.trim()?.lowercase(Locale.ROOT)
+        val daemonDown = parsedState == "stopped" ||
+            parsedState == "failed" ||
+            parsedState == "starting" ||
+            parsedState == "unavailable"
+        val reachable = statusReply.isSuccess ||
+            parsedState == "running" ||
+            (meReply.isPolicyDenied && !daemonDown)
+        return AgentHandshakeOutcome(
+            owner = null,
+            agentConnected = reachable,
+            status = if (reachable) AgentRecoveryStatus.CONNECTED_UNVERIFIED else AgentRecoveryStatus.NEEDS_RETRY,
+        )
     }
 
     private fun launchAction(actionName: String, block: suspend () -> Unit) {
@@ -859,7 +1095,10 @@ class AccountBillingController(
 
     companion object {
         const val PATH_AUTH_ME = "/api/auth/me"
+        const val PATH_AGENT_STATUS = "/api/status"
         const val PATH_USER = "/api/v1/user"
+        const val GOOGLE_CONNECT_RETURN_BASE = "https://cloud.alphaphone.dev/alphaphone/connect/return"
+        private const val AGENT_REHANDSHAKE_ATTEMPTS = 3
         const val PATH_BILLING_LIMITS = "/api/v1/billing/limits"
         const val PATH_SUBSCRIPTION_PLANS = "/api/v1/subscriptions/plans"
         const val PATH_BILLING_INVOICES = "/api/v1/billing/invoices"
@@ -1033,6 +1272,37 @@ class AccountBillingController(
             )
         }
 
+        fun isSignOutConfirmed(reply: SettingsJsonValue.Obj?): Boolean {
+            if (reply == null) return false
+            if (reply.bool("ok") == false) return false
+            if (!reply.str("error").isNullOrBlank()) return false
+            val kind = reply.str("kind")?.trim()
+            if (!kind.isNullOrEmpty() && kind != "signedOut") return false
+            if (reply.bool("signedIn") == true) return false
+            if (reply.obj("account")?.bool("signedIn") == true) return false
+            return true
+        }
+
+        fun isMailLeaseRefusal(reply: SettingsBrokerReply): Boolean {
+            val code = reply.errorCode?.lowercase(Locale.ROOT).orEmpty()
+            val body = reply.body.lowercase(Locale.ROOT)
+            return code.contains("mail-lease") ||
+                code.contains("lease") ||
+                (reply.status == 403 && body.contains("lease"))
+        }
+
+        fun parseGoogleAuthUrl(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            if (!"https".equals(uri.scheme, ignoreCase = true)) return null
+            if (!"accounts.google.com".equals(uri.host, ignoreCase = true)) return null
+            if (uri.port != -1 && uri.port != 443) return null
+            if (uri.path != "/o/oauth2/v2/auth") return null
+            if (uri.rawUserInfo != null || uri.rawAuthority.orEmpty().contains('@')) return null
+            return trimmed
+        }
+
         fun parseGoogleAccounts(raw: String?): List<GoogleAccountLink> {
             val parsed = SettingsJson.parse(raw) ?: return emptyList()
             val array = when (parsed) {
@@ -1040,7 +1310,12 @@ class AccountBillingController(
                 is SettingsJsonValue.Obj -> parsed.arr("accounts") ?: parsed.arr("data")
                 else -> null
             } ?: return emptyList()
-            return array.objects().mapNotNull(::parseGoogleEntry)
+            val seen = LinkedHashSet<String>()
+            return array.objects().mapNotNull { obj ->
+                val entry = parseGoogleEntry(obj) ?: return@mapNotNull null
+                val dedupeKey = entry.grantId.ifBlank { entry.email.lowercase(Locale.ROOT) }
+                if (seen.add(dedupeKey)) entry else null
+            }
         }
 
         fun parseGoogleSingleStatus(raw: String?): List<GoogleAccountLink> {
@@ -1050,11 +1325,12 @@ class AccountBillingController(
         }
 
         private fun parseGoogleEntry(obj: SettingsJsonValue.Obj): GoogleAccountLink? {
-            if (obj.bool("connected") != true) return null
+            if (obj.bool("connected") == false) return null
             val email = obj.obj("identity")?.str("email")?.trim().orEmpty()
                 .ifBlank { obj.str("email")?.trim().orEmpty() }
             val grantId = obj.str("connectionId")?.trim().orEmpty()
                 .ifBlank { obj.str("grantId")?.trim().orEmpty() }
+                .ifBlank { obj.str("id")?.trim().orEmpty() }
             if (email.isEmpty() && grantId.isEmpty()) return null
             val caps = obj.arr("grantedCapabilities")?.strings().orEmpty()
             val modify = caps.contains("google.gmail.manage") || caps.contains("google.gmail.drafts")
