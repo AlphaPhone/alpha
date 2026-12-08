@@ -574,6 +574,9 @@ public final class AlphaSuitePolicyTest {
             .skip(3).map(ThinNotesObservation.Control::label).toList());
         String dayOnly = offered.replace("Close Clock", "Repeat on Mon").replace("\"button\"", "\"toggle\"");
         assertNotNull(ThinNotesObservation.offer(workflows, dayOnly));
+        String scrolledDraft = repeatDraft.replace(
+            "{\"role\":\"button\",\"label\":\"Close Clock\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"},", "");
+        assertEquals(9, ThinNotesObservation.offer(workflows, scrolledDraft).controls().size());
         assertNull(ThinNotesObservation.offer(wrongCarrier, repeatDraft));
         assertNull(ThinNotesObservation.offer(workflows, dayOnly.replace("workflows-clock-alarms", "workflows-add")));
         assertNull(ThinNotesObservation.offer(workflows, repeatDraft.replace("Repeat on Sun", "Repeat on Mon")));
