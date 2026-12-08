@@ -72,15 +72,21 @@ it.each([
   const resident = <A,>(use: (agent: Reached) => Effect.Effect<A, unknown>) => alpha.runtime.runPromise(Effect.flatMap(Agent, use));
   await vi.waitFor(() => expect(button(view)).toBeDefined());
   await resident((agent) => agent.life.stop());
+  world.residentAvailable = false;
   await press(view);
   await vi.waitFor(() => {
     expect(document.body.textContent).toContain(waiting);
     expect(button(row)).toBeUndefined();
   });
+  const mounted = document.querySelector("[data-alpha-shell-page]");
+  expect(mounted).not.toBeNull();
   expect((await resident((agent) => agent.life.status())).state).toBe("stopped");
-  await drawn(() => resident((agent) => agent.life.start()));
+  await drawn(() => {
+    world.residentAvailable = true;
+    return resident((agent) => agent.life.start());
+  });
   await vi.waitFor(() => {
-    expect(button(row)).toBeDefined();
+    expect(button(row)?.closest("[data-alpha-shell-page]")).toBe(mounted);
     expect(document.body.textContent).not.toContain(waiting);
   });
   await until(alpha, alpha.runtime, Shell, (screen) => screen.trail.at(-1) === view);
