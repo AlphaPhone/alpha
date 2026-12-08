@@ -361,29 +361,30 @@ public final class AlphaFloatingOverlayController implements
     private TextView sendButton;
 
     private TextView activeAssistantBubble;
-    private AlphaOverlayChatClient.ScreenSnapshot capturedScreen;
+    private volatile AlphaOverlayChatClient.ScreenSnapshot capturedScreen;
     private volatile AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
     private AssistEntry assistEntry;
     private LinearLayout screenReviewRow;
     private Consumer<Boolean> pendingScreenReview;
     private Object screenFocusYield;
     private Mode mode = Mode.HIDDEN;
-    private Object sheetPresentation;
+    private volatile Object sheetPresentation;
     private AppMode foregroundAppMode = AppMode.STANDARD;
     private OverlayPalette activePalette = LIGHT_PALETTE;
     private boolean voiceListening;
     private boolean voiceSpeaking;
     private long composerRevision;
     private volatile boolean seeScreenEnabled = true;
-    private boolean keyguardHidden;
-    private boolean sensitiveHidden;
+    private volatile boolean keyguardHidden;
+    private volatile boolean sensitiveHidden;
     private boolean foregroundConfirmed;
     private boolean pendingTransientSurface;
     private boolean dodging;
     private boolean turnInFlight;
     private int navBottomInsetPx;
     private int imeBottomInsetPx;
-    private String pendingLeasePackage = "";
+    private volatile AlphaOverlayChatClient.LeaseConsent pendingLease;
+    private boolean approvingLease;
     private String controlAppLabel = "";
     private boolean controlActive;
     private int controlUsedOps;
@@ -982,26 +983,43 @@ public final class AlphaFloatingOverlayController implements
         submitCurrentInput(true);
     }
 
-    @Override public void onLeaseRequested(String packageName, String appLabel) {
+    @Override public void onLeaseRequested(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {
         mainHandler.post(() -> {
-            pendingLeasePackage = packageName == null ? "" : packageName;
-            if (!pendingLeasePackage.isEmpty() && rootView == null) {
-                ensureWindowAttached(true);
-            }
-            if (leaseBar != null && leasePromptText != null && !pendingLeasePackage.isEmpty()) {
-                String label = appLabel == null || appLabel.isBlank() ? pendingLeasePackage : appLabel;
-                leasePromptText.setText("Allow Alpha in " + label + "?");
-                leaseBar.setVisibility(View.VISIBLE);
-                if (mode == Mode.PILL) {
-                    setMode(Mode.LEASE_PROMPT);
-                } else {
-                    pendingTransientSurface = false;
-                }
-            } else if (pendingTransientSurface) {
-                pendingTransientSurface = false;
-                applyVisibilityState();
+            if (pendingLease == consent || leaseBar == null || leasePromptText == null || !isRootVisible()
+                || !consent.sourceCurrent().getAsBoolean()) return;
+            pendingLease = consent;
+            approvingLease = false;
+            String label = appLabel == null || appLabel.isBlank() ? consent.request().packageName() : appLabel;
+            leasePromptText.setText("Allow Alpha up to 6 steps in " + label + " for 1 minute?");
+            leaseAllowButton.setEnabled(true);
+            leaseDenyButton.setEnabled(true);
+            leaseBar.setVisibility(View.VISIBLE);
+        });
+    }
+
+    @Override public void onLeaseApproval(AlphaOverlayChatClient.LeaseConsent consent, AlphaOverlayChatClient.LeaseOutcome outcome) {
+        mainHandler.post(() -> {
+            if (pendingLease != consent) return;
+            clearLeasePrompt();
+            if (outcome == AlphaOverlayChatClient.LeaseOutcome.GRANTED) {
+                collapseSheet();
+            } else if (messagesList != null) {
+                appendMessageBubble(false, outcome == AlphaOverlayChatClient.LeaseOutcome.REFUSED
+                    ? "Alpha couldn’t start Phone Use." : "Alpha couldn’t confirm Phone Use started.");
+                scrollToLatestMessage();
             }
         });
+    }
+
+    private boolean currentLeaseSource(Object presentation, AlphaOverlayChatClient.ScreenSnapshot source) {
+        return presentation != null && presentation == sheetPresentation && source != null && source == capturedScreen
+            && source.canShare() && seeScreenEnabled && !keyguardHidden && !sensitiveHidden && !isDeviceLocked();
+    }
+
+    private void clearLeasePrompt() {
+        pendingLease = null;
+        approvingLease = false;
+        if (leaseBar != null) leaseBar.setVisibility(View.GONE);
     }
 
     @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {
@@ -1089,6 +1107,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void detachWindow() {
+        clearLeasePrompt();
         pendingTransientSurface = false;
         clearPendingExpand();
         endAssist();
@@ -1354,6 +1373,7 @@ public final class AlphaFloatingOverlayController implements
             if (!seeScreenEnabled) {
                 if (coreAssistVisit != null) coreAssistVisit.cancelCameraRetarget();
                 finishScreenReview(false);
+                clearLeasePrompt();
             }
             updateSeeScreenChip();
         });
@@ -1392,10 +1412,7 @@ public final class AlphaFloatingOverlayController implements
         denyBtn.setTextColor(activePalette.secondary());
         denyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         denyBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
-        denyBtn.setOnClickListener(view -> {
-            pendingLeasePackage = "";
-            lease.setVisibility(View.GONE);
-        });
+        denyBtn.setOnClickListener(view -> clearLeasePrompt());
         lease.addView(denyBtn);
         leaseDenyButton = denyBtn;
         TextView allowBtn = new TextView(hostContext);
@@ -1406,11 +1423,17 @@ public final class AlphaFloatingOverlayController implements
         allowBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
         allowBtn.setBackground(roundedRect(activePalette.accent(), activePalette.accent(), 0, dp(12)));
         allowBtn.setOnClickListener(view -> {
-            String pkg = pendingLeasePackage;
-            pendingLeasePackage = "";
-            lease.setVisibility(View.GONE);
-            chatClient.approveControlLease(pkg);
-            collapseToPill();
+            var consent = pendingLease;
+            Object presentation = sheetPresentation;
+            if (consent == null || approvingLease) return;
+            if (!consent.sourceCurrent().getAsBoolean()) {
+                clearLeasePrompt();
+                return;
+            }
+            approvingLease = true;
+            allowBtn.setEnabled(false);
+            denyBtn.setEnabled(false);
+            chatClient.approveControlLease(consent, () -> pendingLease == consent && currentLeaseSource(presentation, consent.source()));
         });
         lease.addView(allowBtn);
         leaseAllowButton = allowBtn;
@@ -1588,6 +1611,7 @@ public final class AlphaFloatingOverlayController implements
         }
         if (handleLocalSheetRequest(text, !speakReply)) return;
         if (handleLocalAssistantRequest(request, speakReply)) return;
+        clearLeasePrompt();
         turnInFlight = true;
         inputField.setText("");
         appendMessageBubble(true, text);
@@ -1612,7 +1636,10 @@ public final class AlphaFloatingOverlayController implements
             : new AlphaOverlayChatClient.CoreScreenAccess(() -> seeScreenEnabled && coreAssistVisit == visit,
                 visit::hasAdmittedOwnedApp, visit::hasUnsupportedAospHome, visit::run,
                 () -> yieldScreenFocus(visit));
-        chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes, core);
+        var leaseSource = capturedScreen;
+        Object leasePresentation = sheetPresentation;
+        chatClient.sendPrompt(text, leaseSource, seeScreenEnabled, speakReply, notes, core,
+            () -> currentLeaseSource(leasePresentation, leaseSource));
     }
 
     private boolean handleLocalAssistantRequest(String request, boolean speakReply) {
@@ -1675,7 +1702,7 @@ public final class AlphaFloatingOverlayController implements
         var sheet = visit.sheet();
         var assist = visit.assist();
         return mode == Mode.SHEET && !turnInFlight && pendingScreenReview == null && screenFocusYield == null
-            && pendingLeasePackage.isEmpty() && !keyguardHidden && !sensitiveHidden && !isDeviceLocked()
+            && pendingLease == null && !keyguardHidden && !sensitiveHidden && !isDeviceLocked()
             && visit.presentation() != null && visit.presentation() == sheetPresentation
             && assist == coreAssistVisit && (assist == null || assist.open()) && sheet == sheetCard && composer == inputField
             && shownOnSheet(sheet) && shownOnSheet(composer) && composer.isEnabled()
@@ -1783,6 +1810,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void setMode(Mode next, boolean showKeyboard) {
+        clearLeasePrompt();
         pendingTransientSurface = false;
         if (mode == Mode.SHEET && next != Mode.SHEET) endAssist();
         mode = next;
@@ -1863,6 +1891,7 @@ public final class AlphaFloatingOverlayController implements
     void applyVisibilityState() {
         if (rootView == null) return;
         keyguardHidden = isDeviceLocked();
+        if (keyguardHidden || sensitiveHidden) clearLeasePrompt();
         if (keyguardHidden) {
             stopVoiceForProtectedOrLockedState();
             if (mode == Mode.SHEET) {
