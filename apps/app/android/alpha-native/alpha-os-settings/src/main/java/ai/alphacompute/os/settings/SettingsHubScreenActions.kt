@@ -3,6 +3,7 @@ package ai.alphacompute.os.settings
 import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiState
 import ai.alphacompute.nativeipc.ProfilePreviewState
 import androidx.compose.runtime.getValue
@@ -120,6 +121,55 @@ internal class LocalAiRefreshVisit(
     fun buttons(): List<ScreenControl.Button> = if (canRefresh()) listOf(refreshButton) else emptyList()
 
     private fun canRefresh(): Boolean = current() && visible() && drawn?.let { it.brokerConnected && !it.busy } == true
+}
+
+internal class LocalAiMeteredConfirmationVisit(
+    private val current: () -> Boolean,
+    private val liveState: () -> LocalAiState,
+    val dismiss: (LocalAiMeteredPrompt) -> Boolean,
+) {
+    private var retired by mutableStateOf(false)
+    var drawnPrompt by mutableStateOf<LocalAiMeteredPrompt?>(null)
+    var heading by mutableStateOf<Placement?>(null)
+    var card by mutableStateOf<Card?>(null)
+
+    fun retire() { retired = true }
+
+    fun covers() = liveState().meteredPrompt != null || drawnPrompt != null || heading != null || card != null
+
+    fun frame(): SettingsScreenFrame? = card?.takeIf {
+        val state = liveState()
+        val drawnHeading = heading ?: return@takeIf false
+        isCurrent() && state.meteredPrompt === it.prompt && drawnPrompt === it.prompt && !state.busy &&
+            drawnHeading.prompt === it.prompt && drawnHeading.visible() && it.visible()
+    }
+
+    internal class Placement(val prompt: LocalAiMeteredPrompt) {
+        var visible by mutableStateOf<() -> Boolean>({ false })
+    }
+
+    inner class Card(val prompt: LocalAiMeteredPrompt) : SettingsScreenFrame {
+        var visible by mutableStateOf<() -> Boolean>({ false })
+        private val cancel = ScreenControl.Button(NativeSettingsScreen.LOCAL_AI_METERED_CANCEL) {
+            if (frame() !== this || !dismiss(prompt)) return@Button false
+            if (snapshotFlow { dismissed() }.first { it != null } == true && dismissed() == true) true else null
+        }
+
+        override fun describe() = ScreenSurface("settings", NativeSettingsScreen.LOCAL_AI_METERED_LAYER, listOf(cancel))
+
+        private fun dismissed(): Boolean? {
+            val visiblePrompt = drawnPrompt
+            val pending = liveState().meteredPrompt
+            return when {
+                !isCurrent() || (pending != null && pending !== prompt) ||
+                    (visiblePrompt != null && visiblePrompt !== prompt) -> false
+                pending == null && visiblePrompt == null && heading?.prompt !== prompt && card !== this -> true
+                else -> null
+            }
+        }
+    }
+
+    private fun isCurrent() = !retired && current()
 }
 
 internal class SettingsProfilePreviewVisit {

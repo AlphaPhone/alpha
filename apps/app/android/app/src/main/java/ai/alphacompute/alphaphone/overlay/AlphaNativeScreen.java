@@ -187,6 +187,7 @@ final class AlphaNativeScreen {
                     new Control("button", NativeSettingsScreen.LINUX_TERMINAL_BUTTON)),
                 NativeSettingsScreen.LOCAL_AI_LAYER, Set.of(new Control("button", "Back"),
                     new Control("button", NativeSettingsScreen.REFRESH_LOCAL_AI_STATUS)),
+                NativeSettingsScreen.LOCAL_AI_METERED_LAYER, Set.of(new Control("button", NativeSettingsScreen.LOCAL_AI_METERED_CANCEL)),
                 NativeSettingsScreen.LINUX_TERMINAL_LAYER, Set.of(new Control("button", "Back")),
                 "settings-os-phone-use", Set.of(new Control("button", "Back")),
                 NativeSettingsScreen.ProfilePreview.FOCUS.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
@@ -279,6 +280,7 @@ final class AlphaNativeScreen {
             String title = panel != null ? panel.title : preview != null ? preview.title : switch (layer) {
                 case NativeSettingsScreen.HUB_LAYER -> NativeSettingsScreen.HUB_TITLE;
                 case NativeSettingsScreen.LOCAL_AI_LAYER -> NativeSettingsScreen.LOCAL_AI_TITLE;
+                case NativeSettingsScreen.LOCAL_AI_METERED_LAYER -> NativeSettingsScreen.LOCAL_AI_METERED_TITLE;
                 case NativeSettingsScreen.LINUX_TERMINAL_LAYER -> NativeSettingsScreen.LINUX_TERMINAL_TITLE;
                 case NATIVE_NOTE_OPTIONS -> "Note options";
                 case NATIVE_NOTE_ANALYSIS -> "Note analysis";

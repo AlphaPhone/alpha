@@ -2,6 +2,7 @@ package ai.alphacompute.os.settings
 
 import ai.alphacompute.nativeipc.AlphaOsClient
 import ai.alphacompute.nativeipc.AlphaOsUiState
+import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.NavPolicyMode
 import ai.alphacompute.nativeipc.NotificationSummaryMode
@@ -113,7 +114,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun downloadLocalAiModel(modelId: String, allowMetered: Boolean = false) =
         client.downloadLocalAiModel(modelId, allowMetered)
 
-    fun dismissMeteredDownloadPrompt() = client.dismissMeteredDownloadPrompt()
+    fun dismissMeteredDownloadPrompt(prompt: LocalAiMeteredPrompt) = client.dismissMeteredDownloadPrompt(prompt)
 
     fun cancelLocalAiDownload(modelId: String) = client.cancelLocalAiDownload(modelId)
 

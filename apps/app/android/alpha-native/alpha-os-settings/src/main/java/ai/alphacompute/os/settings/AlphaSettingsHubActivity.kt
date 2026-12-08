@@ -207,18 +207,31 @@ private fun AlphaSettingsNavApp(
             val refresh = remember(entry, navController) {
                 LocalAiRefreshVisit({ navController.presents(entry) }, viewModel::refreshLocalAiStatus)
             }
-            DisposableEffect(refresh) {
-                onDispose(refresh::retire)
+            val confirmation = remember(entry, navController) {
+                LocalAiMeteredConfirmationVisit(
+                    { navController.presents(entry) },
+                    { viewModel.uiState.value.localAi },
+                    viewModel::dismissMeteredDownloadPrompt,
+                )
+            }
+            DisposableEffect(refresh, confirmation) {
+                onDispose {
+                    refresh.retire()
+                    confirmation.retire()
+                }
             }
             SideEffect { refresh.rendered(state.localAi) }
-            SettingsDetail(SettingsHubSection.LOCAL_AI, entry, navController, onRouteRendered, readButtons = refresh::buttons) { back ->
+            SettingsDetail(
+                SettingsHubSection.LOCAL_AI, entry, navController, onRouteRendered,
+                covered = confirmation::covers, readButtons = refresh::buttons, readCovered = confirmation::frame,
+            ) { back ->
                 LocalAiScreen(
                     state = state.localAi,
+                    confirmation = confirmation,
                     onBack = back,
                     onRefresh = { viewModel.refreshLocalAiStatus() },
                     onSelectMode = { mode -> viewModel.setLocalAiMode(mode) },
                     onDownloadModel = viewModel::downloadLocalAiModel,
-                    onDismissMeteredPrompt = viewModel::dismissMeteredDownloadPrompt,
                     onCancelDownload = viewModel::cancelLocalAiDownload,
                     onActivateModel = viewModel::activateLocalAiModel,
                     onDeleteModel = viewModel::deleteLocalAiModel,

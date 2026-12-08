@@ -990,12 +990,25 @@ class AlphaOsClientEnginesTest {
 
             client.downloadLocalAiModel("gemma-4-e2b-it-q4", allowMetered = false)
             advanceUntilIdle()
-            assertEquals("gemma-4-e2b-it-q4", client.state.value.localAi.meteredPromptModelId)
+            val pending = requireNotNull(client.state.value.localAi.meteredPrompt)
+            assertEquals("gemma-4-e2b-it-q4", pending.modelId)
             assertEquals(1, client.state.value.localAi.models.size)
+
+            val beforeDismiss = calls.toList()
+            assertTrue(client.dismissMeteredDownloadPrompt(pending))
+            assertNull(client.state.value.localAi.meteredPrompt)
+            assertEquals(beforeDismiss, calls)
+            assertFalse(client.state.value.localAi.models.single().isDownloading)
+
+            client.downloadLocalAiModel(pending.modelId, allowMetered = false)
+            advanceUntilIdle()
+            val reopened = requireNotNull(client.state.value.localAi.meteredPrompt)
+            assertFalse(client.dismissMeteredDownloadPrompt(pending))
+            assertTrue(client.state.value.localAi.meteredPrompt === reopened)
 
             client.downloadLocalAiModel("gemma-4-e2b-it-q4", allowMetered = true)
             advanceUntilIdle()
-            assertNull(client.state.value.localAi.meteredPromptModelId)
+            assertNull(client.state.value.localAi.meteredPrompt)
             assertEquals("downloading", client.state.value.localAi.models.single().installPhase)
 
             client.applyLocalAiDownloadProgressJson(

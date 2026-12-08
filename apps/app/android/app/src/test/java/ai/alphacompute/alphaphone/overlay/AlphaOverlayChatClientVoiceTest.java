@@ -183,6 +183,18 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertNull(AlphaNativeScreen.Offer.parse(settings,
             List.of(back, settingsAction("settings-os-local-ai", "Delete model")), 2));
 
+        var metered = "settings-os-local-ai-cellular-confirmation";
+        var cancel = settingsAction(metered, "Cancel");
+        cancel.getExtras().putString("text", "Private model fixture");
+        var confirmation = AlphaNativeScreen.Offer.parse(settings, List.of(cancel), 3);
+        assertNotNull(confirmation);
+        assertEquals("Cellular download confirmation", confirmation.text());
+        assertEquals(1, confirmation.actions().size());
+        assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(settings.getPackageName(), "OtherActivity"), List.of(cancel), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(back, cancel), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(cancel, settingsAction(metered, "Use cellular")), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(nativeAction("settings", metered, "field", "Cancel")), 3));
+
         var terminalBack = settingsAction("settings-os-linux-terminal", "Back");
         var terminal = AlphaNativeScreen.Offer.parse(settings, List.of(terminalBack), 3);
         assertNotNull(terminal);

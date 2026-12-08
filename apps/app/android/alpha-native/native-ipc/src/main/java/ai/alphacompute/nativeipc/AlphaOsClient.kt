@@ -30,6 +30,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -954,7 +955,7 @@ class AlphaOsClient(
                 localAi = current.localAi.copy(
                     busy = true,
                     busyModelId = modelId,
-                    meteredPromptModelId = null,
+                    meteredPrompt = null,
                     errorMessage = null,
                 ),
             )
@@ -985,7 +986,7 @@ class AlphaOsClient(
                 localAi = current.localAi.copy(
                     busy = true,
                     busyModelId = trimmed,
-                    meteredPromptModelId = null,
+                    meteredPrompt = null,
                     errorMessage = null,
                 ),
             )
@@ -1000,13 +1001,14 @@ class AlphaOsClient(
                 is BrokerCallOutcome.Ok -> when (val env = LocalAiJsonParser.parseEnvelope(outcome.rawJson)) {
                     is LocalAiJsonParser.PluginEnvelope.Failure -> {
                         if (env.code == LocalAiJsonParser.ERROR_METERED_NETWORK) {
+                            val prompt = LocalAiMeteredPrompt(trimmed)
                             _state.update { current ->
                                 current.copy(
                                     localAi = current.localAi.copy(
                                         busy = false,
                                         busyModelId = null,
                                         metered = true,
-                                        meteredPromptModelId = trimmed,
+                                        meteredPrompt = prompt,
                                         errorMessage = env.message,
                                     ),
                                 )
@@ -1022,15 +1024,13 @@ class AlphaOsClient(
         }
     }
 
-    fun dismissMeteredDownloadPrompt() {
-        _state.update { current ->
-            current.copy(
-                localAi = current.localAi.copy(
-                    meteredPromptModelId = null,
-                    errorMessage = null,
-                ),
-            )
-        }
+    fun dismissMeteredDownloadPrompt(prompt: LocalAiMeteredPrompt): Boolean {
+        fun LocalAiState.canDismiss() = meteredPrompt === prompt && !busy
+        return _state.getAndUpdate { current ->
+            if (current.localAi.canDismiss()) {
+                current.copy(localAi = current.localAi.copy(meteredPrompt = null, errorMessage = null))
+            } else current
+        }.localAi.canDismiss()
     }
 
     fun cancelLocalAiDownload(modelId: String) {
@@ -1109,7 +1109,7 @@ class AlphaOsClient(
                 localAi = current.localAi.copy(
                     busy = true,
                     busyModelId = trimmed,
-                    meteredPromptModelId = null,
+                    meteredPrompt = null,
                     errorMessage = null,
                 ),
             )

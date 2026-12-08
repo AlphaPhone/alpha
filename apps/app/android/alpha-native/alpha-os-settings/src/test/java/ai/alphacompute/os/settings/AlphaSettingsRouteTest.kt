@@ -4,6 +4,7 @@ import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.LocalAiState
 import ai.alphacompute.nativeipc.ProfilePreviewState
@@ -342,6 +343,59 @@ class AlphaSettingsRouteTest {
         refresh.retire()
         response.complete(ready)
         assertNull(retired.await())
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun onlyTheDrawnCellularPromptCanBeCanceledAndMustLeaveBeforeConfirmation() = runTest {
+        val caller = Any()
+        val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+        var localAi = LocalAiState()
+        val visit = LocalAiMeteredConfirmationVisit({ true }, { localAi }) { prompt ->
+            if (localAi.meteredPrompt !== prompt) false else {
+                localAi = localAi.copy(meteredPrompt = null)
+                true
+            }
+        }
+        val detail = SettingsDetailVisit(SettingsHubSection.LOCAL_AI, current = { !visit.covers() }) { true }
+        fun frame() = if (visit.covers()) visit.frame() else detail.frame()
+        fun offer() = actions.offer(caller, frame())
+        suspend fun cancel(id: String) = actions.perform(caller, frame(), id, ScreenInput.Press)
+        fun draw(prompt: LocalAiMeteredPrompt) {
+            localAi = localAi.copy(meteredPrompt = prompt)
+            visit.drawnPrompt = prompt
+            visit.heading = LocalAiMeteredConfirmationVisit.Placement(prompt).apply { visible = { true } }
+            visit.card = visit.Card(prompt)
+        }
+
+        val first = LocalAiMeteredPrompt("same-model-fixture")
+        draw(first)
+        assertNull(offer())
+        visit.card?.visible = { true }
+        val firstOffer = requireNotNull(offer())
+        assertEquals(NativeSettingsScreen.LOCAL_AI_METERED_LAYER, firstOffer.layer)
+        assertEquals("Cancel", firstOffer.targets.single().label)
+
+        val second = LocalAiMeteredPrompt(first.modelId)
+        draw(second)
+        visit.card?.visible = { true }
+        assertEquals(false, cancel(firstOffer.targets.single().id))
+        assertTrue(localAi.meteredPrompt === second)
+
+        val current = requireNotNull(offer()).targets.single()
+        val receipt = async { cancel(current.id) }
+        runCurrent()
+        assertNull(localAi.meteredPrompt)
+        assertFalse(receipt.isCompleted)
+        assertNull(offer())
+        visit.drawnPrompt = null
+        visit.heading = null
+        runCurrent()
+        assertFalse(receipt.isCompleted)
+        visit.card = null
+        assertEquals(true, receipt.await())
+        assertEquals(NativeSettingsScreen.LOCAL_AI_LAYER, requireNotNull(offer()).layer)
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
