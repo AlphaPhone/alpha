@@ -1566,8 +1566,10 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     });
     expect(prematureRetry).toMatchObject({ success: false, data: { code: "RECONCILIATION_REQUIRED" } });
     const afterUncertainPress = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
+    const postUncertaintySnapshot = afterUncertainPress.body.snapshotId;
+    if (typeof postUncertaintySnapshot !== "number") throw new Error("Android did not receive a new snapshot");
     const scrollAgain = await action.handler(runtime, emptyMessage("Scroll after approving again"), emptyState, {
-      parameters: { op: { type: "ui_scroll", snapshotId: afterUncertainPress.body.snapshotId, expectedPackage: firefox, direction: "down" } },
+      parameters: { op: { type: "ui_scroll", snapshotId: postUncertaintySnapshot, expectedPackage: firefox, direction: "down" } },
     });
     expect(scrollAgain?.success).toBe(true);
     const stateRoute = await callRoute(routes, "GET", "/api/alpha/control/state");
