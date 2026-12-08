@@ -759,10 +759,18 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   if (otaBytes <= 0 || otaBytes > pixelPolicyImageLimit || otaRecord.type !== "full" || otaRecord.sizeBytes !== otaBytes) {
     throw new Error("The signed full OTA size differs from its release record");
   }
-  const otaSha256 = await digest(ota);
-  if (otaSha256 !== otaRecord.sha256) throw new Error("The signed full OTA hash differs from its release record");
+  const policyFile = path.join(work, "final-image-policy.json");
   runPixelArchiveTool("prlimit", [`--fsize=${pixelPolicyImageLimit}:${pixelPolicyImageLimit}`, "--", process.execPath,
-    path.join(import.meta.dirname, "pixel-image-policy.ts"), signedFiles, signedImage, ota, signedRecordFile, path.join(tools, "bin"), work], work);
+    path.join(import.meta.dirname, "pixel-image-policy.ts"), signedFiles, signedImage, ota, signedRecordFile, path.join(tools, "bin"), work, policyFile], work);
+  const finalImagePolicy = await readJson(policyFile, "verified final Pixel policy");
+  const targetFilesSha256 = stringFrom(finalImagePolicy.targetFilesSha256, sha256, "checked target-files SHA-256");
+  const factorySha256 = stringFrom(finalImagePolicy.factorySha256, sha256, "checked factory SHA-256");
+  const otaSha256 = stringFrom(finalImagePolicy.otaSha256, sha256, "checked OTA SHA-256");
+  const recordSha256 = stringFrom(finalImagePolicy.releaseRecordSha256, sha256, "checked release record SHA-256");
+  const targets = objectFrom(objectFrom(release.artifacts, "signed artifacts").signedTargetFiles, "signed target-files record");
+  if (otaSha256 !== otaRecord.sha256 || targetFilesSha256 !== targets.sha256 || (await stat(signedFiles)).size !== targets.sizeBytes) {
+    throw new Error("Final Pixel artifacts differ from the signed release record");
+  }
   let qualificationManifestFile: string | undefined;
   if (guest.purpose === "qualification") {
     qualificationManifestFile = path.join(output, "qualification-manifest.json");
@@ -777,12 +785,12 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
       builderImageId: signer.builderImageId, signerImageId: signer.signerImageId }), run: run.run, attempt: run.attempt,
     buildAttempt: built.buildAttempt, signAttempt: run.jobAttempt,
     ...qualificationBinding(guest),
-    buildNumber: built.buildNumber, fingerprint, launcherSha256,
+    buildNumber: built.buildNumber, fingerprint, launcherSha256, finalImagePolicy,
     ...(built.enrollment === undefined ? {} : { enrollment: built.enrollment }),
-    targetFiles: await upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`),
-    image: await upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`),
+    targetFiles: await upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`, targetFilesSha256),
+    image: await upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`, factorySha256),
     avb: await upload(path.join(output, "avb_pkmd.bin"), run.bucket, `${run.prefix}/sign/avb_pkmd.bin`),
-    record: await upload(signedRecordFile, run.bucket, `${run.prefix}/sign/release-record.json`),
+    record: await upload(signedRecordFile, run.bucket, `${run.prefix}/sign/release-record.json`, recordSha256),
     ota: await upload(ota, run.bucket,
       guest.purpose === "qualification" ? `${run.prefix}/sign/ota.zip` : `signed/os-ota/${otaSha256}/${attemptKey}/ota.zip`, otaSha256),
     ...(qualificationManifestFile === undefined ? {} : {

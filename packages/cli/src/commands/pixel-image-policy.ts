@@ -1,8 +1,8 @@
 // spec/release/os.md, "Story: Publish a signed OS update"
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream, openAsBlob } from "node:fs";
-import { mkdtemp, open, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -157,8 +157,12 @@ export async function verifyPixelImagePolicy({ targetFiles, factory, ota, macPer
     const selected = partitions.filter((p) => factoryMembers.has(`${p}.img`));
     if (!selected.includes("system") || !selected.includes("vendor")) throw new Error("Missing Pixel factory policy partitions");
     const extractor = path.join(tools, "ota_extractor");
-    execFileSync(extractor, [`--payload=${payload}`, `--output_dir=${scratch}`, `--partitions=${partitions.join(",")}`, "--single_thread=true"],
-      { stdio: ["ignore", "inherit", "inherit"], timeout: 60 * 60 * 1000 });
+    const extracted = spawnSync(extractor, [`--payload=${payload}`, `--output_dir=${scratch}`, `--partitions=${partitions.join(",")}`, "--single_thread=true"],
+      { encoding: "utf8", maxBuffer: policyLimit, timeout: 60 * 60 * 1000 });
+    if (extracted.error) throw extracted.error;
+    if (extracted.status !== 0) throw new Error(`The pinned OTA extractor refused the Pixel payload: ${extracted.stderr.slice(-2048)}`);
+    const verified = [...extracted.stderr.matchAll(/\bExtracted partition (\w+)$/gm)].map((match) => match[1]).sort();
+    if (verified.join() !== [...selected].sort().join()) throw new Error("Pixel OTA contains missing, extra or duplicate verified policy partitions");
     const reconstructed = (await readdir(scratch)).filter((name) => name.endsWith(".img")).sort();
     if (reconstructed.join() !== selected.map((p) => `${p}.img`).sort().join()) throw new Error("Pixel factory and OTA policy partition inventories differ");
     const observed = new Map<string, string>();
@@ -184,16 +188,23 @@ export async function verifyPixelImagePolicy({ targetFiles, factory, ota, macPer
       if (raw !== packed) await rm(raw);
     }
     samePolicies(expected, observed, "factory");
+    const sorted = Object.fromEntries([...expected.keys()].sort().map((key) => [key, expected.get(key)]));
+    return {
+      schema: 1 as const, policyCount: expected.size, macPermissionsSha256: hash(Buffer.from(JSON.stringify(sorted))),
+      targetFilesSha256: await digestFile(targetFiles), factorySha256: await digestFile(factory), otaSha256: await digestFile(ota),
+    };
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
 }
 
 if (import.meta.main) {
-  const [targetFiles, factory, ota, record, tools, work] = process.argv.slice(2);
-  if (!targetFiles || !factory || !ota || !record || !tools || !work) throw new Error("Missing Pixel policy verification inputs");
+  const [targetFiles, factory, ota, record, tools, work, receipt] = process.argv.slice(2);
+  if (!targetFiles || !factory || !ota || !record || !tools || !work || !receipt) throw new Error("Missing Pixel policy verification inputs");
   if ((await stat(record)).size > policyLimit) throw new Error("The signed release record exceeds its size bound");
-  const contents: unknown = JSON.parse(await readFile(record, "utf8"));
+  const bytes = await readFile(record);
+  const contents: unknown = JSON.parse(bytes.toString("utf8"));
   if (!contents || typeof contents !== "object" || !("macPermissions" in contents)) throw new Error("The signed release record lacks SDK-verified macPermissions");
-  await verifyPixelImagePolicy({ targetFiles, factory, ota, macPermissions: contents.macPermissions, tools, work });
+  const policy = await verifyPixelImagePolicy({ targetFiles, factory, ota, macPermissions: contents.macPermissions, tools, work });
+  await writeFile(receipt, JSON.stringify({ ...policy, releaseRecordSha256: hash(bytes) }), { flag: "wx", mode: 0o600 });
 }

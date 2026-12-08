@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { verifyPixelImagePolicy } from "../src/commands/pixel-image-policy.ts";
 
@@ -11,7 +12,7 @@ const platformPath = "SYSTEM/etc/selinux/plat_mac_permissions.xml";
 const platformPolicy = "<policy><signer signature='0123'><seinfo value='platform'/></signer></policy>";
 const odmPath = "VENDOR/odm/etc/selinux/odm_mac_permissions.xml";
 const odmPolicy = "<policy/>";
-const digest = (xml: string) => createHash("sha256").update(xml).digest("hex");
+const digest = (xml: string | Buffer) => createHash("sha256").update(xml).digest("hex");
 
 function put(root: string, name: string, value: string | Buffer) {
   const dest = path.join(root, name);
@@ -59,6 +60,7 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
         "#!/bin/sh", "set -eu", 'for arg; do case "$arg" in',
         '--payload=*) payload="${arg#*=}";;', '--output_dir=*) out="${arg#*=}";;', "esac; done",
         'unzip -oq "$payload" -d "$out"',
+        'unzip -Z1 "$payload" | while read -r file; do echo "Extracted partition ${file%.img}" >&2; done',
       ].join("\n"), { mode: 0o700 });
       for (const [name, xml] of [[platformPath, platformPolicy], [odmPath, odmPolicy]] as const) put(work, name, xml);
       pack(work, targetFiles, [platformPath, odmPath]);
@@ -70,7 +72,16 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
         pack(work, ota, ["payload.bin"]);
       }
       deliver({ [platform]: platformPolicy });
-      await expect(verifyPixelImagePolicy(input)).resolves.toBeUndefined();
+      const releaseRecord = path.join(work, "release-record.json");
+      const receipt = path.join(work, "verified.json");
+      writeFileSync(releaseRecord, JSON.stringify({ macPermissions }));
+      execFileSync(process.execPath, [fileURLToPath(new URL("../src/commands/pixel-image-policy.ts", import.meta.url)),
+        targetFiles, factory, ota, releaseRecord, tools, work, receipt]);
+      expect(JSON.parse(readFileSync(receipt, "utf8"))).toEqual({
+        schema: 1, policyCount: 2, macPermissionsSha256: digest(JSON.stringify({ [platformPath]: digest(platformPolicy), [odmPath]: digest(odmPolicy) })),
+        targetFilesSha256: digest(readFileSync(targetFiles)), factorySha256: digest(readFileSync(factory)), otaSha256: digest(readFileSync(ota)),
+        releaseRecordSha256: digest(readFileSync(releaseRecord)),
+      });
       await expect(verifyPixelImagePolicy({ ...input, macPermissions: undefined })).rejects.toThrow("lacks SDK-verified macPermissions");
       await expect(verifyPixelImagePolicy({ ...input, macPermissions: { ...macPermissions, [platformPath]: digest("changed") } }))
         .rejects.toThrow(`target-files SELinux policy differs from the signed release record: ${platformPath}`);
@@ -81,7 +92,7 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
       deliver({});
       await expect(verifyPixelImagePolicy(input)).rejects.toThrow(`factory SELinux policy differs from the signed release record: ${platformPath}`);
       deliver({ [platform]: platformPolicy }, ["system.img"]);
-      await expect(verifyPixelImagePolicy(input)).rejects.toThrow("policy partition inventories differ");
+      await expect(verifyPixelImagePolicy(input)).rejects.toThrow("missing, extra or duplicate verified policy partitions");
       const other = readFileSync(vendor);
       other[other.length - 1] = 1;
       put(work, "vendor.img", other);
