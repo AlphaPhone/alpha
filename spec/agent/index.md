@@ -349,21 +349,20 @@ of a Telegram send is the message body, and a conversation summary reads
 the messages in both directions from the named chat's recent history.
 `BROWSER_OPEN` hands a web page the owner asks for to the screen they asked
 from, where no enrolled phone takes the open as a proposed step; the screen
-shows it for the owner to open, as the old phone did. The
-policy names `alpha-apps` as its product plugin, loads exactly the pack's
+shows it for the owner to open, as the old phone did. The policy names `alpha-apps` as its product plugin, loads exactly the pack's
 plugins and the agent's modules in the order the plugin rule above lists
-them, and allows each action by name, so an action a later pin adds is
-refused until it is reviewed here. Core's `REPLY`, `IGNORE` and `NONE` are
-always allowed. Every other registered action is named in the policy's
-refused list, which is checked by name. The policy also writes beside each
-name why the phone does not run it, which the check does not read: `CALCULATE` because the old agent had no
-calculator, and `MEMORY_GRAPH` and `SAFARI_COPILOT` because the phone has no
-Safari.
+them, and allows each action by name (including Signal's four actions), so an
+action a later pin adds is refused until it is reviewed here. Core's `REPLY`,
+`IGNORE` and `NONE` are always allowed. Every other registered action is named
+in the policy's refused list, which is checked by name. The policy also writes
+beside each name why the phone does not run it, which the check does not read:
+`CALCULATE` because the old agent had no calculator, and `MEMORY_GRAPH` and
+`SAFARI_COPILOT` because the phone has no Safari.
 
 ```quint
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
-pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW", "MEMORY_GRAPH", "SAFARI_COPILOT")
+pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW", "MEMORY_GRAPH", "SAFARI_COPILOT", "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE")
 pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
 pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
@@ -378,7 +377,8 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW",
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
-  "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY"
+  "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY",
+  "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE"
 ))
 pure def lawCoreActionsAreAlwaysAllowed(a: str): bool = coreActions.includes(a) implies allowedActions.includes(a)
 pure def sameNames(a: List[str], b: List[str]): bool =
@@ -770,13 +770,18 @@ profile and group members, updates the owner's profile and photo, searches
 messages, sends text or media, edits, deletes, reacts, forwards, pins or
 unpins, marks read, mutes, says which chat
 is in front, finds a person by name, and reads and approves or declines
-the agent's proposals. The phone applies a request body limit in bytes
+the agent's proposals. Signal (`apps/app/src/signal/desk.vibe` and native
+`ai.alphacompute.native.signal`) reads account status, starts QR device
+linking, signs out, lists chats, reads history, searches messages, sends text,
+reports the front chat, and reads, approves or declines the agent's proposals.
+The phone applies a request body limit in bytes
 before each of these writes reaches the agent:
 - control lease: 4096
 - control stop: 1024
 - each local-LLM mode, activate and delete request: 1024
 - each Telegram account write: the Telegram module's own limit
 - each Slack file upload: the Slack module's own limit
+- each Signal account write: the Signal plugin's own limit
 
 A route an area
 fakes for want of an agent plugin is not listed: none does today. Each line
@@ -993,6 +998,19 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/proposals/approve", stream: false },
   { method: Post, path: "/api/telegram/account/proposals/decline", stream: false },
 )
+pure val pageRoutesSignal: List[Route] = List(
+  { method: Get, path: "/api/signal/account/status", stream: false },
+  { method: Post, path: "/api/signal/account/sign-in/qr", stream: false },
+  { method: Post, path: "/api/signal/account/sign-out", stream: false },
+  { method: Get, path: "/api/signal/account/chats", stream: false },
+  { method: Get, path: "/api/signal/account/history", stream: false },
+  { method: Get, path: "/api/signal/account/search", stream: false },
+  { method: Post, path: "/api/signal/account/send", stream: false },
+  { method: Post, path: "/api/signal/account/front", stream: false },
+  { method: Get, path: "/api/signal/account/proposals", stream: false },
+  { method: Post, path: "/api/signal/account/proposals/approve", stream: false },
+  { method: Post, path: "/api/signal/account/proposals/decline", stream: false },
+)
 type RequestBodyLimit = { path: str, bytes: int }
 pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/sign-in/phone", bytes: 1024 },
@@ -1015,10 +1033,16 @@ pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/front", bytes: 256 },
   { path: "/api/telegram/account/proposals/approve", bytes: 256 },
   { path: "/api/telegram/account/proposals/decline", bytes: 256 },
-  { path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", bytes: 6291456 }
+  { path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", bytes: 6291456 },
+  { path: "/api/signal/account/sign-in/qr", bytes: 1024 },
+  { path: "/api/signal/account/sign-out", bytes: 256 },
+  { path: "/api/signal/account/send", bytes: 16384 },
+  { path: "/api/signal/account/front", bytes: 256 },
+  { path: "/api/signal/account/proposals/approve", bytes: 256 },
+  { path: "/api/signal/account/proposals/decline", bytes: 256 }
 )
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
-pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, pageRoutesTelegram))
+pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, concatRoutes(pageRoutesTelegram, pageRoutesSignal)))
 pure def admitted(listed: List[Route], r: Route): bool = listed.includes(r)
 pure def routeListAdmitted(listed: List[Route]): bool =
   listed.length() == pageRoutes.length() and listed.every(r => pageRoutes.includes(r)) and pageRoutes.every(r => listed.includes(r))
@@ -1263,7 +1287,9 @@ by its positive decimal number, and the signed decimal media id Telegram
 supplied. A profile read names the peer by its user, chat or channel key,
 a nonnegative decimal member offset, and a page limit from 1 to 999.
 Message search takes the words, a cursor and a limit, and can name a chat. Resolving a peer takes
-its name. The phone's native digest inbox reads a result page for its
+its name. Signal's chat list takes search words, an unread-only flag, and a page limit from 1 to 999;
+Signal's history takes the chat, an optional positive millisecond `before` timestamp, and a page limit;
+and Signal's search takes the words, an optional chat, and a page limit. The phone's native digest inbox reads a result page for its
 client by the same `clientId` pattern.
 
 ```quint
@@ -1335,6 +1361,15 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/telegram/account/profile", key: "offset", kind: PatternQuery, value: "0|[1-9][0-9]{0,6}", example: "0" },
   { method: Get, path: "/api/telegram/account/profile", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
   { method: Get, path: "/api/telegram/account/resolve", key: "name", kind: AnyQuery, value: "", example: "@sam" },
+  { method: Get, path: "/api/signal/account/chats", key: "query", kind: AnyQuery, value: "", example: "Alex" },
+  { method: Get, path: "/api/signal/account/chats", key: "unreadOnly", kind: PatternQuery, value: "true|false|1|0", example: "true" },
+  { method: Get, path: "/api/signal/account/chats", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
+  { method: Get, path: "/api/signal/account/history", key: "chat", kind: AnyQuery, value: "", example: "+15551234567" },
+  { method: Get, path: "/api/signal/account/history", key: "before", kind: PatternQuery, value: "[1-9][0-9]{0,15}", example: "1795478400000" },
+  { method: Get, path: "/api/signal/account/history", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
+  { method: Get, path: "/api/signal/account/search", key: "query", kind: AnyQuery, value: "", example: "dinner" },
+  { method: Get, path: "/api/signal/account/search", key: "chat", kind: AnyQuery, value: "", example: "+15551234567" },
+  { method: Get, path: "/api/signal/account/search", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "25" },
 )
 pure val nativeDigestQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },
