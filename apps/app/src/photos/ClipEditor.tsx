@@ -16,6 +16,7 @@ interface Props {
   readonly onTrim?: (start: number, end: number) => void;
   readonly onRotate?: () => Promise<boolean>;
   readonly onCrop?: () => void;
+  readonly cropControl?: RefCallback<HTMLButtonElement>;
   readonly onRetry?: () => void;
   readonly status?: string;
   readonly thinRevision?: string;
@@ -38,7 +39,7 @@ function trimSeconds(text: string): number | undefined {
 }
 
 /** Trim, preview, rotate and center crop the exact clip on screen. */
-export function ClipEditor({ duration, edit, position, playing, onPreview, previewControl, onTrim, onRotate, onCrop, onRetry, status, thinRevision }: Props) {
+export function ClipEditor({ duration, edit, position, playing, onPreview, previewControl, onTrim, onRotate, onCrop, cropControl, onRetry, status, thinRevision }: Props) {
   const timelineRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<DOMRect | undefined>(undefined);
   const percent = (tenths: number) => `${tenths / Math.max(duration, 1) * 100}%`;
@@ -121,7 +122,8 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, previ
             return (await receipt) === true;
           }) : undefined}
           onClick={onRotate === undefined ? undefined : () => { void onRotate(); }}><RotateCw />Rotate</Button>
-        <Button variant="ghost" aria-label="Crop video" aria-pressed={edit.cropped} className={cn(tool, edit.cropped && "bg-foreground/[0.142857]")} disabled={onCrop === undefined} onClick={onCrop}><Crop />Center crop</Button>
+        <Button variant="ghost" aria-label="Crop video" aria-pressed={edit.cropped} className={cn(tool, edit.cropped && "bg-foreground/[0.142857]")}
+          ref={cropControl} data-alpha-thin-control={cropControl === undefined ? undefined : ""} disabled={onCrop === undefined} onClick={onCrop}><Crop />Center crop</Button>
       </div>
       {status && <p role="status" className="mt-3 text-sm text-foreground/[0.857143]">{status}</p>}
       {onRetry && <Button className="mt-2" variant="secondary" onClick={onRetry}>Retry preview</Button>}

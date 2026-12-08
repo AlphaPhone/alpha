@@ -1218,14 +1218,30 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   await expect.poll(() => bridge?.status(openEditor)).toBe("applied");
   await expect.poll(() => offer()).toMatchObject({ view: "photos", layer: "photos-clip-editor", controls: expect.arrayContaining([
     expect.objectContaining({ label: "Rotate video", role: "button", id: expect.any(String) as unknown }) as unknown,
+    { label: "Crop video", role: "toggle", id: expect.any(String) as unknown },
     expect.objectContaining({ label: "Start seconds", role: "field", id: expect.any(String) as unknown }) as unknown,
     expect.objectContaining({ label: "End seconds", role: "field", id: expect.any(String) as unknown }) as unknown,
     expect.objectContaining({ label: "Save video copy", role: "button", consequence: "outward" }) as unknown,
   ]) as unknown });
   const observed = offer();
   expect(observed?.controls.some(({ label }) => label === "Edit video" || label === "Library")).toBe(false);
+  expect(Object.keys(observed?.controls.find(({ label }) => label === "Crop video") ?? {}).sort()).toEqual(["id", "label", "role"]);
   expect(observed?.controls.find(({ label }) => label === "Save video copy")?.id).toBeUndefined();
   expect(bridge?.read()?.reviewOffer).toBeUndefined();
+
+  const crop = page.getByRole("button", { name: "Crop video", exact: true });
+  await expect.element(crop).toHaveAttribute("aria-pressed", "false");
+  const cropButton = crop.element();
+  const uncroppedWidth = original.getBoundingClientRect().width;
+  expect(uncroppedWidth).toBeGreaterThan(0);
+  const cropped = await apply("Crop video");
+  await expect.element(crop).toHaveAttribute("aria-pressed", "true");
+  expect([crop.element() === cropButton, document.querySelector("video") === original, saved]).toEqual([true, true, 0]);
+  expect(original.getBoundingClientRect().width / uncroppedWidth).toBeCloseTo(1.3, 2);
+  expect(bridge?.perform(cropped)).toBe("refused");
+  await apply("Crop video");
+  await expect.element(crop).toHaveAttribute("aria-pressed", "false");
+  expect(original.getBoundingClientRect().width / uncroppedWidth).toBeCloseTo(1, 2);
 
   await apply("Rotate video");
   await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1);
@@ -1280,11 +1296,16 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   expect([document.querySelector("video") === player, player.paused, paused.playing, paused.open, paused.read.ticket, paused.preview.revision, paused.edit, saved])
     .toEqual([true, true, false, trimmed.open, trimmed.read.ticket, trimmed.preview.revision, trimmed.edit, 0]);
 
-  const obsolete = offeredId("Rotate video") ?? "";
+  const obsolete = offer()?.controls;
+  const obsoleteRotate = obsolete?.find(({ label }) => label === "Rotate video")?.id ?? "";
+  const obsoleteCrop = obsolete?.find(({ label }) => label === "Crop video")?.id ?? "";
+  expect([obsoleteRotate === "", obsoleteCrop === ""]).toEqual([false, false]);
   await page.getByRole("button", { name: "Close video editor", exact: true }).click();
   await edit.click();
   await expect.element(rotate).toBeEnabled();
-  expect(bridge?.perform(obsolete)).toBe("refused");
+  expect(bridge?.perform(obsoleteRotate)).toBe("refused");
+  expect(bridge?.perform(obsoleteCrop)).toBe("refused");
+  await expect.element(crop).toHaveAttribute("aria-pressed", "false");
   await until(alpha, runtime, Viewer, (state) => state.edit.turns === 0 && state.edit.start === 0 && state.edit.end === 50);
   await apply("Close video editor");
   await expect.element(edit).toBeVisible();

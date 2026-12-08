@@ -892,6 +892,8 @@ public final class ThinNotesObservation {
                     || (photoName && (id == null || !("field".equals(role) && "Album name".equals(label))
                         && !("button".equals(role) && "Cancel".equals(label))))
                     || (photoCrop && (id == null || !cropControl(role, label)))
+                    || ("Crop video".equals(label) && (!photos || !"photos-clip-editor".equals(layer)
+                        || !"toggle".equals(role) || id == null || disabled || consequence != null || wireValue != null))
                     || (photoScanText && (id == null || disabled || consequence != null || !photoScanTextControl(role, label)))
                     || (photos && photoScanTextControl(role, label) && !photoScanText)
                     || (photos && "Cancel searchable PDF".equals(label) && !photoSearchableReview)

@@ -1218,6 +1218,35 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, offer.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
     }
 
+    @Test public void admitsTheCenterCropToggleOnlyInTheSignedClipEditor() {
+        var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String control = """
+            {"role":"toggle","label":"Crop video","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}
+            """.strip();
+        String template = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-clip-editor","revision":8,"controls":[%s]}
+            """;
+        String offered = template.formatted(control);
+        var parsed = ThinNotesObservation.offer(photos, offered);
+        assertNotNull(parsed);
+        assertEquals("Edit video", parsed.publicTitle());
+        assertEquals("Crop video", parsed.controls().getFirst().label());
+        assertEquals("toggle", parsed.controls().getFirst().role());
+        assertNull(parsed.controls().getFirst().value());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(files, offered.replace("\"photos\"", "\"files\"").replace("photos-clip-editor", "files-internal")));
+        assertNull(ThinNotesObservation.offer(photos, offered.replace("photos-clip-editor", "photos-clip-viewer")));
+        assertNull(ThinNotesObservation.offer(photos, offered.replace("photos-clip-editor", "photos-still-editor")));
+        assertNull(ThinNotesObservation.offer(photos, offered.replace("\"toggle\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(photos, template.formatted("{\"role\":\"toggle\",\"label\":\"Crop video\"}")));
+        for (String extra : List.of("\"value\":\"on\"", "\"disabled\":true", "\"consequence\":\"outward\"")) {
+            assertNull(ThinNotesObservation.offer(photos, template.formatted(control.substring(0, control.length() - 1) + "," + extra + "}")));
+        }
+    }
+
     @Test public void grantsTheLongerReadbackOnlyToSignedPlaybackStarts() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);

@@ -3,7 +3,7 @@ import { Effect, Exit, type ManagedRuntime } from "effect";
 import { Fragment, useCallback, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, type RefObject } from "react";
 import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing, usePortalContainer } from "@repo/ui";
 import { useMachine } from "../../gen/app__photos__viewer.react.ts";
-import { canBeginCrop, canCancelCrop, canCancelEdit, canPlay, cancelEdit, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
+import { canBeginCrop, canCancelCrop, canCancelEdit, canCrop, canPlay, cancelEdit, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
 import { Machine } from "../../gen/app__photos__viewer.effect.vibe";
 import { taken, type Row } from "./catalog.vibe";
 import { OpenedPhoto, photoEmailAllowed, photoLook, photoMessageType, type EditView, type MediaView } from "./viewer.vibe";
@@ -20,6 +20,7 @@ import { From } from "../runtime/index.vibe";
 import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
+const cropClip = { type: "crop" } satisfies Event;
 const messages = {
   NoRefusal: "", Animated: "Animated photo", TooLarge: "Too large to edit", TooLong: "Too long to edit",
   NoRoom: "Not enough storage", NoEditor: "Can’t edit here",
@@ -58,6 +59,10 @@ function boundedPan(value: number): number {
 function clipTime(tenths: number): string {
   const seconds = Math.floor(tenths / 10);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function clipScale(cropped: boolean): number {
+  return cropped ? 130 : 100;
 }
 
 function infoSize(bytes: number): string {
@@ -473,15 +478,18 @@ function useClipThinBindings({
     const player = videoRef.current;
     const viewer = viewerRef.current;
     if (!player || !viewer?.contains(player) || !viewer.contains(button)) return undefined;
-    const read = () => {
-      const live = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+    const currentClip = (live: ViewerState) => {
       const media = mediaShelf.snapshot();
       return videoRef.current === player && viewerRef.current === viewer && player.isConnected && player.getAttribute("src") === current.uri
         && media.photo === state.open && media.uri === current.uri && live.visible && !live.gone && !live.secure
         && live.kind === "Clip" && live.open === state.open && live.read.status === "Loaded" && live.read.ticket === state.read.ticket
-        && live.revision === state.revision ? live : undefined;
+        && live.revision === state.revision;
     };
-    return { player, viewer, read };
+    const read = () => {
+      const live = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+      return currentClip(live) ? live : undefined;
+    };
+    return { player, viewer, currentClip, read };
   };
   const canPlayOrPause = allows({ type: "play" }) || allows({ type: "pause" });
   const canPreview = canEditClip && (canPlayOrPause || replay);
@@ -513,6 +521,40 @@ function useClipThinBindings({
       return (await finished) === true ? () => exact(!state.playing) : false;
     });
   };
+  const runCrop = (stillCurrent?: (live: ViewerState) => boolean) =>
+    runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(cropClip, From.owner, stillCurrent)));
+  const cropEnabled = canEditClip && allows(cropClip);
+  const bindsCrop = ordinaryOwnerClip && thinEditReady && cropEnabled;
+  const bindCrop = (button: HTMLButtonElement | null) => {
+    if (button === null || !bindsCrop) return undefined;
+    return thinScreenConfirmation(button, clipEditVisit, async (press) => {
+      const mounted = mountedClip(button);
+      if (mounted === undefined) return false;
+      const width = Number.parseFloat(mounted.player.style.width);
+      const { cropped } = state.edit;
+      const { revision } = state.preview;
+      const sameEdit = (edit: ViewerState["edit"], next: boolean) => shallow(edit.bounds, state.edit.bounds)
+        && shallow(edit, { ...state.edit, bounds: edit.bounds, cropped: next });
+      const drawn = (live: ViewerState, next: boolean, expectedRevision: number) => mounted.currentClip(live)
+        && live.openedBy === "Owner" && live.origin === "LibraryItem" && live.editing && !live.unavailable
+        && live.preview.revision === expectedRevision && live.preview.showing && live.preview.shown === expectedRevision
+        && sameEdit(live.edit, next) && mounted.viewer.contains(button) && button.getAttribute("aria-pressed") === String(next);
+      const currentDraft = (live: ViewerState) => drawn(live, cropped, revision) && canCrop(live, "Owner");
+      const before = mounted.read();
+      if (before === undefined || !currentDraft(before) || !(width > 0)) return false;
+      const attempt: { sent?: ReturnType<typeof runCrop> } = {};
+      if (!press(() => { attempt.sent = runCrop(currentDraft); }) || attempt.sent === undefined) return false;
+      const accepted = await attempt.sent;
+      if (Exit.isFailure(accepted) || accepted.value.state.preview.revision !== revision + 1
+        || !sameEdit(accepted.value.state.edit, !cropped)) return false;
+      const expectedWidth = width * clipScale(!cropped) / clipScale(cropped);
+      return () => {
+        const live = mounted.read();
+        return live !== undefined && drawn(live, !cropped, revision + 1) && mounted.player.getClientRects().length > 0
+          && Math.abs(Number.parseFloat(mounted.player.style.width) - expectedWidth) < 0.01;
+      };
+    });
+  };
   const clipCancel = thinClip === "photos-clip-editor" && (thinEditReady || ordinaryOwnerClip) && allows({ type: "cancelEdit" });
   const bindClipCancel = (button: HTMLButtonElement | null) => {
     if (!button || !clipCancel) return undefined;
@@ -531,6 +573,7 @@ function useClipThinBindings({
   return {
     thinClip, thinEditReady, thinOpeningReady, canPlayOrPause, canPreview,
     originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel,
+    ownerCrop: cropEnabled ? () => { void runCrop(); } : undefined, cropControl: bindsCrop ? bindCrop : undefined,
   };
 }
 
@@ -711,7 +754,7 @@ function MediaViewerOpen({
   const edited = preview !== undefined && preview.revision === state.preview.revision && state.editing && !state.unavailable ? preview : undefined;
   const {
     thinClip, thinEditReady, thinOpeningReady, canPlayOrPause, canPreview,
-    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel,
+    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel, ownerCrop, cropControl,
   } = useClipThinBindings({
     runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera,
     canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded: decoding?.loaded === true, allows, replay, toggle,
@@ -814,7 +857,7 @@ function MediaViewerOpen({
             && rotated.value.state.read.ticket === state.read.ticket && rotated.value.state.preview.revision === state.preview.revision + 1
             && rotated.value.state.edit.turns === (state.edit.turns + 1) % 4;
         } : undefined}
-        onCrop={canEditClip && allows({ type: "crop" }) ? () => action({ type: "crop" }) : undefined}
+        onCrop={ownerCrop} cropControl={cropControl}
         onRetry={allows({ type: "retryPreview" }) ? () => action({ type: "retryPreview" }) : undefined} />}</AtPosition>}
       <div className={state.editing ? "contents" : viewerFoot}>
       <ViewerStatusBanners state={state} showRefusal={showRefusal} onDismissRefusal={() => setDismissedRefusal(refusalKey)} />
@@ -916,7 +959,7 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
   const sideways = state.edit.turns % 2 !== 0;
   const videoRatio = state.editing && state.kind === "Clip" && source && source.width > 0 && source.height > 0
     ? (sideways ? source.height / source.width : source.width / source.height) : undefined;
-  const videoScale = state.edit.cropped ? 130 : 100;
+  const videoScale = clipScale(state.edit.cropped);
   const shownAt = (zoom: number) => state.editing ? `scale(${zoom})` : imageTransform(zoom, state.pan);
 
   function finishPan(commit: boolean) {

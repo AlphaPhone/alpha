@@ -557,7 +557,10 @@ In standalone Photos, the elected assistant can press Edit video on the
 open clip. The phone gives Photos focus for the existing editor opening.
 The press is confirmed when the same clip's new editor has a decoded video
 and the phone confirms its preview. In that editor the assistant can rotate
-the clip and use the two trim controls. Close video editor can return
+the clip, toggle Crop video and use the two trim controls. Crop video
+confirms when the same mounted clip shows the new crop and the control
+shows its new pressed state. This changes only the unsaved edit.
+Close video editor can return
 to the same paused clip as soon as its editor opens, including while the
 first preview is pending. A late preview cannot reopen that editor.
 The owner saves a standalone edit directly.
