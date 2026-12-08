@@ -25,6 +25,7 @@ include(":alpha-overlay")
 // Pure native Kotlin + Compose Material 3 apps + shared transport/theme base
 include(
     ":alpha-apps:common",
+    ":alpha-apps:chat-kit",
     ":alpha-apps:assistant",
     ":alpha-apps:phone",
     ":alpha-apps:messages",
@@ -38,6 +39,9 @@ include(
     ":alpha-apps:contacts",
     ":alpha-apps:calendar",
     ":alpha-apps:clock",
+    ":alpha-apps:telegram",
+    ":alpha-apps:slack",
+    ":alpha-apps:signal",
 )
 
 // Phase 1 pure Android OS bridges & Settings APK (auto-included once Control v2 + Phase 1

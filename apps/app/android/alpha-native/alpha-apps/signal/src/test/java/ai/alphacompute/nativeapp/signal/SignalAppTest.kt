@@ -1,0 +1,390 @@
+package ai.alphacompute.nativeapp.signal
+
+import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
+import ai.alphacompute.nativeapp.chatkit.JsonParser
+import ai.alphacompute.nativeapp.chatkit.QrCodeEncoder
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SignalAppTest {
+
+    private class FakeSignalProbe : BinderBrokerProbe {
+        var state = "disconnected"
+        var provisioningUri: String? = null
+        var useLegacyLinkStartRoute = false
+        var legacyRouteHit = false
+        var replyDraft: String? = "Confirmed, see you shortly!"
+        val sentMessages = mutableListOf<String>()
+        var proposalPending = false
+        var proposalApproved = false
+        var wipedOnSignOut = false
+
+        override val isConnected: Boolean = true
+
+        override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+            onConnected("""{"model":"Gemma 4 E2B"}""")
+            return true
+        }
+
+        override fun unbind() {}
+
+        private fun statusJson(): String {
+            val connected = state == "connected"
+            val linking = state == "linking"
+            val uriField = provisioningUri?.let { "\"$it\"" } ?: "null"
+            val numberField = if (connected) "\"+14155550199\"" else "null"
+            return """
+                {
+                  "state": "$state",
+                  "connected": $connected,
+                  "linking": $linking,
+                  "aci": ${if (connected) "\"aci-owner-1\"" else "null"},
+                  "pni": null,
+                  "number": $numberField,
+                  "deviceId": ${if (connected) "2" else "null"},
+                  "deviceName": "Alpha Phone",
+                  "provisioningUri": $uriField,
+                  "chatCount": ${if (connected) "2" else "0"},
+                  "unreadCount": ${if (connected) "1" else "0"},
+                  "websocketConnected": $connected,
+                  "lastSyncAt": 1764750000000,
+                  "error": null,
+                  "backend": "android-loopback"
+                }
+            """.trimIndent()
+        }
+
+        override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+            val path = frame.path.substringBefore('?')
+            val body = JsonParser.parseObjectOrNull(frame.bodyJson)
+            return when (path) {
+                "/api/signal/account/status" -> BrokerResponseFrame(frame.callId, 200, statusJson())
+                "/api/signal/account/sign-in/qr" -> {
+                    if (useLegacyLinkStartRoute) {
+                        return BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
+                    }
+                    state = "linking"
+                    provisioningUri = "sgnl://linkdevice?uuid=6b9e2d4f-8a14-4d9c-9f22-1c2d3e4f5a6b&pub_key=BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU%3D"
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"state":"linking","provisioningUuid":"6b9e2d4f-8a14-4d9c-9f22-1c2d3e4f5a6b","provisioningUri":"$provisioningUri","deviceName":"${body?.stringOrNull("deviceName") ?: "Alpha Phone"}","expiresAt":1764750300000}""",
+                    )
+                }
+                "/api/signal/account/link/start" -> {
+                    legacyRouteHit = true
+                    state = "linking"
+                    provisioningUri = "sgnl://linkdevice?uuid=legacy-uuid&pub_key=QUFBQUFBQUFBQUFB"
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"state":"linking","provisioningUuid":"legacy-uuid","provisioningUri":"$provisioningUri","deviceName":"Alpha Phone","expiresAt":1764750300000}""",
+                    )
+                }
+                "/api/signal/account/sign-out" -> {
+                    state = "disconnected"
+                    provisioningUri = null
+                    wipedOnSignOut = body?.boolOrNull("wipe") == true
+                    BrokerResponseFrame(frame.callId, 200, """{"state":"disconnected","wiped":$wipedOnSignOut}""")
+                }
+                "/api/signal/account/chats" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """
+                    {
+                      "chats": [
+                        {"id":"aci:maya","type":"direct","title":"Maya Lin","number":"+14155550142","aci":"aci:maya","lastMessage":"Meet at the studio at 5?","lastMessageAt":1764750000000,"unreadCount":1},
+                        {"id":"grp:alpha","type":"group","title":"Alpha Core","number":null,"aci":null,"lastMessage":"Build is green","lastMessageAt":1764749000000,"unreadCount":0}
+                      ],
+                      "totalUnread": 1
+                    }
+                    """.trimIndent(),
+                )
+                "/api/signal/account/history" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """
+                    {
+                      "chatId": "aci:maya",
+                      "messages": [
+                        {"id":"m2","chatId":"aci:maya","senderId":"aci:maya","senderName":"Maya Lin","direction":"inbound","text":"Meet at the studio at 5?","timestamp":1764750000000,"read":false},
+                        {"id":"m1","chatId":"aci:maya","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"Heading out soon","timestamp":1764749500000,"read":true}
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+                "/api/signal/account/search" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """{"query":"studio","results":[{"chatId":"aci:maya","chatTitle":"Maya Lin","messageId":"m2","senderId":"aci:maya","senderName":"Maya Lin","text":"Meet at the studio at 5?","timestamp":1764750000000}]}""",
+                )
+                "/api/signal/account/send" -> {
+                    val chat = body?.stringOrNull("chat").orEmpty()
+                    val text = body?.stringOrNull("text").orEmpty()
+                    sentMessages.add("$chat:$text")
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"sent":true,"message":{"id":"m3","chatId":"$chat","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"$text","timestamp":1764750060000,"read":true}}""",
+                    )
+                }
+                "/api/signal/account/front" -> BrokerResponseFrame(frame.callId, 200, """{"chat":"${body?.stringOrNull("chat").orEmpty()}"}""")
+                "/api/signal/account/proposals" -> {
+                    val json = if (proposalPending) {
+                        """{"pending":{"id":4,"revision":1,"chatId":"aci:maya","chatTitle":"Maya Lin","text":"On my way now","createdAt":1764750010000}}"""
+                    } else {
+                        "{}"
+                    }
+                    BrokerResponseFrame(frame.callId, 200, json)
+                }
+                "/api/signal/account/proposals/approve" -> {
+                    proposalPending = false
+                    proposalApproved = true
+                    BrokerResponseFrame(frame.callId, 200, """{"id":4,"outcome":"sent"}""")
+                }
+                "/api/signal/account/proposals/decline" -> {
+                    proposalPending = false
+                    BrokerResponseFrame(frame.callId, 200, """{"id":4,"outcome":"declined"}""")
+                }
+                "/api/messages/reply-draft" -> BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    if (replyDraft != null) """{"draft":"$replyDraft"}""" else """{"draft":null}""",
+                )
+                else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Unknown"}}""")
+            }
+        }
+    }
+
+    @Test
+    fun qrDeviceLinkingPollsToConnectedChatsDraftSendAndUnlink() = runTest {
+        val probe = FakeSignalProbe()
+        val client = BinderResidentAgentClient(probe, "signal-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.isLinked)
+        assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
+
+        store.updateDeviceName("Alpha Phone Pro")
+        assertTrue(store.startDeviceLinking())
+        val uri = requireNotNull(store.uiState.value.activeProvisioningUri)
+        assertTrue(uri.startsWith("sgnl://linkdevice?"))
+        val qrMatrix = QrCodeEncoder.encode(uri)
+        assertTrue(qrMatrix.size >= 33)
+
+        val linkingCtx = SignalContextBuilder.fromState(store.uiState.value)
+        assertTrue(linkingCtx.sensitive)
+        assertFalse(linkingCtx.toBoundedSnapshotJson().contains("pub_key"))
+
+        probe.state = "connected"
+        probe.provisioningUri = null
+        assertTrue(store.pollLinkStatus())
+        assertTrue(store.uiState.value.isLinked)
+        assertEquals(2, store.uiState.value.chats.size)
+        assertEquals("aci:maya", store.uiState.value.chats.first().id)
+
+        store.openChat("aci:maya")
+        assertEquals(2, store.uiState.value.messages.size)
+        assertEquals("m1", store.uiState.value.messages.first().id)
+        assertEquals("m2", store.uiState.value.messages.last().id)
+
+        assertTrue(store.generateAiDraftReply())
+        assertEquals("Confirmed, see you shortly!", store.uiState.value.composerText)
+
+        assertFalse(store.sendMessage(userInitiatedTap = false))
+        assertTrue(probe.sentMessages.isEmpty())
+
+        assertTrue(store.sendMessage(userInitiatedTap = true))
+        assertEquals(listOf("aci:maya:Confirmed, see you shortly!"), probe.sentMessages)
+        assertEquals("", store.uiState.value.composerText)
+        assertEquals(3, store.uiState.value.messages.size)
+
+        store.updateSearchQuery("studio")
+        store.runSearch()
+        assertEquals(1, store.uiState.value.searchResults.size)
+
+        assertTrue(store.unlinkDevice(wipe = true))
+        assertTrue(probe.wipedOnSignOut)
+        assertFalse(store.uiState.value.isLinked)
+        assertTrue(store.uiState.value.chats.isEmpty())
+    }
+
+    @Test
+    fun legacyLinkStartFallbackWorksWhenSignInQrReturns404() = runTest {
+        val probe = FakeSignalProbe().apply { useLegacyLinkStartRoute = true }
+        val client = BinderResidentAgentClient(probe, "signal-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+
+        assertTrue(store.startDeviceLinking())
+        assertTrue(probe.legacyRouteHit)
+        assertTrue(store.uiState.value.activeProvisioningUri!!.startsWith("sgnl://linkdevice?"))
+    }
+
+    @Test
+    fun screenActionsProposalsDeepLinksAndAgentOpenRespectSafety() = runTest {
+        val probe = FakeSignalProbe().apply {
+            state = "connected"
+            proposalPending = true
+        }
+        val client = BinderResidentAgentClient(probe, "signal-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+
+        assertNotNull(store.uiState.value.pendingProposal)
+        assertTrue(store.approvePendingProposal())
+        assertTrue(probe.proposalApproved)
+        assertNull(store.uiState.value.pendingProposal)
+
+        val frameCache = SignalScreenFrameCache()
+        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it) }
+        val assistant = Any()
+        val listFrame = requireNotNull(frameCache.frame(store.uiState.value))
+        val listOffer = requireNotNull(actions.offer(assistant, listFrame))
+        assertEquals("signal-chats", listOffer.layer)
+        val searchId = listOffer.targets.single { it.label == SIGNAL_SEARCH_LABEL }.id
+        assertTrue(actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("Maya")) == true)
+        assertEquals("Maya", store.uiState.value.searchQuery)
+
+        assertNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://linkdevice?uuid=abc&pub_key=xyz"))
+        val deepLink = requireNotNull(SignalIntentParser.parse("android.intent.action.VIEW", "sgnl://chat?phone=%2B14155550142&text=Hi+Maya"))
+        store.handleDeepLink(deepLink)
+        assertEquals("aci:maya", store.uiState.value.activeChatId)
+        assertEquals("Hi Maya", store.uiState.value.composerText)
+        assertTrue(probe.sentMessages.isEmpty())
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val verified = VerifiedAgentOpen(
+            uri = "alpha://signal/chat/grp:alpha?draft=Status+update",
+            claimId = "sig-1",
+            ticket = 1,
+            nonce = "n-sig",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(SignalAgentOpenHandler.apply(store, verified))
+        assertEquals("grp:alpha", store.uiState.value.activeChatId)
+        assertEquals("Status update", store.uiState.value.composerText)
+        assertTrue(probe.sentMessages.isEmpty())
+        assertEquals(true to null, replies.single())
+    }
+
+    @Test
+    fun inChatSearchAndProposalDeclineWorkCorrectly() = runTest {
+        val probe = FakeSignalProbe().apply {
+            state = "connected"
+            proposalPending = true
+        }
+        val client = BinderResidentAgentClient(probe, "signal-test")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+
+        assertTrue(store.declinePendingProposal())
+        assertNull(store.uiState.value.pendingProposal)
+
+        store.openChat("aci:maya")
+        store.setInChatSearchOpen(true)
+        store.updateInChatSearchQuery("studio")
+        store.runInChatSearch()
+        assertEquals(1, store.uiState.value.inChatSearchResults.size)
+        store.setInChatSearchOpen(false)
+        assertTrue(store.uiState.value.inChatSearchResults.isEmpty())
+    }
+
+    @Test
+    fun otpThreadIsRedactedFromContextScreenActionsAndAiDraft() = runTest {
+        val otpProbe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+                return true
+            }
+            override fun unbind() {}
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                val path = frame.path.substringBefore('?')
+                return when (path) {
+                    "/api/signal/account/status" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"state":"connected","connected":true,"linking":false,"number":"+14155550199","deviceName":"Alpha Phone","chatCount":1,"unreadCount":1,"websocketConnected":true}""",
+                    )
+                    "/api/signal/account/chats" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"chats":[{"id":"aci:auth","type":"direct","title":"Auth Bot","lastMessage":"Your verification code is 884210","lastMessageAt":1764750000000,"unreadCount":1}],"totalUnread":1}""",
+                    )
+                    "/api/signal/account/history" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"chatId":"aci:auth","messages":[{"id":"otp1","chatId":"aci:auth","senderId":"aci:auth","senderName":"Auth Bot","direction":"inbound","text":"Your verification code is 884210","timestamp":1764750000000,"read":false}]}""",
+                    )
+                    "/api/signal/account/front" -> BrokerResponseFrame(frame.callId, 200, """{"chat":"aci:auth"}""")
+                    "/api/signal/account/proposals" -> BrokerResponseFrame(frame.callId, 200, """{}""")
+                    else -> BrokerResponseFrame(frame.callId, 404, """{}""")
+                }
+            }
+        }
+        val client = BinderResidentAgentClient(otpProbe, "signal-otp")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        store.openChat("aci:auth")
+
+        val ctx = SignalContextBuilder.fromState(store.uiState.value)
+        assertTrue(ctx.sensitive)
+        assertNull(ctx.focusedEntityId)
+        assertFalse(ctx.toBoundedSnapshotJson().contains("884210"))
+
+        val actions = ScreenActions<Any, SignalScreenFrame> { store.signalScreenSurface(it) }
+        assertNull(actions.offer(Any(), SignalScreenFrameCache().frame(store.uiState.value)))
+        assertFalse(store.generateAiDraftReply())
+    }
+
+    @Test
+    fun unreachableAndNotOfferedStatesStayEmptyWithoutDummyData() = runTest {
+        val offlineProbe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = false
+            override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
+            override fun unbind() {}
+        }
+        val offlineClient = BinderResidentAgentClient(offlineProbe, "signal-offline")
+        offlineClient.connect()
+        val offlineStore = SignalStore(SignalApiClient(offlineClient))
+        offlineStore.refreshStatusAndData()
+        assertTrue(offlineStore.uiState.value.unreachable)
+        assertTrue(offlineStore.uiState.value.chats.isEmpty())
+
+        val missingProbe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{}""")
+                return true
+            }
+            override fun unbind() {}
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame =
+                BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Not enabled"}}""")
+        }
+        val missingClient = BinderResidentAgentClient(missingProbe, "signal-404")
+        missingClient.connect()
+        val missingStore = SignalStore(SignalApiClient(missingClient))
+        missingStore.refreshStatusAndData()
+        assertTrue(missingStore.uiState.value.notOffered)
+        assertTrue(missingStore.uiState.value.chats.isEmpty())
+    }
+}
