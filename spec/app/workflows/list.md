@@ -209,7 +209,11 @@ pure def lawFiltersPartitionTheRows(kind: Kind, active: bool, removed: bool): bo
 
 ### Filter choices are made on a sheet and take effect together, on Done
 
-Closing the sheet any other way leaves the list as it was.
+Closing the sheet any other way leaves the applied filters as they were.
+Ask Alpha can press **Close filters** on the current standalone sheet. It
+returns to the same Workflows list, discards the unapplied choices, and
+restores focus to **Filter workflows**. The press starts no new list read
+and never changes a workflow.
 
 ```quint
 pure def canOpenFilters(l: Listing): bool = l.place == ListingRows and not(l.sheet)

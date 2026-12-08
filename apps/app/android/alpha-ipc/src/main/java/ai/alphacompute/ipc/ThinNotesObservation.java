@@ -690,12 +690,12 @@ public final class ThinNotesObservation {
                 if ("Use draft".equals(label) && !workflowsGenerated) return null;
                 if (workflowsDrafting && (!"button".equals(role) || !"Cancel".equals(label) || consequence != null
                     || id == null || disabled)) return null;
-                String workflowReadLayer = switch (label) {
-                    case "Refresh list" -> "workflows-filters";
+                String workflowListActionLayer = switch (label) {
+                    case "Refresh list", "Close filters" -> "workflows-filters";
                     case "Retry workflows" -> "workflows-list";
                     default -> null;
                 };
-                if (workflowReadLayer != null && (!workflows || !workflowReadLayer.equals(layer) || !"button".equals(role)
+                if (workflowListActionLayer != null && (!workflows || !workflowListActionLayer.equals(layer) || !"button".equals(role)
                     || disabled || consequence != null || id == null)) return null;
                 if (workflows) {
                     boolean stepOrdinal = WORKFLOW_STEP_ORDINAL.matcher(label).matches();

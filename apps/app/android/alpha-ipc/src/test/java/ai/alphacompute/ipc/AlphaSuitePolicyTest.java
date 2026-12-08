@@ -833,14 +833,15 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"id\"", "\"value\"")));
     }
 
-    @Test public void admitsOnlyTheSignedWorkflowRefreshAndRetryReads() {
+    @Test public void admitsOnlyTheSignedWorkflowRefreshRetryAndFilterClose() {
         var policy = AlphaSuitePolicy.defaults();
         var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c1";
         String refresh = """
             {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-filters","revision":12,"controls":[
-            {"role":"button","label":"Refresh list","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
-            """;
+            {"role":"button","label":"Refresh list","id":"%s"}]}
+            """.formatted(handle);
         var offer = ThinNotesObservation.offer(workflows, refresh);
         assertNotNull(offer);
         assertEquals("Filter workflows", offer.publicTitle());
@@ -852,6 +853,17 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, retry.replace("Retry workflows", "Refresh list")));
         assertNull(ThinNotesObservation.offer(workflows, retry.replace("\"role\":\"button\"", "\"role\":\"field\"")));
         assertNull(ThinNotesObservation.offer(workflows, refresh.replace("\"id\"", "\"value\"")));
+        String close = refresh.replace("Refresh list", "Close filters");
+        var filterClose = ThinNotesObservation.offer(workflows, close);
+        assertNotNull(filterClose);
+        assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Close filters", null, false)), filterClose.controls());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, close));
+        assertNull(ThinNotesObservation.offer(workflows, close.replace("workflows-filters", "workflows-list")));
+        assertNull(ThinNotesObservation.offer(workflows, close.replace("\"role\":\"button\"", "\"role\":\"option\"")));
+        assertNull(ThinNotesObservation.offer(workflows, close.replace(",\"id\":\"" + handle + "\"", "")));
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.APP_ACTION);
+        assertNull(ThinNotesObservation.offer(notes, close.replace("\"view\":\"workflows\"", "\"view\":\"notes\"")
+            .replace("workflows-filters", "notes-list")));
     }
 
     @Test public void admitsOnlyTheSignedInboxAttachmentClose() {

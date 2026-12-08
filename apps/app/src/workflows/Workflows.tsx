@@ -5,7 +5,7 @@ import { Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Ph
 import { type MouseEvent, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
-import { type Event, badge, canReadList, passes } from "../../gen/app__workflows__list.ts";
+import { type Event, badge, canDismissFilters, canReadList, dismissFilters, passes } from "../../gen/app__workflows__list.ts";
 import { canFile } from "../../gen/app__workflows__request.ts";
 import type { Workflows as WorkflowState } from "../../gen/app__workflows.ts";
 import type { Automations } from "../../gen/app__workflows__automations.ts";
@@ -276,6 +276,26 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const mayOpenDigest = place?.tag === "ListingAdd" && owner !== undefined && owner > 0 && digest?.owner === owner && !digest.open;
   const readListing = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
   const readVisit = standalone && state && listing && canReadList(state) ? listReadVisit(state) : undefined;
+  const filterVisit = standalone && state?.place.tag === "ListingRows" && canDismissFilters(state) ? listReadVisit(state) : undefined;
+  const bindFilterClose = (button: HTMLButtonElement | null) => {
+    if (!button || filterVisit === undefined) return undefined;
+    return thinScreenDestination(button, () => {
+      const frame = screenRef.current;
+      const opener = filterOpenerRef.current;
+      const panel = button.closest("[role='dialog'][data-alpha-thin-layer='workflows-filters'][data-state='open']");
+      const before = readListing();
+      if (!frame || !opener || !frame.contains(opener) || !panel?.isConnected || listReadVisit(before) !== filterVisit) return undefined;
+      const expected = dismissFilters(before);
+      return (anchor) => {
+        const after = readListing();
+        return anchor === frame && screenRef.current === frame && filterOpenerRef.current === opener && frame.contains(opener)
+          && !panel.isConnected && after.place.tag === "ListingRows" && !after.sheet
+          && after.owner === expected.owner && after.list.ticket === expected.list.ticket
+          && after.kind === expected.kind && after.status === expected.status
+          && after.pickedKind === expected.pickedKind && after.pickedStatus === expected.pickedStatus;
+      };
+    }, filterVisit);
+  };
   const listPainted = standalone && state && listing && !state.sheet && state.list.status === "Loaded"
     && snapshot?.rows.length === state.count ? listReadVisit(state) : undefined;
   const read = (source: RefreshSource) => {
@@ -446,6 +466,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
         </ul>}
         <Filters listing={state} can={can} send={dispatch} refresh={() => read("Filters")}
           refreshRef={readVisit && state.sheet ? (button) => bindListRead(button, "Filters") : undefined}
+          closeRef={filterVisit === undefined ? undefined : bindFilterClose}
           restoreFocus={() => filterOpenerRef.current?.focus()} />
       </>}
       {state?.owner === 0 && place?.tag === "ListingAdd" && (
