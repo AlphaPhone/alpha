@@ -617,6 +617,14 @@ the field emptied and its clear button disappeared. Screen descriptions
 named the controls without exposing the query. The lab restored all
 four queries and the original Phone tab.
 
+With signed Core from `a33de18dba` and native Notes, Phone and Messages
+from `14cf817e66`, Ask Alpha filled the mounted search field in Notes,
+Phone Recents, Phone Contacts, and Messages. Each view showed the exact
+synthetic query and the corresponding no-match state. **Clear search**
+emptied the same field. Descriptions named the controls without exposing
+the query. The lab restored the original queries, Phone tab, and
+permissions.
+
 With signed Core from `7f49a77f98` and Notes from `8e817359fe`, the owner
 opened analysis for a synthetic note. Ask Alpha reported only **Close
 note analysis**. The press returned **Done.** and restored the same note
