@@ -924,6 +924,12 @@ In launcher Chromium at `65e9b1306e`, Ask Alpha pressed **Open last photo**
 and **Open last video** after a Camera capture. Each confirmation waited
 for Photos to decode the exact fixture. **Back to Camera** returned to
 the capture tile, and Photos never asked for library permission.
+With the signed launcher at `1040b13172`, **Press Open last photo**
+opened a new photo taken through the Android Camera viewfinder. Photos
+decoded the saved capture, with matching pixels from the original
+after orientation and preview rendering. **Back to Camera** returned to
+the same launcher activity and Camera view. The lab removed its capture
+and restored the Camera grant. Photos library access stayed denied.
 A signed Notes options request reached the resident's
 `reply_ready` frame about 4.5 seconds after the stream opened. Its `done`
 frame arrived 42 seconds later, then the mounted Notes screen rejected the
