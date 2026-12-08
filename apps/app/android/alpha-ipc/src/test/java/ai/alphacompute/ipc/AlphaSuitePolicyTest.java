@@ -1072,6 +1072,42 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(clock, offered.replace("\"label\":\"Search cities\"", "\"label\":\"Search cities\",\"value\":\"private query\"")));
     }
 
+    @Test public void admitsOnlyTheFixedTimerActionAlongsideClockNavigation() {
+        var policy = AlphaSuitePolicy.defaults();
+        var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(clock.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String pause = """
+            {"role":"button","label":"Pause","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}
+            """.strip();
+        String navigation = """
+            {"role":"tab","label":"Timers"},
+            {"role":"button","label":"New timer","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"}
+            """.strip();
+        String template = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-timers","revision":3,"controls":[%s]}
+            """;
+        var paused = ThinNotesObservation.offer(clock, template.formatted(navigation + "," + pause));
+        assertNotNull(paused);
+        assertEquals("Timers", paused.publicTitle());
+        assertEquals(List.of("Timers", "New timer", "Pause"),
+            paused.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNotNull(ThinNotesObservation.offer(clock, template.formatted(navigation)));
+        assertNull(ThinNotesObservation.offer(otherCarrier, template.formatted(pause)));
+        assertNull(ThinNotesObservation.offer(files, template.formatted(pause).replace("\"clock\"", "\"files\"")));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(pause).replace("clock-timers", "clock-alarms")));
+        assertNotNull(ThinNotesObservation.offer(clock, template.formatted(pause).replace("clock-timers", "clock-stopwatch")));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(pause + "," + pause)));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(pause.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted("{\"role\":\"button\",\"label\":\"Pause\"}")));
+        for (String other : List.of("Pause Private title", "Start", "Resume", "Reset", "Delete timer", "Add 1 minute", "Open alarm settings")) {
+            assertNull(ThinNotesObservation.offer(clock, template.formatted(pause.replace("Pause", other))));
+        }
+        for (String extra : List.of("\"value\":\"Private title\"", "\"disabled\":true", "\"consequence\":\"outward\"")) {
+            assertNull(ThinNotesObservation.offer(clock, template.formatted(pause.substring(0, pause.length() - 1) + "," + extra + "}")));
+        }
+    }
+
     @Test public void photosFocusIsLimitedToCurrentMediaPreviewActions() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);

@@ -477,6 +477,7 @@ public final class ThinNotesObservation {
             boolean savedAlarm = "clock-alarm-edit".equals(layer);
             boolean alarmDraft = "clock-alarm-draft".equals(layer);
             boolean cityPicker = "clock-add-city".equals(layer);
+            boolean clockTimers = "clock-timers".equals(layer);
             boolean activity = "settings-activity".equals(layer);
             boolean appPermissions = "settings-app-permissions".equals(layer);
             boolean display = "settings-display".equals(layer);
@@ -548,9 +549,11 @@ public final class ThinNotesObservation {
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
-            if ((alarmDraft || savedAlarm || cityPicker) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if ((alarmDraft || savedAlarm || cityPicker || clockTimers)
+                && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (savedAlarm && controls.length() > 2) return null;
             if (cityPicker && controls.length() > 3) return null;
+            if (clockTimers && controls.length() > 6) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
             if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -611,6 +614,7 @@ public final class ThinNotesObservation {
                 case "clock-alarm-edit" -> "Edit alarm";
                 case "clock-alarm-draft" -> "New alarm";
                 case "clock-add-city" -> "Add city";
+                case "clock-timers" -> "Timers";
                 case "phone-voicemail-playback" -> "Voicemail playback";
                 case "maps-search" -> "Map search";
                 case "maps-credits" -> "Map credits";
@@ -696,6 +700,9 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                if (clockTimers && !validTimerTabControl(control, role, label, id)) return null;
+                if ("clock".equals(profile.app().id()) && "Pause".equals(label) && !clockTimers
+                    && !"clock-stopwatch".equals(layer)) return null;
                 if (remindersSortFilter) {
                     var row = RemindersMenuRow.of(label);
                     if (row == null || disabled || consequence != null || !row.admits(role, id, singleRemindersRows)) return null;
@@ -1217,6 +1224,16 @@ public final class ThinNotesObservation {
                     || ("photos-still-viewer".equals(layer) && "Edit photo".equals(label))
                     || ("photos-still-editor".equals(layer) && "Rotate".equals(label))))
             || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && ("Crop".equals(label) || STILL_FILTERS.contains(label)));
+    }
+
+    private static boolean validTimerTabControl(JSONObject control, String role, String label, String id) {
+        if (control.has("consequence") || control.has("value")) return false;
+        return switch (label) {
+            case "World", "Alarms", "Timers", "Stopwatch" -> "tab".equals(role);
+            case "New timer" -> "button".equals(role);
+            case "Pause" -> "button".equals(role) && control.length() == 3 && id != null;
+            default -> false;
+        };
     }
 
     private static boolean phoneVoicemailPlayback(Profile profile, String layer) {

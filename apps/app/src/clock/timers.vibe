@@ -38,51 +38,78 @@ export effect function createTimer(durationMs: number, label: string, autoStart 
   return nextId
 }
 
-effect function sendTimerUpdate(id: number, event: Event, label: string): boolean!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
+export interface TimerPauseSource {
+  readonly timer: string
+  readonly remoteId: string
+}
+
+/** A timer state that can be compared with what the same card draws. */
+export function shownTimer(item: Timer): string {
+  return JSON.stringify([item.id, item.revision, item.status, item.durationMs, item.remainingMs, item.startedAt, item.endAt, item.ringStartedAt])
+}
+
+/** A plain Pause request can name only one running timer. */
+export function onlyRunningTimer(items: readonly Timer[]): Timer | undefined {
+  const running = items.filter((item) => item.status === "Running")
+  return running.length === 1 ? running[0] : undefined
+}
+
+effect function sendTimerUpdate(id: number, event: Event, label: string, source?: TimerPauseSource): (Timer | undefined)!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
+  const machine = try Timers.Machine
   const records = try activeClockRecords()
   const now = try (try Time).now()
   const hadPrior = records.snapshot().timers.has(id)
   const prior = records.timer(id)
+  const matches = source === undefined ? undefined : (state: Timers.Timers) => {
+    const timer = onlyRunningTimer(state.items)
+    return timer?.id === id && shownTimer(timer) === source.timer && records.snapshot().timers.has(id)
+      && records.timer(id).remoteId === source.remoteId
+  }
+  if (matches !== undefined && !matches(try machine.get())) return undefined
+  let written: Timer | undefined
   records.setTimer(id, { updatedAtMs: now })
-  const sent = try contained((try Timers.Machine).send(event), label)
+  const sent = try contained(effect {
+    const state = try machine.send(event, matches)
+    written = state.items.find((item) => item.id === id)
+  }, label)
   if (!sent) {
     if (hadPrior) records.setTimer(id, prior)
     else records.deleteTimer(id)
-    return false
+    return undefined
   }
   records.markDirty()
   try persistClockMeta()
-  return true
+  return written
 }
 
 /** Start a ready timer. */
 export effect function startTimer(id: number): boolean!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
-  return try sendTimerUpdate(id, { type: "start", id, at: untimed }, "starting a timer")
+  return (try sendTimerUpdate(id, { type: "start", id, at: untimed }, "starting a timer")) !== undefined
 }
 
 /** Pause a running timer. */
-export effect function pauseTimer(id: number): boolean!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
-  return try sendTimerUpdate(id, { type: "pause", id, now: untimed }, "pausing a timer")
+export effect function pauseTimer(id: number, source?: TimerPauseSource): (Timer | undefined)!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
+  return try sendTimerUpdate(id, { type: "pause", id, now: untimed }, "pausing a timer", source)
 }
 
 /** Resume a paused timer. */
 export effect function resumeTimer(id: number): boolean!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
-  return try sendTimerUpdate(id, { type: "resume", id, at: untimed }, "resuming a timer")
+  return (try sendTimerUpdate(id, { type: "resume", id, at: untimed }, "resuming a timer")) !== undefined
 }
 
 /** Add time (default +1:00) to a running, paused, or ringing timer. */
 export effect function addTimerMinute(id: number, deltaMs = 60_000): boolean!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
-  return try sendTimerUpdate(id, { type: "addTime", id, deltaMs, at: untimed }, "adding time to a timer")
+  return (try sendTimerUpdate(id, { type: "addTime", id, deltaMs, at: untimed }, "adding time to a timer")) !== undefined
 }
 
 /** Reset a timer back to its initial duration. */
 export effect function resetTimer(id: number): boolean!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
-  return try sendTimerUpdate(id, { type: "reset", id }, "resetting a timer")
+  return (try sendTimerUpdate(id, { type: "reset", id }, "resetting a timer")) !== undefined
 }
 
 /** Dismiss a ringing timer back to ready. */
 export effect function dismissTimer(id: number): boolean!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
-  return try sendTimerUpdate(id, { type: "dismiss", id }, "dismissing a timer")
+  return (try sendTimerUpdate(id, { type: "dismiss", id }, "dismissing a timer")) !== undefined
 }
 
 /** Delete a timer and record its deletion tombstone for agent sync. */

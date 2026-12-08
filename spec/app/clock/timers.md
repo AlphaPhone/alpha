@@ -11,7 +11,11 @@ restart recovery, and sync with the resident agent.
 
 In the packaged Clock, Ask Alpha can open Timers and its custom timer draft,
 fill Hours, Minutes, and Seconds by their displayed labels, fill Timer
-label, and go back to Timers. The owner starts the timer.
+label, and go back to Timers. The owner starts the timer. When there is
+one running timer and its Pause button is visible, Ask Alpha can press
+**Pause** and confirms when that same timer shows the paused countdown.
+The screen offer uses the public button label and keeps the timer's
+title on the phone.
 
 ### Timers are bounded and keep positive durations, non-negative remaining times, and coherent endpoints
 

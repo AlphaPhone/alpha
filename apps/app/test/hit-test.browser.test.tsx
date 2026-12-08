@@ -969,6 +969,58 @@ describe("Browser hit-test", () => {
     expect(thinOffer()?.layer).toBe("clock-timers");
     expect(world.clock.timers).toEqual([]);
 
+    // spec/app/clock/timers.md, "Starting, pausing, and resuming preserve remaining time accurately"
+    const timers = page.getByRole("region", { name: "Timers", exact: true });
+    const preset = (minutes: number) => timers.getByRole("button", { name: `Start ${minutes}m timer`, exact: true });
+    const remove = (minutes: number) => timers.getByRole("button", { name: `Delete ${minutes}m timer`, exact: true });
+    const timerOffer = () => thinOffer()?.controls.find(({ role, label }) => role === "button" && label === "Pause");
+    await preset(5).click();
+    const progress = timers.getByRole("progressbar", { name: "5m timer progress", exact: true });
+    await expect.element(progress).toBeVisible();
+    await expect.poll(() => timerOffer()?.id).toBeDefined();
+    const beforeSecond = timerOffer()?.id ?? "";
+    await preset(1).click();
+    const secondTimer = timers.getByRole("progressbar", { name: "1m timer progress", exact: true });
+    await expect.element(secondTimer).toBeVisible();
+    await expect.poll(timerOffer).toBeUndefined();
+    expect(thinBridge()?.perform(beforeSecond)).toBe("refused");
+    await remove(1).click();
+    await expect.element(secondTimer).not.toBeInTheDocument();
+
+    await expect.poll(() => timerOffer()?.id).toBeDefined();
+    const beforeLeaving = timerOffer()?.id ?? "";
+    await page.getByRole("tab", { name: "Alarms", exact: true }).click();
+    await expect.element(timers).not.toBeInTheDocument();
+    await page.getByRole("tab", { name: "Timers", exact: true }).click();
+    await expect.element(progress).toBeVisible();
+    await expect.poll(() => timerOffer()?.id).toBeDefined();
+    expect(thinBridge()?.perform(beforeLeaving)).toBe("refused");
+
+    const offer = thinOffer();
+    expect(offer).toMatchObject({ view: "clock", layer: "clock-timers" });
+    expect(timerOffer()).toEqual({ role: "button", label: "Pause", id: expect.any(String) as unknown });
+    expect(offer?.controls.filter(({ label }) => /^(?:Start|Pause|Resume|Stop|Delete|Reset|Add 1 minute)\b/u.test(label)))
+      .toEqual([timerOffer()]);
+    expect(JSON.stringify(offer)).not.toContain("5m timer");
+    const originalProgress = progress.element();
+    const card = originalProgress.parentElement?.parentElement;
+    const beforeTicking = originalProgress.getAttribute("aria-valuenow");
+    await later(clock.alpha, 2_000);
+    await expect.poll(() => progress.element().getAttribute("aria-valuenow")).not.toBe(beforeTicking);
+    const pauseId = await actThin("Pause");
+    const resume = timers.getByRole("button", { name: "Resume 5m timer", exact: true });
+    await expect.element(resume).toBeEnabled();
+    await expect.element(timers.getByRole("img", { name: "Paused", exact: true })).toBeVisible();
+    expect(progress.element()).toBe(originalProgress);
+    expect(card?.contains(resume.element())).toBe(true);
+    const frozen = originalProgress.getAttribute("aria-valuenow");
+    await later(clock.alpha, 2_000);
+    expect(progress.element().getAttribute("aria-valuenow")).toBe(frozen);
+    expect(thinBridge()?.perform(pauseId)).toBe("refused");
+    await expect.poll(timerOffer).toBeUndefined();
+    await remove(5).click();
+    await expect.element(progress).not.toBeInTheDocument();
+
     // spec/app/clock/stopwatch.md, "Story: Time laps with the stopwatch"
     await actThin("Stopwatch");
     const stopwatch = page.getByRole("region", { name: "Stopwatch", exact: true });
