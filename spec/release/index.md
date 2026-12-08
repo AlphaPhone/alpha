@@ -528,8 +528,8 @@ its own successful main-push CI and may be a later commit: when the
 launcher's commit carries other Pixel release inputs (the board's release
 configuration, Node and pnpm versions, the eliza pin, the selected AOSP
 patch files and manifests, the source-request code, Pixel descriptor, channel,
-enrollment or signing records) than the release controller, the automatic build takes the newest such commit after the
-launcher whose inputs match the controller's. The APK inside the signed
+enrollment or signing records) than the release controller, the automatic
+build takes the newest commit after the launcher whose inputs match the controller's. The APK inside the signed
 image must match the published launcher. Private qualification images cannot
 satisfy this check.
 
@@ -541,8 +541,8 @@ checks these policies inside the finished factory and matches the partition
 bytes reconstructed from the OTA. A completed older release remains available
 for readback and comparison with its successor.
 
-Before the bundle becomes public, the OS update must have been published to
-its channel; no recovery drill or other person's step is waited on. The
+The publisher makes the immutable OTA archive available and verifies its bytes
+before pointing phones at it. A successful publication can finish automatically. The
 operator can download the APK, complete fastboot image, AVB public key and
 signed release record,
 and follow the published OTA URL to one whole archive on GitHub. If the

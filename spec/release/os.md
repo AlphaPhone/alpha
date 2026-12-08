@@ -453,9 +453,9 @@ pure def osChannelAcceptsFlavor(tag: str, flavor: str): bool =
 pure def osPointerWriteAllowed(tag: str, flavor: str, reserved: bool, policyVerified: bool): bool =
   osChannelAcceptsFlavor(tag, flavor) and (tag == osChannelTag or (reserved and policyVerified))
 
-pure val lawStablePointerNeedsVerifiedReservation =
-  not(osPointerWriteAllowed(stableOsChannelTag, "user/release-keys", false, true))
-  and not(osPointerWriteAllowed(stableOsChannelTag, "user/release-keys", true, false))
+pure def lawStablePointerNeedsVerifiedReservation(existing: bool): bool =
+  not(osPointerWriteAllowed(stableOsChannelTag, "user/release-keys", false, existing))
+  and not(osPointerWriteAllowed(stableOsChannelTag, "user/release-keys", existing, false))
 ```
 
 ### An OS manifest is admitted only for schema 1, the pinned product, device and enrolled release key, over anonymous HTTPS on an allowed host within three redirects, up to 12 GiB, with no wipe and no downgrade
