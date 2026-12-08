@@ -57,6 +57,13 @@ if args[:3] == ["api", "--method", "POST"] and args[3].startswith("https://uploa
         (storage / "publish-on-index-upload").unlink()
         release["draft"] = False
     record("upload:" + source.name)
+elif args[:2] == ["api", "graphql"] and not any(arg.startswith("tag=") for arg in args):
+    nodes = [dict(databaseId=r["id"], tagName=r["tag_name"], tagCommit={"oid": r["target_commitish"]},
+                  isDraft=r["draft"], isPrerelease=r.get("prerelease", False), isLatest=r["id"] == state.get("latest"))
+             for r in state["releases"]]
+    pages = [{"data": {"repository": {"releases": {"nodes": nodes[i:i + 2]}}}} for i in range(0, len(nodes), 2)]
+    for page in pages:
+        subprocess.run(["jq", "-c", args[args.index("--jq") + 1]], input=json.dumps(page), text=True, check=True)
 elif args[:2] == ["api", "graphql"]:
     tag = next(arg[4:] for arg in args if arg.startswith("tag="))
     nodes = [dict(databaseId=r["id"], tagName=r["tag_name"]) for r in state["releases"]]
@@ -99,10 +106,16 @@ elif route == "releases" and "POST" in args:
     output(release)
 elif release_id and "PATCH" not in args:
     output({**by_id(release_id[1]), **state.get("releaseOverride", {})})
+elif route == "releases/latest":
+    output(by_id(state["latest"]))
 elif release_id:
     release = by_id(release_id[1])
-    release.update(json.load(sys.stdin))
-    record("publish:" + release["tag_name"])
+    change = json.load(sys.stdin)
+    if change.get("make_latest") == "true":
+        assert not release["draft"] and not release.get("prerelease")
+        state["latest"] = release["id"]
+    release.update(change)
+    record(("latest:" if set(change) == {"make_latest"} else "publish:") + release["tag_name"])
     output(release)
 else:
     raise ValueError("Unexpected GitHub route " + str(args))
