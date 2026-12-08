@@ -72,6 +72,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -301,6 +303,13 @@ private fun MapsSlippyCanvas(
     val gpsDotColor = Color(0xFF0000FF)
     val gpsHaloColor = Color(0xFF8A93FF)
     val gridLineColor = colors.outlineVariant.copy(alpha = 0.25f)
+    val tileColorFilter = remember(tileStyle) {
+        if (tileStyle.applyDarkOledFilter) {
+            ColorFilter.colorMatrix(ColorMatrix(MapTileColorFilter.DARK_OLED_MATRIX.copyOf()))
+        } else {
+            null
+        }
+    }
 
     Canvas(
         modifier = modifier
@@ -354,6 +363,7 @@ private fun MapsSlippyCanvas(
                     image = bitmap.asImageBitmap(),
                     dstOffset = IntOffset(dstLeft, dstTop),
                     dstSize = IntSize(dstSize, dstSize),
+                    colorFilter = tileColorFilter,
                 )
             } else {
                 tileLoader.requestTile(key)
@@ -363,6 +373,7 @@ private fun MapsSlippyCanvas(
                     coord = placement.coord,
                     dstOffset = IntOffset(dstLeft, dstTop),
                     dstSize = IntSize(dstSize, dstSize),
+                    colorFilter = tileColorFilter,
                 )
                 if (!parentDrawn) {
                     drawRect(
@@ -471,6 +482,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawParentTileFallb
     coord: TileCoord,
     dstOffset: IntOffset,
     dstSize: IntSize,
+    colorFilter: ColorFilter?,
 ): Boolean {
     if (coord.z <= MapsProjection.MIN_ZOOM.toInt()) return false
     val parentCoord = TileCoord(z = coord.z - 1, x = coord.x / 2, y = coord.y / 2)
@@ -485,6 +497,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawParentTileFallb
         srcSize = IntSize(halfW, halfH),
         dstOffset = dstOffset,
         dstSize = dstSize,
+        colorFilter = colorFilter,
     )
     return true
 }

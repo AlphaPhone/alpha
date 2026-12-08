@@ -32,9 +32,31 @@ class MapsLogicTest {
         assertTrue(tiles.all { it.coord.z == 13 && it.coord.x in 0 until 8192 && it.coord.y in 0 until 8192 })
 
         val darkUrl = MapTileStyle.DARK.buildPrimaryUrl(TileCoord(13, 1309, 3166))
-        assertEquals("https://basemaps.cartocdn.com/dark_all/13/1309/3166@2x.png", darkUrl)
+        assertEquals("https://tile.openstreetmap.org/13/1309/3166.png", darkUrl)
         val lightUrl = MapTileStyle.LIGHT.buildPrimaryUrl(TileCoord(13, 1309, 3166))
-        assertEquals("https://basemaps.cartocdn.com/light_all/13/1309/3166@2x.png", lightUrl)
+        assertEquals("https://tile.openstreetmap.org/13/1309/3166.png", lightUrl)
+        val fallbackUrl = MapTileStyle.DARK.buildFallbackUrl(TileCoord(13, 1309, 3166))
+        assertEquals("https://tile.openstreetmap.de/13/1309/3166.png", fallbackUrl)
+        assertTrue(MapTileStyle.DARK.applyDarkOledFilter)
+        assertFalse(MapTileStyle.LIGHT.applyDarkOledFilter)
+        assertEquals("AlphaMaps/1.0 (+https://alphacompute.ai)", AndroidMapsTileLoader.USER_AGENT)
+        assertEquals("osm_13_1309_3166.png", TileCacheKey(MapTileStyle.DARK, TileCoord(13, 1309, 3166)).fileName())
+    }
+
+    @Test
+    fun darkOledColorMatrixInvertsLuminanceWhilePreservingWaterHueAndTextLegibility() {
+        val (landR, landG, landB) = MapTileColorFilter.applyRgb(MapTileColorFilter.DARK_OLED_MATRIX, 242f, 239f, 233f)
+        assertTrue(landR < 30f && landG < 30f && landB < 36f)
+        assertTrue(landB >= landR)
+
+        val (textR, textG, textB) = MapTileColorFilter.applyRgb(MapTileColorFilter.DARK_OLED_MATRIX, 24f, 24f, 24f)
+        assertTrue(textR > 200f && textG > 200f && textB > 210f)
+
+        val (waterR, waterG, waterB) = MapTileColorFilter.applyRgb(MapTileColorFilter.DARK_OLED_MATRIX, 170f, 211f, 223f)
+        assertTrue(waterB > waterR && waterB > waterG && waterB < 120f)
+
+        val (parkR, parkG, parkB) = MapTileColorFilter.applyRgb(MapTileColorFilter.DARK_OLED_MATRIX, 200f, 250f, 204f)
+        assertTrue(parkG > parkR && parkG > parkB && parkG < 60f)
     }
 
     @Test

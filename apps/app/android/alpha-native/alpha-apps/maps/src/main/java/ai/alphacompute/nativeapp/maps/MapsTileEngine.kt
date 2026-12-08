@@ -23,18 +23,21 @@ enum class MapTileStyle(
     val primaryUrlTemplate: String,
     val fallbackUrlTemplate: String,
     val attribution: String,
+    val applyDarkOledFilter: Boolean,
 ) {
     DARK(
         id = "dark",
-        primaryUrlTemplate = "https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
-        fallbackUrlTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-        attribution = "CARTO / OpenStreetMap",
+        primaryUrlTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        fallbackUrlTemplate = "https://tile.openstreetmap.de/{z}/{x}/{y}.png",
+        attribution = "OpenStreetMap",
+        applyDarkOledFilter = true,
     ),
     LIGHT(
         id = "light",
-        primaryUrlTemplate = "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png",
-        fallbackUrlTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-        attribution = "CARTO / OpenStreetMap",
+        primaryUrlTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        fallbackUrlTemplate = "https://tile.openstreetmap.de/{z}/{x}/{y}.png",
+        attribution = "OpenStreetMap",
+        applyDarkOledFilter = false,
     ),
     ;
 
@@ -51,11 +54,28 @@ enum class MapTileStyle(
             .replace("{y}", coord.y.toString())
 }
 
+object MapTileColorFilter {
+    val DARK_OLED_MATRIX: FloatArray = floatArrayOf(
+        0.1661f, -0.9867f, -0.0994f, 0f, 238.6f,
+        -0.3035f, -0.5439f, -0.1026f, 0f, 247.25f,
+        -0.3387f, -1.1369f, 0.4155f, 0f, 280.3f,
+        0f, 0f, 0f, 1f, 0f,
+    )
+
+    fun applyRgb(matrix: FloatArray, r: Float, g: Float, b: Float): Triple<Float, Float, Float> {
+        require(matrix.size == 20) { "Color matrix must contain 20 values" }
+        val nr = (matrix[0] * r + matrix[1] * g + matrix[2] * b + matrix[4]).coerceIn(0f, 255f)
+        val ng = (matrix[5] * r + matrix[6] * g + matrix[7] * b + matrix[9]).coerceIn(0f, 255f)
+        val nb = (matrix[10] * r + matrix[11] * g + matrix[12] * b + matrix[14]).coerceIn(0f, 255f)
+        return Triple(nr, ng, nb)
+    }
+}
+
 data class TileCacheKey(
     val style: MapTileStyle,
     val coord: TileCoord,
 ) {
-    fun fileName(): String = "${style.id}_${coord.z}_${coord.x}_${coord.y}.png"
+    fun fileName(): String = "osm_${coord.z}_${coord.x}_${coord.y}.png"
 }
 
 class BoundedByteLruCache(
@@ -101,9 +121,10 @@ class AndroidMapsTileLoader(
     private val maxDiskBytes: Long = 32L * 1024L * 1024L,
     memoryCacheBytes: Int = 16 * 1024 * 1024,
 ) {
-    private val diskDir = File(context.applicationContext.cacheDir, "alpha_maps_tiles").apply {
+    private val diskDir = File(context.applicationContext.cacheDir, "alpha_maps_tiles_osm").apply {
         mkdirs()
     }
+    private val legacyDiskDir = File(context.applicationContext.cacheDir, "alpha_maps_tiles")
     private val memoryCache = object : LruCache<TileCacheKey, Bitmap>(memoryCacheBytes) {
         override fun sizeOf(key: TileCacheKey, value: Bitmap): Int = value.allocationByteCount
     }
@@ -113,6 +134,16 @@ class AndroidMapsTileLoader(
 
     private val _revision = MutableStateFlow(0L)
     val revision: StateFlow<Long> = _revision.asStateFlow()
+
+    init {
+        scope.launch {
+            runCatching {
+                if (legacyDiskDir.exists()) {
+                    legacyDiskDir.deleteRecursively()
+                }
+            }
+        }
+    }
 
     fun peekBitmap(key: TileCacheKey): Bitmap? = memoryCache.get(key)
 
@@ -204,7 +235,7 @@ class AndroidMapsTileLoader(
     }
 
     companion object {
-        const val USER_AGENT = "AlphaMaps/1.0 (Alpha NEXT OS)"
+        const val USER_AGENT = "AlphaMaps/1.0 (+https://alphacompute.ai)"
         private const val MAX_SINGLE_TILE_BYTES = 2 * 1024 * 1024
     }
 }
