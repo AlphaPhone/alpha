@@ -1,5 +1,6 @@
 package ai.alphacompute.runtime;
 
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
@@ -44,6 +45,7 @@ import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -614,6 +616,41 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                 if (refused instanceof DeadObjectException) invalidateBroker(broker);
                 call.reject("AlphaCoreUnavailable", "AlphaCoreUnavailable");
             }
+        });
+    }
+
+    @PluginMethod public void openCameraCapture(PluginCall call) {
+        String kind = call.getString("kind");
+        if (!AlphaCameraCaptureHandoff.validKind(kind) || !(getActivity() instanceof AlphaBaseActivity activity)
+            || !AlphaCameraCaptureHandoff.CAMERA_PACKAGE.equals(activity.getPackageName())) {
+            call.resolve(new JSObject().put("launched", false));
+            return;
+        }
+        String selected = call.getData().toString();
+        String claim = UUID.randomUUID().toString();
+        runOnWorker(call, () -> {
+            IAlphaPlatformBroker broker = connectBroker();
+            if (broker == null) {
+                call.resolve(new JSObject().put("launched", false));
+                return;
+            }
+            activity.runOnUiThread(() -> activity.prepareOwnerCameraCapture(claim, kind, selected, source -> {
+                if (source == null) {
+                    call.resolve(new JSObject().put("launched", false));
+                    return;
+                }
+                runOnWorker(call, () -> {
+                    boolean launched = false;
+                    try {
+                        launched = activity.isForegroundFocused() && broker.openCameraCapture(claim, kind, source);
+                    } catch (RemoteException | RuntimeException unavailable) {
+                        if (unavailable instanceof DeadObjectException) invalidateBroker(broker);
+                    } finally {
+                        if (!launched) source.close();
+                    }
+                    call.resolve(new JSObject().put("launched", launched));
+                });
+            }));
         });
     }
 

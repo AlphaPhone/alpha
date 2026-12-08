@@ -1,6 +1,7 @@
 package ai.alphacompute.ipc;
 
 import android.os.ParcelFileDescriptor;
+import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaSavedNoteVisit;
@@ -29,4 +30,5 @@ interface IAlphaPlatformBroker {
     boolean openAlphaOverlay(String entrySource, String initialQuery, boolean startVoice);
     String transcribeSavedNoteWindow(String requestId, in ParcelFileDescriptor audio, int byteCount, IAlphaSavedNoteVisit visit);
     boolean openAlphaQuickSettingsAssist();
+    boolean openCameraCapture(String claim, String kind, IAlphaCameraCaptureSource source);
 }

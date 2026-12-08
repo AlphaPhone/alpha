@@ -73,6 +73,7 @@ const noPhotos: readonly number[] = [];
 function viewerOver(view: ViewerState | undefined) {
   return view === undefined ? undefined : {
     open: view.open, status: view.read.status, ticket: view.read.ticket, gone: view.gone, editing: view.editing, revision: view.revision, cameraBack: cameraBack(view),
+    borrowed: view.origin === "BorrowedCameraCapture",
   };
 }
 
@@ -840,7 +841,7 @@ function PhotosReady({
   const offPageCamera = opened > 0 && opened === state.cameraItem && !ids.includes(opened);
   const canAddCamera = offPageCamera && viewer.state?.status === "Loaded" && !viewer.state.gone && !viewer.state.editing;
   const cameraAlbum = { type: "chooseCameraAlbum", photo: opened, revision: viewer.state?.revision ?? 0 } as const;
-  const backToCamera = viewer.state?.cameraBack === true && fromCamera === true;
+  const backToCamera = viewer.state?.cameraBack === true && (fromCamera === true || viewer.state.borrowed);
   const starred = new Set(state.starred);
   const favourites = selected.length > 0 && selected.every((number) => starred.has(number));
   const allSelected = ids.length > 0 && selected.length === ids.length;

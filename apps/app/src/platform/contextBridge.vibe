@@ -4,6 +4,7 @@ import type { View } from "../../gen/app__shell.ts"
 import { Schemas as ShellSchemas } from "../../gen/app__shell.effect.vibe"
 import { parseView } from "../surface.ts"
 import { registered } from "./device.vibe"
+import type { CameraCaptureDescriptor } from "./camera.vibe"
 
 /** Bounded foreground context snapshot published by a standalone Alpha app to `AlphaCore`. */
 export interface ForegroundContextSnapshot {
@@ -19,6 +20,7 @@ export const DEFAULT_CONTEXT_LEASE_MS = 120_000
 
 module bridge {
   import { plugin as capacitorPlugin } from "./capacitor.ts"
+  import type { CameraCaptureDescriptor } from "./camera.vibe"
 
   /** Maximum byte budget enforced before publishing foreground context across Binder. */
   export const MAX_CONTEXT_SNAPSHOT_BYTES = 32_768
@@ -140,6 +142,7 @@ module bridge {
       readonly uri?: string
       readonly extrasJson?: string
     }): Promise<{ readonly launched?: boolean }>
+    openCameraCapture?(options: CameraCaptureDescriptor): Promise<{ readonly launched?: boolean }>
     showFront?(options: { readonly view?: string }): Promise<void>
     frontDrawn?(options: { readonly ticket: number }): Promise<void>
     currentFront?(): Promise<unknown>
@@ -607,6 +610,15 @@ export effect function launchSiblingApp(target: string, uri?: string, extrasJson
     ...(uri === undefined || uri.length === 0 ? {} : { uri }),
     ...(extrasJson === undefined || extrasJson.length === 0 ? {} : { extrasJson }),
   })) catch () => undefined
+  return reply?.launched === true
+}
+
+/** Opens the same exact saved capture from the owner's standalone Camera thumbnail. */
+export effect function openCameraCapture(capture: CameraCaptureDescriptor): boolean!! {
+  if (!registered(deviceName)) return false
+  const open = deviceBridgePlugin().openCameraCapture
+  if (typeof open !== "function") return false
+  const reply = tryPromise(() => open(capture)) catch () => undefined
   return reply?.launched === true
 }
 

@@ -1,6 +1,7 @@
 package ai.alphacompute.runtime;
 
 import ai.alphacompute.alphaphone.AlphaCallStatePlugin;
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.ForegroundAppBar;
@@ -33,6 +34,8 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
@@ -41,6 +44,8 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
+import com.getcapacitor.BridgeWebViewClient;
+import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginHandle;
 import com.getcapacitor.WebViewListener;
 import java.nio.charset.StandardCharsets;
@@ -77,7 +82,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private JSONObject bufferedIntent;
     private JSONObject bufferedViewIntent;
     private volatile boolean pageLoaded;
-    private boolean topResumed;
+    private volatile boolean topResumed;
     private ForegroundAppBar foregroundAppBar;
     private long documentVisit;
     private long thinScreenRequest;
@@ -87,6 +92,9 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private volatile boolean volumeShutterEnabled;
     private volatile boolean resumed;
     private volatile boolean windowFocused;
+    private volatile BorrowedCameraCapture borrowedCapture;
+    private volatile boolean capturePageLocal;
+    private volatile boolean captureSourceRead;
 
     private record ThinScreenOffer(ThinNotesObservation.Profile profile, VoiceInteractor assistant, WebView page, long visit,
         long expiry, ThinNotesObservation.Offer offer, Map<String, String> reviews) {}
@@ -120,6 +128,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     /** Hook for thin app subclasses to register additional app-specific Capacitor plugins. */
     protected void registerAppPlugins() {}
 
+    protected boolean isCameraCaptureTask() { return false; }
+
     @Override public void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
         if (AlphaSuitePolicy.defaults().ownsCommunicationsBar(getPackageName())) {
@@ -152,6 +162,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         if (getBridge() == null) return;
         WebView page = getBridge().getWebView();
         if (page == null) return;
+        if (isCameraCaptureTask()) installCaptureStream(page);
 
         boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         WebView.setWebContentsDebuggingEnabled(debuggable);
@@ -287,12 +298,14 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }
         String id;
         String value;
+        String captureClaim;
         boolean reviewed;
         try {
             id = arguments.getString(ThinNotesObservation.ID);
             value = arguments.getString(ThinNotesObservation.VALUE);
+            captureClaim = arguments.getString(AlphaCameraCaptureHandoff.CLAIM);
             reviewed = Boolean.TRUE.equals(arguments.get(ThinNotesObservation.REVIEWED));
-            if (arguments.size() != 1 + (value == null ? 0 : 1) + (reviewed ? 1 : 0)) {
+            if (arguments.size() != 1 + (value == null ? 0 : 1) + (reviewed ? 1 : 0) + (captureClaim == null ? 0 : 1)) {
                 complete.accept(screenResult("refused"));
                 return;
             }
@@ -307,6 +320,17 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || (value != null && !ThinNotesObservation.acceptsInput(
                 offered.profile(), offered.offer().layer(), target.role(), target.label(), value))) {
             complete.accept(screenResult("refused"));
+            return;
+        }
+        String captureKind = AlphaCameraCaptureHandoff.kindFor(offered.profile(), offered.offer().layer(), target.role(), target.label());
+        if (captureKind != null || captureClaim != null) {
+            if (captureKind == null || target.disabled() || target.consequence() != null
+                || !AlphaCameraCaptureHandoff.validClaim(captureClaim) || value != null || reviewed) {
+                complete.accept(screenResult("refused"));
+                return;
+            }
+            thinScreenOffer = null;
+            prepareCameraCapture(offered, id, captureClaim, captureKind, signal, complete);
             return;
         }
         thinScreenOffer = null;
@@ -332,6 +356,51 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         } else {
             checkThinScreenResult(offered, dispatch, readback, expires, signal, false, complete);
         }
+    }
+
+    private void prepareCameraCapture(ThinScreenOffer offered, String id, String claim, String kind, CancellationSignal signal,
+        Consumer<Bundle> complete) {
+        String handle = JSONObject.quote(id);
+        long request = thinScreenRequest;
+        long expires = SystemClock.uptimeMillis() + SCREEN_FOCUSED_READBACK_DURATION_MS;
+        BooleanSupplier current = () -> request == thinScreenRequest && SystemClock.uptimeMillis() < expires
+            && thinOfferCurrent(offered, signal) && windowFocused && hasWindowFocus();
+        whenScreenFocused(offered, signal, expires, () -> offered.page().evaluateJavascript(
+            "window.alphaThinScreen?.prepareCameraCapture(" + handle + ") ?? null", selected -> {
+                if (!current.getAsBoolean() || selected == null || "null".equals(selected)) {
+                    complete.accept(screenResult("refused"));
+                    return;
+                }
+                try {
+                    diagnosticWorker.execute(() -> {
+                        var source = CameraCaptureSource.open(this, claim, kind, selected);
+                        mainHandler.post(() -> verifyCameraCapture(offered.page(), handle, claim, kind, source, current, complete));
+                    });
+                } catch (RejectedExecutionException unavailable) {
+                    complete.accept(screenResult("refused"));
+                }
+            }), complete);
+    }
+
+    private static void verifyCameraCapture(WebView page, String handle, String claim, String kind, CameraCaptureSource source,
+        BooleanSupplier current, Consumer<Bundle> complete) {
+        if (source == null || !current.getAsBoolean()) {
+            if (source != null) source.close();
+            complete.accept(screenResult("refused"));
+            return;
+        }
+        page.evaluateJavascript("window.alphaThinScreen?.cameraCaptureCurrent(" + handle + ") === true", ready -> {
+            if (!"true".equals(ready) || !current.getAsBoolean()) {
+                source.close();
+                complete.accept(screenResult("refused"));
+                return;
+            }
+            Bundle result = screenResult(AlphaCameraCaptureHandoff.READY);
+            result.putString(AlphaCameraCaptureHandoff.CLAIM, claim);
+            result.putString(AlphaCameraCaptureHandoff.KIND, kind);
+            result.putBinder(AlphaCameraCaptureHandoff.SOURCE, source.asBinder());
+            complete.accept(result);
+        });
     }
 
     static long screenReadbackDuration(ThinNotesObservation.Profile profile, ThinNotesObservation.Offer offer,
@@ -472,10 +541,14 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         CancellationSignal signal) {
         if (profile == null || !profile.app().id().equals(alphaAppId()) || !profile.app().view().equals(alphaViewName())
             || !profile.app().surface().equals(alphaSurfaceMode()) || Build.VERSION.SDK_INT < 33 || signal.isCanceled()
-            || !topResumed || !resumed || documentVisit != visit || !pageLoaded || isFinishing() || isDestroyed()
             || assistant == null || assistant != getVoiceInteractor() || assistant.isDestroyed()
             || !AlphaIpcContract.CORE_PACKAGE.equals(assistant.getPackageName())
             || !AlphaIpcContract.hasCoreSignature(this, assistant.getPackageName())) return false;
+        return screenPageCurrent(page, visit);
+    }
+
+    private boolean screenPageCurrent(WebView page, long visit) {
+        if (!topResumed || !resumed || documentVisit != visit || !pageLoaded || isFinishing() || isDestroyed()) return false;
         var bridge = getBridge();
         var window = getWindow();
         if (page == null || bridge == null || bridge.getWebView() != page || bridge.getServerUrl() != null || window == null
@@ -489,10 +562,34 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         KeyguardManager lock = getSystemService(KeyguardManager.class);
         UserManager users = getSystemService(UserManager.class);
         PowerManager power = getSystemService(PowerManager.class);
-        return "https".equals(origin.getScheme()) && "localhost".equals(origin.getEncodedAuthority())
-            && "https".equals(current.getScheme()) && "localhost".equals(current.getEncodedAuthority())
+        return webIsLocal(origin) && webIsLocal(current)
             && lock != null && !lock.isKeyguardLocked() && !lock.isDeviceLocked()
             && users != null && users.isSystemUser() && users.isUserUnlocked() && power != null && power.isInteractive();
+    }
+
+    void prepareOwnerCameraCapture(String claim, String kind, String selected, Consumer<CameraCaptureSource> complete) {
+        var bridge = getBridge();
+        WebView page = bridge == null ? null : bridge.getWebView();
+        long visit = documentVisit;
+        if (!AlphaCameraCaptureHandoff.CAMERA_PACKAGE.equals(getPackageName()) || !"camera".equals(alphaAppId())
+            || !hasWindowFocus() || !screenPageCurrent(page, visit)) {
+            complete.accept(null);
+            return;
+        }
+        try {
+            diagnosticWorker.execute(() -> {
+                var source = CameraCaptureSource.open(this, claim, kind, selected);
+                mainHandler.post(() -> {
+                    if (source == null || hasWindowFocus() && screenPageCurrent(page, visit)) complete.accept(source);
+                    else {
+                        source.close();
+                        complete.accept(null);
+                    }
+                });
+            });
+        } catch (RejectedExecutionException unavailable) {
+            complete.accept(null);
+        }
     }
 
     @Override public void onResume() {
@@ -517,7 +614,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         super.onPause();
     }
 
+    @Override public void onStop() {
+        if (isCameraCaptureTask()) finishCameraCapture();
+        super.onStop();
+    }
+
     @Override public void onDestroy() {
+        closeCameraCapture();
         if (foregroundAppBar != null) foregroundAppBar.setTopResumed(false);
         leaveScreenVisit();
         mainHandler.removeCallbacksAndMessages(null);
@@ -597,6 +700,23 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     /** Resolves a pending signed cross-app agent action callback identified by {@code claimId}. */
     public boolean replyAction(String claimId, boolean switched, String resultJson, String errorCode) {
         if (claimId == null || claimId.isEmpty()) return false;
+        if (isCameraCaptureTask()) {
+            BorrowedCameraCapture current = borrowedCapture;
+            if (current == null || !current.matches(claimId) || !pendingActions.containsKey(claimId)) return false;
+            var bridge = getBridge();
+            WebView page = bridge == null ? null : bridge.getWebView();
+            boolean drawn = switched && cameraCaptureCurrent(current) && captureSourceRead
+                && screenPageCurrent(page, documentVisit)
+                && AlphaCameraCaptureHandoff.DRAWN_RESULT.equals(resultJson) && (errorCode == null || errorCode.isEmpty());
+            boolean delivered = deliverAction(claimId, drawn, drawn ? AlphaCameraCaptureHandoff.DRAWN_RESULT : null,
+                drawn ? null : AlphaIpcContract.FAIL_NOT_READY);
+            if (!drawn) finishCameraCapture();
+            return delivered;
+        }
+        return deliverAction(claimId, switched, resultJson, errorCode);
+    }
+
+    private boolean deliverAction(String claimId, boolean switched, String resultJson, String errorCode) {
         IAlphaActionCallback callback = pendingActions.remove(claimId);
         if (callback == null) return false;
         try {
@@ -607,20 +727,79 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }
     }
 
+    private void installCaptureStream(WebView page) {
+        var bridge = getBridge();
+        BridgeWebViewClient prior = bridge.getWebViewClient();
+        bridge.setWebViewClient(new BridgeWebViewClient(bridge) {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView web, WebResourceRequest request) {
+                Uri url = request.getUrl();
+                String path = url.getPath();
+                if (path == null || !path.startsWith(BorrowedCameraCapture.PATH)) return prior.shouldInterceptRequest(web, request);
+                BorrowedCameraCapture current = borrowedCapture;
+                return web == page && captureSourceRead && cameraCaptureCurrent(current)
+                    ? current.serve(request) : BorrowedCameraCapture.missing();
+            }
+        });
+    }
+
+    private boolean cameraCaptureCurrent(BorrowedCameraCapture capture) {
+        if (capture == null || borrowedCapture != capture || !capturePageLocal || !topResumed || !resumed
+            || isFinishing() || isDestroyed()) {
+            return false;
+        }
+        KeyguardManager lock = getSystemService(KeyguardManager.class);
+        UserManager users = getSystemService(UserManager.class);
+        PowerManager power = getSystemService(PowerManager.class);
+        return lock != null && !lock.isKeyguardLocked() && !lock.isDeviceLocked()
+            && users != null && users.isSystemUser() && users.isUserUnlocked() && power != null && power.isInteractive();
+    }
+
+    public JSObject readCameraCapture(String claim) {
+        BorrowedCameraCapture capture = borrowedCapture;
+        if (!cameraCaptureCurrent(capture) || !capture.matches(claim)) return null;
+        captureSourceRead = true;
+        return capture.read();
+    }
+
+    public boolean releaseCameraCapture(String claim) {
+        BorrowedCameraCapture capture = borrowedCapture;
+        if (capture == null || !capture.matches(claim)) return false;
+        finishCameraCapture();
+        return true;
+    }
+
+    private void finishCameraCapture() {
+        closeCameraCapture();
+        failPendingActions(AlphaIpcContract.FAIL_NOT_READY);
+        if (!isFinishing() && !isDestroyed()) finishAndRemoveTask();
+    }
+
+    private void closeCameraCapture() {
+        BorrowedCameraCapture capture = borrowedCapture;
+        borrowedCapture = null;
+        captureSourceRead = false;
+        if (capture != null) capture.close();
+    }
+
+    private void leaveAppTask() {
+        if (isCameraCaptureTask()) finishCameraCapture();
+        else moveTaskToBack(true);
+    }
+
     private void registerBackDispatcher() {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
                 var bridge = getBridge();
                 WebView view = bridge == null ? null : bridge.getWebView();
                 if (view == null) {
-                    moveTaskToBack(true);
+                    leaveAppTask();
                     return;
                 }
                 String script = "(() => { if (document.documentElement?.dataset.alphaCanGoBack === 'true') { "
                     + BACK_EVENT + "; return true; } return false; })()";
                 view.evaluateJavascript(script, handled -> {
                     if (!"true".equals(handled) && !isFinishing() && !isDestroyed()) {
-                        moveTaskToBack(true);
+                        leaveAppTask();
                     }
                 });
             }
@@ -633,10 +812,23 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         bridge.addWebViewListener(new WebViewListener() {
             @Override public void onPageStarted(WebView page) {
                 pageLoaded = false;
+                if (isCameraCaptureTask() && capturePageLocal) {
+                    capturePageLocal = false;
+                    finishCameraCapture();
+                }
                 leaveScreenVisit();
             }
 
             @Override public void onPageLoaded(WebView page) {
+                if (isCameraCaptureTask()) {
+                    String url = page.getUrl();
+                    Uri origin = url == null ? Uri.EMPTY : Uri.parse(url);
+                    capturePageLocal = bridge.getServerUrl() == null && webIsLocal(origin);
+                    if (!capturePageLocal) {
+                        finishCameraCapture();
+                        return;
+                    }
+                }
                 pageLoaded = true;
                 if (insets != null) insets.publish(page);
                 syncSharedAppearanceAndTextScale();
@@ -670,6 +862,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             return ViewCompat.onApplyWindowInsets(view, incoming);
         });
         ViewCompat.requestApplyInsets(decor);
+    }
+
+    private static boolean webIsLocal(Uri uri) {
+        return "https".equals(uri.getScheme()) && "localhost".equals(uri.getEncodedAuthority());
     }
 
     private void registerPreferencesObserver() {
@@ -768,10 +964,25 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     }
 
     private void captureAgentIntent(Intent intent) {
-        if (intent == null || !AlphaIpcContract.ACTION_AGENT_OPEN.equals(intent.getAction())) return;
+        boolean captureTask = isCameraCaptureTask() && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(getPackageName());
+        if (intent == null || !AlphaIpcContract.ACTION_AGENT_OPEN.equals(intent.getAction())) {
+            if (captureTask) finishCameraCapture();
+            return;
+        }
         AlphaAgentOpenActivity.VerifiedOpen handoff = AlphaAgentOpenActivity.consumeHandoff(
             intent.getStringExtra(AlphaAgentOpenActivity.EXTRA_INTERNAL_HANDOFF)
         );
+        boolean captureRoute = AlphaCameraCaptureHandoff.URI.equals(intent.getDataString())
+            || handoff != null && AlphaCameraCaptureHandoff.URI.equals(handoff.uri());
+        if (captureTask || captureRoute) {
+            BorrowedCameraCapture capture = handoff == null ? null : handoff.cameraCapture();
+            if (!captureTask || !captureRoute || capture == null || borrowedCapture != null) {
+                if (handoff != null) AlphaAgentOpenActivity.reject(handoff, AlphaIpcContract.FAIL_UNAUTHORIZED);
+                if (captureTask) finishCameraCapture();
+                return;
+            }
+            borrowedCapture = capture;
+        }
         String uriString;
         String claimId;
         int ticket;

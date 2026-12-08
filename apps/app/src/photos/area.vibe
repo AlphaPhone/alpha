@@ -6,6 +6,8 @@ import * as Shell from "../../gen/app__shell.effect.vibe"
 import { scanBack } from "../files/scan.vibe"
 import * as Assistant from "../../gen/app__photos__agent.effect.vibe"
 import { From } from "../runtime/index.vibe"
+import { PhotosPort } from "../platform/index.vibe"
+import { Catalog } from "./catalog.vibe"
 
 // spec/app/photos/viewer.md, "Back from a Camera capture returns to Camera"
 function returnsToCamera(view: Viewer.Viewer, shell: Shell.Shell): boolean {
@@ -31,6 +33,14 @@ export const back = effect {
   const state = try controller.get()
   if (state.cameraAlbum !== 0) return Exit.isSuccess(try exit(controller.send({ type: "closeDialog" }, From.owner)))
   if (view.open !== 0) {
+    if (Viewer.borrowed(view)) {
+      const catalog = try Catalog
+      const capture = try catalog.borrowedCapture(view.open)
+      if (capture === undefined || !(try (try PhotosPort).releaseCameraCapture(capture.claimId))) return false
+      try ignore(shown.send({ type: "close" }, From.owner))
+      try catalog.discardCapture(capture)
+      return true
+    }
     if (returnsToCamera(view, try (try Shell.Machine).get())) return false
     return Exit.isSuccess(try exit(shown.send({ type: "close" }, From.owner)))
   }

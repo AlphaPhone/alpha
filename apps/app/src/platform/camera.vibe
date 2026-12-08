@@ -187,6 +187,7 @@ export interface CameraMedia {
   readonly size?: number
   readonly thumbnail?: string
 }
+export type CameraCaptureDescriptor = { readonly kind: "photo" | "video"; readonly path: string; readonly libraryId?: string }
 export type CameraSignal =
   | { readonly ticket: number; readonly kind: "preview-lost" }
   | { readonly ticket: number; readonly kind: "recording-progress" | "recording-finished"; readonly size: number }

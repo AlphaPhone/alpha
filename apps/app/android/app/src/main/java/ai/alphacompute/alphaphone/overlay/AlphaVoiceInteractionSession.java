@@ -5,6 +5,7 @@ import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
 import ai.alphacompute.control.AlphaControlPolicy;
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
@@ -436,7 +437,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     }
 
     @Override public boolean openAppIntent(String rawUri, String claimId, String payloadJson) {
-        if (rawUri == null || rawUri.isBlank()) return false;
+        if (rawUri == null || rawUri.isBlank() || AlphaCameraCaptureHandoff.URI.equals(rawUri)) return false;
         Uri uri = Uri.parse(rawUri);
         if (!AlphaIpcContract.SCHEME_ALPHA.equals(uri.getScheme())) return false;
         String appId = uri.getHost();

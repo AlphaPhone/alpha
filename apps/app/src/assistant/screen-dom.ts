@@ -170,6 +170,15 @@ export function screenFullyVisible(element: Element): boolean {
   return element.isConnected && rendered(element) && inViewport(element, true);
 }
 
+// spec/app/camera/index.md, "The last capture opens in Photos"
+export function cameraCaptureDrawn(root: ParentNode, kind: "Still" | "Clip", uri: string): boolean {
+  const selector = kind === "Clip" ? "video" : "[data-alpha-photo-frame] img";
+  const media = root.querySelector(`[data-alpha-view="Photos"] [data-alpha-subview="photos-viewer"] ${selector}`);
+  if (!(media instanceof HTMLImageElement || media instanceof HTMLVideoElement) || isScreenTargetProtected(media)
+    || !screenFullyVisible(media) || media.getAttribute("src") !== uri || media.currentSrc !== media.src) return false;
+  return media instanceof HTMLVideoElement ? media.readyState >= media.HAVE_CURRENT_DATA && media.videoWidth > 0 : media.naturalWidth > 0;
+}
+
 function visibleSurface(root: Element) {
   const withheldLabels = new Set<Element>();
   const privateField = (element: Element) => secret(element) || element.closest(outside) !== null;

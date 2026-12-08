@@ -2,6 +2,7 @@
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
+import type { CameraCaptureDescriptor } from "../platform/camera.vibe";
 import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
@@ -18,6 +19,7 @@ type ReviewPlan = {
 type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<ReviewPlan | undefined> };
 type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean | (() => boolean)>;
 type Confirmation = { readonly witness: string; readonly confirm: ConfirmPress };
+type CameraCaptureBinding = { readonly visit: string; readonly capture: () => CameraCaptureDescriptor | undefined };
 type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
 type Destination = {
   readonly capture: DestinationReadback;
@@ -28,7 +30,8 @@ type Destination = {
 type Press = { readonly kind: "navigation"; readonly layer: string; readonly witness: string | null; readonly destination: Destination | undefined }
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"]; readonly visit?: object } | Press
-  | { readonly kind: "confirmation"; readonly binding: Confirmation };
+  | { readonly kind: "confirmation"; readonly binding: Confirmation }
+  | { readonly kind: "cameraCapture"; readonly binding: CameraCaptureBinding };
 type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action; readonly ownerReview: boolean };
 type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SeenControl[] };
 type ScreenVisit = Pick<Displayed, "anchor" | "layer" | "visit"> & { readonly seen: Pick<SeenScreen, "root"> };
@@ -54,6 +57,14 @@ const checklistTickLabel = /^(?:Check|Uncheck) item [1-9][0-9]{0,8}$/u;
 const reviews = new WeakMap<Element, ReviewBinding>();
 const confirmations = new WeakMap<Element, Confirmation>();
 const destinations = new WeakMap<Element, Destination>();
+const cameraCaptures = new WeakMap<Element, CameraCaptureBinding>();
+
+/** Binds an already saved capture to its visible Camera thumbnail. The descriptor stays on the phone. */
+export function thinCameraCapture(element: HTMLButtonElement, visit: string, capture: CameraCaptureBinding["capture"]): () => void {
+  const binding = { visit, capture };
+  cameraCaptures.set(element, binding);
+  return () => { if (cameraCaptures.get(element) === binding) cameraCaptures.delete(element); };
+}
 
 /** Binds the mounted destination to the control. An exact source keeps the binding current through an equivalent redraw. */
 export function thinScreenDestination(
@@ -91,6 +102,8 @@ export interface ThinWebScreenBridge {
   prepare(id: string): PrepareOutcome;
   reviewStatus(id: string): PrepareOutcome;
   commit(nonce: string): Outcome;
+  prepareCameraCapture(id: string): CameraCaptureDescriptor | null;
+  cameraCaptureCurrent(id: string): boolean;
 }
 
 function shown(node: HTMLElement, view: string): Displayed | undefined {
@@ -124,6 +137,8 @@ function actionOf({ control, element }: SeenControl, ownerReview: boolean): Acti
     const visit = screenControlVisit(element);
     return visit !== false && element.closest("[readonly],[aria-readonly='true']") === null ? { kind: "fill", value: control.value, visit } : undefined;
   }
+  const cameraCapture = cameraCaptures.get(element);
+  if (cameraCapture !== undefined) return { kind: "cameraCapture", binding: cameraCapture };
   const binding = confirmations.get(element);
   if (binding !== undefined || cameraSettingOf(element) !== null) {
     return binding !== undefined && control.value !== "selected" ? { kind: "confirmation", binding } : undefined;
@@ -143,6 +158,7 @@ function preparedConsequence(view: string, layer: string, label: string): "destr
 }
 
 function sameAction(one: Action, other: Action): boolean {
+  if (one.kind === "cameraCapture") return other.kind === one.kind && other.binding.visit === one.binding.visit;
   if (one.kind === "confirmation") return other.kind === one.kind && other.binding.witness === one.binding.witness;
   if (one.kind === "navigation") {
     if (other.kind !== one.kind || other.layer !== one.layer || other.witness !== one.witness) return false;
@@ -242,6 +258,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   type Capture = { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target>;
     readonly review: ReadonlyMap<string, ReviewTarget>; readonly draft?: string; readonly notesOptions?: readonly [string, Target] };
   let offered: Capture | undefined;
+  let cameraCapture: { readonly id: string; readonly descriptor: CameraCaptureDescriptor; readonly current: () => CameraCaptureDescriptor | undefined } | undefined;
   let readback: Readback | undefined;
   let preparing: { readonly id: string; readonly nonce: string; readonly current: (requireEnabled?: boolean) => boolean; plan: ReviewPlan | "refused" | undefined } | undefined;
   let settling: { readonly id: string; outcome: Outcome } | undefined;
@@ -254,7 +271,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   };
   const observer = new MutationObserver(retireChanged);
   const retire = () => { offered = undefined; observer.takeRecords(); };
-  const leave = () => { retire(); readback = undefined; preparing = undefined; settling = undefined; };
+  const leave = () => { retire(); readback = undefined; preparing = undefined; settling = undefined; cameraCapture = undefined; };
   const sameVisit = (screen: Displayed, capture: Capture): boolean =>
     matchesVisit(screen, capture.displayed)
     && host.performance.now() < capture.expires;
@@ -348,6 +365,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         || (target.ownerReview && draftValues(screen) !== capture.draft)
         || live.control.label !== target.seen.control.label || live.control.role !== target.seen.control.role
         || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot) return "refused";
+      if (action.kind === "cameraCapture") return "refused";
       if (action.kind === "fill") {
         if (typeof value !== "string" || /[^\P{Cc}\t\n]|[\u2028\u2029]/u.test(value)) return "refused";
         const hasLineFeedOrTab = /[\t\n]/u.test(value);
@@ -415,6 +433,32 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         action.kind === "navigation" && (action.witness !== null || action.destination?.settlement !== undefined) ? 4_000 : undefined);
     },
     status,
+    prepareCameraCapture(id) {
+      retireChanged(observer.takeRecords());
+      const capture = offered;
+      const target = typeof id === "string" ? capture?.handles.get(id) : undefined;
+      if (wireView !== "camera" || !capture || capture.displayed.layer !== "camera-mode" || !target
+        || target.ownerReview || target.action.kind !== "cameraCapture") return null;
+      const stillMounted = () => {
+        const screen = current();
+        const live = screen?.controls.find(({ element }) => element === target.seen.element);
+        const action = live && actionOf(live, false);
+        return screen && live && sameVisit(screen, capture) && live.control.role === "button" && live.control.label === target.seen.control.label
+          && action?.kind === "cameraCapture" && sameAction(action, target.action) && screenSpot(screen.seen, live) === target.spot
+          ? action.binding.capture() : undefined;
+      };
+      const descriptor = stillMounted();
+      if (descriptor === undefined) return null;
+      retire();
+      cameraCapture = { id, descriptor, current: stillMounted };
+      return descriptor;
+    },
+    cameraCaptureCurrent(id) {
+      if (!cameraCapture || cameraCapture.id !== id) return false;
+      const before = cameraCapture.descriptor;
+      const now = cameraCapture.current();
+      return now !== undefined && now.kind === before.kind && now.path === before.path && now.libraryId === before.libraryId;
+    },
     prepare(id) {
       retireChanged(observer.takeRecords());
       const capture = offered;

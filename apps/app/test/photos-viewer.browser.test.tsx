@@ -1,6 +1,6 @@
 import { NOT_DISPATCHED } from "@elizaos/agent";
 import { Effect } from "effect";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
@@ -13,6 +13,8 @@ import { Catalog } from "../src/photos/catalog.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { renderBrowserPhoto } from "../src/platform/index.vibe";
 import { button, closeAll, coverLifted, later, only, open, openOver, press, seen, until } from "./alpha.tsx";
+import { type Faked, plugIn } from "./fakes/phone.ts";
+import { alphaPhotos } from "./fakes/photos.ts";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -86,6 +88,103 @@ async function viewing(name: string, launcher: boolean, world = { ...scene(), ph
 }
 
 const backAndTitle = () => [box(button("Back from photo")), box(viewer()?.querySelector("header h1")).left];
+
+// spec/app/camera/index.md, "The last capture opens in Photos"
+it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without library access (spec/app/photos/viewer.md, "Back from a Camera capture returns to Camera")', async (kind) => {
+  await page.viewport(412, 915);
+  const world = { ...scene(), phone: true };
+  const initialRows = structuredClone(world.photos.rows);
+  const still = document.createElement("canvas");
+  still.width = 96;
+  still.height = 48;
+  const paint = still.getContext("2d");
+  if (!paint) throw new Error("The Camera fixture has no drawing context");
+  paint.fillRect(0, 0, 48, 48);
+  const source = kind === "photo" ? still.toDataURL("image/jpeg") : new URL("./fakes/img/clip.webm", import.meta.url).href;
+  const drawnSource = () => {
+    const media = viewer()?.querySelector(kind === "photo" ? "[data-alpha-photo-frame] img" : "video");
+    if (kind === "photo" && media instanceof HTMLImageElement && media.naturalWidth > 0) return media.currentSrc;
+    if (kind === "video" && media instanceof HTMLVideoElement && media.readyState >= media.HAVE_CURRENT_DATA && media.videoWidth > 0) {
+      return media.currentSrc;
+    }
+    return undefined;
+  };
+  const claim = crypto.randomUUID();
+  const wrong = crypto.randomUUID();
+  const held = Promise.withResolvers<void>();
+  let released = false;
+  let sourceAtReceipt: string | undefined;
+  const read = vi.fn(async ({ claimId }: { readonly claimId: string }) => {
+    if (claimId !== claim || released) throw new Error("Capture unavailable");
+    await held.promise;
+    return { kind, source, width: 96, height: 48, duration: kind === "photo" ? 0 : 5 };
+  });
+  const release = vi.fn(({ claimId }: { readonly claimId: string }) => {
+    if (claimId !== claim || released) return { released: false };
+    released = true;
+    return { released: true };
+  });
+  const reply = vi.fn((receipt: { readonly switched: boolean }) => {
+    if (receipt.switched) sourceAtReceipt = drawnSource();
+    return { delivered: true };
+  });
+  const uri = "alpha://photos/camera-capture";
+  const intent = (claimId: string, nonce = claimId) => ({
+    action: "ai.alphacompute.action.AGENT_OPEN", appId: "photos", view: "Photos", uri, claimId, nonce, ticket: 0, payload: null,
+  });
+  const host: Window & { __alphaPendingAppIntent?: unknown } = window;
+  host.__alphaPendingAppIntent = intent(wrong, claim);
+  onTestFinished(() => { delete host.__alphaPendingAppIntent; });
+  const handoff = (claimId: string) => window.dispatchEvent(new CustomEvent("alpha-intent", { detail: intent(claimId) }));
+  const refused = (claimId: string) => ({
+    claimId, switched: false, errorCode: "CameraCaptureUnavailable", result: JSON.stringify({ view: "Photos", uri }),
+  });
+  const photos = alphaPhotos(world.photos);
+  const nativePlugins = {
+    AlphaPhotos: (emit, unplug) => ({ ...photos(emit, unplug), readCameraCapture: read, releaseCameraCapture: release }),
+    AlphaContext: () => ({ publish: () => ({ published: true }), clear: () => ({ cleared: true }), replyAction: reply }),
+  } satisfies Readonly<Record<string, Faked>>;
+  onTestFinished(plugIn(nativePlugins));
+  const { alpha } = await openOver(fakeWorld(world, { nativePlugins }), only("view:Photos", "notice"), { world, surface: { mode: "app", view: "Photos" } });
+  const access = page.getByRole("button", { name: "Allow access", exact: true });
+  await expect.element(access).toBeVisible();
+  await expect.poll(() => reply.mock.calls.flat()).toEqual([refused(wrong)]);
+  expect(read).not.toHaveBeenCalled();
+  expect(host.__alphaPendingAppIntent).toBeUndefined();
+  handoff(wrong);
+  await expect.poll(() => reply.mock.calls.flat()).toEqual([refused(wrong), refused(wrong)]);
+  expect(read.mock.calls.flat()).toEqual([{ claimId: wrong }]);
+  expect(viewer()).toBeNull();
+
+  try {
+    handoff(claim);
+    await expect.poll(() => read.mock.calls.flat()).toEqual([{ claimId: wrong }, { claimId: claim }]);
+    expect(reply).toHaveBeenCalledTimes(2);
+    expect(viewer()).toBeNull();
+  } finally {
+    held.resolve();
+  }
+  await expect.poll(drawnSource).toBe(source);
+  await Promise.all(document.getAnimations().map((animation) => animation.finished));
+  await later(alpha, 1_000);
+  await expect.poll(() => reply.mock.calls.at(-1)?.[0]).toEqual({
+    claimId: claim, switched: true, errorCode: "", result: '{"cameraCapture":"drawn"}',
+  });
+  expect(sourceAtReceipt).toBe(source);
+  await expect.element(access).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /^(Edit (photo|video)|Share|Photo actions|Video info|Photo info)$/u })).not.toBeInTheDocument();
+  const back = page.getByRole("button", { name: "Back to Camera", exact: true });
+  await expect.element(back).toBeVisible();
+  await back.click();
+  await expect.poll(() => release.mock.calls.flat()).toEqual([{ claimId: claim }]);
+  await expect.poll(viewer).toBeNull();
+  handoff(claim);
+  await expect.poll(() => reply.mock.calls.at(-1)?.[0]).toEqual(refused(claim));
+  expect(reply).toHaveBeenCalledTimes(4);
+  expect(viewer()).toBeNull();
+  expect({ access: world.photos.access.scope, prompts: world.photos.promptCount, galleryReads: world.photos.readCount,
+    rows: world.photos.rows, saves: world.photos.saves }).toEqual({ access: "denied", prompts: 0, galleryReads: 0, rows: initialRows, saves: [] });
+}, 20_000);
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/scan.md, "Story: Make the PDF, and keep the photo"
 it.each(["empty library", "no gallery access"] as const)('Cancel a selected image scan with %s (spec/app/photos/index.md, "Story: Scan text from a selected image")', async (source) => {

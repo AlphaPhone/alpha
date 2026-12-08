@@ -717,6 +717,7 @@ public final class ThinNotesObservation {
             Set<String> ids = new HashSet<>();
             Set<String> labels = new HashSet<>();
             List<Control> allowed = new ArrayList<>();
+            boolean hasCameraCapture = false;
             var singleRemindersRows = EnumSet.noneOf(RemindersMenuRow.class);
             var clockRows = clockTimers || clockAlarms ? new ClockRows() : null;
             boolean videoSoundSeen = false;
@@ -818,6 +819,11 @@ public final class ThinNotesObservation {
                     || !"reminders-list-draft".equals(layer) || !"button".equals(role) || disabled || consequence != null || id == null)) return null;
                 if ("Dismiss camera message".equals(label) && (!"camera".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                     || !"camera-mode".equals(layer) || !"button".equals(role) || control.length() != 3 || id == null)) return null;
+                if ("Open last photo".equalsIgnoreCase(label) || "Open last video".equalsIgnoreCase(label)) {
+                    if (hasCameraCapture || AlphaCameraCaptureHandoff.kindFor(profile, layer, role, label) == null
+                        || control.length() != 3 || id == null || disabled || consequence != null) return null;
+                    hasCameraCapture = true;
+                }
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
                 boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;

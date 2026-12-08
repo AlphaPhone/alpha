@@ -2238,6 +2238,36 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, offer.replace("\"view\":\"camera\"", "\"view\":\"photos\"")));
     }
 
+    @Test public void cameraOffersOnlyOneFixedLastCaptureWithoutMediaIdentity() {
+        var policy = AlphaSuitePolicy.defaults();
+        var camera = new ThinNotesObservation.Profile(policy.ruleForView("Camera"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(camera.app(), ThinNotesObservation.ACTION);
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String photo = """
+            {"role":"button","label":"Open last photo","id":"%s"}
+            """.formatted(handle).strip();
+        String clip = photo.replace("Open last photo", "Open last video")
+            .replace(handle, "21d7c33a-9d67-4247-9ec7-b3ec42cad453");
+        String template = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":8,"controls":[%s]}
+            """;
+        String offer = template.formatted("camera", "camera-mode", photo);
+        assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Open last photo", null, false)),
+            ThinNotesObservation.offer(camera, offer).controls());
+        assertNotNull(ThinNotesObservation.offer(camera, template.formatted("camera", "camera-mode", clip)));
+        assertNull(ThinNotesObservation.offer(camera, template.formatted("camera", "camera-mode", photo + "," + clip)));
+        assertNull(ThinNotesObservation.offer(camera, offer.replace("camera-mode", "camera-other")));
+        assertNull(ThinNotesObservation.offer(camera, offer.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(camera, offer.replace("Open last photo", "open last photo")));
+        assertNull(ThinNotesObservation.offer(camera, offer.replace(",\"id\":\"" + handle + "\"", "")));
+        for (String extra : List.of("\"value\":\"capture.jpg\"", "\"consequence\":\"outward\"", "\"path\":\"content://media/\"")) {
+            assertNull(ThinNotesObservation.offer(camera, offer.replace("\"id\":", extra + ",\"id\":")));
+        }
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offer));
+        assertNull(ThinNotesObservation.offer(photos, template.formatted("photos", "photos-list", photo)));
+    }
+
     @Test public void photosInfoCarriesOnlyItsPublicTitleAndCloseControl() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);

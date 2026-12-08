@@ -47,6 +47,27 @@ public final class ThinPhotosPlugin extends PhotosPlugin {
         return "/_alpha_owned_video/";
     }
 
+    @PluginMethod public void readCameraCapture(PluginCall call) {
+        if (!(getActivity() instanceof AlphaBaseActivity activity)) {
+            call.reject("Capture unavailable");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            JSObject capture = activity.readCameraCapture(call.getString("claimId", ""));
+            if (capture == null) call.reject("Capture unavailable");
+            else call.resolve(capture);
+        });
+    }
+
+    @PluginMethod public void releaseCameraCapture(PluginCall call) {
+        if (!(getActivity() instanceof AlphaBaseActivity activity)) {
+            call.resolve(new JSObject().put("released", false));
+            return;
+        }
+        activity.runOnUiThread(() -> call.resolve(new JSObject().put("released",
+            activity.releaseCameraCapture(call.getString("claimId", "")))));
+    }
+
     @PluginMethod public void readMessagePicture(PluginCall call) {
         readOriginalPicture(call, MAX_MMS_PICTURE_BYTES, Set.of("image/jpeg", "image/png"));
     }

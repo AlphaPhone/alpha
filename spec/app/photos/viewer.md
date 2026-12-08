@@ -40,7 +40,7 @@ its editor is not available.
 
 ```quint
 type Kind = Still | Clip
-type ViewerOrigin = LibraryItem | CameraCapture
+type ViewerOrigin = LibraryItem | CameraCapture | BorrowedCameraCapture
 type Look = Original | Vivid | Warm | Cool | Mono | Fade | Noir
 type CropBounds = { x: int, y: int, width: int, height: int }
 type Edit = { turns: int, cropped: bool, bounds: CropBounds, look: Look, start: int, end: int }
@@ -171,6 +171,8 @@ in the Photos the owner is looking at, never from the lock screen and never
 while a change of the agent's waits for the owner; neither replaces an item
 being edited. When asked for the newest item, Photos opens the highest numbered
 item in the current grid that matches the requested media kind, if given.
+Standalone Photos may also show the single capture released by the verified
+Camera activity. That temporary identity stays outside the library grid.
 
 ```quint
 pure def reading(photo: int, v: Viewer): Done =
@@ -183,7 +185,7 @@ pure def reading(photo: int, v: Viewer): Done =
 pure def canOpenItem(s: Viewer, photo: int, listed: bool, secure: bool, only: Set[int], reviewing: bool, origin: ViewerOrigin, by: Actor): bool =
   s.visible and photo > 0 and not(s.editing) and listed and (secure implies only.contains(photo))
     and (by == Owner or (by == Agent and not(secure) and not(reviewing)))
-    and (origin == CameraCapture implies (by == Owner and not(secure)))
+    and (origin != LibraryItem implies (by == Owner and not(secure)))
 
 pure def openItem(s: Viewer, photo: int, listed: bool, secure: bool, only: Set[int], reviewing: bool, origin: ViewerOrigin, by: Actor): Done =
   reading(photo, { ...s, secure: secure, scope: if (secure) only else Set(), openedBy: by, origin: origin, listed: listed })
@@ -201,6 +203,8 @@ pure def alwaysOpensOnlyWhatPhotosLists(s: Viewer): bool =
 When the owner has opened the last capture from Camera, Back returns along
 the shell's trail if Camera is directly behind Photos. Crop, edit and item
 info take Back first. An item opened from the grid returns to the grid.
+Back from a borrowed Camera capture releases the temporary read and leaves
+its dedicated Photos activity, returning to the same Camera task.
 
 For an ordinary photo or video the owner opened in standalone Photos,
 Ask Alpha can press Back from photo when its Library or album grid is still
@@ -208,10 +212,12 @@ mounted. The press is confirmed when that exact grid is showing again.
 
 ```quint
 pure def cameraBack(s: Viewer): bool =
-  s.visible and s.open != 0 and s.origin == CameraCapture and not(s.cropping or s.editing or s.info)
+  s.visible and s.open != 0 and s.origin != LibraryItem and not(s.cropping or s.editing or s.info)
+
+pure def borrowed(s: Viewer): bool = s.origin == BorrowedCameraCapture
 
 pure def alwaysCameraOriginBelongsToTheOwner(s: Viewer): bool =
-  s.origin == CameraCapture implies (s.open != 0 and s.openedBy == Owner and not(s.secure))
+  s.origin != LibraryItem implies (s.open != 0 and s.openedBy == Owner and not(s.secure))
 
 pure def canClose(s: Viewer, by: Actor): bool = by == Owner and s.open != 0 and not(s.editing)
 
@@ -262,11 +268,12 @@ pure def alwaysNothingOfAnItemBeingRead(s: Viewer): bool =
 
 ### The owner swipes to the next or previous item Photos lists, and on the lock screen only within its session
 
-Photos says which item is next to the one open.
+Photos says which item is next to the one open. A borrowed camera capture
+has no neighbor.
 
 ```quint
 pure def canSwipe(s: Viewer, neighbour: int, by: Actor): bool =
-  by == Owner and showing(s) and not(s.editing) and neighbour > 0 and neighbour != s.open
+  by == Owner and showing(s) and not(s.editing or borrowed(s)) and neighbour > 0 and neighbour != s.open
     and (s.secure implies s.scope.contains(neighbour))
 
 pure def swipe(s: Viewer, neighbour: int, by: Actor): Done = reading(neighbour, { ...s, openedBy: Owner })
@@ -383,7 +390,7 @@ the same item. Its screen description names the panel and its close button.
 The sheet's metadata remains visible to the owner.
 
 ```quint
-pure def canToggleInfo(s: Viewer, by: Actor): bool = by == Owner and shown(s) and not(s.editing or s.secure)
+pure def canToggleInfo(s: Viewer, by: Actor): bool = by == Owner and shown(s) and not(s.editing or s.secure or borrowed(s))
 
 pure def toggleInfo(s: Viewer, by: Actor): Viewer = { ...s, info: not(s.info) }
 ```
@@ -465,7 +472,7 @@ deleting moves on to the neighbour Photos lists, or closes the viewer when
 there is none.
 
 ```quint
-pure def canAskAlpha(s: Viewer, by: Actor): bool = by == Owner and shown(s) and not(s.editing) and not(s.secure)
+pure def canAskAlpha(s: Viewer, by: Actor): bool = by == Owner and shown(s) and not(s.editing or s.secure or borrowed(s))
 
 pure def askAlpha(s: Viewer, by: Actor): Done = emit(List(AskAbout({ photo: s.open, revision: s.revision, ticket: s.read.ticket })), { ...s, playing: false })
 
@@ -586,7 +593,7 @@ the photo.
 
 ```quint
 pure def canStartEdit(s: Viewer, by: Actor): bool =
-  by == Owner and shown(s) and not(s.editing) and not(s.secure) and not(unresolved(s))
+  by == Owner and shown(s) and not(s.editing or s.secure or borrowed(s)) and not(unresolved(s))
 
 pure def startEdit(s: Viewer, by: Actor): Done =
   val fresh = untouched(s.duration)

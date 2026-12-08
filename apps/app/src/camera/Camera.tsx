@@ -9,7 +9,8 @@ import { useMachine } from "../../gen/app__camera.react.ts";
 import type { Clock as Reading, Film } from "../../gen/app__camera__recording.ts";
 import { nearLimit, remaining, timer as elapsedClock } from "../../gen/app__camera__recording.ts";
 import { allows } from "../../gen/kit__permission.ts";
-import { CameraPort, type CameraMedia, type LensFacts, type Point } from "../platform/index.vibe";
+import { CameraPort, ownedCaptureId, type CameraCaptureDescriptor, type CameraMedia, type LensFacts, type Point } from "../platform/index.vibe";
+import { openCameraCapture } from "../platform/contextBridge.vibe";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { shallow, useTimed } from "../runtime/ui.tsx";
 import { useStandaloneAppSurface } from "../shell/ui.tsx";
@@ -19,8 +20,8 @@ import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { approveCapture, CameraAssets, cameraScreenPress, focus, openLastForScreen, shutter, zoomStops, type CameraThumbnails, type ZoomSetting, type camera } from "./camera.vibe";
-import { claimScreenPress, isScreenTargetProtected, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { cameraCaptureDrawn, claimScreenPress, isScreenTargetProtected, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
+import { thinCameraCapture, thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { Effect, type Layer } from "effect";
 import { From } from "../runtime/index.vibe";
 
@@ -307,33 +308,26 @@ function ZoomStops({ state, lens, top, zoom, can, hidden, bind }: {
   );
 }
 
-function LastCapture({ id, media, thumbnails, open, openFromAsk }: {
+function LastCapture({ id, media, thumbnails, open, openFromAsk, bindNative }: {
   id: number;
   media: CameraMedia;
   thumbnails: CameraThumbnails;
   open: () => void;
   openFromAsk?: (button: HTMLButtonElement) => boolean;
+  bindNative?: RefCallback<HTMLButtonElement>;
 }) {
   const thumbnail = useSyncExternalStore(thumbnails.subscribe, () => thumbnails.snapshot(id));
   const video = media.mime.startsWith("video/");
   const preview = thumbnail || media.source;
   return (
-    <button type="button" aria-label={video ? "Open last video" : "Open last photo"}
+    <button type="button" aria-label={video ? "Open last video" : "Open last photo"} ref={bindNative}
+      data-alpha-thin-control={bindNative === undefined ? undefined : ""}
       data-screen-press-receipt={openFromAsk === undefined ? undefined : ""}
       onClick={(event) => { if (!openFromAsk?.(event.currentTarget)) open(); }}
       className={cn("relative block size-13 shrink-0 overflow-hidden rounded-md ring-[1.5px] ring-foreground/70", focusRing)}>
       {!preview || (video && !thumbnail) ? <Video aria-hidden className="m-auto size-5" /> : <img src={preview} alt="" className="size-full object-cover" />}
     </button>
   );
-}
-
-// spec/app/camera/index.md, "The last capture opens in Photos"
-function cameraCaptureDrawn(doc: Document, kind: "Still" | "Clip", uri: string): boolean {
-  const viewer = seeScreen(doc)?.root?.querySelector("[data-alpha-view='Photos'] [data-alpha-subview='photos-viewer']");
-  const media = viewer?.querySelector(kind === "Clip" ? "video" : "[data-alpha-photo-frame] img");
-  if (!(media instanceof HTMLImageElement || media instanceof HTMLVideoElement) || isScreenTargetProtected(media)
-    || !screenFullyVisible(media) || media.getAttribute("src") !== uri || media.currentSrc !== media.src) return false;
-  return media instanceof HTMLVideoElement ? media.readyState >= media.HAVE_CURRENT_DATA && media.videoWidth > 0 : media.naturalWidth > 0;
 }
 
 /** Camera’s live viewfinder, framing controls, shutter, last capture and capture approval. @model spec/app/camera/index.md */
@@ -373,7 +367,8 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
     const kind = last?.mime.startsWith("video/") === true ? "Clip" : "Still";
     return { destination: "photos", confirmed: () => {
       const shown = Effect.runSync(read());
-      return shown?.kind === kind && cameraCaptureDrawn(button.ownerDocument, kind, shown.uri);
+      const destination = seeScreen(button.ownerDocument)?.root;
+      return destination !== undefined && shown?.kind === kind && cameraCaptureDrawn(destination, kind, shown.uri);
     } };
   });
   const native = port.nativePreview && state.phase === "Ready";
@@ -405,7 +400,25 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const canFlip = can(flip);
   const thinLens = thinViewfinder && native && canFlip;
   const thinZoom = thinViewfinder && native && free(state) && state.lens === "Back" && (lens?.maximum ?? oneTime) > (lens?.minimum ?? oneTime);
-  const viewfinderLayer = thinModes || thinLight || thinLens || thinZoom ? "camera-mode" : undefined;
+  const captureVideo = last?.mime.startsWith("video/") === true;
+  const capture: CameraCaptureDescriptor | undefined = last && ownedCaptureId(last.path, captureVideo) !== undefined
+    ? { kind: captureVideo ? "video" : "photo", path: last.path, ...(last.libraryId === undefined ? {} : { libraryId: last.libraryId }) } : undefined;
+  const thinCapture = standalone && native && thinViewfinder && free(state) && can({ type: "openLast" }) && capture !== undefined;
+  const bindNativeCapture = thinCapture ? (button: HTMLButtonElement | null) => {
+    if (button === null) return undefined;
+    const source = button.closest("[data-alpha-camera-root]");
+    return thinCameraCapture(button, `${state.visit}:${state.preview}:${state.last}`, () => {
+      const live = runtime.runSync(Effect.flatMap(CameraMachine, (machine) => machine.get()));
+      return source?.contains(button) && !isScreenTargetProtected(button) && screenFullyVisible(button)
+        && live.visit === state.visit && live.preview === state.preview && live.last === state.last && ready(live) && free(live)
+        && live.agent.stage !== "Asked" && runtime.runSync(assets.read(live.last)) === last ? capture : undefined;
+    });
+  } : undefined;
+  const viewfinderLayer = thinModes || thinLight || thinLens || thinZoom || thinCapture ? "camera-mode" : undefined;
+  const openCapture = () => {
+    if (thinCapture && capture !== undefined) void runtime.runPromiseExit(openCameraCapture(capture));
+    else fire({ type: "openLast" });
+  };
   const dismiss = { type: "dismiss" } as const;
   const samePreview = (live: Visit) => live.visit === state.visit && live.preview === state.preview;
   const sameNotice = (live: Visit) => samePreview(live) && live.said === state.said;
@@ -544,7 +557,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       <div data-alpha-camera="capture" className={cn("absolute inset-x-0 z-10 flex h-22.5 items-center justify-between px-11 landscape:top-13 landscape:bottom-(--alpha-dock-clearance,0px) landscape:left-auto landscape:h-auto landscape:w-33 landscape:flex-col-reverse landscape:px-0 landscape:py-2", band.capture)}>
         {last && can({ type: "openLast" }) ? (
           <LastCapture key={standalone ? undefined : `${state.visit}:${state.last}`} id={state.last} media={last} thumbnails={assets.thumbnails}
-            open={() => fire({ type: "openLast" })} openFromAsk={standalone ? undefined : openLastFromAsk} />
+            open={openCapture} openFromAsk={standalone ? undefined : openLastFromAsk} bindNative={bindNativeCapture} />
         ) : <span aria-hidden className="size-13" />}
         <button
           type="button"

@@ -22,6 +22,27 @@ module native {
     readMessagePicture(input: Reviewed): Promise<unknown>
     readEmailPicture(input: Reviewed): Promise<unknown>
   }
+  const CameraCapture = Schema.Struct({
+    kind: Schema.Literals(["photo", "video"]),
+    source: Schema.String.check(Schema.isMinLength(1)),
+    width: Schema.Int.check(Schema.isGreaterThan(0)),
+    height: Schema.Int.check(Schema.isGreaterThan(0)),
+    duration: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(86_400)),
+  })
+  export type GrantedCameraCapture = typeof CameraCapture.Type
+
+  interface NativeCameraCapture {
+    readCameraCapture(input: { readonly claimId: string }): Promise<unknown>
+    releaseCameraCapture(input: { readonly claimId: string }): Promise<{ readonly released: boolean }>
+  }
+
+  export async function readGrantedCapture(name: string, claimId: string): Promise<GrantedCameraCapture> {
+    return Schema.decodeUnknownSync(CameraCapture)(await capacitorPlugin<NativeCameraCapture>(name).readCameraCapture({ claimId }))
+  }
+
+  export async function releaseGrantedCapture(name: string, claimId: string): Promise<boolean> {
+    return (await capacitorPlugin<NativeCameraCapture>(name).releaseCameraCapture({ claimId })).released === true
+  }
 
   function selectedPhotos(name: string): PhotosPlugin & NativePictures {
     return capacitorPlugin<PhotosPlugin & NativePictures>(name)
@@ -48,7 +69,8 @@ module native {
     return (reviewed ??= deviceLibraryClient(capacitorPlugin<DeviceLibraryPlugin>(name), name))
   }
 }
-import { phoneLibrary, photoEmailMaxBytes, readOriginalPicture, reviewedLibrary, type PhotoAttachmentUse, type PhotoOriginalPicture } from native
+import { phoneLibrary, photoEmailMaxBytes, readGrantedCapture, readOriginalPicture, releaseGrantedCapture, reviewedLibrary, type GrantedCameraCapture, type PhotoAttachmentUse, type PhotoOriginalPicture } from native
+export type { GrantedCameraCapture }
 export { photoEmailMaxBytes }
 export type { PhotoAttachmentUse }
 
@@ -856,6 +878,8 @@ export service PhotosPort {
   peekHandoff(): (PhotoHandoff | undefined)!!
   takeHandoff(): (PhotoHandoff | undefined)!!
   discardHandoff(capture: PhotoHandoff): void!!
+  readCameraCapture(claimId: string): (GrantedCameraCapture | undefined)!!
+  releaseCameraCapture(claimId: string): boolean!!
 }
 
 export error PhotosFailed { cause: unknown }
@@ -885,11 +909,19 @@ export const phonePhotos = Layer.sync(PhotosPort, () => {
     attachmentPicture: (picture: Reviewed, use: PhotoAttachmentUse) => Option.isNone(phone) ? succeed(undefined) : tryPromise({
       try: () => readOriginalPicture(photosName, picture, use), catch: (cause) => new PhotosFailed({ cause }),
     }), capture: () => succeed(undefined),
+    readCameraCapture: (claimId: string) => effect {
+      return Option.isSome(phone) ? (tryPromise(() => readGrantedCapture(photosName, claimId)) catch () => undefined) : undefined
+    },
+    releaseCameraCapture: (claimId: string) => effect {
+      return Option.isSome(phone) && (tryPromise(() => releaseGrantedCapture(photosName, claimId)) catch () => false)
+    },
     saveEdit: () => succeed({ status: "not-started" } as const), editResult: () => succeed({ status: "not-started" } as const), ...entry() }
 })
 
 export const browserPhotos = Layer.sync(PhotosPort, () => ({
   ...entry(),
+  readCameraCapture: () => succeed(undefined),
+  releaseCameraCapture: () => succeed(false),
   phone: Option.none(),
   reviewed: Option.none(),
   changes: Stream.suspend(() => Stream.as(Stream.fromEventListener(page(), captureEvent()), undefined)),
