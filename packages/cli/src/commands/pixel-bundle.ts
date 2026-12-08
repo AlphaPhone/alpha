@@ -21,6 +21,7 @@ const sourceName = "alpha-release-source.json";
 const bundleName = "alpha-release-bundle.json";
 const osAssetPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/;
 const osChannelTagPattern = /^os-[A-Za-z0-9][A-Za-z0-9._-]{0,124}$/;
+const otaAssetUrl = /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/([^/]+)\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip)$/;
 const downloadPrefix = "https://github.com/" + repo + "/releases/download/";
 type Json = Record<string, unknown>;
 type Bytes = { bytes: number; sha256: string };
@@ -159,8 +160,8 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
   if (manifest.schema !== 1 || manifest.device !== "stallion" || manifest.product !== "alpha_stallion_phone" ||
       !fingerprint.endsWith("/" + buildNumber + ":user/release-keys") || manifest.buildFingerprint !== fingerprint ||
       manifest.sizeBytes !== ota.bytes || ota.bytes >= githubLimit) throw new Error("Signed OTA differs from the published manifest");
-  const url = string(manifest.url, /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/([^/]+)\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip)$/, "canonical OTA URL");
-  const urlParts = /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/([^/]+)\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip)$/.exec(url);
+  const url = string(manifest.url, otaAssetUrl, "canonical OTA URL");
+  const urlParts = otaAssetUrl.exec(url);
   const otaTag = urlParts?.[1];
   const assetName = urlParts?.[2];
   const versionedTags = new Set(["alpha-v" + version, "alpha-os-" + buildNumber]);
@@ -451,12 +452,33 @@ function markLatestDownload(root: string) {
   const release = releaseFor(root, tag, source);
   if (!release || release.draft || release.id !== item.databaseId) throw new Error("Latest numbered release identity changed");
   const files = assets(release);
-  const index = smallAsset(files, bundleName).data;
-  const marker = smallAsset(files, sourceName).data;
+  const { data: index, asset: indexAsset } = smallAsset(files, bundleName);
+  const { data: marker, asset: markerAsset } = smallAsset(files, sourceName);
   if (index.schema !== "alpha-release-bundle/v1" || marker.schema !== "alpha-release-source/v1" ||
       tag !== "alpha-v" + number(index.version, "bundle version") || index.version !== marker.version ||
       index.launcherSource !== source || marker.sourceSha !== source) throw new Error("Latest numbered release has no matching signed bundle index");
-  if (item.isLatest !== true) api("releases/" + release.id, { make_latest: "true" }, "PATCH");
+  const indexedFile = (value: unknown): File => {
+    const file = record(value);
+    return { name: string(file.name, /^[A-Za-z0-9][A-Za-z0-9._-]*$/, "indexed asset name"),
+      bytes: number(file.bytes, "indexed asset size"), sha256: string(file.sha256, sha, "indexed asset digest") };
+  };
+  const parts = record(index.fastboot).parts;
+  if (!Array.isArray(parts) || !parts.length) throw new Error("Missing indexed fastboot download");
+  const expected = [indexAsset, markerAsset, indexedFile(index.apk), indexedFile(index.avb), ...parts.map(indexedFile)];
+  if (index.signedRecord !== undefined) expected.push(indexedFile(index.signedRecord));
+  const ota = record(index.ota);
+  const archive = otaAssetUrl.exec(string(ota.url, otaAssetUrl, "indexed OTA URL"));
+  if (!archive || (archive[1] !== tag && !osChannelTagPattern.test(archive[1]))) throw new Error("Unexpected indexed OTA release");
+  const otaFile = indexedFile({ ...ota, name: archive[2] });
+  if (archive[1] === tag) expected.push(otaFile);
+  else {
+    const channel = findChannel(root, archive[1]);
+    if (!channel) throw new Error("Missing indexed OTA channel");
+    compareAssets(assets(channel).filter(file => file.name === otaFile.name), [otaFile], true);
+  }
+  compareAssets(files, expected, true);
+  if (item.isLatest === true && api("releases/latest").id === release.id) return;
+  api("releases/" + release.id, { make_latest: "true" }, "PATCH");
   const latest = api("releases/latest");
   if (latest.id !== release.id || latest.tag_name !== tag) throw new Error("GitHub Latest does not identify the newest numbered bundle");
 }

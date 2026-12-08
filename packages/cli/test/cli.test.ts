@@ -986,7 +986,13 @@ sys.exit(2)
       await stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool });
       expect(latestTag()).toBe("alpha-v1010");
       const drift = readGithub();
-      fs.writeFileSync(path.join(dir, "github.json"), JSON.stringify({ ...drift, latest: drift.releases.find(r => r.tag_name === "os-stable")?.id }));
+      drift.latest = drift.releases.find(r => r.tag_name === "os-stable")?.id;
+      const damaged = { ...drift, releases: drift.releases.map(r => r.tag_name !== "alpha-v1010" ? r :
+        { ...r, assets: r.assets.filter(asset => asset.name !== second.assetName) }) };
+      fs.writeFileSync(path.join(dir, "github.json"), JSON.stringify(damaged));
+      await expect(stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool })).rejects.toThrow("Incomplete public release");
+      expect(latestTag()).toBe("os-stable");
+      fs.writeFileSync(path.join(dir, "github.json"), JSON.stringify(drift));
       await stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool });
       expect(latestTag()).toBe("alpha-v1010");
       expect(readGithub().writes.slice(drift.writes.length)).toEqual(["latest:alpha-v1010"]);
