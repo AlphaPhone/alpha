@@ -12,7 +12,7 @@ import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants, launcherAccess } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageStallionVerifiedBoot, writeTelephonyDefaults } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
@@ -464,7 +464,30 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       expect(result.ok).toBe(false);
       expect(result.ok ? [] : result.problems).toContainEqual(expect.stringContaining(problem));
     };
+    const initial = await built();
+    expect(initial, initial.ok ? undefined : JSON.stringify(initial)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    const features = join(held.root, "brand/image-features");
+    mkdirSync(features, { recursive: true });
+    writeFileSync(join(features, "product.mk"), "");
+    await Effect.runPromise(writeProductionImageProvisioning(features, ALPHA, readFileSync(place("android/app/src/main/res/values/aosp-capabilities.xml"), "utf8")).pipe(Effect.provide(NodeServices.layer)));
+    const marker = `${ALPHA}.image_provisioning.xml`;
+    const stagedMarker = join(features, "image-capabilities", marker);
+    const installedMarker = join(out, "product/etc/permissions", marker);
+    expect(readFileSync(join(features, "product.mk"), "utf8")).toContain(`$(TARGET_COPY_OUT_PRODUCT)/etc/permissions/${marker}`);
+    const policyMismatch = { ok: false, problems: ["the built product's image provisioning feature differs from the staged policy"] };
+    expect(await built()).toMatchObject(policyMismatch);
+    mkdirSync(dirname(installedMarker), { recursive: true });
+    copyFileSync(stagedMarker, installedMarker);
+    expect(await built()).toMatchObject(policyMismatch);
+    const provisionApk = "product/overlay/AlphaImageCapabilityOverlay.apk";
+    resourceApk(provisionApk, readFileSync(join(features, "image-capabilities/AndroidManifest.xml"), "utf8"), {});
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    rmSync(stagedMarker);
+    expect(await built()).toMatchObject(policyMismatch);
+    rmSync(installedMarker);
+    expect(await built()).toMatchObject(policyMismatch);
+    rmSync(join(out, provisionApk));
+    rmSync(features, { recursive: true });
     stock(home());
     await refused("after setup");
     stock(home(-1));
@@ -1161,7 +1184,10 @@ elif a[:3]==["api","--method","POST"]:
         state["dispatched"].append(body["inputs"])
     save()
 elif a[:3]==["api","-H","Accept: application/vnd.github.raw+json"]:
-    emit(dict(releaseConfig="bd3a"))
+    path,ref=a[3].split("/contents/")[1].split("?ref=")
+    values={"apps/app/aosp/pixel10a.json":dict(releaseConfig="bd3a"), "package.json":dict(packageManager="pnpm@10.24.0"),
+            "apps/app/aosp/branding/pixel-image-patches.json":["usb-debugging/alpha-usb-debugging.patch"]}
+    emit(state.get("rawInputs",{}).get(ref,{}).get(path,values[path]))
 elif a[:3]==["api","-H","Accept: application/octet-stream"]:
     assert a[3].endswith("/releases/assets/99")
     sys.stdout.write(state["marker"])
@@ -1310,6 +1336,18 @@ else:
     signerProduct = osSource;
     save({ ...published, canReadDrafts: false, ciRuns: [] });
     expect(verifySigner).toThrow(/has no successful main push CI/);
+    for (const input of [
+      "apps/app/aosp/branding/pixel-image-patches.json",
+      "apps/app/aosp/branding/usb-debugging/alpha-usb-debugging.patch",
+      "apps/app/aosp/branding/usb-debugging/manifest.json",
+      "apps/app/scripts/pixel-source.ts",
+      ".nvmrc",
+    ]) {
+      save({ ...published, pixelInputs: { [sha]: { [input]: { sha: "earlier input" } } }, ciRuns: [osCI] });
+      expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    }
+    save({ ...published, rawInputs: { [sha]: { "package.json": { packageManager: "pnpm@10.23.0" } } }, ciRuns: [osCI] });
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
     const olderPin = { "eliza.lock.json": { sha: "older pin" }, "apps/app/aosp/pixel10a-enrollment.json": null };
     save({ ...published, pixelInputs: { [sha]: olderPin }, ciRuns: [osCI] });
     expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });

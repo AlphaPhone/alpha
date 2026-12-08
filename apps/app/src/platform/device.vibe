@@ -14,6 +14,7 @@ module web {
     setSystemBarAppearance(options: { dark: boolean }): Promise<void>
     setAgentGoogleConsent(options: { gmailChanges: boolean; calendarEdits: boolean }): Promise<void>
     diagnosticsFacts(): Promise<unknown>
+    imageProvisioning(): Promise<{ readonly admitted: boolean }>
     textAsk(): Promise<{ readonly ticket: number }>
     closeTextAsk(options: { readonly ticket: number }): Promise<{ readonly closed: boolean }>
     copyText(options: { text: string }): Promise<void>
@@ -202,6 +203,7 @@ export service Device {
   mark(name: string, value: string | undefined): void!!
   readonly buttons: Stream.Stream<Button>
   readonly textAskVisits: Stream.Stream<unknown>
+  readonly imageChanges: Stream.Stream<unknown>
   /** Each error the page throws that no code of Alpha caught. */
   readonly uncaught: Stream.Stream<unknown>
   textAsk(): number!!
@@ -275,6 +277,7 @@ effect function paged() {
     mark: (name: string, value: string | undefined) => sync(() => marked(name, value)),
     buttons,
     textAskVisits: Stream.suspend(() => Stream.merge(Stream.fromEventListener(page(), "alpha-text-ask"), Stream.fromEventListener(page(), "focus"))),
+    imageChanges: Stream.suspend(() => Stream.fromEventListener(page(), "alpha-image-provisioning")),
     uncaught: Stream.suspend(() => Stream.fromEventListener(page(), "error")),
     visible: heard(),
     showing: () => sync(showing),
@@ -291,11 +294,11 @@ effect function scaleOf(): Option.Option<number>!! {
   return Number.isFinite(answer.timeoutMs) && answer.timeoutMs > 0 ? Option.some(Math.round(answer.timeoutMs / 50)) : Option.none()
 }
 
-/** The plugins whose presence in this build is what the phone admits: eliza's telephony plugin, which a host registers only on an Alpha image, and its contacts plugin where that image grants contacts. */
+/** Native transports for the phone's image-provisioned apps. */
 const telephony = "ElizaTelephony"
 const contacts = "ElizaContacts"
 
-/** The phone: what it admits is which plugins its host registered, and an image's plugins only on an image. */
+/** On Android the image owner decides admission independently of the page's native transport registrations. */
 export const phoneDevice = Layer.effect(Device, effect {
   return {
     ...(try paged()),
@@ -318,7 +321,12 @@ export const phoneDevice = Layer.effect(Device, effect {
     agentConsent: (consent: GoogleConsent) => registered(alphaDevice) ? Effect.map(Effect.option(tryPromise(() => alpha().setAgentGoogleConsent(consent))), Option.isSome) : succeed(true),
     copyText: (text: string) => registered(alphaDevice) ? Effect.map(Effect.option(tryPromise(() => alpha().copyText({ text }))), Option.isSome) : succeed(false),
     effect capabilities() {
-      const variant = variantOf(native(), registered(telephony))
+      let available = registered(telephony)
+      if (available && isAndroidNative()) {
+        const provisioning = timeout(tryPromise(() => alpha().imageProvisioning()), "5 seconds") catch () => undefined
+        available = provisioning?.admitted === true
+      }
+      const variant = variantOf(native(), available)
       return { image: variant === "Image", contacts: reachable("ImageOnly", variant) && registered(contacts) }
     },
   }
