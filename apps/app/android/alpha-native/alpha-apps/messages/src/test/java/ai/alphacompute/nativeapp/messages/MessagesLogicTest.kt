@@ -400,7 +400,7 @@ class MessagesLogicTest {
         assertTrue(openingThread.await())
         val openRead = requireNotNull(offer())
         assertEquals("messages-thread", openRead.layer)
-        assertEquals(listOf("Back", "Text message"), openRead.targets.map { it.label })
+        assertEquals(listOf("Back"), openRead.targets.map { it.label })
         assertFalse(perform(includingRead.id("Open conversation in position 2"), ScreenInput.Press))
         val returning = async(start = CoroutineStart.UNDISPATCHED) {
             perform(openRead.id("Back"), ScreenInput.Press)
@@ -421,17 +421,32 @@ class MessagesLogicTest {
 
         val rcs = originalThreads.first { it.transport == MessageTransportKind.RCS && !it.isVerificationOtp }
         store.openThread(rcs.id)
+        val rcsReply = ReplyDrawing(rcs, mounts)
+        rcsReply.show("")
         val thread = requireNotNull(offer())
         assertEquals("messages-thread", thread.layer)
         assertEquals(listOf("Back" to "button", "RCS message" to "field"), thread.targets.map { it.label to it.role })
         store.updateComposer("An unsent owner draft")
         assertFalse(perform(thread.id("Back"), ScreenInput.Press))
         assertFalse(perform(thread.id("RCS message"), ScreenInput.Fill("Old request")))
+        assertEquals(listOf("Back"), requireNotNull(offer()).targets.map { it.label })
+        rcsReply.show("An unsent owner draft")
         val current = requireNotNull(offer())
         assertFalse(perform(current.id("RCS message"), ScreenInput.Press))
-        val written = "  An exact replacement 🚀 "
-        assertTrue(perform(current.id("RCS message"), ScreenInput.Fill(written)))
+        val markedBeforeRcsFill = provider.markedReadThreads.toList()
+        val written = "  An exact replacement 🚀\nSecond line "
+        val writingRcs = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(current.id("RCS message"), ScreenInput.Fill(written))
+        }
+        runCurrent()
+        assertFalse(writingRcs.isCompleted)
         assertEquals(rcs.id to written, store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        rcsReply.show(written.trim())
+        runCurrent()
+        assertFalse(writingRcs.isCompleted)
+        rcsReply.show(written)
+        assertTrue(writingRcs.await())
+        assertEquals(markedBeforeRcsFill, provider.markedReadThreads)
         assertFalse(perform(current.id("RCS message"), ScreenInput.Fill("Replay")))
 
         mounts.composer(rcs.id, true)
@@ -466,19 +481,57 @@ class MessagesLogicTest {
         assertEquals(written, store.uiState.value.composerText)
         assertTrue(perform(requireNotNull(offer()).id("Back"), ScreenInput.Press))
         assertNull(store.uiState.value.activeThread)
+        rcsReply.retire()
 
         val sms = originalThreads.first { it.transport == MessageTransportKind.SMS && !it.isVerificationOtp }
         store.openThread(sms.id)
+        val smsReply = ReplyDrawing(sms, mounts)
+        smsReply.show("")
         val text = requireNotNull(offer())
         assertEquals(listOf("Back" to "button", "Text message" to "field"), text.targets.map { it.label to it.role })
-        assertTrue(perform(text.id("Text message"), ScreenInput.Fill("A local SMS draft")))
-        assertEquals(sms.id to "A local SMS draft", store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        val markedBeforeSmsFill = provider.markedReadThreads.toList()
+        smsReply.show(null)
+        assertFalse(perform(text.id("Text message"), ScreenInput.Fill("Clipped field")))
+        assertEquals("", store.uiState.value.composerText)
+        smsReply.show("")
+        val stale = requireNotNull(offer())
+        val draft = "A local SMS draft"
+        val interrupted = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), stale.id("Text message"), ScreenInput.Fill(draft))
+        }
+        assertEquals(draft, store.uiState.value.composerText)
+        store.updateComposer("Owner changed the reply")
+        store.updateComposer(draft)
+        smsReply.show(draft)
+        assertNull(interrupted.await())
+        val fresh = requireNotNull(offer())
+        val finalText = "A drawn SMS reply"
+        val writingSms = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(fresh.id("Text message"), ScreenInput.Fill(finalText))
+        }
+        assertFalse(writingSms.isCompleted)
+        smsReply.show(finalText)
+        assertTrue(writingSms.await())
+        assertEquals(sms.id to finalText, store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        assertEquals(markedBeforeSmsFill, provider.markedReadThreads)
         assertEquals(originalThreads.map { it.messages }, store.uiState.value.threads.map { it.messages })
         assertTrue(provider.carrierSent.isEmpty())
 
         store.openThread(originalThreads.first { it.isVerificationOtp }.id)
         assertNull(offer())
         assertFalse(perform(text.id("Text message"), ScreenInput.Fill("No verification draft")))
+    }
+
+    private class ReplyDrawing(thread: MessageThread, private val mounts: MessagesScreenMounts) {
+        private var text: String? = null
+        private val field = MountedMessageReply(thread.id, thread.transport, null) { text }
+
+        fun show(value: String?) {
+            text = value
+            mounts.reply(DrawnMessageReply(field))
+        }
+
+        fun retire() = mounts.retireReply(field)
     }
 
     @Test

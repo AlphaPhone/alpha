@@ -617,11 +617,13 @@ draws. The screen offer and the context of that opening share no sender,
 address, thread identifier or message content. Verification conversations
 stay hidden. Back from that opening confirms after the conversation
 closes and the same filtered list draws again.
-A conversation offers Back and its Text message or RCS message field.
+A conversation offers Back and its own fully visible Text message or RCS message field.
 Both require review because leaving or replacing the draft can discard
-unsent text. The review shows what the owner asked to fill. The phone fills
-only the current draft after approval. The attachment sheet, a different
-dialog, or a verification-code conversation withholds the whole offer.
+unsent text. The review shows what the owner asked to fill. After approval,
+the fill confirms when that same reply field draws the exact requested text,
+including line breaks. It leaves the reply unsent and the phone's messages
+unchanged. The attachment sheet, a different dialog, or a verification-code
+conversation withholds the whole offer.
 It shares no address, typed value, conversation content, attachment, or send
 control.
 The packaged WebView Notes app can report the visible list heading and its public header

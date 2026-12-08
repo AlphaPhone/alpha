@@ -436,7 +436,20 @@ class MessagesStore(
     }
 
     fun updateComposer(text: String) {
-        _uiState.update { it.copy(composerText = text) }
+        replaceComposer(text)
+    }
+
+    internal fun replaceComposer(
+        text: String,
+        expected: MessagesUiState? = null,
+        stillDrawn: () -> Boolean = { true },
+    ): MessagesUiState? {
+        while (true) {
+            val before = _uiState.value
+            if ((expected != null && before !== expected) || !stillDrawn()) return null
+            val after = if (before.composerText == text) before else before.copy(composerText = text)
+            if (_uiState.compareAndSet(before, after)) return after
+        }
     }
 
     fun dismissDigest() {

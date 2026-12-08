@@ -75,6 +75,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -619,8 +620,10 @@ private fun ConversationThreadScreen(
                 }
                 MessageComposerBar(
                     value = composerText,
+                    thread = thread,
+                    readVisit = readVisit,
+                    mounts = mounts,
                     attachModifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, it.fullyVisible()) },
-                    transport = thread.transport,
                     onValueChange = onComposerChange,
                     onAttachClick = { onAttachSheetChange(true) },
                     onSend = onSendMessage,
@@ -842,12 +845,31 @@ private fun MessageBubbleItem(
 @Composable
 private fun MessageComposerBar(
     value: String,
+    thread: MessageThread,
+    readVisit: ReadConversationVisit?,
+    mounts: MessagesScreenMounts,
     attachModifier: Modifier,
-    transport: MessageTransportKind,
     onValueChange: (String) -> Unit,
     onAttachClick: () -> Unit,
     onSend: () -> Unit,
 ) {
+    val transport = thread.transport
+    val view = LocalView.current
+    val currentValue by rememberUpdatedState(value)
+    val layout = remember(thread.id, transport, readVisit, view) {
+        MessageReplyLayout(thread.id, transport, readVisit, view) { currentValue }
+    }
+    fun reportReply() {
+        if (layout.attached) mounts.reply(DrawnMessageReply(layout.mount))
+    }
+    DisposableEffect(layout, mounts) {
+        layout.attached = true
+        onDispose {
+            layout.attached = false
+            mounts.retireReply(layout.mount)
+        }
+    }
+    SideEffect { reportReply() }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
@@ -896,7 +918,10 @@ private fun MessageComposerBar(
                         if (value.isEmpty()) {
                             Text(
                                 text = transport.composerLabel,
-                                modifier = Modifier.clearAndSetSemantics {},
+                                modifier = Modifier.clearAndSetSemantics {}.onGloballyPositioned {
+                                    layout.placeholder = it
+                                    reportReply()
+                                },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -906,6 +931,10 @@ private fun MessageComposerBar(
                         BasicTextField(
                             value = value,
                             onValueChange = onValueChange,
+                            onTextLayout = {
+                                layout.laidOutText = it.layoutInput.text.text
+                                reportReply()
+                            },
                             maxLines = 4,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -915,7 +944,12 @@ private fun MessageComposerBar(
                             keyboardActions = KeyboardActions(
                                 onSend = { if (value.isNotBlank()) onSend() },
                             ),
-                            modifier = Modifier.fillMaxWidth().semantics { contentDescription = transport.composerLabel },
+                            modifier = Modifier.fillMaxWidth()
+                                .onGloballyPositioned {
+                                    layout.field = it
+                                    reportReply()
+                                }
+                                .semantics { contentDescription = transport.composerLabel },
                         )
                     }
 
@@ -1044,6 +1078,25 @@ private class ReadThreadLayout(visit: ReadConversationVisit, view: View, hasDraw
     val back = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
     val body = MessageControlLayout(view, { !it.boundsInWindow().isEmpty && hasDrawnMessages() }) { attached }
     val mount = MountedReadThread(visit, back.mount, body.mount)
+}
+
+private class MessageReplyLayout(
+    threadId: String,
+    transport: MessageTransportKind,
+    visit: ReadConversationVisit?,
+    view: View,
+    currentValue: () -> String,
+) {
+    var attached = false
+    var field: LayoutCoordinates? = null
+    var placeholder: LayoutCoordinates? = null
+    var laidOutText: String? = null
+    val mount = MountedMessageReply(threadId, transport, visit) {
+        laidOutText?.takeIf { text ->
+            attached && view.isAttachedToWindow && view.isShown && text == currentValue() &&
+                field?.fullyVisible() == true && (text.isNotEmpty() || placeholder?.fullyVisible() == true)
+        }
+    }
 }
 
 private class NewChatLayout(visit: NewChatVisit, private val view: View) {

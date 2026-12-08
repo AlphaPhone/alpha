@@ -44,6 +44,14 @@ internal class MountedReadThread(
     val back: MountedMessageControl,
     val body: MountedMessageControl,
 )
+internal class MountedMessageReply(
+    val threadId: String,
+    val transport: MessageTransportKind,
+    val readVisit: ReadConversationVisit?,
+    val drawnText: () -> String?,
+)
+internal data class DrawnMessageReply(val mount: MountedMessageReply, val text: String? = mount.drawnText())
+
 internal data class DrawnReadThread(
     val mount: MountedReadThread,
     val backDrawn: Boolean = mount.back.stillDrawn(),
@@ -74,6 +82,7 @@ internal data class DrawnNewChat(
 
 internal data class MessageScreenAnchors(
     val composer: String? = null,
+    val reply: DrawnMessageReply? = null,
     val attachment: MessageAttachmentVisit? = null,
     val list: DrawnMessageList? = null,
     val foreground: MessagesForegroundVisit? = null,
@@ -100,6 +109,14 @@ internal class MessagesScreenMounts {
 
     fun composer(threadId: String, visible: Boolean) {
         drawn.update { it.copy(composer = if (visible) threadId else it.composer.takeUnless { id -> id == threadId }) }
+    }
+
+    fun reply(reply: DrawnMessageReply) {
+        drawn.update { it.copy(reply = reply) }
+    }
+
+    fun retireReply(mount: MountedMessageReply) {
+        drawn.update { it.copy(reply = it.reply.takeUnless { previous -> previous?.mount === mount }) }
     }
 
     fun attachment(visit: MessageAttachmentVisit, visible: Boolean) {
@@ -179,11 +196,12 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
                     uiState.value.activeThreadId == null
                 }
             })
-            add(ScreenControl.Field(thread.transport.composerLabel) { value ->
-                updateComposer(value)
-                val written = uiState.value
-                written.activeThreadId == thread.id && written.composerText == value
-            })
+            val reply = anchors.reply
+            if (reply != null && foreground != null && reply.mount.eligible(state, anchors) && reply.shows(state.composerText)) {
+                add(ScreenControl.Field(thread.transport.composerLabel, multiline = true) { value ->
+                    fillDrawnMessageReply(state, reply.mount, foreground, value, mounts)
+                })
+            }
             if (anchors.composer == thread.id) {
                 add(ScreenControl.Button(MESSAGES_ATTACH_LABEL) { changeAttachmentView(state, mounts, true) })
             }
@@ -228,6 +246,39 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
             }
         }
     })
+}
+
+private fun MountedMessageReply.eligible(state: MessagesUiState, anchors: MessageScreenAnchors): Boolean {
+    val thread = state.activeThread ?: return false
+    return thread.id == threadId && thread.transport == transport && state.readConversationVisit === readVisit &&
+        state.newChatDraft == null && state.attachmentVisit == null && anchors.newChat == null &&
+        anchors.attachment == null && !MessagesOrganizer.looksLikeSensitiveOtp(thread) &&
+        (readVisit == null || anchors.readThread?.let { it.mount.visit === readVisit && it.stillDrawn() } == true)
+}
+
+private fun DrawnMessageReply.shows(expected: String): Boolean =
+    text == expected && mount.drawnText() == expected
+
+private suspend fun MessagesStore.fillDrawnMessageReply(
+    before: MessagesUiState,
+    field: MountedMessageReply,
+    foreground: MessagesForegroundVisit,
+    value: String,
+    mounts: MessagesScreenMounts,
+): Boolean? {
+    fun reply(state: MessagesUiState, anchors: MessageScreenAnchors): DrawnMessageReply? =
+        anchors.reply?.takeIf { it.mount === field && anchors.foreground === foreground && field.eligible(state, anchors) }
+
+    val written = replaceComposer(value, before) {
+        reply(before, mounts.drawn.value)?.shows(before.composerText) == true
+    } ?: return false
+    fun receipt(state: MessagesUiState, anchors: MessageScreenAnchors): Boolean? {
+        if (state !== written) return false
+        val drawn = reply(state, anchors) ?: return false
+        return true.takeIf { drawn.shows(value) }
+    }
+    val settled = combine(uiState, mounts.drawn, ::receipt).first { it != null }
+    return true.takeIf { settled == true && receipt(uiState.value, mounts.drawn.value) == true }
 }
 
 private suspend fun MessagesStore.openDrawnReadThread(
