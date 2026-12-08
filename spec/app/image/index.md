@@ -185,29 +185,30 @@ pure def lawAHeadlessCoreKeepsEveryAccessButHome(access: Access): bool =
 
 ### Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core
 
-Android gives the Home role no default: it falls to the one Home activity
-of the highest intent-filter priority, and to no app at all when two share
-that priority, which shows the owner a chooser of Home apps. Setup's own
-Home activity, Provision's, which is also a setup wizard activity, outranks
-the others until setup is done and Provision disables itself. Alpha's Home
-activity has priority 0, as stock Quickstep's has upstream; Pixel release
-v1435 tied them and showed the chooser after setup. So
-every Pixel image lowers Quickstep's Home filter to -1, as one of the
-reviewed platform patches, and Quickstep stays installed for recents and as
-a Home the owner can choose. The launcher check of a built product reads
-every Home activity it installs and refuses the product unless Home falls,
-after setup, to the core's Home app: Alpha's core, or Launcher3 when the
-core is headless.
+Android queries the built product for enabled activities and aliases that match
+MAIN, HOME and DEFAULT without data. Each component is one result, even when
+two filters on that component match. The package that handles the Settings
+intent is excluded. The highest-priority component must be unique and
+exported. Two distinct components at that priority leave Home undecided,
+even when they belong to the same app.
+
+On a fresh image the unique Home must be Provision's DefaultActivity, which
+also handles setup. When that component disables itself, the unique Home must
+be Alpha, or Launcher3 if the core is headless. A setup category on another
+component does not remove it. The check refuses a product whose relevant
+manifest settings or filter priorities it cannot resolve. The Pixel patch
+lowers Quickstep to -1. It remains available as an owner's choice.
 
 ```quint
-type HomeOwner = CoreHome | StockLauncher3 | OtherHome
-type HomeCandidate = { owner: HomeOwner, priority: int, setup: bool }
-
-pure def homeAfterSetup(candidates: List[HomeCandidate]): List[HomeCandidate] = candidates.select(c => not(c.setup))
+type HomeOwner = ProvisionHome | CoreHome | StockLauncher3 | OtherHome
+type HomeCandidate = { owner: HomeOwner, priority: int, exported: bool }
 
 pure def homeFallsTo(candidates: List[HomeCandidate], owner: HomeOwner): bool =
-  homeAfterSetup(candidates).some(c => c.owner == owner
-    and homeAfterSetup(candidates).select(d => d.priority >= c.priority).length() == 1)
+  candidates.some(c => c.owner == owner and c.exported
+    and candidates.select(d => d.priority >= c.priority).length() == 1)
+
+pure def homeAfterSetup(candidates: List[HomeCandidate]): List[HomeCandidate] =
+  candidates.select(c => c.owner != ProvisionHome)
 
 pure def expectedHome(core: CoreShape): HomeOwner = if (core == HeadlessCore) StockLauncher3 else CoreHome
 ```

@@ -16,7 +16,7 @@ import {
 import { Data, Effect, Schema } from "effect";
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
 import {
-  alphaChannel, alphaPrivileged, channelIsAlphas, coreAccess, coreAdmitted, expectedHome, firstBootGrants, grantsAdmitted, homeFallsTo, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
+  alphaChannel, alphaPrivileged, channelIsAlphas, coreAccess, coreAdmitted, expectedHome, firstBootGrants, grantsAdmitted, homeAfterSetup, homeFallsTo, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
   readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type HomeCandidate, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
@@ -695,7 +695,11 @@ function writeHeadlessCoreProvisioning(output: string, packageName: string, auto
     "\nalpha_core_provisioning_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/core-provisioning\nPRODUCT_PACKAGE_OVERLAYS += $(alpha_core_provisioning_dir)/overlay\n");
 }
 
-const coreShapeOf = (manifestTree: string): CoreShape => manifestTree.includes("android.intent.category.HOME") ? "HomeCore" : "HeadlessCore";
+const coreShapeOf = (manifestTree: string): CoreShape => {
+  const manifest = parseXmlTree(manifestTree, { decodeAttribute: parseAaptAttributeValue }).children.find((node) => node.name === "manifest");
+  const app = manifest?.children.find((node) => node.name === "application");
+  return app?.children.some((node) => (node.name === "activity" || node.name === "activity-alias") && node.children.some(homeFilter)) ? "HomeCore" : "HeadlessCore";
+};
 
 /** What every stage provisions for Alpha's launcher: Home, the assistant (the Sense listener's entry on a listener image, Alpha's voice interaction otherwise), Autofill, all-files access, the phone and messages handlers, and a lock screen left to the system. */
 const launcherProvisioning = (listener: boolean) => ({
@@ -741,35 +745,98 @@ const builtLauncherProblems = (options: { readonly out: string; readonly apk: st
       }
     }
   };
-  const homes = yield* builtHomeActivities(out, aapt2, launcher.packageName);
-  const home = homeFallsTo(homes.map(({ candidate }) => candidate), expectedHome(core)) ? []
-    : [`after setup the built product's Home would not fall to ${expectedHome(core)} alone: ${homes.map(({ component, candidate }) => `${component} priority ${candidate.priority}${candidate.setup ? " (setup)" : ""}`).join(", ") || "no Home activity"}`];
+  const home = yield* builtHomeProblems(out, aapt2, launcher.packageName, core);
   return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...home];
 });
 
 const APP_PARTITIONS = ["system", "system_ext", "product", "vendor", "odm"];
 const STOCK_LAUNCHER3 = "com.android.launcher3";
+const PROVISION_HOME = "com.android.provision/com.android.provision.DefaultActivity";
+const MAIN = "android.intent.action.MAIN";
+const HOME = "android.intent.category.HOME";
+const DEFAULT = "android.intent.category.DEFAULT";
+const SETUP = "android.intent.category.SETUP_WIZARD";
+const SETTINGS = "android.settings.SETTINGS";
+type ManifestElement = ReturnType<typeof parseXmlTree>;
 
-/** Every MAIN/HOME/DEFAULT activity the built product installs, read from each app's compiled manifest, as Android's Home role weighs it (spec/app/image/index.md, "Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core"). */
-const builtHomeActivities = (out: string, aapt2: string, packageName: string) => attempt(() => {
+const named = (filter: ManifestElement, tag: string, name: string) =>
+  filter.children.some((child) => child.name === tag && child.attrs.name === name);
+
+const homeFilter = (filter: ManifestElement) =>
+  filter.name === "intent-filter" && named(filter, "action", MAIN) && named(filter, "category", HOME) && named(filter, "category", DEFAULT);
+
+const componentName = (pkg: string, name: string) =>
+  `${pkg}/${name.startsWith(".") ? pkg + name : name.includes(".") ? name : `${pkg}.${name}`}`;
+
+/** Reads the two empty-data intents used by Android's Home role from the installed manifests. */
+const builtHomeProblems = (out: string, aapt2: string, packageName: string, core: CoreShape) => attempt(() => {
+  const homes = new Map<string, { pkg: string; candidate: HomeCandidate }>();
+  const settings = new Map<string, { pkg: string; exported: boolean }>();
+  const problems: string[] = [];
   const apks = APP_PARTITIONS.flatMap((partition) => ["app", "priv-app"].map((kind) => join(out, partition, kind))).filter((directory) => existsSync(directory))
     .flatMap((directory) => readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory()).flatMap((module) =>
       readdirSync(join(directory, module.name)).filter((file) => file.endsWith(".apk")).map((file) => join(directory, module.name, file)))).sort();
-  return apks.flatMap((apk) => {
+  for (const apk of apks) {
     const tree = parseXmlTree(execFileSync(aapt2, ["dump", "xmltree", "--file", "AndroidManifest.xml", apk], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }), { decodeAttribute: parseAaptAttributeValue });
     const manifest = tree.children.find((node) => node.name === "manifest");
-    const pkg = manifest?.attrs.package ?? "";
-    const owner = pkg === packageName ? "CoreHome" : pkg === STOCK_LAUNCHER3 ? "StockLauncher3" : "OtherHome";
-    const activities = manifest?.children.find((node) => node.name === "application")?.children
-      .filter((node) => (node.name === "activity" || node.name === "activity-alias") && node.attrs.enabled !== "false") ?? [];
-    return activities.flatMap((activity) => activity.children.filter((filter) => {
-      const named = (tag: string, name: string) => filter.children.some((child) => child.name === tag && child.attrs.name === name);
-      return filter.name === "intent-filter" && named("action", "android.intent.action.MAIN") && named("category", "android.intent.category.HOME") && named("category", "android.intent.category.DEFAULT");
-    }).map((filter) => ({
-      component: `${pkg}/${(activity.attrs.name ?? "").startsWith(".") ? pkg : ""}${activity.attrs.name ?? ""}`,
-      candidate: { owner, priority: Number(filter.attrs.priority ?? "0") | 0, setup: filter.children.some((child) => child.name === "category" && child.attrs.name === "android.intent.category.SETUP_WIZARD") } satisfies HomeCandidate,
-    })));
-  });
+    const pkg = manifest?.attrs.package;
+    const app = manifest?.children.find((node) => node.name === "application");
+    if (!pkg) {
+      problems.push(`cannot read the installed package name in ${apk}`);
+      continue;
+    }
+    if (!app || app.attrs.enabled === "false") continue;
+    for (const activity of app.children.filter((node) => node.name === "activity" || node.name === "activity-alias")) {
+      if (activity.attrs.enabled === "false") continue;
+      const component = componentName(pkg, activity.attrs.name ?? "");
+      const unsupported = (field: string) => problems.push(`cannot resolve ${component} for Home: ${field}`);
+      for (const filter of activity.children.filter((node) => node.name === "intent-filter")) {
+        const isHome = homeFilter(filter);
+        const isSettings = named(filter, "action", SETTINGS) && named(filter, "category", DEFAULT);
+        if (!isHome && !isSettings) continue;
+        const data = filter.children.filter((child) => child.name === "data");
+        if (data.some((child) => child.attrs.scheme || child.attrs.mimeType)) continue;
+        if (data.some((child) => child.attrs.mimeGroup) || filter.children.some((child) => child.name === "uri-relative-filter-group")) {
+          unsupported("conditional intent data");
+          continue;
+        }
+        if (!activity.attrs.name || [app, activity, filter].some((node) => node.attrs.featureFlag !== undefined)
+          || [app, activity].some((node) => node.attrs.enabled !== undefined && node.attrs.enabled !== "true")
+          || (activity.attrs.exported !== "true" && activity.attrs.exported !== "false")) {
+          unsupported("unresolved activity name, enabled state, feature flag or exported state");
+          continue;
+        }
+        const exported = activity.attrs.exported === "true";
+        if (isSettings) settings.set(component, { pkg, exported });
+        if (!isHome) continue;
+        const raw = filter.attrs.priority ?? "0";
+        const priority = Number(raw);
+        if (!/^-?\d+$/.test(raw) || !Number.isInteger(priority) || priority <= -2147483648 || priority > 2147483647
+          || (priority > 0 && component !== PROVISION_HOME && filter.children.some((child) => child.name === "action" && ["android.intent.action.SEND", "android.intent.action.SENDTO", "android.intent.action.SEND_MULTIPLE", "android.intent.action.VIEW"].includes(child.attrs.name ?? "")))) {
+          unsupported(`unsupported Home filter priority ${raw}`);
+          continue;
+        }
+        const effective = basename(dirname(dirname(apk))) === "priv-app" ? priority : Math.min(priority, 0);
+        if (component === PROVISION_HOME && (!named(filter, "category", SETUP) || activity.name !== "activity")) {
+          unsupported("Provision's Home is not its setup activity");
+          continue;
+        }
+        const owner = component === PROVISION_HOME ? "ProvisionHome" : pkg === packageName ? "CoreHome" : pkg === STOCK_LAUNCHER3 ? "StockLauncher3" : "OtherHome";
+        const prior = homes.get(component);
+        if (prior !== undefined && prior.candidate.priority !== effective) unsupported("matching filters have different effective priorities");
+        homes.set(component, { pkg, candidate: { owner, exported, priority: effective } });
+      }
+    }
+  }
+  const [handler] = settings.values();
+  if (settings.size !== 1 || !handler?.exported) problems.push(`cannot identify the unique exported Settings handler: ${[...settings.keys()].join(", ") || "none"}`);
+  if (problems.length) return problems;
+  const eligible = [...homes].filter(([, { pkg }]) => pkg !== handler?.pkg);
+  const candidates = eligible.map(([, { candidate }]) => candidate);
+  const observed = eligible.map(([component, { candidate }]) => `${component} priority ${candidate.priority}`).join(", ") || "no Home activity";
+  if (!homeFallsTo(candidates, "ProvisionHome")) problems.push(`before setup the built product's Home would not fall to Provision alone: ${observed}`);
+  if (!homeFallsTo(homeAfterSetup(candidates), expectedHome(core))) problems.push(`after setup the built product's Home would not fall to ${expectedHome(core)} alone: ${observed}`);
+  return problems;
 });
 
 /** Refuses a stage whose launcher would not be a privileged product app holding everything it asks for. */

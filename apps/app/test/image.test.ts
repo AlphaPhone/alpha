@@ -434,19 +434,49 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     resourceApk("system/priv-app/SettingsProvider/SettingsProvider.apk", `<manifest package="example.settings" />\n`, { "integer/def_location_mode": "0" });
     resourceApk("product/overlay/framework-res__stallion__auto_generated_rro_product.apk", overlay("framework", "android", 1), alpha);
     resourceApk("product/overlay/SettingsProvider__stallion__auto_generated_rro_product.apk", overlay("settings", "com.android.providers.settings", 1), { "integer/def_location_mode": "3" });
-    const home = (to: string, pkg: string, priority?: number, setup = false) => resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">\n    <application>\n        <activity android:name=".Home" android:exported="true">\n            <intent-filter${priority === undefined ? "" : ` android:priority="${priority}"`}>\n                <action android:name="android.intent.action.MAIN" />\n                <category android:name="android.intent.category.HOME" />\n                <category android:name="android.intent.category.DEFAULT" />\n${setup ? `                <category android:name="android.intent.category.SETUP_WIZARD" />\n` : ""}            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n`, {});
+    const declares = (to: string, pkg: string, activities: string, appAttributes = "") =>
+      resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}"><application ${appAttributes}>${activities}</application></manifest>`, {});
+    const filter = (action: string, categories: string[], priority = 0, data = "") =>
+      `<intent-filter android:priority="${priority}"><action android:name="${action}" />${categories.map((name) => `<category android:name="android.intent.category.${name}" />`).join("")}${data}</intent-filter>`;
+    const activity = (name: string, filters: string, attributes = 'android:exported="true"') =>
+      `<activity android:name="${name}" ${attributes}>${filters}</activity>`;
+    const home = (priority = 0) => filter("android.intent.action.MAIN", ["HOME", "DEFAULT"], priority);
     const quickstep = "system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
-    home("product/priv-app/AlphaPhone/AlphaPhone.apk", ALPHA);
-    copyFileSync(join(out, "product/priv-app/AlphaPhone/AlphaPhone.apk"), held.apk);
-    home("system_ext/priv-app/Provision/Provision.apk", "com.android.provision", 1, true);
-    home("system_ext/priv-app/Settings/Settings.apk", "com.android.settings", -1000);
-    home(quickstep, "com.android.launcher3", -1);
+    const alphaApk = "product/priv-app/AlphaPhone/AlphaPhone.apk";
+    const provision = "system_ext/priv-app/Provision/Provision.apk";
+    const stock = (filters: string) => declares(quickstep, "com.android.launcher3", activity(".Home", filters));
+    const core = (activities: string, attributes = "") => {
+      declares(alphaApk, ALPHA, activities, attributes);
+      copyFileSync(join(out, alphaApk), held.apk);
+    };
+    const setup = (priority: number) => declares(provision, "com.android.provision",
+      activity("DefaultActivity", filter("android.intent.action.MAIN", ["HOME", "DEFAULT", "SETUP_WIZARD"], priority)));
+    core(activity(".Home", home() + home()));
+    setup(1);
+    declares("system_ext/priv-app/Settings/Settings.apk", "example.actualsettings",
+      activity(".Settings", filter("android.settings.SETTINGS", ["DEFAULT"])) + activity(".FallbackHome", home(5)));
+    const decoy = "system/app/OtherHome/OtherHome.apk";
+    declares(decoy, "com.android.settings", activity(".Home", filter("android.intent.action.MAIN", ["HOME", "DEFAULT"], 10, '<data android:scheme="https" />')));
+    stock(home(-1));
     const built = () => check(held, "--out", out, "--aapt2", tools.aapt2);
+    const refused = async (problem: string) => expect(await built()).toMatchObject({ ok: false, problems: expect.arrayContaining([expect.stringContaining(problem)]) });
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
-    // spec/app/image/index.md, "Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core": stock Quickstep at Alpha's priority, as on Pixel release v1435, leaves Home to the chooser
-    home(quickstep, "com.android.launcher3");
-    expect(await built()).toMatchObject({ ok: false, problems: [`after setup the built product's Home would not fall to CoreHome alone: ${ALPHA}/${ALPHA}.Home priority 0, com.android.launcher3/com.android.launcher3.Home priority 0, com.android.provision/com.android.provision.Home priority 1 (setup), com.android.settings/com.android.settings.Home priority -1000`] });
-    home(quickstep, "com.android.launcher3", -1);
+    stock(home());
+    await refused("after setup");
+    stock(home(-1));
+    setup(0);
+    await refused("before setup");
+    setup(1);
+    core(activity(".Home", home()) + activity(".Other", home()));
+    await refused("after setup");
+    core(activity(".Home", home()), 'android:enabled="false"');
+    await refused("after setup");
+    core(activity(".Home", home(), 'android:exported="false"'));
+    await refused("after setup");
+    core(activity(".Home", home()));
+    declares(decoy, "com.android.settings", activity(".Home", filter("android.intent.action.MAIN", ["HOME", "DEFAULT", "SETUP_WIZARD"], 5)));
+    await refused("after setup");
+    declares(decoy, "com.android.settings", activity(".Home", home(5), 'android:enabled="false" android:exported="true"'));
     resourceApk("product/overlay/PixelConfigOverlayCommon.apk", overlay("pixel", "android", 8), { config_defaultDialer: "com.google.android.dialer" });
     expect(await built()).toMatchObject({ ok: false, problems: [`the built product's string/config_defaultDialer is "com.google.android.dialer" from /product/overlay/PixelConfigOverlayCommon.apk, not Alpha`] });
   });
@@ -2649,6 +2679,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       "  E: manifest (line=1)",
       `    A: package="${ALPHA}" (Raw: "${ALPHA}")`,
       ...launcherRequests.flatMap((name) => ["    E: uses-permission (line=2)", `      A: android:name(0x01010003)="${name}" (Raw: "${name}")`]),
+      "    E: queries (line=3)",
+      "      E: intent (line=3)",
+      "        E: category (line=3)",
+      '          A: android:name(0x01010003)="android.intent.category.HOME" (Raw: "android.intent.category.HOME")',
       "    E: application (line=3)",
       "      A: android:debuggable(0x0101000f)=(type 0x12)0xffffffff",
       "      E: activity (line=4)",
