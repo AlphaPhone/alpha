@@ -481,11 +481,14 @@ pure def setMode(s: Camera, mode: Mode, by: Actor): Camera = { ...s, mode: mode,
 The switch is named by the lens a press shows, "Switch to front camera" or
 "Switch to back camera", so the owner, a screen reader and Alpha pressing
 it for the owner each know the lens in use without seeing the viewfinder.
+On Android it is offered only when the device list for this preview includes
+the other lens. If the other lens is missing or the list cannot be read, the
+current preview stays available for capture.
 
 ```quint
-pure def canFlip(s: Camera, by: Actor): bool = by == Owner and ready(s) and free(s)
+pure def canFlip(s: Camera, alternate: bool, by: Actor): bool = by == Owner and alternate and ready(s) and free(s)
 
-pure def flip(s: Camera, by: Actor): Done =
+pure def flip(s: Camera, alternate: bool, by: Actor): Done =
   starting(List(StopPreview({ ticket: s.preview })),
     { ...s, lens: if (s.lens == Back) Front else Back, flash: false, flashAuto: false, zoom: oneTime })
 ```

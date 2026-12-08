@@ -5685,6 +5685,27 @@ describe("Browser hit-test", () => {
     expect([world.camera.preview?.direction, prompts, world.camera.photos, world.camera.savedVideos]).toEqual(["back", 0, [], []]);
   }, 30_000);
 
+  it.each(["only the back lens", "no lens inventory"] as const)('Keeps the thin Camera preview with %s (spec/app/camera/index.md, "Story: Frame the shot")', async (inventory) => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    world.camera.microphone = "denied";
+    if (inventory === "only the back lens") world.camera.directions = ["back"];
+    else world.camera.inventoryUnavailable = true;
+    await openOver(fakeWorld(world), only("view:Camera", "notice"), { world, surface: { mode: "app", view: "Camera" } });
+    const shutter = page.getByRole("button", { name: "Take photo", exact: true });
+    const label = "Switch to front camera";
+    await expect.element(shutter).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: label, exact: true })).not.toBeInTheDocument();
+    expect(thinOffer()?.controls.map(({ label }) => label)).not.toContain(label);
+    const working = world.camera.preview;
+    expect(working?.direction).toBe("back");
+    await actThin("Flash on");
+    await expect.element(page.getByRole("radio", { name: "Flash on", exact: true })).toHaveAttribute("aria-checked", "true");
+    await expect.element(shutter).toBeEnabled();
+    expect(world.camera.preview).toBe(working);
+    expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
+  });
+
   it('Returns to the thin Camera viewfinder after the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
