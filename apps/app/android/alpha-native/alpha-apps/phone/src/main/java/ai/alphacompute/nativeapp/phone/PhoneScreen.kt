@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -62,7 +63,8 @@ import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
@@ -73,6 +75,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
@@ -434,7 +437,7 @@ fun PhoneScreen(
     }
 
     uiState.newContactDraft?.let { draft ->
-        AddContactDialog(
+        AddContactBottomSheet(
             draft = draft,
             onChange = { field, value -> onNewContactDraftChange(draft.visit, field, value) },
             onDismiss = { onCloseContactDraft(draft.visit) },
@@ -1760,55 +1763,93 @@ private fun BlockedNumbersBottomSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddContactDialog(
+private fun AddContactBottomSheet(
     draft: NewContactDraft,
     onChange: (NewContactField, String) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
     onRendered: (View) -> Unit,
 ) {
-    AlertDialog(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text(NEW_CONTACT_LABEL) },
-        text = {
-            val view = LocalView.current
-            SideEffect { onRendered(view) }
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = draft.name,
-                    onValueChange = { onChange(NewContactField.NAME, it) },
-                    label = { Text(NewContactField.NAME.label) },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = draft.phone,
-                    onValueChange = { onChange(NewContactField.PHONE, it) },
-                    label = { Text(NewContactField.PHONE.label) },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = draft.label,
-                    onValueChange = { onChange(NewContactField.LABEL, it) },
-                    label = { Text(NewContactField.LABEL.label) },
-                    singleLine = true,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onConfirm,
-                enabled = draft.name.isNotBlank() && draft.phone.isNotBlank(),
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        val view = LocalView.current
+        SideEffect { onRendered(view) }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Save")
+                Text(
+                    text = NEW_CONTACT_LABEL,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Outlined.Close, contentDescription = CANCEL_CONTACT_LABEL)
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(CANCEL_CONTACT_LABEL)
+            OutlinedTextField(
+                value = draft.name,
+                onValueChange = { onChange(NewContactField.NAME, it) },
+                label = { Text(NewContactField.NAME.label) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = draft.phone,
+                onValueChange = { onChange(NewContactField.PHONE, it) },
+                label = { Text(NewContactField.PHONE.label) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = draft.label,
+                onValueChange = { onChange(NewContactField.LABEL, it) },
+                label = { Text(NewContactField.LABEL.label) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(CANCEL_CONTACT_LABEL)
+                }
+                Button(
+                    onClick = onConfirm,
+                    enabled = draft.name.isNotBlank() && draft.phone.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Save")
+                }
             }
-        },
-    )
+        }
+    }
 }
 
 @Composable

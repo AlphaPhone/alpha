@@ -324,6 +324,9 @@ class TelegramApiClient(
                 muteUntil = json.longOrNull("muteUntil") ?: 0L,
                 canPost = json.boolOrNull("canPost") ?: true,
                 lastMessage = json.objectOrNull("lastMessage")?.let(::parseMessage),
+                readOutboxMaxId = json.longOrNull("readOutboxMaxId")
+                    ?: json.longOrNull("read_outbox_max_id")
+                    ?: 0L,
             )
         }
 
@@ -359,6 +362,7 @@ class TelegramApiClient(
                 replyTo = json.longOrNull("replyTo"),
                 editDateSec = json.longOrNull("editDate"),
                 reactions = reactions,
+                read = json.boolOrNull("read") ?: json.boolOrNull("seen"),
             )
         }
 

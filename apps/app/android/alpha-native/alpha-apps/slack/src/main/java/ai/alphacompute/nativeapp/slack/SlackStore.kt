@@ -41,6 +41,9 @@ data class SlackUiState(
     val newDmQuery: String = "",
     val newDmUsers: List<SlackUser> = emptyList(),
     val signOutConfirmOpen: Boolean = false,
+    val channelsCollapsed: Boolean = false,
+    val directMessagesCollapsed: Boolean = false,
+    val workspaceSwitcherOpen: Boolean = false,
     val statusMessage: String? = null,
     val errorBanner: String? = null,
 ) {
@@ -199,7 +202,10 @@ class SlackStore(
     }
 
     suspend fun selectWorkspace(accountId: String) {
-        if (_uiState.value.activeAccountId == accountId) return
+        if (_uiState.value.activeAccountId == accountId) {
+            _uiState.update { it.copy(workspaceSwitcherOpen = false) }
+            return
+        }
         _uiState.update {
             it.copy(
                 activeAccountId = accountId,
@@ -210,11 +216,24 @@ class SlackStore(
                 threadReplies = emptyList(),
                 searchMatches = emptyList(),
                 composerText = "",
+                workspaceSwitcherOpen = false,
                 errorBanner = null,
             )
         }
         refreshConversations()
         refreshDirectory(accountId)
+    }
+
+    fun setWorkspaceSwitcherOpen(open: Boolean) {
+        _uiState.update { it.copy(workspaceSwitcherOpen = open) }
+    }
+
+    fun toggleChannelsCollapsed() {
+        _uiState.update { it.copy(channelsCollapsed = !it.channelsCollapsed) }
+    }
+
+    fun toggleDirectMessagesCollapsed() {
+        _uiState.update { it.copy(directMessagesCollapsed = !it.directMessagesCollapsed) }
     }
 
     suspend fun setSection(section: SlackSection) {

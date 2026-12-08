@@ -144,6 +144,7 @@ data class TelegramMessage(
     val replyTo: Long? = null,
     val editDateSec: Long? = null,
     val reactions: List<TelegramReaction> = emptyList(),
+    val read: Boolean? = null,
 ) {
     val epochMs: Long
         get() = dateSec * 1_000L
@@ -161,12 +162,56 @@ data class TelegramChat(
     val muteUntil: Long = 0L,
     val canPost: Boolean = true,
     val lastMessage: TelegramMessage? = null,
+    val readOutboxMaxId: Long = 0L,
 ) {
     val isMuted: Boolean
         get() = muteUntil > 0L
 
     val isBroadcastChannel: Boolean
         get() = kind.equals("BroadcastChannel", ignoreCase = true)
+
+    val isGroupChat: Boolean
+        get() = kind.equals("GroupChat", ignoreCase = true) || kind.equals("Supergroup", ignoreCase = true)
+}
+
+enum class TelegramReceiptState {
+    NONE,
+    SENT,
+    READ,
+}
+
+object TelegramReceiptResolver {
+    fun resolveForMessage(
+        message: TelegramMessage,
+        chat: TelegramChat? = null,
+        conversationMessages: List<TelegramMessage> = emptyList(),
+    ): TelegramReceiptState {
+        if (!message.out) return TelegramReceiptState.NONE
+        if (message.read == true) return TelegramReceiptState.READ
+        if (message.read == false) return TelegramReceiptState.SENT
+        if (chat != null && chat.readOutboxMaxId > 0L) {
+            return if (message.id <= chat.readOutboxMaxId) {
+                TelegramReceiptState.READ
+            } else {
+                TelegramReceiptState.SENT
+            }
+        }
+        val peerRepliedAfter = conversationMessages.any { !it.out && it.id > message.id }
+        return if (peerRepliedAfter) TelegramReceiptState.READ else TelegramReceiptState.SENT
+    }
+
+    fun resolveForChatList(chat: TelegramChat): TelegramReceiptState {
+        val last = chat.lastMessage ?: return TelegramReceiptState.NONE
+        return resolveForMessage(message = last, chat = chat)
+    }
+
+    fun findReplyTarget(messages: List<TelegramMessage>, replyToId: Long?): TelegramMessage? {
+        if (replyToId == null || replyToId <= 0L) return null
+        return messages.firstOrNull { it.id == replyToId }
+    }
+
+    fun unreadChatCount(chats: List<TelegramChat>): Int =
+        chats.count { it.unread > 0 }
 }
 
 data class TelegramProposal(

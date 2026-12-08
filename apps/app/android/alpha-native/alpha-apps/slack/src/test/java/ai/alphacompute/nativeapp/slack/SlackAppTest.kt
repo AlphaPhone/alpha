@@ -337,4 +337,66 @@ class SlackAppTest {
         assertTrue(store.uiState.value.accounts.isEmpty())
         assertTrue(store.uiState.value.conversations.isEmpty())
     }
+
+    @Test
+    fun channelGroupingWorkspaceMonogramAndThreadPresentationWorkCorrectly() = runTest {
+        assertEquals("AC", SlackTextFormatter.workspaceMonogram("Acme"))
+        assertEquals("AN", SlackTextFormatter.workspaceMonogram("Alpha NEXT"))
+        assertEquals("SL", SlackTextFormatter.workspaceMonogram("   "))
+
+        val conversations = listOf(
+            SlackConversation(id = "C1", kind = "channel", name = "design", title = "design", topic = "UI", unread = 2, mentions = 1),
+            SlackConversation(id = "C2", kind = "private", name = "exec", title = "exec", unread = 1),
+            SlackConversation(id = "D1", kind = "direct", name = "ana", title = "Ana Lima", unread = 3),
+            SlackConversation(id = "G1", kind = "group", name = "mpdm-ana--sam-1", title = "mpdm-ana--sam-1", unread = 0),
+        )
+        val allGroups = SlackChannelGrouping.partition(conversations, SlackSection.ALL)
+        assertEquals(listOf("C1", "C2"), allGroups.channels.map { it.id })
+        assertEquals(listOf("D1", "G1"), allGroups.directMessages.map { it.id })
+        assertEquals(3, allGroups.channelsUnread)
+        assertEquals(3, allGroups.directMessagesUnread)
+
+        val channelsOnly = SlackChannelGrouping.partition(conversations, SlackSection.CHANNELS)
+        assertEquals(2, channelsOnly.channels.size)
+        assertTrue(channelsOnly.directMessages.isEmpty())
+
+        val directOnly = SlackChannelGrouping.partition(conversations, SlackSection.DIRECT)
+        assertTrue(directOnly.channels.isEmpty())
+        assertEquals(2, directOnly.directMessages.size)
+
+        val filtered = SlackChannelGrouping.partition(conversations, SlackSection.ALL, searchQuery = "ui")
+        assertEquals(listOf("C1"), filtered.channels.map { it.id })
+        assertTrue(filtered.directMessages.isEmpty())
+
+        val parent = SlackMessage(ts = "1700000002.000100", user = "U2", userName = "ana", text = "Parent")
+        val reply = SlackMessage(ts = "1700000003.000100", user = "U1", userName = "nubs", text = "Reply", threadTs = parent.ts)
+        val presentation = SlackChannelGrouping.buildThreadPresentation(
+            activeThreadTs = parent.ts,
+            channelMessages = listOf(parent),
+            threadReplies = listOf(parent, reply),
+        )
+        assertEquals(parent.ts, presentation.parent?.ts)
+        assertEquals(listOf(reply.ts), presentation.replies.map { it.ts })
+        assertEquals(1, presentation.replyCount)
+
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val client = BinderResidentAgentClient(probe, "slack-sections")
+        client.connect()
+        val store = SlackStore(SlackApiClient(client))
+        store.refreshAll()
+
+        assertFalse(store.uiState.value.channelsCollapsed)
+        assertFalse(store.uiState.value.directMessagesCollapsed)
+        assertFalse(store.uiState.value.workspaceSwitcherOpen)
+
+        store.toggleChannelsCollapsed()
+        store.toggleDirectMessagesCollapsed()
+        store.setWorkspaceSwitcherOpen(true)
+        assertTrue(store.uiState.value.channelsCollapsed)
+        assertTrue(store.uiState.value.directMessagesCollapsed)
+        assertTrue(store.uiState.value.workspaceSwitcherOpen)
+
+        store.selectWorkspace("T1")
+        assertFalse(store.uiState.value.workspaceSwitcherOpen)
+    }
 }
