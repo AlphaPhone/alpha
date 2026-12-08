@@ -2,7 +2,7 @@
 import { expect, it } from "vitest";
 import { attachCoreScreen } from "../src/assistant/core-screen.vibe";
 import { fresh } from "../src/platform/preferenceDocuments.vibe";
-import { createResidentConversation, elizaOwner, onScreen } from "./eliza/conversation.ts";
+import { createResidentConversation, elizaOwner, mountCoreScreen, onScreen } from "./eliza/conversation.ts";
 import { forward } from "./eliza/forward.ts";
 import { plugIn } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
@@ -21,13 +21,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let lease = "";
   let layout = "Grid view";
   let search = "";
-  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" | "launcher" | "phone-use-hud" = "notes";
+  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" = "notes";
   let notesEditor = false;
-  let appDrawer = false;
-  let digestOpen = false;
-  let launcherSearch = "";
-  let launcherLayer = "launcher-home-menu";
-
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
   const draftThrough = {
@@ -87,13 +82,6 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
             { role: "option", label: "Prompts" },
             { role: "option", label: "All types" },
           ],
-        } : view === "launcher" ? {
-          view, layer: launcherLayer, revision: actions.length + 1, lease, actionable: [0],
-          controls: appDrawer ? [{ role: "field", label: "Search apps" }] : [{ role: "button", label: "Apps list" }],
-        } : view === "phone-use-hud" ? {
-          view, layer: digestOpen ? "phone-use-hud-digest" : "phone-use-hud-phone",
-          revision: actions.length + 1, lease, actionable: [0],
-          controls: [{ role: "button", label: digestOpen ? "Phone Use" : "Digest" }],
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: activeDraft.label, consequence: "destructive" }],
@@ -109,14 +97,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         if (asked.lease !== lease) return Promise.resolve({ applied: false });
         actions.push(asked);
         lease = "";
-        if (view === "launcher" && !appDrawer && asked.role === "button" && asked.label === "Apps list") {
-          appDrawer = true;
-          launcherLayer = "launcher-apps";
-        } else if (view === "launcher" && appDrawer && asked.role === "field" && asked.label === "Search apps" && asked.value !== undefined) {
-          launcherSearch = asked.value;
-        } else if (view === "phone-use-hud" && asked.role === "button" && asked.label === (digestOpen ? "Phone Use" : "Digest")) {
-          digestOpen = !digestOpen;
-        } else if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
+        if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
         else if (asked.role === "field" && asked.label === currentDraft()?.label && asked.value !== undefined) draft = asked.value;
         else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
@@ -254,39 +235,75 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       expect(turn?.asked).toContain(layer);
       expect(turn?.asked).not.toContain(previous);
     }
-    view = "launcher";
-    launcherLayer = "launcher-other";
-    lease = crypto.randomUUID();
-    sendEvent?.("turn", { id: "unknown-launcher-layer", text: "Press Apps list", conversation });
-    await onScreen(() => expect(replies.find(({ id }) => id === "unknown-launcher-layer")).toMatchObject({ kind: "unavailable" }), 60_000);
-    expect(appDrawer).toBe(false);
-
-    const nativeReceipt = async (id: string) => {
-      const terminal = () => replies.find((reply) => reply.id === id && reply.kind !== "preview");
-      await onScreen(() => expect(terminal() ?? (card?.id === id ? card : undefined)).toBeDefined(), 60_000);
-      if (card?.id === id) {
-        approve?.({ approved: true });
-        await onScreen(() => expect(terminal()).toBeDefined(), 60_000);
-      }
-      expect(terminal()).toEqual({ id, kind: "finished", text: "Done." });
-    };
-
-    launcherLayer = "launcher-home-menu";
-    await prompt("launcher-apps", "Press Apps list", { type: "screen_press", label: "Apps list" });
-    await nativeReceipt("launcher-apps");
-    expect(appDrawer).toBe(true);
-    await prompt("launcher-search", "Fill Search apps with Alpha Fixture", { type: "screen_fill", label: "Search apps", value: "Alpha Fixture" });
-    await nativeReceipt("launcher-search");
-    expect(launcherSearch).toBe("Alpha Fixture");
-
-    view = "phone-use-hud";
-    await prompt("hud-digest", "Press Digest", { type: "screen_press", label: "Digest" });
-    await nativeReceipt("hud-digest");
-    expect(digestOpen).toBe(true);
-    await prompt("hud-phone", "Press Phone Use", { type: "screen_press", label: "Phone Use" });
-    await nativeReceipt("hud-phone");
-    expect(digestOpen).toBe(false);
   } finally {
     unplug();
   }
 }, 300_000);
+
+const nativeOwner = elizaOwner("native-only-screen");
+
+it('Works the native Launcher and Phone Use HUD controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const mine = nativeOwner();
+  const steps = [
+    { view: "launcher", layer: "launcher-home-menu", operation: { type: "screen_press", label: "Apps list" } },
+    { view: "launcher", layer: "launcher-apps", operation: { type: "screen_fill", label: "Search apps", value: "Alpha Fixture" } },
+    { view: "phone-use-hud", layer: "phone-use-hud-phone", operation: { type: "screen_press", label: "Digest" } },
+    { view: "phone-use-hud", layer: "phone-use-hud-digest", operation: { type: "screen_press", label: "Phone Use" } },
+  ] as const;
+  let index = 0;
+  let lease = crypto.randomUUID();
+  let unknownLayer = true;
+  let drawerSearch = "Current installed-app search";
+  const host = await mountCoreScreen(mine, {
+    askFirst: false,
+    isCurrent: (asked) => asked === lease,
+    getNativeScreen: () => {
+      const step = steps[index];
+      if (step === undefined) return undefined;
+      const { view, layer, operation } = step;
+      const controls = [operation.type === "screen_fill"
+        ? { role: "field", label: operation.label, value: drawerSearch }
+        : { role: "button", label: operation.label }];
+      return { view, layer: unknownLayer ? "launcher-unpublished" : layer, revision: index + 1, lease, actionable: [0], controls };
+    },
+    performNativeScreenAction: (asked) => {
+      const operation = steps[index]?.operation;
+      if (operation === undefined || asked.lease !== lease || asked.label !== operation.label) return { applied: false };
+      if (operation.type === "screen_fill") {
+        if (asked.role !== "field" || asked.value !== operation.value) return { applied: false };
+        drawerSearch = asked.value;
+      } else if (asked.role !== "button" || asked.value !== undefined) return { applied: false };
+      index += 1;
+      lease = "";
+      return { applied: true };
+    },
+  });
+  try {
+    host.turn("unknown-launcher-layer", "Press Apps list");
+    await onScreen(() => expect(host.replies.find(({ id }) => id === "unknown-launcher-layer")).toMatchObject({ kind: "unavailable" }));
+    expect(host.exchanges.some(({ path }) => path.endsWith("/messages/stream"))).toBe(false);
+    unknownLayer = false;
+
+    for (const [position, { view, layer, operation }] of steps.entries()) {
+      const id = `native-${position}`;
+      const text = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
+      const handle = lease = crypto.randomUUID();
+      await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, text);
+      await mine.script({ kind: "text", parts: ["[answer] I can do that."] }, text);
+      host.turn(id, text);
+      const terminal = () => host.replies.find((reply) => reply.id === id && reply.kind !== "preview");
+      await onScreen(() => expect(terminal() ?? host.card()).toBeDefined(), 60_000);
+      expect(host.card()).toBeUndefined();
+      const turn = host.exchanges.findLast(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(text));
+      expect(turn).toMatchObject({ status: 200 });
+      for (const visible of [view, layer, operation.label]) expect(turn?.asked).toContain(visible);
+      for (const privateValue of [handle, "Current installed-app search"]) expect(turn?.asked).not.toContain(privateValue);
+      expect(terminal()).toEqual({ id, kind: "finished", text: "Done." });
+      expect(index).toBe(position + 1);
+      expect(host.exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200)).toHaveLength(position + 1);
+    }
+    expect(drawerSearch).toBe("Alpha Fixture");
+  } finally {
+    host.unplug();
+  }
+}, 120_000);
