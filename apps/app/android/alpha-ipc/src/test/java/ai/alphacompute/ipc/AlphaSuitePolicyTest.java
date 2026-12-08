@@ -2353,6 +2353,46 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(reminders, displayed.replace("\"label\":\"Search reminders\"", "\"label\":\"Search reminders\",\"value\":\"private query\"")));
     }
 
+    @Test public void admitsOnlyTheSignedRemindersSortMenuControlsAndSelections() {
+        var policy = AlphaSuitePolicy.defaults();
+        var reminders = new ThinNotesObservation.Profile(policy.ruleForView("Reminders"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(reminders.app(), ThinNotesObservation.ACTION);
+        var workflows = new ThinNotesObservation.Profile(policy.ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
+        String menu = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"reminders","layer":"reminders-sort-filter","revision":12,"controls":[%s]}
+            """;
+        String checkedSort = "{\"role\":\"option\",\"label\":\"Sort by Due date\"}";
+        String checkedPriority = "{\"role\":\"option\",\"label\":\"All priorities\"}";
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c1";
+        String choice = "{\"role\":\"option\",\"label\":\"Sort by Title\",\"id\":\"" + handle + "\"}";
+        String mixed = menu.formatted(String.join(",", checkedSort, choice, checkedPriority));
+        var offer = ThinNotesObservation.offer(reminders, mixed);
+        assertNotNull(offer);
+        assertEquals("Sort and filter", offer.publicTitle());
+        assertEquals(List.of(
+            new ThinNotesObservation.Control(null, "option", "Sort by Due date", null, false, "selected"),
+            new ThinNotesObservation.Control(handle, "option", "Sort by Title", null, false),
+            new ThinNotesObservation.Control(null, "option", "All priorities", null, false, "selected")
+        ), offer.controls());
+        assertNotNull(ThinNotesObservation.offer(reminders, menu.formatted(checkedSort)));
+        assertNotNull(ThinNotesObservation.offer(reminders, menu.formatted(choice.replace("option", "button"))));
+        assertNull(ThinNotesObservation.offer(reminders, menu.formatted(checkedSort.replace("option", "button"))));
+        assertNull(ThinNotesObservation.offer(reminders, mixed.replace("\"label\":\"All priorities\"", "\"label\":\"All priorities\",\"value\":\"selected\"")));
+        assertNull(ThinNotesObservation.offer(reminders, mixed.replace("\"label\":\"All priorities\"", "\"label\":\"All priorities\",\"disabled\":true")));
+        assertNull(ThinNotesObservation.offer(reminders, menu.formatted(checkedSort + "," + checkedSort.replace("Due date", "Created"))));
+        assertNull(ThinNotesObservation.offer(reminders, menu.formatted(checkedPriority + "," + checkedPriority.replace("All priorities", "High priority"))));
+        String showCompleted = choice.replace("option", "button").replace("Sort by Title", "Show completed");
+        assertNotNull(ThinNotesObservation.offer(reminders, menu.formatted(showCompleted)));
+        assertNull(ThinNotesObservation.offer(reminders, menu.formatted(showCompleted.replace("Show completed", "Clear completed"))));
+        assertNull(ThinNotesObservation.offer(reminders, menu.formatted(checkedSort.replace("Sort by Due date", "Show completed"))));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, mixed));
+        assertNull(ThinNotesObservation.offer(workflows, mixed.replace("\"view\":\"reminders\"", "\"view\":\"workflows\"")));
+        var otherLayer = ThinNotesObservation.offer(reminders, mixed.replace("reminders-sort-filter", "reminders-items"));
+        assertNotNull(otherLayer);
+        assertNull(otherLayer.publicTitle());
+        assertTrue(otherLayer.controls().stream().noneMatch(control -> control.value() != null));
+    }
+
     @Test public void admitsOnlyTheSignedRemindersListEditorClose() {
         var policy = AlphaSuitePolicy.defaults();
         var reminders = new ThinNotesObservation.Profile(policy.ruleForView("Reminders"), ThinNotesObservation.APP_ACTION);

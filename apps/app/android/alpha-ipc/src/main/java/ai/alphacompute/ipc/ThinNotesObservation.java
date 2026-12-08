@@ -3,6 +3,7 @@ package ai.alphacompute.ipc;
 import android.content.ComponentName;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -68,6 +69,7 @@ public final class ThinNotesObservation {
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
     private static final Set<String> BROWSER_FIND_STEPS = Set.of("Previous match", "Next match");
     private static final Set<String> CALENDAR_EVENT_ALERTS = Set.of("None", "At start", "10 min", "1 hour");
+    private static final String REMINDERS_SORT_FILTER = "reminders-sort-filter";
     private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
     private static final Set<String> CONTACTS_LIST_READS = Set.of("Retry", "More contacts");
     private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
@@ -289,6 +291,24 @@ public final class ThinNotesObservation {
         return "photos-new-album".equals(layer) || "photos-rename-album".equals(layer);
     }
 
+    private enum RemindersMenuRow {
+        SORT, PRIORITY, COMPLETED;
+
+        static RemindersMenuRow of(String label) {
+            return switch (label) {
+                case "Sort by Due date", "Sort by Priority", "Sort by Title", "Sort by Created" -> SORT;
+                case "All priorities", "High priority", "Medium priority", "Low priority" -> PRIORITY;
+                case "Show completed", "Hide completed" -> COMPLETED;
+                default -> null;
+            };
+        }
+
+        boolean admits(String role, String id, EnumSet<RemindersMenuRow> singleRows) {
+            if (this == COMPLETED) return "button".equals(role) && id != null && singleRows.add(this);
+            return id == null ? "option".equals(role) && singleRows.add(this) : "option".equals(role) || "button".equals(role);
+        }
+    }
+
     public static Offer offer(Profile profile, String encoded) {
         if (profile == null || encoded == null || encoded.length() > MAX_OFFER_BYTES
             || encoded.getBytes(StandardCharsets.UTF_8).length > MAX_OFFER_BYTES) return null;
@@ -399,6 +419,7 @@ public final class ThinNotesObservation {
             boolean browserLibrary = "browser-library".equals(layer);
             boolean calendarNewEvent = "calendar-new-event".equals(layer);
             boolean remindersOverview = "reminders-lists".equals(layer);
+            boolean remindersSortFilter = REMINDERS_SORT_FILTER.equals(layer);
             boolean voicemailPlayback = "phone-voicemail-playback".equals(layer);
             boolean photosApp = "photos".equals(profile.app().id());
             boolean photos = photosApp && APP_ACTION.equals(profile.carrier());
@@ -496,7 +517,8 @@ public final class ThinNotesObservation {
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (mapsSearch && (!maps(profile) || controls.length() > 3)) return null;
             if (mapsCredits && (!maps(profile) || controls.length() != 1)) return null;
-            if (remindersOverview && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if ((remindersOverview || remindersSortFilter)
+                && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (voicemailPlayback && (!phoneVoicemailPlayback(profile, layer) || controls.length() != 1)) return null;
             if (photoAlbum && (!photos || controls.length() > 2)) return null;
             if (photoSections && (!photos || controls.length() > 4)) return null;
@@ -625,6 +647,7 @@ public final class ThinNotesObservation {
                 case "workflows-add", "workflows-add-more" -> workflows ? "Add to Workflows" : null;
                 case WORKFLOWS_CLOCK -> "Clock alarms";
                 case "workflows-filters" -> "Filter workflows";
+                case REMINDERS_SORT_FILTER -> "Sort and filter";
                 case "workflows-step-input-options" -> "Input from";
                 case "workflows-step-operation-options" -> "Step";
                 case "workflows-save-review" -> "Review workflow";
@@ -639,6 +662,7 @@ public final class ThinNotesObservation {
             Set<String> ids = new HashSet<>();
             Set<String> labels = new HashSet<>();
             List<Control> allowed = new ArrayList<>();
+            var singleRemindersRows = EnumSet.noneOf(RemindersMenuRow.class);
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
@@ -672,6 +696,10 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                if (remindersSortFilter) {
+                    var row = RemindersMenuRow.of(label);
+                    if (row == null || disabled || consequence != null || !row.admits(role, id, singleRemindersRows)) return null;
+                }
                 if ("Input from".equals(label) && (!workflows || !"workflows-step-draft".equals(layer)
                     || !"field".equals(role) || disabled || consequence != null || id == null)) return null;
                 if ("Review workflow".equals(label) && (!workflows || !"workflows-step-draft".equals(layer)
@@ -736,7 +764,7 @@ public final class ThinNotesObservation {
                 boolean repeatsWorkflowDay = workflows && workflowsClock && "toggle".equals(role)
                     && WORKFLOWS_REPEAT_DAYS.contains(label) && id != null && !disabled && consequence == null
                     && (!control.has("value") || repeatValue != null);
-                String visibleValue = repeatsWorkflowDay ? repeatValue : null;
+                String wireValue = repeatsWorkflowDay ? repeatValue : null;
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
@@ -759,7 +787,7 @@ public final class ThinNotesObservation {
                     && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
-                    + (visibleValue == null ? 0 : 1)
+                    + (wireValue == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
                         && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label)
                             || "Previous notes".equals(label) || "Select".equals(label)))))
@@ -942,6 +970,7 @@ public final class ThinNotesObservation {
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
+                String visibleValue = remindersSortFilter && id == null ? "selected" : wireValue;
                 allowed.add(new Control(id, role, label, consequence, disabled, visibleValue));
             }
             if (fileDestinationTitle != null && !labels.contains("press Cancel")) return null;
