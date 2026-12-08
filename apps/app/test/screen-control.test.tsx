@@ -558,7 +558,7 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "General");
   });
 
-  it('Wallet describes only its public section tabs and states private Wallet sheets sensitive with no description (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', async () => {
+  it('Wallet describes public navigation and withholds a transfer draft once the owner types (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', async () => {
     const world = { ...scene(), phone: true };
     world.wallet.custody = "ready";
     const { alpha, runtime } = await askOver(world, "Wallet", "Bar");
@@ -580,7 +580,7 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       });
     };
     world.ask.metadata = [];
-    world.ask.nextReplyChunks = ["I can see the Wallet section tabs."];
+    world.ask.nextReplyChunks = ["I can see the Wallet tabs and Receive."];
     await askInHost("What do you see on screen?");
     await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));
     const publicSent = world.ask.metadata?.[0] as TurnSent;
@@ -588,9 +588,9 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     expect(publicSent.screen).toMatchObject({
       layer: "wallet-sections",
       text: "Wallet sections",
-      controls: [{ role: "tab", label: "Crypto", value: "selected" }, { role: "tab", label: "Passes & Cards" }],
+      controls: [{ role: "tab", label: "Crypto", value: "selected" }, { role: "tab", label: "Passes & Cards" }, { role: "button", label: "Receive" }],
     });
-    expect(JSON.stringify(publicSent.screen)).not.toMatch(/ETH|SOL|Send|Receive|0x5290|7EcDhSYG/u);
+    expect(JSON.stringify(publicSent.screen)).not.toMatch(/ETH|SOL|Send|0x5290|7EcDhSYG/u);
     await until(alpha, runtime, Conversation.Machine, (s) => s.turn.reply === "Complete");
     await drawn(() => {
       const send = [...document.querySelectorAll<HTMLButtonElement>("[data-alpha-wallet-root] button")].find((one) => one.textContent === "Send");
@@ -598,6 +598,12 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       send.click();
     });
     await until(alpha, walletRuntime, Sending, (s) => s.stage === "Writing");
+    const privateRecipient = "Owner's unsent recipient";
+    await drawn(() => {
+      const field = document.querySelector<HTMLInputElement>("[role='dialog'] input[aria-label='Recipient']");
+      if (!field) throw new Error("no recipient in the transfer draft");
+      typeInto(field, privateRecipient);
+    });
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Wallet is private, so I can't see it."];
     await askInHost("What do you see on Send?");
@@ -605,5 +611,6 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     const privateSent = world.ask.metadata?.[0] as TurnSent;
     expect(privateSent.observation).toMatchObject({ view: "wallet", sensitive: true });
     expect(privateSent.screen).toBeUndefined();
+    expect(JSON.stringify(privateSent)).not.toContain(privateRecipient);
   });
 });
