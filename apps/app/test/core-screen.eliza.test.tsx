@@ -21,8 +21,12 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let lease = "";
   let layout = "Grid view";
   let search = "";
-  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" = "notes";
+  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" | "launcher" = "notes";
   let notesEditor = false;
+  let appDrawer = false;
+  let launcherSearch = "";
+  let launcherLayer = "launcher-home-menu";
+
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
   const draftThrough = {
@@ -82,6 +86,9 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
             { role: "option", label: "Prompts" },
             { role: "option", label: "All types" },
           ],
+        } : view === "launcher" ? {
+          view, layer: launcherLayer, revision: actions.length + 1, lease, actionable: [0],
+          controls: appDrawer ? [{ role: "field", label: "Search apps" }] : [{ role: "button", label: "Apps list" }],
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: activeDraft.label, consequence: "destructive" }],
@@ -97,7 +104,12 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         if (asked.lease !== lease) return Promise.resolve({ applied: false });
         actions.push(asked);
         lease = "";
-        if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
+        if (view === "launcher" && !appDrawer && asked.role === "button" && asked.label === "Apps list") {
+          appDrawer = true;
+          launcherLayer = "launcher-apps";
+        } else if (view === "launcher" && appDrawer && asked.role === "field" && asked.label === "Search apps" && asked.value !== undefined) {
+          launcherSearch = asked.value;
+        } else if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
         else if (asked.role === "field" && asked.label === currentDraft()?.label && asked.value !== undefined) draft = asked.value;
         else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
@@ -235,6 +247,20 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       expect(turn?.asked).toContain(layer);
       expect(turn?.asked).not.toContain(previous);
     }
+    view = "launcher";
+    launcherLayer = "launcher-other";
+    lease = crypto.randomUUID();
+    sendEvent?.("turn", { id: "unknown-launcher-layer", text: "Press Apps list", conversation });
+    await onScreen(() => expect(replies.find(({ id }) => id === "unknown-launcher-layer")).toMatchObject({ kind: "unavailable" }), 60_000);
+    expect(appDrawer).toBe(false);
+
+    launcherLayer = "launcher-home-menu";
+    await prompt("launcher-apps", "Press Apps list", { type: "screen_press", label: "Apps list" });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "launcher-apps" && kind === "finished")?.text).toBe("Done."), 60_000);
+    expect(appDrawer).toBe(true);
+    await prompt("launcher-search", "Fill Search apps with Alpha Fixture", { type: "screen_fill", label: "Search apps", value: "Alpha Fixture" });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "launcher-search" && kind === "finished")?.text).toBe("Done."), 60_000);
+    expect(launcherSearch).toBe("Alpha Fixture");
   } finally {
     unplug();
   }
