@@ -769,6 +769,12 @@ In an earlier run with signed Reminders from `399e47f74c`, Android's Assistant
 read the open Sort and filter menu. Core returned that it could not see the
 active screen. The request ended before dispatch, and the list kept its
 original Due date order.
+With signed Core from `da28b9f844` and Reminders from `7f49a77f98`, Ask
+Alpha opened **All** and **Sort and filter**, then described the available
+sort and filter choices. **Sort by Title** and **Sort by Due date** both
+returned **Done.** Reopening the menu confirmed each selection. The same
+list kept its priority filter and completed-item setting, with the original
+due-date sort restored.
 On Android, a text-only manual Workflows run finished with its expected
 output. Ask Alpha described Run details and pressed Done to return to the
 same Run history. The standalone app's first-page Back left the task.
