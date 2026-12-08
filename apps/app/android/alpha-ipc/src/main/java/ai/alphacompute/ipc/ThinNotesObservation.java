@@ -3,6 +3,8 @@ package ai.alphacompute.ipc;
 import android.content.ComponentName;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -20,6 +22,50 @@ public final class ThinNotesObservation {
     private static final Pattern CHECKLIST_ROW_FIELD = Pattern.compile("Item(?: \\((?:[2-9]|[1-9][0-9]{1,8})\\))?");
     private static final Pattern CHECKLIST_ROW_TICK = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
     private static final String SEARCHABLE_PDF = "files-scan-searchable-review";
+    private static final String SCAN_CORRECTION = "files-scan-correction";
+    private static final String SCANNED_LINKS = "files-scan-links";
+    private static final String FILES_AUDIO_PREVIEW = "files-preview-audio";
+    private static final String FILES_VIDEO_PREVIEW = "files-preview-video";
+    private static final Pattern CORRECT_SCANNER_PAGE = Pattern.compile("Correct page (?:[1-9]|1[0-9]|20)");
+    private static final Pattern READ_SCANNER_PAGE = Pattern.compile("Read text on page (?:[1-9]|1[0-9]|20)");
+    private static final Pattern REVIEW_SCANNER_LINKS = Pattern.compile("Review links on page (?:[1-9]|1[0-9]|20)");
+    private static final String SCAN_MOVE_PREFIX = "Move page ";
+    private static final Pattern SCAN_MOVE_LABEL = Pattern.compile(SCAN_MOVE_PREFIX
+        + "(?:(?:[2-9]|1[0-9]|20) earlier|(?:[1-9]|1[0-9]) later)");
+    private static final Pattern ROTATE_SCANNER_PAGE = Pattern.compile("Rotate (?:0|90|180|270)°");
+    private static final String PHOTO_SCAN_TEXT = "photos-scan-text";
+    private static final String PHOTO_SCAN_RETURN = "photos-scan-return";
+    private static final String PHOTO_SEARCHABLE_PDF = "photos-scan-searchable-review";
+    private static final String WORKFLOWS_CLOCK = "workflows-clock-alarms";
+    private static final Set<String> WORKFLOWS_CLOCK_KINDS = Set.of("Set alarm", "Show alarms", "Snooze", "Dismiss");
+    private static final Set<String> WORKFLOWS_REPEAT_DAYS = Set.of("Repeat on Mon", "Repeat on Tue",
+        "Repeat on Wed", "Repeat on Thu", "Repeat on Fri", "Repeat on Sat", "Repeat on Sun");
+    private static final Pattern CLOCK_DRAFT_TIME = Pattern.compile("(?:[01][0-9]|2[0-3]):[0-5][0-9]");
+    private static final Pattern CLOCK_DRAFT_MINUTES = Pattern.compile("(?:[1-9]|[1-5][0-9]|60)");
+    private static final Set<String> CLOCK_ALARM_TIME_STEPS = Set.of("Increase hour", "Decrease hour", "Increase minute",
+        "Decrease minute", "Toggle AM or PM");
+    private static final int MAX_CLOCK_TIMERS = 16;
+    private static final int MAX_CLOCK_ALARMS = 64;
+    private static final Pattern CLOCK_ROW_LABEL = Pattern.compile("(Pause timer|Resume timer|Edit alarm) in row ([1-9][0-9]?)");
+    private static final String CLOCK_CITY_RESULT_PREFIX = "Add city in result position";
+    private static final Pattern CLOCK_CITY_RESULT_LABEL = Pattern.compile(CLOCK_CITY_RESULT_PREFIX + " [1-9][0-9]{0,2}");
+    private static final String CLOCK_CITY_OPTIONS = "clock-city-options";
+    private static final String CLOCK_CITY_OPTIONS_PREFIX = "City options in position";
+    private static final Pattern CLOCK_CITY_OPTIONS_LABEL = Pattern.compile(CLOCK_CITY_OPTIONS_PREFIX + " (?:[1-9]|1[0-9]|2[0-4])");
+    private static final Set<String> CLOCK_CITY_MOVES = Set.of("Move up", "Move down");
+    private static final String REMOVE_CLOCK_CITY = "Remove";
+    private static final String REMOVE_CLOCK_CITY_TITLE = "Remove World Clock city";
+    private static final String CLOCK_ALARM_EDIT = "clock-alarm-edit";
+    private static final String DISCARD_ALARM_TITLE = "Discard alarm changes?";
+    private static final String DISCARD_ALARM_DETAIL = "Close this editor and discard its unsaved changes. The saved alarm stays unchanged.";
+    private static final String FILES_FOLDER_POSITION = "Open folder in position";
+    private static final String FILES_PDF_POSITION = "Open PDF in position";
+    private static final String FILES_ANCESTOR_POSITION = "Go to folder in path position";
+    private static final Pattern FILES_LIBRARY_POSITION_LABEL = Pattern.compile(
+        "(?:" + FILES_FOLDER_POSITION + "|" + FILES_PDF_POSITION + "|" + FILES_ANCESTOR_POSITION + ") [1-9][0-9]{0,8}");
+    private static final Pattern CLIP_TRIM_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
+    private static final String MUTE_VIDEO = "Mute video";
+    private static final String UNMUTE_VIDEO = "Unmute video";
     private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
@@ -43,12 +89,17 @@ public final class ThinNotesObservation {
     public static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final String WALLET_SECTIONS = "wallet-sections";
     private static final String WALLET_ADD_PASS = "wallet-add-pass";
+    private static final String WALLET_PASS_DETAIL = "wallet-pass-detail";
+    private static final String WALLET_RECEIVE = "wallet-receive";
+    private static final String WALLET_TRANSFER_DRAFT = "wallet-transfer-draft";
     private static final Map<String, Integer> WALLET_PASS_TEXT_LIMITS = Map.of("Pass title", 120, "Issuer", 100, "Subtitle", 140);
+    private static final Set<String> WALLET_MANUAL_PASS_KINDS = Set.of("Boarding pass", "Event ticket", "Loyalty card", "Membership", "Transit pass");
     private static final List<String> WALLET_TABS = List.of("Crypto", "Passes & Cards");
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
     private static final Set<String> BROWSER_FIND_STEPS = Set.of("Previous match", "Next match");
     private static final Set<String> CALENDAR_EVENT_ALERTS = Set.of("None", "At start", "10 min", "1 hour");
+    private static final String REMINDERS_SORT_FILTER = "reminders-sort-filter";
     private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
     private static final Set<String> CONTACTS_LIST_READS = Set.of("Retry", "More contacts");
     private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
@@ -66,7 +117,7 @@ public final class ThinNotesObservation {
         "settings-privacy-calendar", "Calendar", "settings-privacy-inbox", "Inbox",
         "settings-privacy-notifications", "Notifications");
     private static final Map<String, String> CONTACTS_TITLES = Map.of(
-        "contacts-list", "Contacts", "contacts-detail", "Contact details",
+        "contacts-list", "Contacts", "contacts-access", "Contacts access", "contacts-detail", "Contact details",
         "contacts-new", "New contact", "contacts-edit", "Edit contact");
 
     public record Control(String id, String role, String label, String consequence, boolean disabled, String value) {
@@ -76,15 +127,25 @@ public final class ThinNotesObservation {
     }
     public record Offer(long revision, String layer, List<Control> controls, String publicTitle) {}
     public record PreparedReview(String nonce, String title, String detail) {}
-    public record Profile(AlphaSuitePolicy.AppRule app, String carrier) {}
+    public record Profile(AlphaSuitePolicy.AppRule app, String carrier, boolean cameraCapture) {
+        public Profile(AlphaSuitePolicy.AppRule app, String carrier) {
+            this(app, carrier, false);
+        }
+    }
 
     private ThinNotesObservation() {}
 
     public static Profile profileFor(ComponentName component) {
-        if (component == null) return null;
-        var app = AlphaSuitePolicy.defaults().ruleForThinActivity(component.getPackageName(), component.getClassName());
+        return component == null ? null : profileFor(component.getPackageName(), component.getClassName());
+    }
+
+    static Profile profileFor(String packageName, String className) {
+        var policy = AlphaSuitePolicy.defaults();
+        boolean capture = AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(packageName)
+            && AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_ACTIVITY.equals(className);
+        var app = policy.ruleForThinActivity(packageName, capture ? AlphaSuitePolicy.THIN_ACTIVITY : className);
         if (app == null) return null;
-        return new Profile(app, VIEW.equals(app.id()) ? ACTION : APP_ACTION);
+        return new Profile(app, VIEW.equals(app.id()) ? ACTION : APP_ACTION, capture);
     }
 
     public static List<String> labels(String value) {
@@ -114,10 +175,116 @@ public final class ThinNotesObservation {
         };
     }
 
+    private static String clipEditRole(String label) {
+        if (label == null) return null;
+        return switch (label) {
+            case "Crop video" -> "toggle";
+            case "Rotate video" -> "button";
+            case "Start seconds", "End seconds" -> "field";
+            default -> null;
+        };
+    }
+
     public static boolean startsMediaPlayback(Profile profile, String layer, String role, String label) {
+        if (filesMediaLayer(layer)) return filesPreviewPlayback(profile, layer, role, label)
+            && ("Play audio".equals(label) || "Play video".equals(label));
+        if (profile != null && (profile.cameraCapture() || cameraCaptureLayer(layer))) {
+            return cameraCaptureVideo(profile, layer) && "button".equals(role) && "Play video".equals(label);
+        }
         return profile != null && "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "button".equals(role) && ("Play video".equals(label) || "Preview trim".equals(label))
             && playbackLayer(label).equals(layer);
+    }
+
+    private static boolean filesMediaLayer(String layer) {
+        return FILES_AUDIO_PREVIEW.equals(layer) || FILES_VIDEO_PREVIEW.equals(layer);
+    }
+
+    private static boolean signedFilesApp(Profile profile) {
+        return profile != null && !profile.cameraCapture() && "files".equals(profile.app().id())
+            && "ai.alphacompute.files".equals(profile.app().applicationId()) && APP_ACTION.equals(profile.carrier());
+    }
+
+    private static boolean filesPreviewPlayback(Profile profile, String layer, String role, String label) {
+        if (!signedFilesApp(profile) || !"button".equals(role)) return false;
+        if (FILES_AUDIO_PREVIEW.equals(layer)) return "Play audio".equals(label) || "Pause audio".equals(label);
+        return FILES_VIDEO_PREVIEW.equals(layer) && ("Play video".equals(label) || "Pause video".equals(label));
+    }
+
+    private static boolean filesPlaybackLabel(String label) {
+        return "Play audio".equalsIgnoreCase(label) || "Pause audio".equalsIgnoreCase(label)
+            || "Play video".equalsIgnoreCase(label) || "Pause video".equalsIgnoreCase(label);
+    }
+
+    private static Offer filesMediaOffer(Profile profile, long revision, String layer, JSONArray controls) {
+        if (!signedFilesApp(profile) || controls.length() > 3) return null;
+        List<Control> allowed = new ArrayList<>(controls.length());
+        Set<String> labels = new HashSet<>();
+        Set<String> ids = new HashSet<>();
+        boolean playbackSeen = false;
+        for (int index = 0; index < controls.length(); index++) {
+            JSONObject control = controls.optJSONObject(index);
+            if (control == null || control.length() != 3 || !"button".equals(control.opt("role"))
+                || !(control.opt("label") instanceof String label) || !(control.opt(ID) instanceof String id)
+                || !validHandle(id) || !ids.add(id) || !labels.add(label)) return null;
+            if (filesPreviewPlayback(profile, layer, "button", label)) {
+                if (playbackSeen) return null;
+                playbackSeen = true;
+            } else if (!"Close".equals(label) && !"File actions".equals(label)) return null;
+            allowed.add(new Control(id, "button", label, null, false));
+        }
+        return new Offer(revision, layer, List.copyOf(allowed), FILES_AUDIO_PREVIEW.equals(layer) ? "Audio preview" : "Video preview");
+    }
+
+    private static boolean cameraCaptureLayer(String layer) {
+        return AlphaCameraCaptureHandoff.PHOTO_LAYER.equals(layer) || AlphaCameraCaptureHandoff.VIDEO_LAYER.equals(layer);
+    }
+
+    private static boolean cameraCaptureVideo(Profile profile, String layer) {
+        return profile.cameraCapture() && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
+            && APP_ACTION.equals(profile.carrier()) && AlphaCameraCaptureHandoff.VIDEO_LAYER.equals(layer);
+    }
+
+    public static boolean returnsToCamera(Profile profile, String layer, String role, String label) {
+        return profile != null && profile.cameraCapture()
+            && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
+            && APP_ACTION.equals(profile.carrier()) && cameraCaptureLayer(layer)
+            && "button".equals(role) && "Back to Camera".equals(label);
+    }
+
+    private static boolean cameraCapturePlayback(String role, String label) {
+        return "button".equals(role) && ("Play video".equals(label) || "Pause video".equals(label));
+    }
+
+    private static Offer cameraCaptureOffer(Profile profile, long revision, String layer, JSONArray controls) {
+        if (!profile.cameraCapture() || !AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
+            || !APP_ACTION.equals(profile.carrier())) return null;
+        if (!cameraCaptureLayer(layer)) return null;
+        boolean video = AlphaCameraCaptureHandoff.VIDEO_LAYER.equals(layer);
+        if (controls.length() > (video ? 3 : 1)) return null;
+        List<Control> allowed = new ArrayList<>(controls.length());
+        boolean playback = false;
+        boolean sound = false;
+        boolean returns = false;
+        Set<String> ids = new HashSet<>();
+        for (int index = 0; index < controls.length(); index++) {
+            JSONObject control = controls.optJSONObject(index);
+            if (control == null || control.length() != 3 || !(control.opt("role") instanceof String role)
+                || !(control.opt("label") instanceof String label) || !(control.opt(ID) instanceof String id)
+                || !validHandle(id) || !ids.add(id)) return null;
+            if (returnsToCamera(profile, layer, role, label)) {
+                if (returns) return null;
+                returns = true;
+            } else if (video && cameraCapturePlayback(role, label)) {
+                if (playback) return null;
+                playback = true;
+            } else if (video && "toggle".equals(role) && (MUTE_VIDEO.equals(label) || UNMUTE_VIDEO.equals(label))) {
+                if (sound) return null;
+                sound = true;
+            } else return null;
+            allowed.add(new Control(id, role, label, null, false));
+        }
+        return new Offer(revision, layer, List.copyOf(allowed), video ? "Camera video" : "Camera photo");
     }
 
     public static boolean opensLocalMessageDraft(Profile profile, String layer, String role, String label) {
@@ -174,15 +341,74 @@ public final class ThinNotesObservation {
             && ("files-options".equals(layer) && "Refresh".equals(label) || "files-library".equals(layer) && "Retry".equals(label));
     }
 
-    public static boolean handlesFilesScan(Profile profile, String layer, String role, String label) {
+    public static boolean readsFilesDestinationParent(Profile profile, String layer, String role, String label) {
         return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
-            && (scannerLine(layer, role, label) || "button".equals(role) && ("Searchable PDF".equals(label)
+            && ("files-copy-to".equals(layer) || "files-move-to".equals(layer))
+            && "button".equals(role) && "Parent folder".equals(label);
+    }
+
+    public static boolean readsFilesLibraryPosition(Profile profile, String layer, String role, String label) {
+        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "files-library".equals(layer) && "button".equals(role)
+            && label != null && FILES_LIBRARY_POSITION_LABEL.matcher(label).matches();
+    }
+
+    private static boolean hasFilesLibraryPositionPrefix(String label) {
+        return label.regionMatches(true, 0, FILES_FOLDER_POSITION, 0, FILES_FOLDER_POSITION.length())
+            || label.regionMatches(true, 0, FILES_PDF_POSITION, 0, FILES_PDF_POSITION.length())
+            || label.regionMatches(true, 0, FILES_ANCESTOR_POSITION, 0, FILES_ANCESTOR_POSITION.length());
+    }
+
+    public static boolean handlesFilesScan(Profile profile, String layer, String role, String label) {
+        return navigatesFilesScanner(profile, layer, role, label) || reviewsFilesScannerMove(profile, layer, role, label)
+            || profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && (scannerLine(profile, layer, role, label) || "button".equals(role) && (correctsScannerPage(layer, label)
+                || readsScannerPage(layer, label)
+                || reviewsScannerLinks(layer, label) || SCANNED_LINKS.equals(layer) && "Close links".equals(label)
+                || SCAN_CORRECTION.equals(layer) && scannerCorrectionButton(label)
+                || "Searchable PDF".equals(label)
                 && ("files-scan-document".equals(layer) || "files-scan-text".equals(layer))
                 || SEARCHABLE_PDF.equals(layer) && "Cancel searchable PDF".equals(label)));
     }
 
-    private static boolean scannerLine(String layer, String role, String label) {
-        return SEARCHABLE_PDF.equals(layer) && "field".equals(role) && label != null && SCAN_LINE_LABEL.matcher(label).matches();
+    private static boolean correctsScannerPage(String layer, String label) {
+        return "files-scan-document".equals(layer) && label != null && CORRECT_SCANNER_PAGE.matcher(label).matches();
+    }
+
+    private static boolean reviewsScannerLinks(String layer, String label) {
+        return "files-scan-document".equals(layer) && label != null && REVIEW_SCANNER_LINKS.matcher(label).matches();
+    }
+
+    private static boolean readsScannerPage(String layer, String label) {
+        return "files-scan-document".equals(layer) && label != null && READ_SCANNER_PAGE.matcher(label).matches();
+    }
+
+    public static boolean movesFilesScannerPage(String layer, String role, String label) {
+        return "files-scan-document".equals(layer) && "button".equals(role)
+            && label != null && SCAN_MOVE_LABEL.matcher(label).matches();
+    }
+
+    private static boolean reviewsFilesScannerMove(Profile profile, String layer, String role, String label) {
+        return signedFilesApp(profile) && movesFilesScannerPage(layer, role, label);
+    }
+
+    private static boolean rotatesScannerPage(String label) {
+        return label != null && ROTATE_SCANNER_PAGE.matcher(label).matches();
+    }
+
+    private static boolean scannerCorrectionButton(String label) {
+        return "Cancel correction".equals(label) || "Try again".equals(label) || rotatesScannerPage(label);
+    }
+
+    private static boolean scannerLine(Profile profile, String layer, String role, String label) {
+        return profile != null && APP_ACTION.equals(profile.carrier()) && "field".equals(role) && label != null
+            && SCAN_LINE_LABEL.matcher(label).matches() && (SEARCHABLE_PDF.equals(layer) && "files".equals(profile.app().id())
+                || PHOTO_SEARCHABLE_PDF.equals(layer) && "photos".equals(profile.app().id()));
+    }
+
+    public static boolean navigatesFilesScanner(Profile profile, String layer, String role, String label) {
+        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "button".equals(role)
+            && ("files-options".equals(layer) && "Scan document".equals(label) || "files-scan-document".equals(layer) && "Close document".equals(label));
     }
 
     public static boolean retriesCalendarDay(Profile profile, String layer, String role, String label) {
@@ -232,6 +458,24 @@ public final class ThinNotesObservation {
         return "photos-new-album".equals(layer) || "photos-rename-album".equals(layer);
     }
 
+    private enum RemindersMenuRow {
+        SORT, PRIORITY, COMPLETED;
+
+        static RemindersMenuRow of(String label) {
+            return switch (label) {
+                case "Sort by Due date", "Sort by Priority", "Sort by Title", "Sort by Created" -> SORT;
+                case "All priorities", "High priority", "Medium priority", "Low priority" -> PRIORITY;
+                case "Show completed", "Hide completed" -> COMPLETED;
+                default -> null;
+            };
+        }
+
+        boolean admits(String role, String id, EnumSet<RemindersMenuRow> singleRows) {
+            if (this == COMPLETED) return "button".equals(role) && id != null && singleRows.add(this);
+            return id == null ? "option".equals(role) && singleRows.add(this) : "option".equals(role) || "button".equals(role);
+        }
+    }
+
     public static Offer offer(Profile profile, String encoded) {
         if (profile == null || encoded == null || encoded.length() > MAX_OFFER_BYTES
             || encoded.getBytes(StandardCharsets.UTF_8).length > MAX_OFFER_BYTES) return null;
@@ -246,18 +490,31 @@ public final class ThinNotesObservation {
                 || revision.doubleValue() != revision.longValue()) return null;
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
-            if ("calendar-calendars".equals(layer)) {
+            if (profile.cameraCapture() || cameraCaptureLayer(layer)) return cameraCaptureOffer(profile, revision.longValue(), layer, controls);
+            if (filesMediaLayer(layer)) return filesMediaOffer(profile, revision.longValue(), layer, controls);
+            if ("calendar-reminder-draft".equals(layer)) {
+                return "calendar".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && controls.length() == 0
+                    ? new Offer(revision.longValue(), layer, List.of(), "Calendar reminder draft") : null;
+            }
+            if ("calendar-calendars".equals(layer) || "calendar-reminder-discard".equals(layer)) {
+                boolean discard = "calendar-reminder-discard".equals(layer);
+                String label = discard ? "Cancel" : "Close calendars";
+                String title = discard ? "Discard calendar draft?" : "Calendars";
                 if (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1) return null;
                 JSONObject close = controls.optJSONObject(0);
-                if (close == null || close.length() != 3 || !"button".equals(close.opt("role")) || !"Close calendars".equals(close.opt("label"))
+                if (close == null || close.length() != 3 || !"button".equals(close.opt("role")) || !label.equals(close.opt("label"))
                     || !(close.opt(ID) instanceof String id) || !validHandle(id)) return null;
-                return new Offer(revision.longValue(), layer, List.of(new Control(id, "button", "Close calendars", null, false)), "Calendars");
+                return new Offer(revision.longValue(), layer, List.of(new Control(id, "button", label, null, false)), title);
             }
-            if (wallet || WALLET_SECTIONS.equals(layer) || WALLET_ADD_PASS.equals(layer)) {
+            if (wallet || WALLET_SECTIONS.equals(layer) || WALLET_ADD_PASS.equals(layer)
+                    || WALLET_PASS_DETAIL.equals(layer) || WALLET_RECEIVE.equals(layer) || WALLET_TRANSFER_DRAFT.equals(layer)) {
                 if (!wallet || !APP_ACTION.equals(profile.carrier())) return null;
                 return switch (layer) {
                     case WALLET_SECTIONS -> walletSections(revision.longValue(), controls);
                     case WALLET_ADD_PASS -> walletAddPass(revision.longValue(), controls);
+                    case WALLET_PASS_DETAIL -> walletCloseOnly(revision.longValue(), layer, controls, "Close pass", "Pass details");
+                    case WALLET_RECEIVE -> walletCloseOnly(revision.longValue(), layer, controls, "Close receive", "Receive");
+                    case WALLET_TRANSFER_DRAFT -> walletCloseOnly(revision.longValue(), layer, controls, "Close transfer draft", "Send");
                     default -> null;
                 };
             }
@@ -308,18 +565,22 @@ public final class ThinNotesObservation {
             boolean fileSelection = singleFileSelection || "files-selection".equals(layer) || "files-selection-empty".equals(layer);
             int filesControlLimit = singleFileSelection ? 4 : fileSelection ? 2 : 1;
             boolean fileSelectedDetails = "files-selection-details".equals(layer);
+            boolean fileShare = "files-share".equals(layer);
             boolean fileDestinationFolderDraft = "files-destination-folder-draft".equals(layer);
             String fileDestinationTitle = switch (layer) {
                 case "files-copy-to" -> "Copy to";
                 case "files-move-to" -> "Move to";
                 default -> null;
             };
+            boolean scanDocument = "files-scan-document".equals(layer);
             String scannerTitle = switch (layer) {
                 case "files-scan-document" -> "Scan document";
                 case "files-scan-text" -> "Scan text";
                 default -> null;
             };
             boolean fileSearchableReview = SEARCHABLE_PDF.equals(layer);
+            boolean fileScanCorrection = SCAN_CORRECTION.equals(layer);
+            boolean fileScannedLinks = SCANNED_LINKS.equals(layer);
             boolean browser = "browser".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean browserAddress = "browser-address".equals(layer) || "browser-loaded-address".equals(layer);
             boolean browserSwitcher = "browser-switcher".equals(layer);
@@ -328,6 +589,7 @@ public final class ThinNotesObservation {
             boolean browserLibrary = "browser-library".equals(layer);
             boolean calendarNewEvent = "calendar-new-event".equals(layer);
             boolean remindersOverview = "reminders-lists".equals(layer);
+            boolean remindersSortFilter = REMINDERS_SORT_FILTER.equals(layer);
             boolean voicemailPlayback = "phone-voicemail-playback".equals(layer);
             boolean photosApp = "photos".equals(profile.app().id());
             boolean photos = photosApp && APP_ACTION.equals(profile.carrier());
@@ -343,6 +605,9 @@ public final class ThinNotesObservation {
             boolean photoSelectedItems = "photos-selected-items".equals(layer);
             boolean photoAlbumChooser = "photos-add-to-album".equals(layer);
             boolean photoCrop = "photos-crop".equals(layer);
+            boolean photoScanText = PHOTO_SCAN_TEXT.equals(layer);
+            boolean photoScanReturn = PHOTO_SCAN_RETURN.equals(layer);
+            boolean photoSearchableReview = PHOTO_SEARCHABLE_PDF.equals(layer);
             boolean inbox = "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean inboxList = "inbox-list".equals(layer);
             boolean inboxFailedList = "inbox-list-unreachable".equals(layer);
@@ -379,9 +644,14 @@ public final class ThinNotesObservation {
                 case "slack-composer" -> "Back to conversations";
                 default -> null;
             };
-            boolean savedAlarm = "clock-alarm-edit".equals(layer);
+            boolean savedAlarm = CLOCK_ALARM_EDIT.equals(layer);
             boolean alarmDraft = "clock-alarm-draft".equals(layer);
+            boolean clock = "clock".equals(profile.app().id());
+            boolean signedClock = clock && APP_ACTION.equals(profile.carrier());
             boolean cityPicker = "clock-add-city".equals(layer);
+            boolean cityOptionsMenu = CLOCK_CITY_OPTIONS.equals(layer);
+            boolean clockTimers = "clock-timers".equals(layer);
+            boolean clockAlarms = "clock-alarms".equals(layer);
             boolean activity = "settings-activity".equals(layer);
             boolean appPermissions = "settings-app-permissions".equals(layer);
             boolean display = "settings-display".equals(layer);
@@ -394,7 +664,7 @@ public final class ThinNotesObservation {
             int maxSettingsControls = settingsForward == null ? 1 : 2;
             String contactsTitle = CONTACTS_TITLES.get(layer);
             boolean workflows = "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
-            boolean workflowsClock = "workflows-clock-alarms".equals(layer);
+            boolean workflowsClock = WORKFLOWS_CLOCK.equals(layer);
             boolean workflowsInput = "workflows-step-input-options".equals(layer);
             boolean workflowsOperation = "workflows-step-operation-options".equals(layer);
             boolean workflowsReview = "workflows-save-review".equals(layer);
@@ -406,19 +676,24 @@ public final class ThinNotesObservation {
             boolean digestDraft = "workflows-digest-draft".equals(layer);
             if (fileFilter && !files) return null;
             if (fileOptions && (!files || !APP_ACTION.equals(profile.carrier()))) return null;
-            if ((fileTrash || fileSelection || fileSelectedDetails || fileDestinationTitle != null) && (!files || !APP_ACTION.equals(profile.carrier())
+            if ((fileTrash || fileSelection || fileSelectedDetails) && (!files || !APP_ACTION.equals(profile.carrier())
                 || controls.length() < 1 || controls.length() > filesControlLimit)) return null;
-            if (fileTrashCancel && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if (fileDestinationTitle != null && (!files || !APP_ACTION.equals(profile.carrier())
+                || controls.length() < 1 || controls.length() > 2)) return null;
+            if ((fileTrashCancel || fileShare) && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (fileDestinationFolderDraft && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 2)) return null;
-            if ((scannerTitle != null || fileSearchableReview) && (!files || !APP_ACTION.equals(profile.carrier())
-                || (fileSearchableReview ? controls.length() < 1 : controls.length() > 1))) return null;
+            if ((scannerTitle != null || fileSearchableReview || fileScanCorrection) && (!files || !APP_ACTION.equals(profile.carrier())
+                || (fileSearchableReview ? controls.length() < 1 : fileScanCorrection ? controls.length() < 1 || controls.length() > 3
+                    : !scanDocument && controls.length() > 1))) return null;
+            if (fileScannedLinks && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if (browserSwitcher && (!browser || controls.length() > 2)) return null;
             if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (mapsSearch && (!maps(profile) || controls.length() > 3)) return null;
             if (mapsCredits && (!maps(profile) || controls.length() != 1)) return null;
-            if (remindersOverview && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if ((remindersOverview || remindersSortFilter)
+                && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (voicemailPlayback && (!phoneVoicemailPlayback(profile, layer) || controls.length() != 1)) return null;
             if (photoAlbum && (!photos || controls.length() > 2)) return null;
             if (photoSections && (!photos || controls.length() > 4)) return null;
@@ -427,6 +702,9 @@ public final class ThinNotesObservation {
             if (photoSelectedItems && (!photos || controls.length() > 2)) return null;
             if ((photoName || photoRenameTools) && (!photos || controls.length() > 2)) return null;
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
+            if (photoScanText && (!photos || controls.length() > 3)) return null;
+            if (photoScanReturn && (!photos || controls.length() != 0)) return null;
+            if (photoSearchableReview && (!photos || controls.length() < 1)) return null;
             if (inboxList && !inbox) return null;
             if (inboxFailedList && (!inbox || controls.length() > 3)) return null;
             if ((inboxMessage || inboxAttachment || inboxOptions) && (!inbox || controls.length() != 1)) return null;
@@ -436,7 +714,8 @@ public final class ThinNotesObservation {
             if (directions && (!maps(profile) || controls.length() > 6)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
-            if (workflowsClock && (!workflows || controls.length() != 1)) return null;
+            if (workflowsClock && (!workflows || controls.length() < 1
+                || controls.length() > 3 + WORKFLOWS_CLOCK_KINDS.size() - 1 + WORKFLOWS_REPEAT_DAYS.size())) return null;
             if ((workflowsInput || workflowsOperation) && !workflows) return null;
             if (workflowsReview && (!workflows || controls.length() < 1 || controls.length() > 2)) return null;
             if (workflowsGenerated && (!workflows || controls.length() > 2)) return null;
@@ -444,18 +723,23 @@ public final class ThinNotesObservation {
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
-            if ((alarmDraft || savedAlarm || cityPicker) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
-            if (savedAlarm && controls.length() != 1) return null;
-            if (cityPicker && controls.length() > 3) return null;
+            if ((alarmDraft || savedAlarm || cityPicker || cityOptionsMenu || clockTimers || clockAlarms) && !signedClock) return null;
+            if (savedAlarm && controls.length() > CLOCK_ALARM_TIME_STEPS.size() + 2) return null;
+            if (cityOptionsMenu && controls.length() > CLOCK_CITY_MOVES.size() + 1) return null;
+            if (clockTimers && controls.length() > 5 + MAX_CLOCK_TIMERS) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
             if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (contactsTitle != null && (!"contacts".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if ("contacts-access".equals(layer) || ("contacts-list".equals(layer) && controls.length() == 0)) {
+                return controls.length() == 0 ? new Offer(revision.longValue(), layer, List.of(), contactsTitle) : null;
+            }
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
-            if (controls.length() == 0 && !fileActions && scannerTitle == null && !photoAlbum && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
-                && !digestList && !digestDraft && !appPermissions && !notesChecklist && !notesFolderRename && !notesActionsMenu && !notesActiveRecorder && notesBack == null) return null;
+            if (controls.length() == 0 && !fileActions && scannerTitle == null && !photoAlbum && !photoScanReturn && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
+                && !digestList && !digestDraft && !appPermissions && !notesChecklist && !notesFolderRename && !notesActionsMenu && !notesActiveRecorder
+                && !cityOptionsMenu && notesBack == null) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
                 case "photos-video-info" -> "Video info";
@@ -491,17 +775,25 @@ public final class ThinNotesObservation {
                 case "files-trash-empty-review", "files-trash-delete-review" -> trashReviewTitle;
                 case "files-selection", "files-selection-empty", "files-selection-single" -> "File selection";
                 case "files-copy-to", "files-move-to" -> fileDestinationTitle;
+                case "files-share" -> "Share";
                 case "files-scan-document", "files-scan-text" -> scannerTitle;
-                case "files-scan-searchable-review" -> "Review text";
+                case SCAN_CORRECTION -> "Correct page edges";
+                case SCANNED_LINKS -> "Scanned links";
+                case SEARCHABLE_PDF, PHOTO_SEARCHABLE_PDF -> "Review text";
+                case PHOTO_SCAN_TEXT -> "Scan text";
+                case PHOTO_SCAN_RETURN -> "Photos";
                 case "browser-address", "browser-loaded-address" -> "Edit address";
                 case "browser-switcher" -> "Tabs";
                 case "browser-menu" -> "Browser menu";
                 case "browser-find" -> "Find in page";
                 case "browser-library" -> "Browser library";
                 case "calendar-new-event" -> "New event";
-                case "clock-alarm-edit" -> "Edit alarm";
+                case CLOCK_ALARM_EDIT -> "Edit alarm";
                 case "clock-alarm-draft" -> "New alarm";
                 case "clock-add-city" -> "Add city";
+                case CLOCK_CITY_OPTIONS -> "City options";
+                case "clock-alarms" -> "Alarms";
+                case "clock-timers" -> "Timers";
                 case "phone-voicemail-playback" -> "Voicemail playback";
                 case "maps-search" -> "Map search";
                 case "maps-credits" -> "Map credits";
@@ -535,8 +827,10 @@ public final class ThinNotesObservation {
                 case "telegram-profile" -> "Profile";
                 case "telegram-file" -> "File";
                 case "workflows-run-history" -> "Run history";
-                case "workflows-clock-alarms" -> "Clock alarms";
+                case "workflows-add", "workflows-add-more" -> workflows ? "Add to Workflows" : null;
+                case WORKFLOWS_CLOCK -> "Clock alarms";
                 case "workflows-filters" -> "Filter workflows";
+                case REMINDERS_SORT_FILTER -> "Sort and filter";
                 case "workflows-step-input-options" -> "Input from";
                 case "workflows-step-operation-options" -> "Step";
                 case "workflows-save-review" -> "Review workflow";
@@ -551,6 +845,11 @@ public final class ThinNotesObservation {
             Set<String> ids = new HashSet<>();
             Set<String> labels = new HashSet<>();
             List<Control> allowed = new ArrayList<>();
+            boolean hasCameraCapture = false;
+            var singleRemindersRows = EnumSet.noneOf(RemindersMenuRow.class);
+            var clockRows = clockTimers || clockAlarms ? new ClockRows() : null;
+            boolean videoSoundSeen = false;
+            int scannerControls = 0;
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
@@ -584,6 +883,32 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                if (MUTE_VIDEO.equalsIgnoreCase(label) || UNMUTE_VIDEO.equalsIgnoreCase(label)) {
+                    if (videoSoundSeen || !photos || !"photos-clip-viewer".equals(layer) || !"toggle".equals(role)
+                        || !(MUTE_VIDEO.equals(label) || UNMUTE_VIDEO.equals(label)) || control.length() != 3 || id == null) return null;
+                    videoSoundSeen = true;
+                }
+                boolean cityResult = label.regionMatches(true, 0, CLOCK_CITY_RESULT_PREFIX, 0, CLOCK_CITY_RESULT_PREFIX.length());
+                if (cityResult && (!cityPicker || !"button".equals(role) || control.length() != 3 || id == null
+                    || disabled || consequence != null || !CLOCK_CITY_RESULT_LABEL.matcher(label).matches())) return null;
+                boolean cityOptions = label.regionMatches(true, 0, CLOCK_CITY_OPTIONS_PREFIX, 0, CLOCK_CITY_OPTIONS_PREFIX.length());
+                if (cityOptions && (!signedClock || !"clock-world".equals(layer) || !CLOCK_CITY_OPTIONS_LABEL.matcher(label).matches()
+                    || !"button".equals(role) || control.length() != 3 || id == null)) return null;
+                if (cityOptionsMenu) {
+                    if (!"button".equals(role) || control.length() != 3 || disabled) return null;
+                    if (REMOVE_CLOCK_CITY.equals(label) ? id != null || !"destructive".equals(consequence)
+                        : id == null || !CLOCK_CITY_MOVES.contains(label)) return null;
+                } else if (clock && ("Move up".equalsIgnoreCase(label) || "Move down".equalsIgnoreCase(label)
+                    || REMOVE_CLOCK_CITY.equalsIgnoreCase(label))) return null;
+                if (clockRows != null && !validClockTabControl(control, role, label, id, clockTimers, clockRows)) return null;
+                if (clockRows == null && CLOCK_ROW_LABEL.matcher(label).matches()) return null;
+                if ("Edit alarm".equals(label) && !clockAlarms) return null;
+                if ("clock".equals(profile.app().id()) && ("Pause".equals(label) || "Resume".equals(label)) && !clockTimers
+                    && !"clock-stopwatch".equals(layer)) return null;
+                if (remindersSortFilter) {
+                    var row = RemindersMenuRow.of(label);
+                    if (row == null || disabled || consequence != null || !row.admits(role, id, singleRemindersRows)) return null;
+                }
                 if ("Input from".equals(label) && (!workflows || !"workflows-step-draft".equals(layer)
                     || !"field".equals(role) || disabled || consequence != null || id == null)) return null;
                 if ("Review workflow".equals(label) && (!workflows || !"workflows-step-draft".equals(layer)
@@ -602,23 +927,37 @@ public final class ThinNotesObservation {
                 if ("Use draft".equals(label) && !workflowsGenerated) return null;
                 if (workflowsDrafting && (!"button".equals(role) || !"Cancel".equals(label) || consequence != null
                     || id == null || disabled)) return null;
-                String workflowReadLayer = switch (label) {
-                    case "Refresh list" -> "workflows-filters";
+                String workflowListActionLayer = switch (label) {
+                    case "Refresh list", "Close filters" -> "workflows-filters";
                     case "Retry workflows" -> "workflows-list";
                     default -> null;
                 };
-                if (workflowReadLayer != null && (!workflows || !workflowReadLayer.equals(layer) || !"button".equals(role)
+                if (workflowListActionLayer != null && (!workflows || !workflowListActionLayer.equals(layer) || !"button".equals(role)
                     || disabled || consequence != null || id == null)) return null;
                 if (workflows) {
                     boolean stepOrdinal = WORKFLOW_STEP_ORDINAL.matcher(label).matches();
                     if (workflowsInput ? !stepOrdinal || !"option".equals(role) || disabled || consequence != null || id == null : stepOrdinal) return null;
                     boolean stepOperation = "option".equals(role) && WORKFLOW_STEP_OPERATIONS.contains(label);
-                    if (workflowsOperation ? !stepOperation || consequence != null
-                        || (id != null && (disabled || !WORKFLOW_STEP_PRESSES.contains(label))) : stepOperation) return null;
+                    if (workflowsOperation) {
+                        if (!stepOperation || consequence != null || (id != null && (disabled || !WORKFLOW_STEP_PRESSES.contains(label)))) return null;
+                    } else if ("workflows-filters".equals(layer) && "Reminders".equals(label)) {
+                        if (!"option".equals(role) || disabled || consequence != null) return null;
+                    } else if (stepOperation) return null;
                 }
                 if ("Close list editor".equals(label) && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                     || !"reminders-list-draft".equals(layer) || !"button".equals(role) || disabled || consequence != null || id == null)) return null;
+                if ("Dismiss camera message".equals(label) && (!"camera".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
+                    || !"camera-mode".equals(layer) || !"button".equals(role) || control.length() != 3 || id == null)) return null;
+                if ("Open last photo".equalsIgnoreCase(label) || "Open last video".equalsIgnoreCase(label)) {
+                    if (hasCameraCapture || AlphaCameraCaptureHandoff.kindFor(profile, layer, role, label) == null
+                        || control.length() != 3 || id == null || disabled || consequence != null) return null;
+                    hasCameraCapture = true;
+                }
+                boolean scannerMove = reviewsFilesScannerMove(profile, layer, role, label);
+                if (label.regionMatches(true, 0, SCAN_MOVE_PREFIX, 0, SCAN_MOVE_PREFIX.length()) && !scannerMove) return null;
+                if (scanDocument && !scannerMove && ++scannerControls > 41) return null;
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
+                boolean alarmDiscard = savedAlarm && discardsClockAlarm(role, label, id, consequence, disabled);
                 boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
                 boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;
                 boolean clearPhotoFilter = id != null && !disabled && consequence == null && clearsPhotoFilter(profile, layer, role, label);
@@ -636,7 +975,17 @@ public final class ThinNotesObservation {
                 boolean closesTelegramFile = telegram && telegramFile && id != null && !disabled && consequence == null
                     && "button".equals(role) && "Close file".equals(label);
                 boolean closesWorkflowClock = workflows && workflowsClock && id != null && !disabled && consequence == null
-                    && "button".equals(role) && "Close Clock".equals(label);
+                    && "button".equals(role) && "Close Clock".equals(label) && !control.has("value");
+                boolean fillsWorkflowClock = id != null && !disabled && consequence == null && !control.has("value")
+                    && workflowClockField(profile, layer, role, label);
+                boolean picksWorkflowClockKind = workflows && workflowsClock && "toggle".equals(role)
+                    && WORKFLOWS_CLOCK_KINDS.contains(label) && id != null && !disabled && consequence == null && !control.has("value");
+                String repeatValue = workflows && workflowsClock && control.opt("value") instanceof String choice
+                    && ("on".equals(choice) || "off".equals(choice)) ? choice : null;
+                boolean repeatsWorkflowDay = workflows && workflowsClock && "toggle".equals(role)
+                    && WORKFLOWS_REPEAT_DAYS.contains(label) && id != null && !disabled && consequence == null
+                    && (!control.has("value") || repeatValue != null);
+                String wireValue = repeatsWorkflowDay ? repeatValue : null;
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
@@ -658,7 +1007,9 @@ public final class ThinNotesObservation {
                 boolean notesRetryEarlier = notesPreviousFailed && "Try again".equals(label) && "button".equals(role)
                     && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
+                String clipEditRole = clipEditRole(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
+                    + (wireValue == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
                         && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label)
                             || "Previous notes".equals(label) || "Select".equals(label)))))
@@ -704,9 +1055,19 @@ public final class ThinNotesObservation {
                     || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role)
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
-                    || (scannerTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Searchable PDF".equals(label)))
-                    || (fileSearchableReview && (id == null || disabled || consequence != null
-                        || !(index == 0 ? "button".equals(role) && "Cancel searchable PDF".equals(label) : scannerLine(layer, role, label))))
+                    || ((fileShare || files && "Close share".equals(label))
+                        && (!fileShare || control.length() != 3 || id == null || disabled || consequence != null
+                            || !"button".equals(role) || !"Close share".equals(label)))
+                    || (scannerTitle != null && (id == null || disabled || !"button".equals(role)
+                        || (scannerMove ? control.length() != 4 || !"destructive".equals(consequence)
+                            : consequence != null || !("Searchable PDF".equals(label) || correctsScannerPage(layer, label)
+                                || reviewsScannerLinks(layer, label) || readsScannerPage(layer, label)
+                                || controls.length() == 1 && navigatesFilesScanner(profile, layer, role, label)))))
+                    || (fileScanCorrection && (id == null || disabled || consequence != null
+                        || !"button".equals(role) || !scannerCorrectionButton(label)))
+                    || (fileScannedLinks && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close links".equals(label)))
+                    || ((fileSearchableReview || photoSearchableReview) && (id == null || disabled || consequence != null
+                        || !(index == 0 ? "button".equals(role) && "Cancel searchable PDF".equals(label) : scannerLine(profile, layer, role, label))))
                     || (fileDestinationFolderDraft && (id == null || disabled || consequence != null
                         || !(index == 0 && "field".equals(role) && "Name".equals(label) || index == 1 && "button".equals(role) && "Cancel".equals(label))))
                     || (files && ("Cancel selection".equals(label) || "Select all".equals(label)) && !fileSelection)
@@ -714,13 +1075,25 @@ public final class ThinNotesObservation {
                         || !stepsBrowserFind(profile, layer, role, label)))
                     || (files && ("Refresh".equals(label) || "Retry".equals(label))
                         && (id == null || disabled || consequence != null || !refreshesFiles(profile, layer, role, label)))
+                    || (files && ("Scan document".equals(label) || "Close document".equals(label))
+                        && (id == null || disabled || consequence != null || !navigatesFilesScanner(profile, layer, role, label)))
+                    || (files && label != null && CORRECT_SCANNER_PAGE.matcher(label).matches() && !correctsScannerPage(layer, label))
+                    || (files && label != null && READ_SCANNER_PAGE.matcher(label).matches() && !readsScannerPage(layer, label))
+                    || (files && label != null && REVIEW_SCANNER_LINKS.matcher(label).matches() && !reviewsScannerLinks(layer, label))
+                    || (files && "Close links".equals(label) && !fileScannedLinks)
+                    || (files && filesPlaybackLabel(label))
+                    || (files && scannerCorrectionButton(label) && !fileScanCorrection)
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsCredits)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
+                    || (hasFilesLibraryPositionPrefix(label)
+                        && (control.length() != 3 || id == null || disabled || consequence != null || !readsFilesLibraryPosition(profile, layer, role, label)))
                     || (files && "Select".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
-                    || (fileDestinationTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
+                    || ((fileDestinationTitle != null || files && "Parent folder".equals(label))
+                        && (fileDestinationTitle == null || id == null || disabled || consequence != null
+                            || !"button".equals(role) || !("Cancel".equals(label) || readsFilesDestinationParent(profile, layer, role, label))))
                     || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (photoSections && !(photoTools || photoTab || clearPhotoFilter))
                     || (photoLibrary && !(photoTools || clearPhotoFilter))
@@ -732,6 +1105,12 @@ public final class ThinNotesObservation {
                     || (photoName && (id == null || !("field".equals(role) && "Album name".equals(label))
                         && !("button".equals(role) && "Cancel".equals(label))))
                     || (photoCrop && (id == null || !cropControl(role, label)))
+                    || (clipEditRole != null && (!photos || !"photos-clip-editor".equals(layer)
+                        || !clipEditRole.equals(role) || consequence != null || wireValue != null
+                        || (disabled ? !"field".equals(role) || id != null : id == null)))
+                    || (photoScanText && (id == null || disabled || consequence != null || !photoScanTextControl(role, label)))
+                    || (photos && photoScanTextControl(role, label) && !photoScanText)
+                    || (photos && "Cancel searchable PDF".equals(label) && !photoSearchableReview)
                     || ((photosApp || photoClip) && clipControlLayer != null
                         && (!photos || !clipControlLayer.equals(layer) || id == null || !"button".equals(role)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
@@ -775,8 +1154,14 @@ public final class ThinNotesObservation {
                     || (telegramApp && "Close profile".equals(label) && !closesTelegramProfile)
                     || (telegramFile && !closesTelegramFile)
                     || (telegramApp && "Close file".equals(label) && !closesTelegramFile)
-                    || (workflowsClock && !closesWorkflowClock)
+                    || (workflowsClock && !(picksWorkflowClockKind || repeatsWorkflowDay || fillsWorkflowClock || (index == 0 && closesWorkflowClock)))
+                    || ("Clock alarms".equals(label) && (!workflows || !("workflows-add".equals(layer) || "workflows-add-more".equals(layer))
+                        || !"button".equals(role) || id == null || disabled || consequence != null || control.has("value")))
                     || ("workflows".equals(profile.app().id()) && "Close Clock".equals(label) && !closesWorkflowClock)
+                    || ("workflows".equals(profile.app().id()) && workflowClockLabel(label) && !fillsWorkflowClock)
+                    || ("workflows".equals(profile.app().id()) && WORKFLOWS_CLOCK_KINDS.contains(label)
+                        && (!"Dismiss".equals(label) || "toggle".equals(role)) && !picksWorkflowClockKind)
+                    || ("workflows".equals(profile.app().id()) && WORKFLOWS_REPEAT_DAYS.contains(label) && !repeatsWorkflowDay)
                     || (telegramApp && (("New chat".equals(label) && !opensTelegramChat)
                         || (("Username or phone number".equals(label) || "Close new chat".equals(label)) && !telegramChatDraft)))
                     || (telegramApp && ("Search Telegram".equals(label) || "Clear search".equals(label) || "Load more".equals(label)) && !telegramListRead)
@@ -787,7 +1172,7 @@ public final class ThinNotesObservation {
                     || (slackSections && !(slackSection || slackSearch))
                     || (slackApp && ("Search Slack".equals(label) || "Clear search".equals(label)) && !slackSearch)
                     || (cityPicker && (id == null || !("field".equals(role) && "Search cities".equals(label))
-                        && !("button".equals(role) && ("Clear".equals(label) || "Close add city".equals(label)))))
+                        && !("button".equals(role) && (cityResult || "Clear".equals(label) || "Close add city".equals(label)))))
                     || (browserLibrary && "Retry".equals(label) && id == null)
                     || ("calendar".equals(profile.app().id()) && "Retry".equals(label)
                         && (id == null || disabled || consequence != null || !retriesCalendarDay(profile, layer, role, label)))
@@ -799,9 +1184,10 @@ public final class ThinNotesObservation {
                         && (!calendarNewEvent || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
                     || (directions && (id == null || (MAPS_ROUTE_CHOICES.contains(label) && (disabled || consequence != null))))
-                    || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
+                    || (savedAlarm && !alarmDiscard && (id == null || !("button".equals(role)
+                        && ("Cancel".equals(label) || CLOCK_ALARM_TIME_STEPS.contains(label)) || "toggle".equals(role) && "Vibrate".equals(label))))
                     || ("clock".equals(profile.app().id()) && "Vibrate".equals(label)
-                        && (!alarmDraft || id == null || disabled || consequence != null || !"toggle".equals(role)))
+                        && ((!alarmDraft && !savedAlarm) || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (settingsTitle != null && (id == null || !"button".equals(role)
                         || !(settingsBack.equals(label) || label.equals(settingsForward))))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
@@ -814,10 +1200,15 @@ public final class ThinNotesObservation {
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
-                allowed.add(new Control(id, role, label, consequence, disabled));
+                String visibleValue = remindersSortFilter && id == null ? "selected" : wireValue;
+                allowed.add(new Control(id, role, label, consequence, disabled, visibleValue));
             }
+            if (fileDestinationTitle != null && !labels.contains("press Cancel")) return null;
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
+            if (fileScanCorrection && (allowed.stream().noneMatch(control -> "Cancel correction".equals(control.label()))
+                || allowed.stream().map(Control::label).distinct().count() != allowed.size()
+                || allowed.stream().filter(control -> rotatesScannerPage(control.label())).count() > 1)) return null;
             boolean voicePlayOnly = notesVoice && allowed.stream().anyMatch(control -> "Play recording".equals(control.label()))
                 && allowed.stream().allMatch(control -> "Play recording".equals(control.label()) || "Review transcript".equals(control.label())
                     || "Generate transcript".equals(control.label()) || "Try again".equals(control.label()));
@@ -837,6 +1228,7 @@ public final class ThinNotesObservation {
                 || allowed.stream().noneMatch(control -> "Close chat search".equals(control.label())))) return null;
             if (telegramList && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
+            if (workflowsClock && !workflowClockDraft(allowed)) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
             if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
             if (workflowsReview && allowed.stream().noneMatch(control -> "Cancel".equals(control.label()))) return null;
@@ -848,6 +1240,7 @@ public final class ThinNotesObservation {
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
         if (messageDraftField(profile, layer, role, label)) return "destructive";
+        if (reviewsFilesScannerMove(profile, layer, role, label)) return "destructive";
         if (maps(profile) && "maps-place-name".equals(layer) && "field".equals(role) && "Place name".equals(label)) {
             return "destructive";
         }
@@ -941,7 +1334,7 @@ public final class ThinNotesObservation {
             case "maps-search" -> maps(profile) && (("field".equals(role) && "Search Maps".equals(label))
                 || ("button".equals(role) && ("Back".equals(label) || "Clear search".equals(label))));
             case "maps-place" -> maps(profile) && "button".equals(role)
-                && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label));
+                && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label) || "Resize place sheet".equals(label));
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
                 || ("button".equals(role) && "Cancel".equals(label)));
             case "maps-directions" -> maps(profile) && (("field".equals(role) && "Starting point".equals(label))
@@ -949,11 +1342,23 @@ public final class ThinNotesObservation {
                 || ("toggle".equals(role) && MAPS_ROUTE_CHOICES.contains(label)));
             default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label)
                 || "Starting point".equals(label) || "Steps".equals(label) || "Directions".equals(label) || "Back to place".equals(label)
-                || "Clear search".equals(label) || "Resize directions sheet".equals(label) || MAPS_ROUTE_CHOICES.contains(label));
+                || "Clear search".equals(label) || "Resize directions sheet".equals(label) || "Resize place sheet".equals(label) || MAPS_ROUTE_CHOICES.contains(label));
         };
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        if ("field".equals(clipEditRole(label))) {
+            return "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+                && "photos-clip-editor".equals(layer) && "field".equals(role) && value.length() <= 4_000
+                && CLIP_TRIM_SECONDS.matcher(value).matches();
+        }
+        if (WORKFLOWS_CLOCK.equals(layer)) {
+            return workflowClockField(profile, layer, role, label) && switch (label) {
+                case "Alarm time" -> CLOCK_DRAFT_TIME.matcher(value).matches();
+                case "Snooze minutes" -> CLOCK_DRAFT_MINUTES.matcher(value).matches();
+                default -> value.length() <= 200 && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029);
+            };
+        }
         boolean walletPassField = fillsWalletPassField(profile, layer, role, label);
         boolean note = VIEW.equals(profile.app().id());
         boolean checklistItem = notesChecklistItem(profile, layer, role, label);
@@ -966,8 +1371,9 @@ public final class ThinNotesObservation {
         boolean startingPoint = maps(profile) && "maps-directions".equals(layer) && "field".equals(role) && "Starting point".equals(label);
         boolean recipientQuery = "messages".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "messages-new".equals(layer) && "field".equals(role) && "To".equals(label);
-        boolean scanLine = scannerLine(layer, role, label) && handlesFilesScan(profile, layer, role, label);
-        boolean lines = "field".equals(role) && !walletPassField && !SEARCHABLE_PDF.equals(layer) && !albumName && !startingPoint && !recipientQuery && !checklistItem && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
+        boolean scanLine = scannerLine(profile, layer, role, label);
+        if ((SEARCHABLE_PDF.equals(layer) || PHOTO_SEARCHABLE_PDF.equals(layer)) && !scanLine) return false;
+        boolean lines = "field".equals(role) && !walletPassField && !scanLine && !albumName && !startingPoint && !recipientQuery && !checklistItem && !"inbox-search".equals(layer) && !"telegram-chat-search".equals(layer)
             && !readsTelegramList(profile, layer, role, label) && !"telegram-new-chat".equals(layer) && !"notes-folder-rename".equals(layer) && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
@@ -980,9 +1386,31 @@ public final class ThinNotesObservation {
                 || code == 0x2028 || code == 0x2029);
     }
 
+    private static boolean workflowClockDraft(List<Control> controls) {
+        Set<String> seen = new HashSet<>(controls.stream().map(Control::label).toList());
+        boolean alarmFields = seen.contains("Alarm time") || seen.contains("Alarm label")
+            || WORKFLOWS_REPEAT_DAYS.stream().anyMatch(seen::contains);
+        boolean snoozeField = seen.contains("Snooze minutes");
+        return !seen.containsAll(WORKFLOWS_CLOCK_KINDS) && !(alarmFields && snoozeField)
+            && (!alarmFields || !seen.contains("Set alarm")) && (!snoozeField || !seen.contains("Snooze"));
+    }
+
+    private static boolean workflowClockLabel(String label) {
+        return "Alarm label".equals(label) || "Alarm time".equals(label) || "Snooze minutes".equals(label);
+    }
+
+    private static boolean workflowClockField(Profile profile, String layer, String role, String label) {
+        return profile != null && "workflows".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && WORKFLOWS_CLOCK.equals(layer) && "field".equals(role) && workflowClockLabel(label);
+    }
+
     private static boolean cropControl(String role, String label) {
         return ("button".equals(role) && ("Cancel crop".equals(label) || "Reset crop".equals(label)))
             || ("toggle".equals(role) && label != null && CROP_ASPECTS.contains(label));
+    }
+
+    private static boolean photoScanTextControl(String role, String label) {
+        return "button".equals(role) && ("Read text".equals(label) || "Cancel scan".equals(label) || "Searchable PDF".equals(label));
     }
 
     private static boolean telegramChatTools(String layer, String label) {
@@ -997,6 +1425,10 @@ public final class ThinNotesObservation {
 
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
         if (profile == null) return false;
+        if (filesMediaLayer(layer)) return filesPreviewPlayback(profile, layer, role, label);
+        if (profile.cameraCapture() || cameraCaptureLayer(layer)) {
+            return cameraCaptureVideo(profile, layer) && cameraCapturePlayback(role, label);
+        }
         if ("messages-conversation".equals(layer) && messageDraftField(profile, layer, role, label)) return true;
         if (startsNotesRecording(profile, layer, role, label)) return true;
         if (phoneVoicemailPlayback(profile, layer)) return "button".equals(role) && "Play".equals(label);
@@ -1006,6 +1438,9 @@ public final class ThinNotesObservation {
         }
         if (!"photos".equals(profile.app().id())) return false;
         if ("photos-crop".equals(layer)) return APP_ACTION.equals(profile.carrier()) && cropControl(role, label);
+        if (PHOTO_SCAN_TEXT.equals(layer)) return APP_ACTION.equals(profile.carrier()) && photoScanTextControl(role, label);
+        if (PHOTO_SEARCHABLE_PDF.equals(layer)) return APP_ACTION.equals(profile.carrier())
+            && "button".equals(role) && "Cancel searchable PDF".equals(label);
         if (APP_ACTION.equals(profile.carrier()) && "button".equals(role) && (
             (("photos-sections".equals(layer) || "photos-album-grid".equals(layer) || "photos-library-grid".equals(layer)) && "Photos tools".equals(label))
                 || ("photos-selection-tools".equals(layer) && "Select".equals(label))
@@ -1019,6 +1454,37 @@ public final class ThinNotesObservation {
                     || ("photos-still-viewer".equals(layer) && "Edit photo".equals(label))
                     || ("photos-still-editor".equals(layer) && "Rotate".equals(label))))
             || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && ("Crop".equals(label) || STILL_FILTERS.contains(label)));
+    }
+
+    private static final class ClockRows {
+        private final Map<String, Boolean> numberedFamilies = new HashMap<>();
+        private final Set<Integer> positions = new HashSet<>();
+
+        boolean add(String family, int position) {
+            boolean numbered = position > 0;
+            Boolean prior = numberedFamilies.putIfAbsent(family, numbered);
+            return (prior == null || prior == numbered) && (!numbered || positions.add(position));
+        }
+    }
+
+    private static boolean validClockTabControl(JSONObject control, String role, String label, String id, boolean timers, ClockRows rows) {
+        if (control.has("consequence") || control.has("value")) return false;
+        boolean button = "button".equals(role);
+        boolean action = button && control.length() == 3 && id != null;
+        if (switch (label) {
+            case "World", "Alarms", "Timers", "Stopwatch" -> "tab".equals(role);
+            case "New timer" -> timers && button;
+            case "Add alarm" -> !timers && button;
+            case "Pause", "Resume" -> timers && action && rows.add(label + " timer", 0);
+            case "Edit alarm" -> !timers && action && rows.add(label, 0);
+            default -> false;
+        }) return true;
+        var row = CLOCK_ROW_LABEL.matcher(label);
+        if (!action || !row.matches()) return false;
+        String family = row.group(1);
+        int position = Integer.parseInt(row.group(2));
+        return (timers ? !"Edit alarm".equals(family) && position <= MAX_CLOCK_TIMERS
+            : "Edit alarm".equals(family) && position <= MAX_CLOCK_ALARMS) && rows.add(family, position);
     }
 
     private static boolean phoneVoicemailPlayback(Profile profile, String layer) {
@@ -1042,24 +1508,35 @@ public final class ThinNotesObservation {
         }
         if (selectedCount != 1) return null;
         if (controls.length() > WALLET_TABS.size()) {
-            var add = walletControl(controls.optJSONObject(WALLET_TABS.size()), "button", "Add pass");
-            if (add == null || !"selected".equals(tabs.get(1).value()) || add.id().equals(tabs.get(0).id())) return null;
-            tabs.add(add);
+            boolean passesSelected = "selected".equals(tabs.get(1).value());
+            var open = walletControl(controls.optJSONObject(WALLET_TABS.size()), "button", passesSelected ? "Add pass" : "Receive");
+            if (open == null || open.id().equals(tabs.get(passesSelected ? 0 : 1).id())) return null;
+            tabs.add(open);
         }
         return new Offer(revision, WALLET_SECTIONS, List.copyOf(tabs), "Wallet sections");
     }
 
+    private static Offer walletCloseOnly(long revision, String layer, JSONArray controls, String label, String title) {
+        var close = controls.length() == 1 ? walletControl(controls.optJSONObject(0), "button", label) : null;
+        return close == null ? null : new Offer(revision, layer, List.of(close), title);
+    }
+
     private static Offer walletAddPass(long revision, JSONArray controls) {
-        if (controls.length() > WALLET_PASS_TEXT_LIMITS.size() + 1) return null;
+        if (controls.length() > WALLET_PASS_TEXT_LIMITS.size() + WALLET_MANUAL_PASS_KINDS.size()) return null;
         List<Control> allowed = new ArrayList<>(controls.length());
+        int kinds = 0;
         for (int index = 0; index < controls.length(); index++) {
             var entry = controls.optJSONObject(index);
-            var close = walletControl(entry, "button", "Close add pass");
-            var control = close != null ? close : entry != null && entry.opt("label") instanceof String label
-                && WALLET_PASS_TEXT_LIMITS.containsKey(label) ? walletControl(entry, "field", label) : null;
+            if (entry == null || !(entry.opt("label") instanceof String label)) return null;
+            boolean kind = WALLET_MANUAL_PASS_KINDS.contains(label);
+            var control = kind ? walletControl(entry, "toggle", label) : WALLET_PASS_TEXT_LIMITS.containsKey(label)
+                ? walletControl(entry, "field", label) : walletControl(entry, "button", "Close add pass");
             if (control == null || allowed.stream().anyMatch(prior -> prior.label().equals(control.label()) || prior.id().equals(control.id()))) return null;
+            if (kind && ++kinds >= WALLET_MANUAL_PASS_KINDS.size()) return null;
             allowed.add(control);
         }
+        if (allowed.stream().anyMatch(control -> "Close add pass".equals(control.label()))
+            && allowed.stream().anyMatch(control -> "Loyalty card".equals(control.label()))) return null;
         return new Offer(revision, WALLET_ADD_PASS, List.copyOf(allowed), "Add to Passes");
     }
 
@@ -1071,9 +1548,12 @@ public final class ThinNotesObservation {
     public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {
         if (profile == null || offer == null || encoded == null || encoded.length() > 512
             || encoded.getBytes(StandardCharsets.UTF_8).length > 512) return Map.of();
+        boolean removesClockCity = reviewsClockCityRemoval(profile, offer);
+        boolean discardsAlarmDraft = reviewsClockAlarmDiscard(profile, offer);
         String label = switch (profile.app().id()) {
             case "files" -> "files-new-folder".equals(offer.layer()) ? "Create" : null;
             case "contacts" -> "contacts-new".equals(offer.layer()) ? "Save" : null;
+            case "clock" -> removesClockCity ? REMOVE_CLOCK_CITY : discardsAlarmDraft ? "Cancel" : null;
             case "workflows" -> APP_ACTION.equals(profile.carrier()) ? switch (offer.layer()) {
                 case "workflows-save-review" -> "Save workflow";
                 case "workflows-generated-draft" -> "Use draft";
@@ -1099,9 +1579,10 @@ public final class ThinNotesObservation {
             var control = controls.optJSONObject(0);
             if (control == null || control.length() != 2 || !label.equals(control.opt("label"))
                 || !(control.opt(ID) instanceof String id) || !validHandle(id)) return Map.of();
-            String consequence = "Use draft".equals(label) ? "destructive" : "outward";
+            String consequence = "Use draft".equals(label) || removesClockCity || discardsAlarmDraft ? "destructive" : "outward";
             boolean matches = offer.controls().stream().anyMatch(target -> label.equals(target.label())
                 && "button".equals(target.role()) && consequence.equals(target.consequence()) && !target.disabled());
+            if ((removesClockCity || discardsAlarmDraft) && offer.controls().stream().anyMatch(target -> id.equals(target.id()))) return Map.of();
             return matches ? Map.of(label, id) : Map.of();
         } catch (JSONException invalid) {
             return Map.of();
@@ -1120,6 +1601,10 @@ public final class ThinNotesObservation {
                 "Use draft".equals(target.label()) && "button".equals(target.role()) && target.id() == null
                     && "destructive".equals(target.consequence()) && !target.disabled());
         if (offer != null && "workflows-generated-draft".equals(offer.layer()) && !generatedWorkflow) return null;
+        boolean removesClockCity = reviewsClockCityRemoval(profile, offer);
+        if (offer != null && CLOCK_CITY_OPTIONS.equals(offer.layer()) && !removesClockCity) return null;
+        boolean discardsAlarmDraft = reviewsClockAlarmDiscard(profile, offer);
+        if (offer != null && CLOCK_ALARM_EDIT.equals(offer.layer()) && !discardsAlarmDraft) return null;
         boolean detailed = checklistAdd || textFormat;
         if (encoded == null || encoded.length() > (detailed ? 8_600 : 2_400)) return null;
         try {
@@ -1129,12 +1614,52 @@ public final class ThinNotesObservation {
                 || !(payload.opt(REVIEW_TITLE) instanceof String title) || !plain(title, 80)
                 || (textFormat && !"Turn note into checklist".equals(title))
                 || (generatedWorkflow && !"Use generated draft".equals(title))
+                || (removesClockCity ? !REMOVE_CLOCK_CITY_TITLE.equals(title) : REMOVE_CLOCK_CITY_TITLE.equalsIgnoreCase(title))
+                || (!discardsAlarmDraft && DISCARD_ALARM_TITLE.equalsIgnoreCase(title))
                 || !(payload.opt(REVIEW_DETAIL) instanceof String detail)
-                || !plain(textFormat || generatedWorkflow ? detail.replace('\n', ' ') : detail, detailed ? 4_200 : 512)) return null;
+                || !plain(textFormat || generatedWorkflow ? detail.replace('\n', ' ') : detail, removesClockCity ? 100 : detailed ? 4_200 : 512)
+                || (removesClockCity && !clockCityRemovalDetail(detail))
+                || (discardsAlarmDraft && !clockAlarmDiscardCopy(title, detail))) return null;
             return new PreparedReview(nonce, title, detail);
         } catch (JSONException invalid) {
             return null;
         }
+    }
+
+    private static boolean reviewsClockCityRemoval(Profile profile, Offer offer) {
+        return profile != null && "clock".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && offer != null && CLOCK_CITY_OPTIONS.equals(offer.layer()) && offer.controls().stream().anyMatch(target ->
+                REMOVE_CLOCK_CITY.equals(target.label()) && "button".equals(target.role()) && target.id() == null
+                    && "destructive".equals(target.consequence()) && !target.disabled());
+    }
+
+    private static boolean reviewsClockAlarmDiscard(Profile profile, Offer offer) {
+        return offer != null && clockAlarmEditor(profile, offer.layer()) && offer.controls().stream().anyMatch(target ->
+                discardsClockAlarm(target.role(), target.label(), target.id(), target.consequence(), target.disabled()));
+    }
+
+    public static boolean acceptsPreparedReviewCopy(Profile profile, String layer, String label, String title, String detail) {
+        return !clockAlarmEditor(profile, layer) || !"Cancel".equals(label) || clockAlarmDiscardCopy(title, detail);
+    }
+
+    private static boolean clockAlarmDiscardCopy(String title, String detail) {
+        return DISCARD_ALARM_TITLE.equals(title) && DISCARD_ALARM_DETAIL.equals(detail);
+    }
+
+    private static boolean clockAlarmEditor(Profile profile, String layer) {
+        return CLOCK_ALARM_EDIT.equals(layer) && profile != null && "clock".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+    }
+
+    private static boolean discardsClockAlarm(String role, String label, String id, String consequence, boolean disabled) {
+        return "button".equals(role) && "Cancel".equals(label) && id == null && "destructive".equals(consequence) && !disabled;
+    }
+
+    private static boolean clockCityRemovalDetail(String detail) {
+        String prefix = "Remove ";
+        String suffix = " from World Clock.";
+        if (!detail.startsWith(prefix) || !detail.endsWith(suffix) || detail.length() <= prefix.length() + suffix.length()) return false;
+        String city = detail.substring(prefix.length(), detail.length() - suffix.length());
+        return !city.isBlank() && city.equals(city.strip());
     }
 
     private static boolean validHandle(String value) {

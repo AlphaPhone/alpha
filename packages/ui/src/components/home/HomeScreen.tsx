@@ -66,7 +66,7 @@ export type HomeScreenProps = {
   /** Puts an app back on Home from Add to Home; left out while a change is being saved. */
   onAddToHome?: (id: string, control: HTMLButtonElement) => void;
   /** Closes Add to Home. */
-  onCloseAdding?: () => void;
+  onCloseAdding?: (control?: HTMLButtonElement) => boolean | void;
   className?: string;
 };
 

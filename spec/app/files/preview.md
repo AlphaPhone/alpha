@@ -22,6 +22,12 @@ As Sunday's v119 drew it, a text file is shown on white paper cards, eight
 of its lines to a card, each line with its number beside it; every card is
 headed with the file's name, and each after the first with the name and
 "(continued)". A PDF shows one page at a time with "Page x of y" below it.
+The first page is page 1. On Android its renderer receives index 0, and
+Alpha accepts a rendered reply only for the requested index within the
+reported page count.
+Each completed draw loads its own image URL when the Android renderer
+reuses the preview file. The same page number and image remain paired
+when the owner goes forward or back.
 
 The foreground File actions menu in packaged Files reports its fixed
 menu name, including when it offers no controls to Ask Alpha. Ask Alpha
@@ -30,6 +36,15 @@ inside the same Details card in the Launcher. Both surfaces describe the
 card as File details and offer Close details. The press confirms once the
 card closes and the same file preview returns. The file name, paths and
 facts in the card stay on the phone.
+
+In the standalone Files app, Ask Alpha can press **Open PDF in position N**
+for a fully visible PDF in a settled storage listing. N is the file's row
+in the current sort, including folders and other files. The press uses the
+row's ordinary preview and confirms only once the first page has drawn in
+the viewer opened for that exact file and revision. A row from an earlier
+listing or position is refused. A failed PDF read never opens Android's
+external chooser or confirms that the page has drawn. The filename, path
+and document contents stay on the phone.
 
 ### The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries
 
@@ -207,6 +222,15 @@ pure def alwaysWhatWasReadIsOfTheViewerShowing(s: Preview): bool =
 ```
 
 ### The owner plays and pauses a recording or a video once it is read
+
+While a readable local file is open, the Launcher and the standalone Files
+app can describe its preview as Audio preview or Video preview. Ask Alpha
+can press Play audio or Play video and, during playback, Pause audio or
+Pause video. The offered button must be fully visible. The phone confirms
+only after the same mounted player and file show the corresponding
+playback state, with the decoded media playing or paused. Switching files
+or closing the preview retires the offer. The file name, location and
+media stay on the phone.
 
 ```quint
 pure def canPlay(s: Preview, by: Actor): bool = by == Owner and loaded(s) and s.kind == Media

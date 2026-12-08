@@ -370,6 +370,21 @@ own listing to settle, or for the start page to be mounted again. The
 screen offer includes fixed control names and carries no volume names,
 paths, or listed file and folder names.
 
+In an ordinary loaded standalone folder, Go to folder in path position N
+presses a fully visible ancestor in the breadcrumb path. Positions count
+from the storage root, including ancestors outside the visible part of the
+path. The same mounted button must still represent that ancestor in the
+same visit. The press goes directly to the ancestor and confirms after its
+own listing is mounted and settled. The offer includes no breadcrumb names.
+
+In an ordinary loaded standalone Files listing, Ask Alpha can press Open
+folder in position N for a fully visible folder card. The position counts
+rows or tiles in the current sort order, including files. The press uses
+the same folder card as the owner's tap and reads the bound child only
+while that card still occupies its original position in the same listing.
+Confirmation waits for that child's mounted listing, including an empty
+folder.
+
 In the options menu of an ordinary settled nested folder, Browse storage
 returns to the start page in one press. Ask Alpha confirms when the same
 Files view shows the ready start page with its retained storage read.
@@ -1322,6 +1337,11 @@ pure def stepOneRequestPerChange(before: Files, via: str, after: Files, out: Lis
 
 Whether an email account is set up is the mail area's fact. Android's
 share sheet takes at most a hundred files, and never a folder.
+
+Ask Alpha can press Close share in the Share sheet the owner opened on the
+current Files listing. It confirms once that sheet has closed and the same
+selection is visible. The offer names the sheet and the close button. File
+names, paths, and share destinations stay with the owner.
 
 ```quint
 pure val shareMost = 100

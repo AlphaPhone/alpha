@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import { project } from "vibestack/testing/vitest";
+import { localOcr } from "../../scripts/ocr-assets.ts";
 import { defineConfig, mergeConfig, type Plugin, type ViteUserConfig } from "vitest/config";
 
 /**
@@ -26,7 +27,7 @@ export function appVitestConfig(
 ) {
   const base = project({
     root,
-    plugins: [tailwindcss()],
+    plugins: [tailwindcss(), localOcr()],
     ...(options.tests === undefined ? {} : { tests: [...options.tests] }),
     ...(options.generated === undefined ? {} : { generated: options.generated }),
   });

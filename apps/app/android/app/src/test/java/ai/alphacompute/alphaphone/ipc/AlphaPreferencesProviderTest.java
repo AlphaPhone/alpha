@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
+import ai.alphacompute.alphaphone.UnavailableVoiceBundle;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import android.app.Application;
 import android.content.Context;
@@ -22,7 +23,9 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35)
 public final class AlphaPreferencesProviderTest {
-    @Test public void anOlderLauncherChoiceSurvivesAnUpgradeWithoutRestoringAReplacedOrRemovedChoice() {
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void anOlderLauncherChoiceSurvivesAnUpgradeWithoutRestoringAReplacedOrRemovedChoice() {
         Application app = RuntimeEnvironment.getApplication();
         String mode = AlphaIpcContract.KEY_AI_MODE;
         String model = AlphaIpcContract.KEY_LOCAL_MODEL;

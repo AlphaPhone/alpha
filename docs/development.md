@@ -763,6 +763,51 @@ Production uses `os-stable` and requires a versioned main release with its green
 CI marker. A pre-versioned launcher publication such as v1294 needs a newer
 main release to start a production Pixel build.
 
+### Launcher3 foreground action qualification
+
+Use the admitted Pixel 10a AOSP tree and a native suite build staged with
+`--with-launcher3`. Verify the exact patch and compile the patched module in
+that tree. The patch check can also run on a standalone checkout of the
+Launcher3 project at the manifest's Git revision.
+
+```sh
+python3 "$ALPHA_ROOT/apps/app/aosp/launcher3/patches/apply.py" "$AOSP_ROOT/packages/apps/Launcher3"
+python3 "$ALPHA_ROOT/apps/app/aosp/launcher3/patches/apply.py" "$AOSP_ROOT/packages/apps/Launcher3" --apply
+cd "$AOSP_ROOT"
+source build/envsetup.sh
+lunch alpha_stallion_phone-cp2a-user
+m Launcher3QuickStep
+```
+
+Use the production app certificate for Core and the OS release certificate
+for the preinstalled Launcher3 module. Verify the final package names, APK
+signatures and Launcher3's `/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk`
+location from the signed image before device qualification.
+
+On an unlocked English-language test device with a single owner profile,
+confirm that Launcher3 holds Home and Core holds Assistant. Open the workspace
+menu, invoke the Android Assistant gesture, and ask what controls are
+available. Ask it to press **Apps list** and confirm the drawer opened. Invoke
+Assistant again and ask to fill **Search apps** with a synthetic search term.
+Confirm the field contains the text without launching a result. Repeat with
+the legacy and Compose workspace menus where the product supports both.
+
+Read an offer and then switch Home, dismiss and reopen the menu, leave the
+drawer, edit the search field, or lock the owner before dispatch. Each action
+from that offer must refuse. Repeat with an unqualified signer, work profile,
+or multiple visible activities and confirm the source offers no controls.
+Source patch validation verifies the exact Git revision and transformed file
+digests. The Soong build and the signed-device journey are separate checks.
+
+The pinned Launcher3 revision `c612e6ece389f21c40f8cb9cd9a4b44239f00009`
+compiled with the foreground action patch under
+`alpha_stallion_phone-cp2a-userdebug` on Android 17 `CP2A.260605.016`.
+The resulting `com.android.launcher3` APK has SHA-256
+`bd7b3404737d8f278f313570adbe2d6194a683b7395eedd140ff8997e05b6151`.
+Its DEX defines `AlphaForegroundActions`, including the workspace and drawer
+targets. The lab build used a development certificate. Release qualification
+still requires the production-user build and the signed-image gesture journey.
+
 ### Pixel 10a production build and OTA
 
 Use the reviewed Alpha commit and its `eliza.lock.json` on the Linux AOSP

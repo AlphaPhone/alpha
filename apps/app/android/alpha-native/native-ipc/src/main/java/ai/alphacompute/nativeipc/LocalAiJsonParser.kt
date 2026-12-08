@@ -80,7 +80,6 @@ object LocalAiJsonParser {
             lastEvictionReason = evictionReason,
             lastEvictionAtMs = evictionAtMs,
             models = models,
-            meteredPromptModelId = null,
             statusMessage = statusMessage,
             errorMessage = null,
         )

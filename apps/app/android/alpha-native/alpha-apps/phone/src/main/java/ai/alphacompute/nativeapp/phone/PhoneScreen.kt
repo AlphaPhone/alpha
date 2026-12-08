@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
@@ -7,6 +8,7 @@ import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.graphics.Rect
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -107,30 +109,37 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 @Composable
-fun PhoneScreen(
+internal fun PhoneScreen(
     uiState: PhoneUiState,
     onSelectTab: (PhoneTab) -> Unit,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onToggleExpandRecent: (String) -> Unit,
     onEnrichRecent: (String) -> Unit,
     onSelectContact: (ContactEntry) -> Unit,
+    onOpenRecentContact: (RecentContactTarget) -> Unit,
+    onRecentContactDrawn: (MountedRecentContact, Boolean) -> Unit,
     onCloseContactDetail: (Long) -> Unit,
     onContactDetailDrawn: (Long, Boolean) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onNewContact: () -> Unit,
-    onAddRecentToContacts: (String) -> Unit = {},
+    onAddToContacts: (ContactDraftSource) -> Unit,
+    onContactDraftSourceDrawn: (MountedContactDraftSource, Boolean) -> Unit,
     onNewContactDraftChange: (Long, NewContactField, String) -> Unit,
     onCloseContactDraft: (Long) -> Unit,
     onSaveContactDraft: (Long) -> Unit,
-    onContactDraftRendered: (View) -> Unit,
+    onContactDraftDrawn: (DrawnContactDraft) -> Unit,
+    onContactDraftRemoved: (MountedContactDraft) -> Unit,
     onDialChar: (String) -> Unit,
     onDialBackspace: () -> Unit,
     onDialClear: () -> Unit,
@@ -207,6 +216,7 @@ fun PhoneScreen(
                             query = uiState.searchQuery,
                             onQueryChange = onSearchChange,
                             placeholder = PHONE_SEARCH_LABEL,
+                            onPlaced = onSearchPillPlaced,
                             trailingContent = {
                                 IconButton(onClick = onOpenBlockedNumbers) {
                                     Icon(
@@ -349,8 +359,10 @@ fun PhoneScreen(
                     onEnrichRecent(id)
                 },
                 onCall = onStartCall,
-                onOpenContact = onSelectContact,
-                onAddContact = onAddRecentToContacts,
+                onOpenContact = onOpenRecentContact,
+                onContactDrawn = onRecentContactDrawn,
+                onAddContact = onAddToContacts,
+                onContactDraftSourceDrawn = onContactDraftSourceDrawn,
                 onBlockNumber = onBlockNumber,
                 onUnblockNumber = onUnblockNumber,
                 modifier = Modifier
@@ -377,7 +389,8 @@ fun PhoneScreen(
                 onBackspace = onDialBackspace,
                 onClear = onDialClear,
                 onCall = onStartCall,
-                onAddToContacts = onAddRecentToContacts,
+                onAddToContacts = onAddToContacts,
+                onContactDraftSourceDrawn = onContactDraftSourceDrawn,
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
@@ -442,7 +455,8 @@ fun PhoneScreen(
             onChange = { field, value -> onNewContactDraftChange(draft.visit, field, value) },
             onDismiss = { onCloseContactDraft(draft.visit) },
             onConfirm = { onSaveContactDraft(draft.visit) },
-            onRendered = onContactDraftRendered,
+            onDrawn = onContactDraftDrawn,
+            onRemoved = onContactDraftRemoved,
         )
     }
 
@@ -500,25 +514,18 @@ private fun RecentsTab(
     expandedRecentId: String?,
     onToggleExpand: (String) -> Unit,
     onCall: (String, String?) -> Unit,
-    onOpenContact: (ContactEntry) -> Unit,
-    onAddContact: (String) -> Unit,
+    onOpenContact: (RecentContactTarget) -> Unit,
+    onContactDrawn: (MountedRecentContact, Boolean) -> Unit,
+    onAddContact: (ContactDraftSource) -> Unit,
+    onContactDraftSourceDrawn: (MountedContactDraftSource, Boolean) -> Unit,
     onBlockNumber: (String, String?) -> Unit,
     onUnblockNumber: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val filtered = remember(recents, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) {
-            recents
-        } else {
-            recents.filter { entry ->
-                entry.displayName?.lowercase()?.contains(q) == true ||
-                    entry.phoneNumber.lowercase().contains(q) ||
-                    entry.agentInsight?.label?.lowercase()?.contains(q) == true ||
-                    entry.agentInsight?.detail?.lowercase()?.contains(q) == true
-            }
-        }
+        val query = searchQuery.trim().lowercase()
+        recents.filter { it.matchesRecentSearch(query) }
     }
     val grouped = remember(filtered) { filtered.groupBy { it.groupLabel } }
 
@@ -728,24 +735,37 @@ private fun RecentsTab(
                                     Text("Message", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
-                            item(key = "act-contact") {
-                                if (matchedContact != null) {
+                            if (matchedContact != null) {
+                                item(key = "act-contact") {
+                                    val mounted = remember(entry.id, matchedContact.id, isExpanded) {
+                                        MountedRecentContact(RecentContactTarget(entry.id, matchedContact.id))
+                                    }
+                                    DisposableEffect(mounted) {
+                                        onDispose { onContactDrawn(mounted, false) }
+                                    }
                                     FilledTonalButton(
-                                        onClick = { onOpenContact(matchedContact) },
+                                        onClick = { onOpenContact(mounted.target) },
+                                        modifier = Modifier.onGloballyPositioned {
+                                            onContactDrawn(mounted, isExpanded && it.fullyVisible())
+                                        },
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
                                         Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Contact", style = MaterialTheme.typography.labelLarge)
+                                        Text(RECENT_CONTACT_LABEL, style = MaterialTheme.typography.labelLarge)
                                     }
-                                } else {
+                                }
+                            } else if (hasCallLogPermission && entry.phoneNumber.isNotBlank()) {
+                                item(key = "act-contact") {
+                                    val source = ContactDraftSource.Recent(entry.id, entry.phoneNumber)
                                     FilledTonalButton(
-                                        onClick = { onAddContact(entry.phoneNumber) },
+                                        onClick = { onAddContact(source) },
+                                        modifier = Modifier.mountedContactDraftSource(source, isExpanded, onContactDraftSourceDrawn),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
                                         Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Save", style = MaterialTheme.typography.labelLarge)
+                                        Text(source.label, style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             }
@@ -939,7 +959,8 @@ private fun KeypadTab(
     onBackspace: () -> Unit,
     onClear: () -> Unit,
     onCall: (String, String?) -> Unit,
-    onAddToContacts: (String) -> Unit,
+    onAddToContacts: (ContactDraftSource) -> Unit,
+    onContactDraftSourceDrawn: (MountedContactDraftSource, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -963,11 +984,13 @@ private fun KeypadTab(
         ) {
             if (dialInput.isNotEmpty() && matches.isEmpty()) {
                 item(key = "keypad-add-contact") {
+                    val source = ContactDraftSource.Keypad(dialInput)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { onAddToContacts(dialInput) }
+                            .clickable { onAddToContacts(source) }
+                            .mountedContactDraftSource(source, true, onContactDraftSourceDrawn)
                             .padding(horizontal = 10.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
@@ -980,7 +1003,7 @@ private fun KeypadTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Add to contacts",
+                            text = source.label,
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -1169,6 +1192,23 @@ private fun KeypadTab(
     }
 }
 
+private fun LayoutCoordinates.fullyVisible(): Boolean {
+    if (!isAttached) return false
+    val bounds = boundsInWindow()
+    return !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
+}
+
+@Composable
+private fun Modifier.mountedContactDraftSource(
+    source: ContactDraftSource,
+    shown: Boolean,
+    onDrawn: (MountedContactDraftSource, Boolean) -> Unit,
+): Modifier {
+    val mounted = remember(source) { MountedContactDraftSource(source) }
+    DisposableEffect(mounted) { onDispose { onDrawn(mounted, false) } }
+    return onGloballyPositioned { onDrawn(mounted, shown && it.fullyVisible()) }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ContactDetailBottomSheet(
@@ -1204,11 +1244,7 @@ private fun ContactDetailBottomSheet(
                 Text(CONTACT_DETAILS_TITLE, style = MaterialTheme.typography.titleMedium)
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.onGloballyPositioned { close ->
-                        val bounds = close.boundsInWindow()
-                        onDrawn(detail.visit, close.isAttached && !bounds.isEmpty &&
-                            bounds.width + 1 >= close.size.width && bounds.height + 1 >= close.size.height)
-                    },
+                    modifier = Modifier.onGloballyPositioned { onDrawn(detail.visit, it.fullyVisible()) },
                 ) {
                     Icon(Icons.Outlined.Close, contentDescription = CLOSE_CONTACT_DETAILS_LABEL)
                 }
@@ -1770,8 +1806,14 @@ private fun AddContactBottomSheet(
     onChange: (NewContactField, String) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
-    onRendered: (View) -> Unit,
+    onDrawn: (DrawnContactDraft) -> Unit,
+    onRemoved: (MountedContactDraft) -> Unit,
 ) {
+    val layouts = remember(draft.visit) { mutableMapOf<View, ContactDraftLayout>() }
+    fun layoutOf(view: View) = layouts.getOrPut(view) { ContactDraftLayout(draft.visit, view) }
+    fun report(layout: ContactDraftLayout) {
+        if (layout.attached) onDrawn(layout.drawn(draft))
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1779,7 +1821,16 @@ private fun AddContactBottomSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         val view = LocalView.current
-        SideEffect { onRendered(view) }
+        val layout = layoutOf(view)
+        DisposableEffect(layout) {
+            layout.attached = true
+            onDispose {
+                layout.attached = false
+                layouts.remove(view, layout)
+                onRemoved(layout.mount)
+            }
+        }
+        SideEffect { report(layout) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1802,27 +1853,20 @@ private fun AddContactBottomSheet(
                     Icon(Icons.Outlined.Close, contentDescription = CANCEL_CONTACT_LABEL)
                 }
             }
-            OutlinedTextField(
-                value = draft.name,
-                onValueChange = { onChange(NewContactField.NAME, it) },
-                label = { Text(NewContactField.NAME.label) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = draft.phone,
-                onValueChange = { onChange(NewContactField.PHONE, it) },
-                label = { Text(NewContactField.PHONE.label) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = draft.label,
-                onValueChange = { onChange(NewContactField.LABEL, it) },
-                label = { Text(NewContactField.LABEL.label) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            for (field in NewContactField.entries) {
+                OutlinedTextField(
+                    value = draft.value(field),
+                    onValueChange = { onChange(field, it) },
+                    label = { Text(field.label) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned {
+                            layout.fields.getValue(field).coordinates = it
+                            report(layout)
+                        },
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1832,7 +1876,12 @@ private fun AddContactBottomSheet(
                 OutlinedButton(
                     onClick = onDismiss,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onGloballyPositioned {
+                            layout.cancel.coordinates = it
+                            report(layout)
+                        },
                 ) {
                     Text(CANCEL_CONTACT_LABEL)
                 }
@@ -1850,6 +1899,32 @@ private fun AddContactBottomSheet(
             }
         }
     }
+}
+
+private class ContactDraftLayout(visit: Long, view: View) {
+    val mount = MountedContactDraft(visit)
+    var attached = false
+    val fields = NewContactField.entries.associateWith { ContactDraftControlLayout(view) { attached } }
+    val cancel = ContactDraftControlLayout(view) { attached }
+
+    fun drawn(draft: NewContactDraft) =
+        DrawnContactDraft(mount, draft, fields.mapValues { it.value.mount }, cancel.mount).visible()
+}
+
+private class ContactDraftControlLayout(view: View, attached: () -> Boolean) {
+    var coordinates: LayoutCoordinates? = null
+    val mount = MountedContactDraftControl { attached() && coordinates?.fullyVisibleIn(view) == true }
+}
+
+private fun LayoutCoordinates.fullyVisibleIn(view: View): Boolean {
+    if (!view.isAttachedToWindow || !view.isShown || !fullyVisible()) return false
+    val window = Rect()
+    view.getWindowVisibleDisplayFrame(window)
+    if (window.isEmpty) return false
+    val start = localToScreen(Offset.Zero)
+    val end = localToScreen(Offset(size.width.toFloat(), size.height.toFloat()))
+    return start.x >= window.left - 1 && start.y >= window.top - 1 &&
+        end.x <= window.right + 1 && end.y <= window.bottom + 1
 }
 
 @Composable

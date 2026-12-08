@@ -24,10 +24,28 @@ toggle Vibrate and confirm the new setting in the same unsaved draft. This
 choice changes the draft without vibrating the phone. Ask Alpha can cancel
 the draft.
 The owner previews the sound, saves the alarm and grants permissions.
-On an unchanged, loaded saved alarm that is neither ringing nor snoozed,
-Ask Alpha can press Cancel and return
-to the same Alarms tab. Changes to the draft withhold that action, and the
-saved alarm's details and other controls stay private to the owner.
+Ask Alpha can edit a loaded, idle saved alarm from its fully visible row.
+When more than one alarm is idle, use **Edit alarm in row 2** or the row's
+position in the full displayed alarm order. A single idle alarm keeps
+**Edit alarm**. Scrolling keeps the row numbers. Clock rechecks that the
+same row is fully visible in the same position before opening it. The
+offer keeps saved titles and times private. Clock confirms when the same
+opening shows the selected saved revision, with the saved alarm unchanged.
+On a loaded saved alarm that is neither ringing nor snoozed, Ask Alpha can
+toggle Vibrate while the other draft fields match the saved alarm. It confirms
+the new setting in the same mounted editor for the same saved revision.
+While the other draft fields match the saved alarm, Ask Alpha can also use
+the fully visible hour and minute buttons and the AM or PM button when
+shown. It confirms after the same editor displays the requested step for
+that saved revision. Each step retires the earlier offer. The owner can
+discard or save these draft edits. Ask Alpha can press Cancel and return
+to the same Alarms tab when all draft fields match the saved alarm. When
+the editor has unsaved changes, Ask Alpha asks the owner to discard those
+changes. Declining keeps the draft open. Approval applies only to that
+mounted editor and its exact draft. Further editing or closing the editor
+retires the approval. Clock confirms the return to Alarms with the same
+saved alarm unchanged. The signed offer and the approval card keep the
+alarm's title and field values private.
 
 ### Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases
 

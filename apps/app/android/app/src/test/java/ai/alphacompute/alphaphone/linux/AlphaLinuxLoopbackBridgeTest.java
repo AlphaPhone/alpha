@@ -376,7 +376,10 @@ public final class AlphaLinuxLoopbackBridgeTest {
         assertEquals(expectedScript, cliReply.getString("script"));
 
         JSONObject missingCliReply = new JSONObject(
-            AlphaAgentBrokerService.executeLinuxBridgeCommand(app, policy, "ai.alphacompute.os.settings", "linuxBridgeCliScript")
+            AlphaAgentBrokerService.executeLinuxBridgeCommand(
+                app, policy, "ai.alphacompute.os.settings", "linuxBridgeCliScript",
+                name -> { throw new IOException("Missing fixture asset: " + name); }
+            )
         );
         assertFalse(missingCliReply.getBoolean("ok"));
         assertEquals("BRIDGE_IO_ERROR", missingCliReply.getString("code"));

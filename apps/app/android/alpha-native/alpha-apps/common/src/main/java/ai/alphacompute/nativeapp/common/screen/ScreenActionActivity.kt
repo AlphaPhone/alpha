@@ -4,6 +4,7 @@ import android.app.DirectAction
 import android.app.KeyguardManager
 import android.app.VoiceInteractor
 import android.content.LocusId
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.os.BadParcelableException
 import android.os.Build
@@ -27,6 +28,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     protected abstract fun currentScreen(): State?
     protected abstract fun describeScreen(state: State): ScreenSurface?
     protected open fun screenDescription(state: State): Bundle? = null
+    protected open fun onAppBarForegroundChanged(topResumed: Boolean) = Unit
 
     protected fun screenRendered(state: State?) {
         if (rendered !== state) screenActions.invalidate()
@@ -37,12 +39,24 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
         if (!isTopResumedActivity) screenActions.invalidate()
+        onAppBarForegroundChanged(topResumed)
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        onAppBarForegroundChanged(topResumed)
     }
 
     override fun onStop() {
         topResumed = false
         screenActions.invalidate()
+        onAppBarForegroundChanged(false)
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        onAppBarForegroundChanged(false)
+        super.onDestroy()
     }
 
     final override fun onGetDirectActions(cancellationSignal: CancellationSignal, callback: Consumer<List<DirectAction>>) {

@@ -1,10 +1,11 @@
 // spec/app/photos/index.md, "Only the newest read's answer is shown, only while Photos is showing, and a further page only adds older items"
 import type { MediaCursor, MediaItem, OwnedAlbum, Reviewed } from "@elizaos/os-bridges"
-import type { BrowserAlbum, BrowserCapture } from "../platform/index.vibe"
+import type { BrowserAlbum, BrowserCapture, GrantedCameraCapture } from "../platform/index.vibe"
 import { createShelf, type Shelf } from "../runtime/index.vibe"
 
 /** The payload behind a numbered item. Its native revision is the one shown to the owner. */
 export type Row = { readonly kind: "phone"; readonly item: MediaItem } | { readonly kind: "browser"; readonly item: BrowserCapture }
+export type BorrowedCapture = { readonly claimId: string; readonly media: GrantedCameraCapture }
 
 export interface ListedAlbum {
   readonly title: string
@@ -27,6 +28,9 @@ export interface CatalogView {
 export service Catalog {
   index(rows: readonly Row[]): number[]!!
   lookup(ids: readonly string[]): number[]!!
+  admitCapture(capture: BorrowedCapture): (number | undefined)!!
+  borrowedCapture(number: number): (BorrowedCapture | undefined)!!
+  discardCapture(capture: BorrowedCapture): void!!
   shelves(albums: readonly ListedAlbum[], trashed: number): number[]!!
   updateAlbum(number: number, album: ListedAlbum): void!!
   displayed(): CatalogView!!
@@ -71,6 +75,7 @@ export const catalog = Layer.sync(Catalog, () => {
   let revision = 1
   let trashCount = 0
   let decisions = new Map<number, Reviewed>()
+  let capture: { readonly number: number; readonly value: BorrowedCapture } | undefined
   const empty = (): CatalogView => ({ rows: new Map(), albums: new Map(), trashCount: 0 })
   const shelf = createShelf<CatalogView>(empty(), { reset: empty })
   function notify() {
@@ -106,6 +111,14 @@ export const catalog = Layer.sync(Catalog, () => {
       numbers.set(id, number)
       return number
     })),
+    admitCapture: (value: BorrowedCapture) => sync(() => {
+      if (capture !== undefined) return undefined
+      const number = allocate(1)
+      capture = { number, value }
+      return number
+    }),
+    borrowedCapture: (number: number) => sync(() => capture?.number === number ? capture.value : undefined),
+    discardCapture: (value: BorrowedCapture) => sync(() => { if (capture?.value === value) capture = undefined }),
     shelves: (shelfList: readonly ListedAlbum[], trashed: number) => sync(() => {
       albums.clear()
       trashCount = trashed

@@ -686,6 +686,12 @@ controls while the current event still matches the draft. Back returns to
 the Calendar view beneath it. An open event detail remains the return
 destination when the owner edited from there.
 
+In standalone Calendar, the owner can ask Alpha to press Cancel in the
+discard question for a kept reminder draft. The screen offer gives the
+fixed question and Cancel. Cancel closes that question and returns to the
+same mounted draft with the same fields kept on the phone. Discard stays
+with the owner. The returned screen gives the fixed reminder-draft title.
+
 ```quint
 pure def canRestore(s: Editor, revision: int): bool = s.banner == Available and revision >= s.revision
 

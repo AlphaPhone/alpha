@@ -1604,7 +1604,7 @@ private fun OgComposerRow(
                     cursorBrush = SolidColor(tokens.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (canSend) onSubmit() }),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message Alpha" },
                 )
             }
 

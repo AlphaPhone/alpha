@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -10,7 +11,6 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
 import android.content.Intent
 import android.os.Bundle
-import android.view.View
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
@@ -22,17 +22,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
+class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
+    private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var voicemailPlayer: VoicemailAudioPlayer
     private lateinit var store: PhoneStore
-    private var renderedContactDraft: View? = null
-    private val contactDetailDrawn = MutableStateFlow<Long?>(null)
+    private var renderedState: PhoneUiState? = null
+    private val mounts = PhoneScreenMounts { state, source -> store.canOpenContactDraft(state, source) }
     private var isActivityResumed by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
@@ -86,27 +86,42 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
                     uiState = mergedState,
                     onSelectTab = store::selectTab,
                     onSearchChange = store::updateSearch,
+                    onSearchPillPlaced = { pill, visible ->
+                        mounts.searchPills.placed(pill, visible)
+                        currentScreen()
+                    },
                     onToggleExpandRecent = store::toggleExpandedRecent,
                     onEnrichRecent = { entryId ->
                         lifecycleScope.launch { store.enrichRecentInsight(entryId) }
                     },
                     onSelectContact = store::openContactDetail,
+                    onOpenRecentContact = { target -> store.openRecentContactDetail(target) },
+                    onRecentContactDrawn = { mounted, drawn ->
+                        mounts.recentContact(mounted, drawn)
+                        currentScreen()
+                    },
                     onCloseContactDetail = { store.closeContactDetail(it) },
                     onContactDetailDrawn = { visit, drawn ->
-                        if (drawn && store.uiState.value.contactDetail?.visit == visit) {
-                            contactDetailDrawn.value = visit
-                        } else if (!drawn && contactDetailDrawn.value == visit) contactDetailDrawn.value = null
-                        screenRendered(currentScreen())
+                        if (!drawn || store.uiState.value.contactDetail?.visit == visit) mounts.contactDetail(visit, drawn)
+                        currentScreen()
                     },
                     onToggleFavorite = store::toggleFavorite,
                     onNewContact = { store.openNewContactDraft() },
-                    onAddRecentToContacts = { phone -> store.startAddContactFromNumber(phone) },
+                    onAddToContacts = { source -> store.startAddContactFromNumber(source) },
+                    onContactDraftSourceDrawn = { mounted, drawn ->
+                        mounts.contactDraftSource(mounted, drawn)
+                        currentScreen()
+                    },
                     onNewContactDraftChange = { visit, field, value -> store.updateNewContactDraft(visit, field, value) },
                     onCloseContactDraft = { store.closeNewContactDraft(it) },
                     onSaveContactDraft = store::saveNewContactDraft,
-                    onContactDraftRendered = { view ->
-                        renderedContactDraft = view
-                        screenRendered(currentScreen())
+                    onContactDraftDrawn = { drawn ->
+                        if (store.uiState.value.newContactDraft === drawn.draft) mounts.contactDraft(drawn)
+                        currentScreen()
+                    },
+                    onContactDraftRemoved = { mount ->
+                        mounts.retireContactDraft(mount)
+                        currentScreen()
                     },
                     onDialChar = store::appendDialChar,
                     onDialBackspace = store::backspaceDial,
@@ -164,10 +179,8 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
                     onDismissStatusMessage = store::clearStatusMessage,
                 )
                 SideEffect {
-                    if (uiState.newContactDraft == null || liveTelecomCall != null) {
-                        renderedContactDraft = null
-                        screenRendered(currentScreen())
-                    }
+                    renderedState = uiState
+                    currentScreen()
                 }
             }
         }
@@ -213,13 +226,16 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
         super.onDestroy()
     }
 
-    override fun currentScreen() = store.uiState.value.takeIf { state ->
-        TelecomCallBridge.liveCall.value == null && state.contactDetail?.visit == contactDetailDrawn.value &&
-            (state.newContactDraft == null ||
-            renderedContactDraft?.let { it.isAttachedToWindow && it.isShown && it.width > 0 && it.height > 0 } == true)
+    override fun currentScreen(): PhoneScreenFrame? {
+        val state = store.uiState.value.takeIf {
+            it === renderedState && TelecomCallBridge.liveCall.value == null
+        }
+        return mounts.frame(state).also(::screenRendered)
     }
 
-    override fun describeScreen(state: PhoneUiState) = store.phoneScreenSurface(state, contactDetailDrawn)
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) = foregroundAppBar.setTopResumed(topResumed)
+
+    override fun describeScreen(state: PhoneScreenFrame) = store.phoneScreenSurface(state, mounts)
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return

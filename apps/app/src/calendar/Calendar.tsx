@@ -7,7 +7,7 @@ import {
   CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, type CalendarTimeRowProps, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetClose, SheetContent, Spinner, StatusDot, Switch,
   calendarHourHeight, cn, dockClearance, focusRing,
 } from "@repo/ui";
-import { Effect, type ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime, Option } from "effect";
 import {
   Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, Layers, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
@@ -26,7 +26,7 @@ import { isIOS } from "../platform/index.vibe";
 import { shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Alpha, Resident } from "../runtime/ui.tsx";
-import { AppBack, launcherTop } from "../shell/ui.tsx";
+import { AppBack, launcherTop, useStandaloneAppSurface } from "../shell/ui.tsx";
 import { useMachine as useEditor } from "../../gen/app__calendar__editor.react.ts";
 import { useMachine as useHeld } from "../../gen/app__calendar__deletions.react.ts";
 import type { Event as DeletionEvent } from "../../gen/app__calendar__deletions.ts";
@@ -46,7 +46,7 @@ import { Machine as CalendarMachine } from "../../gen/app__calendar.effect.vibe"
 import { Machine as EditorMachine } from "../../gen/app__calendar__editor.effect.vibe";
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
-import { type Fields, confirmCalendarReschedule, kept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
+import { type Fields, confirmCalendarReschedule, kept, readKept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
 import { type Row, type ShownStore, daysOf, onDay, searchText, searchWords } from "./shown.ts";
 import { Requests, Shown } from "./stores.vibe";
 import { type CalendarRow, calendarRowKey, datedReminders } from "./reminders.ts";
@@ -1663,10 +1663,12 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const editor = useEditor(runtime);
   const shown = useShown(runtime);
   const view = useView(runtime);
+  const standalone = useStandaloneAppSurface();
   const [fields, setFields] = useState<Fields>(() => runtime.runSync(kept(day, editor.state?.owner ?? 0)));
   const [picking, setPicking] = useState<string | undefined>(undefined);
   const [wallError, setWallError] = useState("");
   const saveButtonRef = useRef<HTMLElement | null>(null);
+  const reminderFormRef = useRef<HTMLDivElement>(null);
   const reminder = fields.calendar === "Reminders";
   const chipDays = useMemo(() => dayChips(fields.begin, fields.end, fields.allDay && !reminder, today), [fields.begin, fields.end, fields.allDay, reminder, today]);
   const people = useMemo(() => fields.people.split(",").map((one) => one.trim()).filter((one) => one !== ""), [fields.people]);
@@ -1675,6 +1677,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const saving = e.draft.sync === "Saving";
   const reviewingReschedule = e.confirming === "ConfirmReschedule";
   const discard = reminder && e.form === "NewEvent" && (e.confirming === "ConfirmDiscard" || editor.can({ type: "askDiscard" }));
+  const reminderDraft = standalone && discard && view.state?.front === true && e.owner === viewOwner && !e.unreadable;
   const save = reminder ? { type: "saveReminder" } as const : { type: "save" } as const;
   const blank = fields.title.trim() === "";
   const plain: Editor.Event = { type: "editTitle", blank };
@@ -1827,8 +1830,9 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     change({ ...fields, allDay, begin: nextBegin, end: Math.max(nextBegin + 60_000, nextEnd) }, toggleAllDayEvent);
   };
   return (
-    <CalendarFormPage className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
-      data-alpha-thin-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : undefined} data-alpha-thin-ready={peopleScope?.ready}
+    <CalendarFormPage ref={reminderFormRef} className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
+      data-alpha-thin-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : reminderDraft ? reminderDraftLayer : undefined}
+      data-alpha-thin-ready={peopleScope?.ready} data-alpha-thin-describe={reminderDraft ? "" : undefined}
       backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : view.state?.overlay === "Search" ? "calendar-search" : "calendar-day"}
       backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew && thinDraft}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>
@@ -1847,7 +1851,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
       <p role="status" aria-label="Calendar form draft status" className="mx-6 my-1 text-meta text-muted-foreground empty:my-0">{off_}</p>
       {discard ? <>
         <CalendarHeaderAction className="mx-4 my-1 size-11 text-muted-foreground" aria-label="Discard calendar draft" onClick={() => void editor.send({ type: "askDiscard" })}><Trash2 aria-hidden /></CalendarHeaderAction>
-        <ConfirmDialog screen="asks" open={e.confirming === "ConfirmDiscard"} title="Discard calendar draft?" confirmLabel="Discard" destructive onConfirm={() => void editor.send({ type: "discard" })} onCancel={() => void editor.send({ type: "callOff" })} />
+        <DiscardReminderDraft runtime={runtime} state={e} formRef={reminderFormRef} thin={reminderDraft}
+          onDiscard={() => void editor.send({ type: "discard" })} onCancel={() => void editor.send({ type: "callOff" })} />
       </> : null}
       <FormBanners e={e} editor={editor} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} wallError={wallError} reminder={reminder} />
       <CalendarFormTitle value={fields.title} data-alpha-thin-control={thinDraft ? "" : undefined} disabled={!editor.can({ type: "editTitle", blank: false })}
@@ -1900,6 +1905,41 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
       </div>
     </CalendarFormPage>
   );
+}
+
+const reminderDraftLayer = "calendar-reminder-draft";
+const reminderDiscardLayer = "calendar-reminder-discard";
+const discardReminderTitle = "Discard calendar draft?";
+const cancelReminderDiscard = { type: "callOff" } as const;
+
+// spec/app/calendar/editor.md, "Story: Keep my draft through a restart"
+function DiscardReminderDraft({ runtime, state, formRef, thin, onDiscard, onCancel }: CalendarProps & {
+  state: Editor.Editor; formRef: RefObject<HTMLDivElement | null>; thin: boolean; onDiscard: () => void; onCancel: () => void;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const open = state.confirming === "ConfirmDiscard";
+  const bindCancel = (button: HTMLButtonElement | null) => {
+    if (button === null) return;
+    return thinScreenDestination(button, () => {
+      const dialog = dialogRef.current;
+      const form = formRef.current;
+      if (dialog === null || form === null || !dialog.contains(button) || !form.isConnected) return undefined;
+      const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
+      const before = readEditor();
+      if (JSON.stringify(before) !== JSON.stringify(state) || !Editor.enabled(before, cancelReminderDiscard)) return undefined;
+      const expected = JSON.stringify(Editor.step(before, cancelReminderDiscard).state);
+      const readDraft = () => Option.getOrUndefined(runtime.runSync(readKept(before.owner)));
+      const draft = readDraft();
+      if (draft?.calendar !== "Reminders") return undefined;
+      const retained = JSON.stringify(draft);
+      return (anchor) => anchor === form && formRef.current === form
+        && (dialogRef.current === null || dialogRef.current === dialog) && seeScreen(form.ownerDocument)?.root !== dialog
+        && JSON.stringify(readEditor()) === expected && JSON.stringify(readDraft()) === retained;
+    }, editorReady(state), "local-draft");
+  };
+  return <ConfirmDialog {...(open && thin ? { screenReview: { layer: reminderDiscardLayer, title: discardReminderTitle,
+    ref: dialogRef, cancel: { layer: reminderDraftLayer, ref: bindCancel } } } : { screen: "asks" as const })}
+    open={open} title={discardReminderTitle} confirmLabel="Discard" destructive onConfirm={onDiscard} onCancel={onCancel} />;
 }
 
 /** The requested interval as the owner sees it before approving. */

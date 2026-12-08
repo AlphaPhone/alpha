@@ -247,8 +247,6 @@ public final class ThinNotesPlugin extends Plugin implements NativeSavedNoteAudi
         if (!live.getAsBoolean()) throw new IOException();
         try (RecordingWindow window = RecordingWindow.open(recordings(), getContext().getCacheDir(),
             "noteId", recordingId, noteId, offsetMs, durationMs, () -> !live.getAsBoolean())) {
-            if (window.empty) throw new IOException();
-            byte[] wav = RecordingPcm.decode(window.file, () -> !live.getAsBoolean());
             BooleanSupplier sameWindow = () -> {
                 if (!live.getAsBoolean()) return false;
                 try {
@@ -258,7 +256,10 @@ public final class ThinNotesPlugin extends Plugin implements NativeSavedNoteAudi
                     return false;
                 }
             };
-            if (sameWindow.getAsBoolean()) return new Window(wav, sameWindow);
+            if (!sameWindow.getAsBoolean()) throw new IOException();
+            if (window.empty) return new Empty(sameWindow);
+            byte[] wav = RecordingPcm.decode(window.file, () -> !live.getAsBoolean());
+            if (sameWindow.getAsBoolean()) return new Samples(wav, sameWindow);
             Arrays.fill(wav, (byte) 0);
             throw new IOException();
         }

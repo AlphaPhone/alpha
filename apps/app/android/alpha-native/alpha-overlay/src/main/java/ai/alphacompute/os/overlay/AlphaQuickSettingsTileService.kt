@@ -2,10 +2,25 @@ package ai.alphacompute.os.overlay
 
 import android.app.PendingIntent
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.os.Build
+import android.os.IBinder
+import android.os.RemoteException
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.IAlphaPlatformBroker
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Pure-Kotlin launch intent contract for [AlphaQuickSettingsTileService],
@@ -25,12 +40,10 @@ data class QuickSettingsLaunchContract(
     }
 }
 
-/**
- * Real Android Quick Settings tile ("Ask Alpha") that launches [AlphaAssistSheetActivity]
- * directly from Android's Quick Settings shade using [startActivityAndCollapse] with
- * an immutable [PendingIntent] on API 34+ (Android 14-16+).
- */
+/** Opens the resident assistant above the current app, with a standalone sheet when Core is unavailable. */
 class AlphaQuickSettingsTileService : TileService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var opening: Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
@@ -45,11 +58,56 @@ class AlphaQuickSettingsTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val launch = Runnable { launchAssistSheet() }
+        val launch = Runnable {
+            if (opening?.isCompleted == false || isLocked) return@Runnable
+            opening = scope.launch {
+                openQuickSettingsAssist(
+                    openCore = ::openCoreAssist,
+                    openStandalone = { if (!isLocked) launchAssistSheet() },
+                )
+            }
+        }
         if (isLocked) {
             unlockAndRun(launch)
         } else {
             launch.run()
+        }
+    }
+
+    override fun onStopListening() {
+        opening?.cancel()
+        super.onStopListening()
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private suspend fun openCoreAssist(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !AlphaIpcContract.hasSameSignatureAsCore(this)) {
+            return false
+        }
+        val intent = Intent(AlphaIpcContract.ACTION_PLATFORM_BROKER).setPackage(AlphaIpcContract.CORE_PACKAGE)
+        val connected = CompletableDeferred<IBinder?>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) { connected.complete(service) }
+            override fun onServiceDisconnected(name: ComponentName) { connected.complete(null) }
+            override fun onBindingDied(name: ComponentName) { connected.complete(null) }
+            override fun onNullBinding(name: ComponentName) { connected.complete(null) }
+        }
+        try {
+            if (!bindService(intent, connection, Context.BIND_AUTO_CREATE)) return false
+            val binder = withTimeoutOrNull(CORE_BIND_TIMEOUT_MS) { connected.await() } ?: return false
+            if (isLocked) return false
+            return withContext(Dispatchers.IO) {
+                IAlphaPlatformBroker.Stub.asInterface(binder).openAlphaQuickSettingsAssist()
+            }
+        } finally {
+            try {
+                unbindService(connection)
+            } catch (_: IllegalArgumentException) {
+            }
         }
     }
 
@@ -71,6 +129,7 @@ class AlphaQuickSettingsTileService : TileService() {
     }
 
     companion object {
+        private const val CORE_BIND_TIMEOUT_MS = 2_000L
         const val REQUEST_CODE_QS_LAUNCH: Int = 0x414C
         const val SOURCE_QUICK_SETTINGS_TILE: String = "quick_settings_tile"
         const val TARGET_ACTIVITY_CLASS: String = "ai.alphacompute.os.overlay.AlphaAssistSheetActivity"
@@ -89,4 +148,16 @@ class AlphaQuickSettingsTileService : TileService() {
                 launchSource = SOURCE_QUICK_SETTINGS_TILE,
             )
     }
+}
+
+/** A lost reply leaves Core's launch uncertain, so only a definite refusal opens the fallback. */
+internal suspend fun openQuickSettingsAssist(openCore: suspend () -> Boolean, openStandalone: () -> Unit) {
+    val opened = try {
+        openCore()
+    } catch (_: SecurityException) {
+        false
+    } catch (_: RemoteException) {
+        return
+    }
+    if (!opened) openStandalone()
 }

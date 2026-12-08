@@ -759,6 +759,7 @@ const menuQuestion = /^(?:what|which) menu is (?:open|visible|in front)(?: of (?
 const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can you see)(?: on (?:(?:this|the|my) )?screen)?\??$/iu;
 const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:(?:this|the|my) )?screen)?|what(?: is|['’]s) (?:visible )?on (?:(?:this|the|my) )?screen)\??$/iu;
 const unqualifiedQuestion = /^what (?:do|can) you see\??$/iu;
+const clockRepeatDay = /^Repeat on (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/u;
 const controlList = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
 const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
   ["browser", new Map([
@@ -774,7 +775,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["calendar-calendars", "Calendars"],
     ["Calendars", "Calendars"],
   ])],
-  ["clock", new Map([["clock-alarm-edit", "Edit alarm"], ["clock-alarm-draft", "New alarm"], ["clock-add-city", "Add city"]])],
+  ["clock", new Map([["clock-alarm-edit", "Edit alarm"], ["clock-alarm-draft", "New alarm"], ["clock-add-city", "Add city"], ["clock-city-options", "City options"]])],
   ["phone", new Map([["phone-voicemail-playback", "Voicemail playback"], ["phone-contact-details", "Contact details"]])],
   ["contacts", new Map([
     ["contacts-detail", "Contact details"],
@@ -795,6 +796,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["files-copy-to", "Copy to"],
     ["files-move-to", "Move to"],
     ["files-scan-document", "Scan document"],
+    ["files-scan-correction", "Correct page edges"],
     ["files-scan-text", "Scan text"],
     ["files-scan-searchable-review", "Review text"],
     ["files-destination-folder-draft", "New folder"],
@@ -871,6 +873,9 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ["wallet", new Map([
     ["wallet-sections", "Wallet sections"],
     ["wallet-add-pass", "Add to Passes"],
+    ["wallet-pass-detail", "Pass details"],
+    ["wallet-receive", "Receive"],
+    ["wallet-transfer-draft", "Send"],
   ])],
   ["workflows", new Map([
     ["workflows-digests", "Scheduled digests"],
@@ -901,8 +906,10 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
   const phoneUse = panel === "Phone Use" && screen.layer === "settings-os-phone-use";
   const sandboxedPlay = panel === "Sandboxed Play" && screen.layer === "settings-os-sandboxed-play";
   const notifications = panel === "Notifications" && screen.layer === "settings-os-notifications";
-  const labels = screen.controls.map(({ label, role, value, disabled }) => {
-    const state = (notifications || phoneUse) && role === "toggle" && (value === "on" || value === "off") ? value
+  const clockAlarms = panel === "Clock alarms" && screen.layer === "workflows-clock-alarms";
+  const labels = screen.controls.map(({ label, role, value, disabled, consequence }) => {
+    const repeatDay = clockAlarms && !disabled && consequence === undefined && clockRepeatDay.test(label);
+    const state = (notifications || phoneUse || repeatDay) && role === "toggle" && (value === "on" || value === "off") ? value
       : ((panel === "Themes & navigation" || notifications || phoneUse) && role === "option"
         || panel === "Wallet sections" && role === "tab") ? value === "selected" ? "selected" : "not selected" : undefined;
     if (!disabled) return state === undefined ? label : `${label} (${state})`;

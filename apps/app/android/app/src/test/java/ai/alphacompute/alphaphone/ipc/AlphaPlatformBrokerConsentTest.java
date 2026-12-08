@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaLocalAgentRunner;
+import ai.alphacompute.alphaphone.UnavailableVoiceBundle;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import android.app.Application;
@@ -48,6 +49,7 @@ public final class AlphaPlatformBrokerConsentTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void brokerKeepGoogleConsentPersistsThroughAlphaAgentServiceInLocalMode() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
@@ -81,6 +83,7 @@ public final class AlphaPlatformBrokerConsentTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void corePluginDispatchServesLocalLlmStatusModeAndUnloadForOsSettingsPolicy() throws Exception {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         assertTrue(policy.isKnownPackage("ai.alphacompute.os.settings"));

@@ -60,6 +60,32 @@ Launcher3 `partner_default_layout.xml`.
 Without `--with-native-ui`, `pnpm aosp suite stage` continues to package all
 legacy apps listed in [`android/suite/apps.json`](../../android/suite/apps.json).
 
+## Phone Use HUD and Android Assist
+
+The split Ask Alpha sheet opens the translucent Phone Use HUD inside its
+own task. Android can keep the root task behind that sheet visible and
+report one activity for each visible root. When two are returned, Core
+uses only the exact focused, signed HUD activity. Its offer requires both
+activity identifiers from that same Assist invocation to remain visible.
+The app also verifies the elected Assistant's signature and requires the
+HUD to stay top-resumed on the default display.
+[AOSP visible root tasks](https://android.googlesource.com/platform/frameworks/base/+/a38d32bb09756370c5c28d210a051415e85e0be2/services/core/java/com/android/server/wm/RootWindowContainer.java#1560)
+
+With signed Core and Overlay built from `64400dccef`, Android 35 kept the
+HUD in front and Photos in a separate visible task. Asked which controls
+were visible, Ask Alpha named **Digest**. **Press Digest** and **Press
+Phone Use** both returned **Done.** after the same HUD drew the
+selected tab. The owner closed the HUD, returned to the split sheet, and
+closed it to the same Photos activity. Digest content and session details
+stay in the HUD. Close HUD, Stop, Resume and Take Over are owner controls.
+
+With signed Core from `7d3c1056dc` and Overlay from `9d64c2648d`,
+Ask Alpha named only **Expand HUD sheet** while the HUD was collapsed.
+**Expand HUD sheet**, **Digest**, **Collapse HUD sheet**, and
+**Expand HUD sheet** again each returned **Done.** The same HUD redrew
+after each press and kept Digest selected on reopening. Closing the HUD
+and the split sheet returned to the same Photos activity.
+
 ## Verification
 
 ```bash

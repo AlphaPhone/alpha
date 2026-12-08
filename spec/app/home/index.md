@@ -864,8 +864,10 @@ the press after it saves that tile and draws it in the same order as the
 owner's tap.
 On a portrait phone, the owner can open Add to Home from the edit bar and
 use the same Ask Alpha composer inside the modal shelf. Only the foreground
-shelf offers its rows while Home sits beneath it. The shelf's own visit ends
-when it closes. A row on a reopened shelf needs a new request.
+shelf offers its rows and Close Add to Home while Home sits beneath it.
+An exact press of Close Add to Home dismisses that shelf and leaves the same
+Home in edit mode with its original tiles in order. The shelf's visit ends
+when it closes. A control on a reopened shelf needs a new request.
 
 ```quint
 pure def lawTheAgentChangesNothingOnHome(home: Home, shell: S::Shell, drawer: D::Drawer, app: str, tile: T::Tile, onto: T::Tile, view: S::View, landscapePhone: bool): bool =
