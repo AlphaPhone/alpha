@@ -191,6 +191,13 @@ Alpha opened the manual form through **Add pass** and filled **Pass title**
 with **Alpha Device Synthetic Pass**. It confirmed both actions. Android
 showed the exact title in the unsaved draft. The owner closed the form
 and returned to **Passes & Cards**.
+
+With signed Core from `7f49a77f98` and Wallet from `8dfbd067c9`,
+**Add pass**, **Event ticket**, and **Fill Pass title** all returned
+**Done.** The mounted form showed Event ticket selected and the exact
+synthetic title. The owner discarded the draft and returned to
+**Passes & Cards** without saving it.
+
 `pnpm cli qa surface` lists which capabilities have journeys and model
 matrix cases. A model matrix run needs a model or a queued inference
 fixture that generates the expected tool calls. The default scripted
@@ -486,6 +493,11 @@ With signed Core from `d31d790de4` and native Notes from `2c2db43374`,
 **More options** and **Close note options** returned **Done.** Ask Alpha
 named only **Close note options** while the menu was open. Closing it
 restored the same editor with its draft unchanged.
+
+With signed Core from `7f49a77f98` and Notes from `8e817359fe`, the owner
+opened analysis for a synthetic note. Ask Alpha reported only **Close
+note analysis**. The press returned **Done.** and restored the same note
+with its text unchanged. The lab removed the synthetic note.
 
 With signed Core and Notes from `52c963ccda`, the owner played a synthetic
 voice note in the Android 35 lab. Ask Alpha confirmed **Press Stop recording
