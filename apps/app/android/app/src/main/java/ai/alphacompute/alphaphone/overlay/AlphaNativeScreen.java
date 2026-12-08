@@ -60,30 +60,53 @@ final class AlphaNativeScreen {
         boolean localAssistant() { return NATIVE_ASSISTANT.equals(activity); }
     }
 
-    enum AssistantCommand {
+    private static final String ASSISTANT_CHAT = "assistant-chat";
+    private static final Control ASSISTANT_DRAFT = new Control("field", "Message Alpha");
+    private static final Pattern ASSISTANT_FILL_REQUEST = Pattern.compile(
+        "\\s*Fill Message Alpha in the Assistant app with(?: (.*))?", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+    sealed interface AssistantCommand {
+        String layer();
+        Control control();
+
+        static AssistantCommand parse(String request) {
+            var fill = ASSISTANT_FILL_REQUEST.matcher(request);
+            if (fill.matches()) return new AssistantFill(fill.group(1) == null ? "" : fill.group(1));
+            String command = request.trim();
+            if ("What controls are on the Assistant app?".equalsIgnoreCase(command)
+                || "What controls are on this screen?".equalsIgnoreCase(command)
+                || "What controls are on this screen".equalsIgnoreCase(command)) return AssistantNavigation.READ;
+            for (AssistantNavigation navigation : AssistantNavigation.values()) {
+                if (navigation.control != null && ("Press " + navigation.control.label()).equalsIgnoreCase(command)) return navigation;
+            }
+            return null;
+        }
+    }
+
+    record AssistantFill(String value) implements AssistantCommand {
+        @Override public String layer() { return ASSISTANT_CHAT; }
+        @Override public Control control() { return ASSISTANT_DRAFT; }
+
+        boolean valid() { return !value.isBlank() && value.length() <= MAX_FIELD_LENGTH; }
+    }
+
+    private enum AssistantNavigation implements AssistantCommand {
         READ("", null),
-        THREADS("assistant-chat", "Threads"),
+        THREADS(ASSISTANT_CHAT, "Threads"),
         CLOSE_THREADS("assistant-threads", "Close threads"),
-        RUNTIME("assistant-chat", "Runtime status"),
+        RUNTIME(ASSISTANT_CHAT, "Runtime status"),
         CLOSE_RUNTIME("assistant-runtime", "Close runtime status");
 
         private final String layer;
         private final Control control;
 
-        AssistantCommand(String layer, String label) {
+        AssistantNavigation(String layer, String label) {
             this.layer = layer;
             this.control = label == null ? null : new Control("button", label);
         }
 
-        static AssistantCommand parse(String request) {
-            if ("What controls are on the Assistant app?".equalsIgnoreCase(request)
-                || "What controls are on this screen?".equalsIgnoreCase(request)
-                || "What controls are on this screen".equalsIgnoreCase(request)) return READ;
-            for (AssistantCommand command : values()) {
-                if (command.control != null && ("Press " + command.control.label()).equalsIgnoreCase(request)) return command;
-            }
-            return null;
-        }
+        @Override public String layer() { return layer; }
+        @Override public Control control() { return control; }
     }
 
     private static final Control PHONE_RECENTS = new Control("button", "Recents");
@@ -93,9 +116,9 @@ final class AlphaNativeScreen {
     private static final Control PHONE_SEARCH = new Control("field", "Search contacts & places");
     private static final List<App> APPS = List.of(
         new App(NATIVE_ASSISTANT, "Assistant", Map.of(
-            AssistantCommand.THREADS.layer, Set.of(AssistantCommand.THREADS.control, AssistantCommand.RUNTIME.control),
-            AssistantCommand.CLOSE_THREADS.layer, Set.of(AssistantCommand.CLOSE_THREADS.control),
-            AssistantCommand.CLOSE_RUNTIME.layer, Set.of(AssistantCommand.CLOSE_RUNTIME.control))),
+            ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(), ASSISTANT_DRAFT),
+            AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control()),
+            AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()))),
         new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
             "Notes", Map.of(
                 "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"),
@@ -558,9 +581,9 @@ final class AlphaNativeScreen {
         });
     }
 
-    void localAssistantNavigation(AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
+    void localAssistantControl(AssistantCommand command, BooleanSupplier live, Consumer<String> reply) {
         Target target = foreground;
-        String unseen = "I couldn’t see the Assistant app’s current navigation controls.";
+        String unseen = "I couldn’t see the Assistant app’s current controls.";
         if (!live.getAsBoolean() || !current(target) || !target.app().localAssistant()
             || cancelRead != null || cancelAction != null) {
             reply.accept(unseen);
@@ -573,27 +596,31 @@ final class AlphaNativeScreen {
                 reply.accept(unseen);
                 return;
             }
-            if (command == AssistantCommand.READ) {
+            if (command == AssistantNavigation.READ) {
                 var controls = offer.actions().keySet().stream().map(Control::label).toList();
                 reply.accept("The Assistant app shows " + String.join(", ", controls) + ".");
                 return;
             }
-            OfferedAction action = command.layer.equals(offer.layer()) ? offer.actions().get(command.control) : null;
+            OfferedAction action = command.layer().equals(offer.layer()) ? offer.actions().get(command.control()) : null;
             if (action == null || action.action() == null) {
                 reply.accept("That control isn’t available on the Assistant app’s current screen.");
                 return;
             }
+            boolean fill = command instanceof AssistantFill;
+            Bundle arguments = action.arguments(command instanceof AssistantFill draft ? draft.value() : null, false);
             Runnable unknown = () -> {
-                if (live.getAsBoolean()) reply.accept("Alpha could not confirm the Assistant navigation.");
+                if (live.getAsBoolean()) reply.accept(fill ? "Alpha could not confirm the Assistant draft."
+                    : "Alpha could not confirm the Assistant navigation.");
             };
-            dispatch(action.action(), new Bundle(), CALL_TIMEOUT_MS, result -> {
+            dispatch(action.action(), arguments, CALL_TIMEOUT_MS, result -> {
                 if (!live.getAsBoolean()) return;
                 if (!current(target)) {
                     unknown.run();
                     return;
                 }
-                completeAction(result, applied -> reply.accept(applied ? "Done."
-                    : "Alpha couldn’t start that Assistant navigation."), unknown);
+                completeAction(result, applied -> reply.accept(fill
+                    ? (applied ? "Filled Message Alpha in the Assistant app." : "Alpha couldn’t fill the Assistant draft.")
+                    : (applied ? "Done." : "Alpha couldn’t start that Assistant navigation.")), unknown);
             }, unknown);
         });
     }

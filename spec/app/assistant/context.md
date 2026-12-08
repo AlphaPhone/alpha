@@ -865,9 +865,15 @@ explicit request can name its current public navigation controls locally.
 **Press Threads** opens its actual drawer and **Press Close threads**
 returns to the same conversation. **Press Runtime status** opens its
 actual status sheet and **Press Close runtime status** returns to the same
-conversation. Each receipt waits for the destination to be drawn. The
-resident receives no turn from these requests. Conversation titles and
-contents, drafts, attachments, status values and send controls stay private.
+conversation. Each receipt waits for the destination to be drawn.
+**Fill Message Alpha in the Assistant app with** and a literal fills the
+standalone Assistant's visible composer in the same conversation. The phone
+confirms after the mounted composer shows that value. The text remains an
+unsent draft, and the fill leaves the conversation and attachments intact.
+With See screen off or that composer unavailable, Core keeps the request
+local and reports that it cannot fill the field. The resident receives no
+turn from these requests. Conversation titles and contents, draft values,
+attachments, status values and send controls stay private.
 The launcher and Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the

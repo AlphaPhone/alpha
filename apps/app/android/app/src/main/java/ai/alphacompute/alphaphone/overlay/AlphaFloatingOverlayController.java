@@ -1392,7 +1392,7 @@ public final class AlphaFloatingOverlayController implements
             if (handleLocalComposerFill(request)) return;
         }
         if (handleLocalSheetRequest(text, !speakReply)) return;
-        if (handleLocalAssistantNavigation(text, speakReply)) return;
+        if (handleLocalAssistantRequest(request, speakReply)) return;
         turnInFlight = true;
         inputField.setText("");
         appendMessageBubble(true, text);
@@ -1420,23 +1420,29 @@ public final class AlphaFloatingOverlayController implements
         chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes, core);
     }
 
-    private boolean handleLocalAssistantNavigation(String request, boolean speakReply) {
-        var assist = coreAssistVisit;
-        if (assist == null || !assist.localAssistant()) return false;
+    private boolean handleLocalAssistantRequest(String request, boolean speakReply) {
         var command = AlphaNativeScreen.AssistantCommand.parse(request);
         if (command == null) return false;
+        var assist = coreAssistVisit;
+        boolean localAssistant = assist != null && assist.localAssistant();
+        boolean fill = command instanceof AlphaNativeScreen.AssistantFill;
+        if (!fill && !localAssistant) return false;
         var visit = new ComposerVisit(sheetPresentation, assist, sheetCard, inputField);
         if (!currentComposer(visit)) return true;
         visit.field().setText("");
-        appendMessageBubble(true, request);
+        if (!fill) appendMessageBubble(true, request.trim());
         if (!seeScreenEnabled) {
             showLocalAssistantReply("Turn on See screen to use the app’s controls.", speakReply);
-            return true;
+        } else if (!localAssistant) {
+            showLocalAssistantReply("Open the Assistant app and ask from there to fill its draft.", speakReply);
+        } else if (command instanceof AlphaNativeScreen.AssistantFill draft && !draft.valid()) {
+            showLocalAssistantReply("Enter a draft between 1 and 4,000 characters.", speakReply);
+        } else {
+            long revision = composerRevision;
+            assist.localAssistantControl(command,
+                () -> currentComposer(visit) && seeScreenEnabled && revision == composerRevision,
+                text -> showLocalAssistantReply(text, speakReply));
         }
-        long revision = composerRevision;
-        assist.localAssistantNavigation(command,
-            () -> currentComposer(visit) && seeScreenEnabled && revision == composerRevision,
-            text -> showLocalAssistantReply(text, speakReply));
         return true;
     }
 

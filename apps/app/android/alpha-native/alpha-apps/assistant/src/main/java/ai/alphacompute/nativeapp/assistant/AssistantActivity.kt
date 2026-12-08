@@ -33,7 +33,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private lateinit var database: AlphaAssistantDatabase
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var store: AssistantStore
-    private val navigation = AssistantScreenNavigation({ store.uiState.value }, ::screenRendered)
+    private val navigation = AssistantScreenNavigation({ store.uiState.value }, { store.updateComposer(it) }, ::screenRendered)
     private var screenshotDecodeJob: Job? = null
     private var isActivityResumed by mutableStateOf(false)
 

@@ -11,7 +11,21 @@ internal enum class AssistantPanel(val layer: String) {
     RUNTIME("assistant-runtime"),
 }
 
-internal enum class AssistantNavigationControl(val label: String, val from: AssistantPanel, val to: AssistantPanel) {
+internal sealed interface AssistantScreenControl {
+    val label: String
+    val from: AssistantPanel
+}
+
+internal data object AssistantComposerControl : AssistantScreenControl {
+    override val label = "Message Alpha"
+    override val from = AssistantPanel.CHAT
+}
+
+internal enum class AssistantNavigationControl(
+    override val label: String,
+    override val from: AssistantPanel,
+    val to: AssistantPanel,
+) : AssistantScreenControl {
     OPEN_THREADS("Threads", AssistantPanel.CHAT, AssistantPanel.THREADS),
     CLOSE_THREADS("Close threads", AssistantPanel.THREADS, AssistantPanel.CHAT),
     OPEN_RUNTIME("Runtime status", AssistantPanel.CHAT, AssistantPanel.RUNTIME),
@@ -21,14 +35,15 @@ internal enum class AssistantNavigationControl(val label: String, val from: Assi
 class AssistantNavigationFrame internal constructor(
     internal val state: AssistantUiState,
     internal val panel: AssistantPanel,
-    internal val controls: Set<AssistantNavigationControl>,
+    internal val controls: Set<AssistantScreenControl>,
 )
 
 internal class AssistantScreenNavigation(
     private val currentState: () -> AssistantUiState,
+    private val changeComposer: (String) -> Unit,
     private val onRendered: (AssistantNavigationFrame?) -> Unit,
 ) {
-    private val placements = mutableMapOf<AssistantNavigationControl, () -> Boolean>()
+    private val placements = mutableMapOf<AssistantScreenControl, () -> Boolean>()
     private val rendered = MutableStateFlow<AssistantNavigationFrame?>(null)
     private var drawnState: AssistantUiState? = null
     private var shownPanel: () -> AssistantPanel? = { null }
@@ -52,12 +67,12 @@ internal class AssistantScreenNavigation(
         current()
     }
 
-    fun placed(control: AssistantNavigationControl, drawn: () -> Boolean) {
+    fun placed(control: AssistantScreenControl, drawn: () -> Boolean) {
         placements[control] = drawn
         current()
     }
 
-    fun removed(control: AssistantNavigationControl) {
+    fun removed(control: AssistantScreenControl) {
         placements.remove(control)
         current()
     }
@@ -81,15 +96,28 @@ internal class AssistantScreenNavigation(
 
     fun describe(frame: AssistantNavigationFrame): ScreenSurface =
         ScreenSurface("assistant", frame.panel.layer, frame.controls.map { control ->
-            ScreenControl.Button(control.label) {
-                if (current() !== frame) return@Button false
-                press(control)
-                rendered.first { destination -> destination.matches(frame, control.to) }
-                if (current().matches(frame, control.to)) true else null
+            when (control) {
+                is AssistantNavigationControl -> ScreenControl.Button(control.label) {
+                    if (current() !== frame) return@Button false
+                    press(control)
+                    rendered.first { destination -> destination.matches(frame, control.to) }
+                    if (current().matches(frame, control.to)) true else null
+                }
+                AssistantComposerControl -> ScreenControl.Field(control.label, multiline = true) { value ->
+                    if (current() !== frame || value.isBlank()) return@Field false
+                    changeComposer(value)
+                    rendered.first { destination -> destination.showsDraft(frame, value) }
+                    if (current().showsDraft(frame, value)) true else null
+                }
             }
         })
 
-    private fun AssistantNavigationFrame?.matches(source: AssistantNavigationFrame, target: AssistantPanel): Boolean =
-        this != null && panel == target && state.activeThreadId == source.state.activeThreadId &&
-            state.composerText == source.state.composerText && state.attachedScreenshots == source.state.attachedScreenshots
-}
+    private fun AssistantNavigationFrame?.showsDraft(source: AssistantNavigationFrame, value: String): Boolean =
+        this != null && AssistantComposerControl in controls && matches(source, AssistantPanel.CHAT, value)
+
+    private fun AssistantNavigationFrame?.matches(
+        source: AssistantNavigationFrame,
+        target: AssistantPanel,
+        draft: String = source.state.composerText,
+    ): Boolean = this != null && panel == target && state.activeThreadId == source.state.activeThreadId &&
+        state.composerText == draft && state.attachedScreenshots == source.state.attachedScreenshots

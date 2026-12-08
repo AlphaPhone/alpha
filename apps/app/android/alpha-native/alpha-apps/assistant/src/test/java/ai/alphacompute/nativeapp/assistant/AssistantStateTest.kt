@@ -81,7 +81,7 @@ class AssistantStateTest {
         lateinit var actions: ScreenActions<Any, AssistantNavigationFrame>
         lateinit var navigation: AssistantScreenNavigation
         var rendered: AssistantNavigationFrame? = null
-        navigation = AssistantScreenNavigation({ store.uiState.value }) { frame ->
+        navigation = AssistantScreenNavigation({ store.uiState.value }, store::updateComposer) { frame ->
             if (rendered !== frame) actions.invalidate()
             rendered = frame
         }
@@ -99,10 +99,11 @@ class AssistantStateTest {
         fun commit() = navigation.committed(store.uiState.value, { panel }, navigate)
         navigation.placed(AssistantNavigationControl.OPEN_THREADS) { true }
         navigation.placed(AssistantNavigationControl.OPEN_RUNTIME) { true }
+        navigation.placed(AssistantComposerControl) { true }
         commit()
 
         val chat = requireNotNull(offer())
-        assertEquals(listOf("Threads", "Runtime status"), chat.targets.map { it.label })
+        assertEquals(listOf("Threads", "Runtime status", "Message Alpha"), chat.targets.map { it.label })
         val drawerReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(chat.targets[0].id) }
         assertFalse(drawerReceipt.isCompleted)
         assertNull(offer())
@@ -127,6 +128,22 @@ class AssistantStateTest {
         navigation.removed(AssistantNavigationControl.CLOSE_RUNTIME)
         assertTrue(returnReceipt.await() == true)
         assertEquals(threadId to "Private unsent fixture", store.uiState.value.let { it.activeThreadId to it.composerText })
+
+        val literal = "  New unsent café draft\n"
+        val draft = requireNotNull(offer()).targets.single { it.label == "Message Alpha" }
+        val fillReceipt = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(owner, navigation.current(), draft.id, ScreenInput.Fill(literal))
+        }
+        assertFalse(fillReceipt.isCompleted)
+        assertNull(offer())
+        assertEquals(literal, store.uiState.value.composerText)
+        commit()
+        assertTrue(fillReceipt.await() == true)
+        assertEquals(threadId, store.uiState.value.activeThreadId)
+        assertFalse(actions.perform(owner, navigation.current(), draft.id, ScreenInput.Fill("stale")) == true)
+        navigation.removed(AssistantComposerControl)
+        assertTrue(requireNotNull(offer()).targets.none { it.role == "field" })
+        assertEquals(literal, store.uiState.value.composerText)
         assertTrue(store.uiState.value.activeThread?.turns.orEmpty().isEmpty())
     }
 

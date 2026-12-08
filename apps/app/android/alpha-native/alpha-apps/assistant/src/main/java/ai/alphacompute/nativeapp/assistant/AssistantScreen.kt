@@ -335,6 +335,7 @@ internal fun AssistantScreen(
             bottomBar = {
                 // Single-line Material 3 composer docked cleanly at bottom: ZERO suggestion chips, ZERO helper text.
                 AssistantBottomComposer(
+                    navigation = navigation,
                     value = uiState.composerText,
                     attachedScreenshots = uiState.attachedScreenshots,
                     onValueChange = onComposerChange,
@@ -709,6 +710,7 @@ private fun receiptIcon(category: ToolReceiptCategory): ImageVector = when (cate
 
 @Composable
 private fun AssistantBottomComposer(
+    navigation: AssistantScreenNavigation,
     value: String,
     attachedScreenshots: List<AssistantScreenshotAttachment>,
     onValueChange: (String) -> Unit,
@@ -716,6 +718,9 @@ private fun AssistantBottomComposer(
     onSend: () -> Unit,
     sendEnabled: Boolean,
 ) {
+    DisposableEffect(navigation) {
+        onDispose { navigation.removed(AssistantComposerControl) }
+    }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
@@ -757,7 +762,7 @@ private fun AssistantBottomComposer(
                                 text = if (attachedScreenshots.isNotEmpty()) {
                                     "Add a note or send screenshot"
                                 } else {
-                                    "Message Alpha"
+                                    AssistantComposerControl.label
                                 },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -777,7 +782,10 @@ private fun AssistantBottomComposer(
                             keyboardActions = KeyboardActions(
                                 onSend = { if (sendEnabled) onSend() },
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .assistantControl(navigation, AssistantComposerControl)
+                                .semantics { contentDescription = AssistantComposerControl.label },
                         )
                     }
 
@@ -1026,7 +1034,7 @@ private fun RuntimeInfoBottomSheet(
     }
 }
 
-private fun Modifier.assistantControl(navigation: AssistantScreenNavigation, control: AssistantNavigationControl): Modifier =
+private fun Modifier.assistantControl(navigation: AssistantScreenNavigation, control: AssistantScreenControl): Modifier =
     onGloballyPositioned { coordinates ->
         navigation.placed(control) {
             coordinates.isAttached && coordinates.boundsInRoot().let {

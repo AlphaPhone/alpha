@@ -38,6 +38,28 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
+    @Test public void keepsAnExplicitAssistantDraftLocalWhenTheAppIsUnavailable() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = activity.get();
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
+            View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, host));
+            host.setContentView(root);
+            setField(overlay, "rootView", root);
+            callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
+
+            EditText composer = root.findViewById(R.id.alpha_overlay_input);
+            View send = root.findViewById(R.id.alpha_overlay_send);
+            LinearLayout messages = getField(overlay, "messagesList");
+            composer.setText("  Fill Message Alpha in the Assistant app with private fixture ");
+            assertTrue(send.performClick());
+            assertEquals("", composer.getText().toString());
+            assertEquals(1, messages.getChildCount());
+            assertEquals("Open the Assistant app and ask from there to fill its draft.",
+                ((TextView) messages.getChildAt(0)).getText());
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+        }
+    }
+
     @Test public void keepsTheLiteralInTheMountedComposerWithoutStartingATurn() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();
