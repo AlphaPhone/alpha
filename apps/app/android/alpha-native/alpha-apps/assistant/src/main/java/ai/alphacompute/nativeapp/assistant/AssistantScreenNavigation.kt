@@ -121,3 +121,4 @@ internal class AssistantScreenNavigation(
         draft: String = source.state.composerText,
     ): Boolean = this != null && panel == target && state.activeThreadId == source.state.activeThreadId &&
         state.composerText == draft && state.attachedScreenshots == source.state.attachedScreenshots
+}
