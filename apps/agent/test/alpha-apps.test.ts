@@ -7,7 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/agent";
 import { deviceOwner, deviceTurnPort, turnNotes } from "@elizaos/agent-host";
-import { runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory } from "@elizaos/core";
+import {
+  attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
+  runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory,
+} from "@elizaos/core";
 import { Effect } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
@@ -1209,6 +1212,36 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     const action = actionOf(plugin, CONTROL_ACTION_NAME);
     const provider = plugin.providers!.find((entry) => entry.name === "alpha_device_control")!;
     const { runtime } = makeFakeRuntime();
+    const firefox = "org.mozilla.firefox";
+    const chrome = "com.android.chrome";
+    const agentId = stringToUuid("Phone Use fixture resident");
+    const ownerId = stringToUuid("Phone Use fixture owner");
+    const roomId = stringToUuid("Phone Use fixture private chat");
+    Object.assign(runtime, {
+      agentId,
+      getSetting: (key: string) => key === "ELIZA_ADMIN_ENTITY_ID" ? ownerId : null,
+      getRoom: (id: string) => Promise.resolve(id === roomId ? { id: roomId, source: "device", type: ChannelType.DM } : null),
+      getParticipantsForRoom: (id: string) => Promise.resolve(id === roomId ? [agentId, ownerId] : []),
+    } satisfies Pick<AgentRuntimeLike, "agentId" | "getSetting" | "getRoom" | "getParticipantsForRoom">);
+    const share = (packageName: string) => ({ overlayContext: { packageName } });
+    const screenMessage = (metadata?: Memory["content"]["metadata"]): Memory => ({
+      agentId, entityId: ownerId, roomId, content: { text: "Use the screen", ...(metadata === undefined ? {} : { metadata }) },
+    });
+    const ownerTurn = async (metadata?: Memory["content"]["metadata"]) => {
+      const message = screenMessage(metadata);
+      await attestDeliveryAudienceFromCanonicalRoom(runtime, message);
+      onTestFinished(beginTrustedDeliveryAudienceTurn(runtime, message));
+      return message;
+    };
+    const sharedFirefox = await ownerTurn(share(firefox));
+    const sharedChrome = await ownerTurn(share(chrome));
+    const rawScreenDetails = /https:\/\/example\.org|private\.example\.org|n_link|More information|n_pass|secret-password|browser\.openOwnedTab|snapshotId=|10,200,300,260/u;
+    const expectWithheld = async (message: Memory) => {
+      const { text } = await provider.get(runtime, message, emptyState);
+      expect(text).not.toMatch(rawScreenDetails);
+      return text;
+    };
+    expect(provider.disclosureGate).toEqual(OWNER_EXCLUSIVE_DISCLOSURE_GATE);
 
     const disconnectedContext = await provider.get(runtime, emptyMessage("context"), emptyState);
     expect(disconnectedContext.text).toBe("");
@@ -1270,28 +1303,44 @@ describe("Bounded external app control in the Alpha product plugin", () => {
       requestedOp: "app_open_url",
     });
 
-    const firefoxObs = await callRoute(routes, "POST", "/api/alpha-control/observe", {
-      body: {
-        tier: "TierPrivileged",
-        capabilities: ["ui.observe.v1", "ui.act.v1", "ui.screenshot.v1", "ui.inject.v1"],
-        packageName: "org.mozilla.firefox",
-        activityName: "org.mozilla.fenix.HomeActivity",
-        webUri: "https://example.org",
-        protection: "ScreenClear",
-        windowCount: 1,
-        nodes: [
-          { nodeId: "n_link", role: "Link", text: "More information", bounds: { left: 10, top: 200, right: 300, bottom: 260 }, clickable: true, editable: false, scrollable: false, sensitive: false },
-          { nodeId: "n_pass", role: "EditText", text: "secret-password", bounds: { left: 10, top: 300, right: 300, bottom: 360 }, clickable: true, editable: true, scrollable: false, sensitive: true },
-        ],
-      },
+    const firefoxScreen = {
+      tier: "TierPrivileged",
+      capabilities: ["ui.observe.v1", "ui.act.v1", "ui.screenshot.v1", "ui.inject.v1"],
+      packageName: firefox,
+      activityName: "org.mozilla.fenix.HomeActivity",
+      webUri: "https://example.org",
+      protection: "ScreenClear",
+      windowCount: 1,
+      nodes: [
+        { nodeId: "n_link", role: "Link", text: "More information", bounds: { left: 10, top: 200, right: 300, bottom: 260 }, clickable: true, editable: false, scrollable: false, sensitive: false },
+        { nodeId: "n_pass", role: "EditText", text: "secret-password", bounds: { left: 10, top: 300, right: 300, bottom: 360 }, clickable: true, editable: true, scrollable: false, sensitive: true },
+      ],
+    };
+    for (const packageName of [firefox, chrome]) {
+      coordinator.registerDiscoveredFunctions(packageName, [{ packageName, functionId: "browser.openOwnedTab", parameters: [] }]);
+    }
+    const chromeObs = await callRoute(routes, "POST", "/api/alpha-control/observe", {
+      body: { ...firefoxScreen, packageName: chrome, activityName: "com.google.android.apps.chrome.Main" },
     });
+    expect(chromeObs).toMatchObject({ body: { lease: { packageName: firefox, status: "LeaseActive" } } });
+    expect(await expectWithheld(sharedChrome)).toContain(`package=${chrome}`);
+    expect(await expectWithheld(sharedFirefox)).not.toContain(firefox);
+
+    const firefoxObs = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
     const snapId = firefoxObs.body.snapshotId as number;
     expect(snapId).toBeGreaterThan(1);
 
-    const context = await provider.get(runtime, emptyMessage("context"), emptyState);
+    const context = await provider.get(runtime, sharedFirefox, emptyState);
     expect(context.text).toContain("https://example.org");
     expect(context.text).toContain("n_link");
-    expect(context.text).not.toContain("secret-password");
+    expect(context.text).toContain(`snapshotId=${snapId}`);
+    expect(context.text).toContain("browser.openOwnedTab");
+    expect(context.text).not.toMatch(/n_pass|secret-password/u);
+    for (const unshared of [emptyMessage("context"), await ownerTurn(), screenMessage(share(firefox)),
+      await ownerTurn({ ...share(firefox), observation: { view: "browser", revision: 1, sensitive: true } })]) {
+      expect(await expectWithheld(unshared)).not.toContain(firefox);
+    }
+    expect(turnNotes.get(action)?.(runtime, sharedFirefox)).not.toMatch(rawScreenDetails);
 
     const staleClick = await action.handler(runtime, emptyMessage("Stale click"), emptyState, {
       parameters: { op: { type: "ui_click", snapshotId: snapId - 1, expectedPackage: "org.mozilla.firefox", nodeId: "n_link" } },
@@ -1332,34 +1381,27 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     const privSnap = privateObs.body.snapshotId as number;
     const afterPrivateState = await callRoute(routes, "GET", "/api/alpha/control/state");
     expect(afterPrivateState.body.leaseRequest).toBeNull();
+    expect(await expectWithheld(sharedFirefox)).not.toContain(firefox);
     const privateClick = await action.handler(runtime, emptyMessage("Private click"), emptyState, {
       parameters: { op: { type: "ui_click", snapshotId: privSnap, expectedPackage: "org.mozilla.firefox", nodeId: "priv" } },
     });
     expect(privateClick?.success).toBe(false);
     expect((privateClick?.data as { code: string }).code).toBe("PROTECTED_SCREEN");
 
-    const clearAgain = await callRoute(routes, "POST", "/api/alpha-control/observe", {
-      body: {
-        tier: "TierPrivileged",
-        capabilities: ["ui.observe.v1", "ui.act.v1", "ui.inject.v1"],
-        packageName: "org.mozilla.firefox",
-        activityName: "org.mozilla.fenix.HomeActivity",
-        protection: "ScreenClear",
-        windowCount: 1,
-        nodes: [],
-      },
-    });
+    const clearAgain = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
     const clearSnap = clearAgain.body.snapshotId as number;
     const keyEvent = await action.handler(runtime, emptyMessage("Press Enter"), emptyState, {
       parameters: { op: { type: "ui_key_event", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", keyCode: "ENTER" } },
     });
     expect(keyEvent?.success).toBe(true);
+    expect(await expectWithheld(sharedFirefox)).toContain(`package=${firefox}`);
 
     const stopped = await callRoute(routes, "POST", "/api/alpha/control/stop", { body: { reason: "owner_stop" } });
     expect(stopped.status).toBe(200);
     expect(stopped.body.killed).toBe(true);
     expect(stopped.body.pending).toBeNull();
     expect((stopped.body.lease as { status: string }).status).toBe("LeaseRevoked");
+    expect(await expectWithheld(sharedFirefox)).toContain(`package=${firefox}`);
 
     const afterStop = await action.handler(runtime, emptyMessage("Click after stop"), emptyState, {
       parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },

@@ -1,5 +1,9 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"; spec/app/control/index.md, "Story: Enforce formal safety guarantees over external app control"
-import { turnNotes } from "@elizaos/agent-host";
+import { readTurnContext, turnNotes } from "@elizaos/agent-host";
+import {
+  evaluateOwnerExclusiveDisclosure, OWNER_EXCLUSIVE_DISCLOSURE_GATE, OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS,
+  trustedDeliveryAudienceIsBoundToRuntime,
+} from "@elizaos/core";
 import { Effect, Option } from "effect";
 import {
   type AgentAction, type AgentProvider, type AgentRoute,
@@ -1444,35 +1448,41 @@ function clampText(text: string, maxLen: number): string {
   return normalized.length <= maxLen ? normalized : `${normalized.slice(0, maxLen - 1)}…`;
 }
 
-function formatControlContext(state: ControlCoordinatorState): string {
-  if (state.tier === "TierNone") {
-    return "";
+const controlReadiness = "External app control requires an owner-approved Phone Use lease for the target app.";
+
+function turnControlPackage(message: Parameters<AgentAction["handler"]>[1]): string | undefined {
+  if (readTurnContext(message).observation?.sensitive === true) return undefined;
+  const metadata = asRecord(message.content.metadata);
+  const packageName = readRawString(asRecord(metadata.overlayContext), "packageName");
+  return packageName !== undefined && isValidPackageName(packageName) ? packageName : undefined;
+}
+
+function formatControlContext(state: ControlCoordinatorState, turnPackage: string | undefined): string {
+  if (state.tier === "TierNone") return "";
+  if (turnPackage === undefined || state.foreground.packageName !== turnPackage
+    || state.foreground.targetKind !== "AllowedApp" || state.foreground.protection !== "ScreenClear") return controlReadiness;
+  const remaining = state.lease.maxOps - state.lease.usedOps;
+  if (state.lease.status !== "LeaseActive" || state.lease.packageName !== turnPackage || state.lease.mode !== "ModeForeground"
+    || state.lease.displayId !== 0 || remaining <= 0 || state.killed || state.needsReconcile || state.takeover !== "TakeoverNone") {
+    return `External app control: package=${turnPackage}\n${controlReadiness}`;
   }
-  if (state.foreground.protection !== "ScreenClear") {
-    return `External app control: screen protected (${state.foreground.protection}); observation withheld.`;
-  }
-  if (state.foreground.targetKind === "BlockedApp") {
-    return `External app control: foreground package ${state.foreground.packageName} is blocked from automation.`;
-  }
-  const remaining = state.lease.status === "LeaseActive" ? state.lease.maxOps - state.lease.usedOps : 0;
-  const activePkg = state.foreground.packageName || state.lease.packageName;
-  const lines: string[] = [
-    `External app control: tier=${state.tier}, package=${state.foreground.packageName || "none"}, snapshotId=${state.foreground.snapId}, mode=${state.lease.mode}, displayId=${state.lease.displayId}`,
-    `Lease: status=${state.lease.status}, target=${state.lease.packageName || "none"}, remainingOps=${remaining}, killed=${state.killed}, needsReconcile=${state.needsReconcile}, takeover=${state.takeover}`,
+  const lines = [
+    `External app control: package=${turnPackage}, snapshotId=${state.foreground.snapId}`,
+    `Lease: status=LeaseActive, remainingOps=${remaining}`,
   ];
   if (state.foreground.webUri !== null) {
     lines.push(`Active web URL: ${clampText(state.foreground.webUri, 256)}`);
   }
-  const scopedFunctions = state.appFunctions.filter((fn) => fn.packageName === activePkg).slice(0, MAX_SCOPED_APP_FUNCTIONS);
+  const scopedFunctions = state.appFunctions.filter((fn) => fn.packageName === turnPackage).slice(0, MAX_SCOPED_APP_FUNCTIONS);
   if (scopedFunctions.length > 0) {
-    lines.push(`AppFunctions (${activePkg}):`);
+    lines.push(`AppFunctions (${turnPackage}):`);
     for (const fn of scopedFunctions) {
       const desc = fn.description === undefined ? "" : ` - ${clampText(fn.description, 80)}`;
       lines.push(`- ${fn.functionId}(${fn.parameters.slice(0, 8).join(", ")})${desc}`);
     }
   }
   const interactive = state.foreground.nodes
-    .filter((node) => node.clickable || node.editable || node.scrollable)
+    .filter((node) => !node.sensitive && (node.clickable || node.editable || node.scrollable))
     .slice(0, MAX_CONTEXT_UI_NODES);
   if (interactive.length > 0) {
     lines.push("Visible interactive elements:");
@@ -1484,15 +1494,22 @@ function formatControlContext(state: ControlCoordinatorState): string {
   return lines.join("\n");
 }
 
-/** Provider exposing compact, dynamically-scoped foreground context, active AppFunctions, and lease state. */
+/** Provider exposing owner-only foreground context while the turn and lease name the same app. */
 export function controlProvider(
   coordinator: AlphaControlCoordinator,
   now: () => number = () => Date.now(),
 ): AgentProvider {
   return {
     name: "alpha_device_control",
-    description: "Compact foreground Android app summary, scoped AppFunctions, active browser URL, snapshot id, and external control lease state.",
-    get: () => Promise.resolve({ text: formatControlContext(coordinator.snapshot(now())) }),
+    description: "Foreground Android controls and AppFunctions for the app shared on an owner-approved Phone Use turn.",
+    disclosureGate: OWNER_EXCLUSIVE_DISCLOSURE_GATE,
+    get: (runtime, message) => {
+      const at = now();
+      const owner = evaluateOwnerExclusiveDisclosure(message, at);
+      const turnPackage = owner.allowed && owner.basis === OWNER_PRIVATE_DESTINATION_DISCLOSURE_BASIS
+        && trustedDeliveryAudienceIsBoundToRuntime(message, runtime) ? turnControlPackage(message) : undefined;
+      return Promise.resolve({ text: formatControlContext(coordinator.snapshot(at), turnPackage) });
+    },
   };
 }
 
@@ -1612,10 +1629,7 @@ export function controlActions(
       };
     },
   };
-  turnNotes.set(action, () => {
-    const state = coordinator.snapshot(now());
-    return state.tier === "TierNone" ? undefined : formatControlContext(state);
-  });
+  turnNotes.set(action, () => coordinator.snapshot(now()).tier === "TierNone" ? undefined : controlReadiness);
   return [action];
 }
 
