@@ -7944,14 +7944,16 @@ describe("Browser hit-test", () => {
     const loadedUrl = "https://example.com/browser-fixture?search=retained-search";
     const loadedTitle = "Fixture article title";
     const loadedContent = "Fixture article content";
+    const repeatTerm = "lighthouse";
     const privateUrl = "https://private.example.com/private-fixture";
     const privateTitle = "Fixture private tab title";
     const privateContent = "Fixture private tab content";
     const bookmark = { url: "https://archive.example/saved-fixture?from=owner", title: "Saved private reference" };
     world.browser.saved = { history: [], tabs: [], cur: "" };
     world.browser.bookmarks = [bookmark];
+    world.browser.findStepSupport = true;
     world.browser.pages = new Map([
-      [loadedUrl, { title: loadedTitle, markup: `<article>${loadedContent}</article>` }],
+      [loadedUrl, { title: loadedTitle, markup: `<article>${loadedContent} <p>${repeatTerm} ${repeatTerm} ${repeatTerm}</p></article>` }],
       [privateUrl, { title: privateTitle, markup: `<article>${privateContent}</article>` }],
     ]);
     const restoration = Promise.withResolvers<void>();
@@ -8230,6 +8232,56 @@ describe("Browser hit-test", () => {
     for (const hidden of ["article", loadedContent, loadedTitle, loadedUrl, "1 of 1", "retained-search"]) {
       expect(JSON.stringify(offeredFind)).not.toContain(hidden);
     }
+    const findStatus = findBar.getByRole("status");
+    const nextMatch = findBar.getByRole("button", { name: "Next match", exact: true });
+    const previousMatch = findBar.getByRole("button", { name: "Previous match", exact: true });
+    await findField.fill(repeatTerm);
+    await expect.element(findStatus).toHaveTextContent("1 of 3");
+    const arrows = thinOffer();
+    expect(arrows?.controls.map(({ label }) => label)).toEqual([
+      "Find in page", "Previous match", "Next match", "Close find in page",
+    ]);
+    expect(arrows?.controls.every(({ id }) => typeof id === "string")).toBe(true);
+    for (const hidden of [repeatTerm, loadedContent, loadedTitle, loadedUrl, "1 of 3"]) {
+      expect(JSON.stringify(arrows)).not.toContain(hidden);
+    }
+    const previousId = arrows?.controls.find(({ label }) => label === "Previous match")?.id ?? "";
+    const findPaint = Promise.withResolvers<void>();
+    world.browser.holdFindStepPaint = findPaint.promise;
+    try {
+      expect(thinBridge()?.perform(previousId)).toBe("pending");
+      await expect.poll(() => loadedTab === undefined ? undefined : world.browser.tabs.get(loadedTab)?.match).toBe(3);
+      await expect.element(findStatus).toHaveTextContent("1 of 3");
+      expect(thinBridge()?.status(previousId)).toBe("pending");
+      findPaint.resolve();
+      await expect.element(findStatus).toHaveTextContent("3 of 3");
+      await expect.poll(() => thinBridge()?.status(previousId)).toBe("applied");
+      expect(thinBridge()?.perform(previousId)).toBe("refused");
+    } finally {
+      findPaint.resolve();
+      delete world.browser.holdFindStepPaint;
+    }
+    await actThin("Next match");
+    await expect.element(findStatus).toHaveTextContent("1 of 3");
+    const nextId = () => thinOffer()?.controls.find(({ label }) => label === "Next match")?.id ?? "";
+    const earlierStep = nextId();
+    await nextMatch.click();
+    await expect.element(findStatus).toHaveTextContent("2 of 3");
+    await previousMatch.click();
+    await expect.element(findStatus).toHaveTextContent("1 of 3");
+    expect(thinBridge()?.perform(earlierStep)).toBe("refused");
+    const unverifiedStep = nextId();
+    world.browser.rejectFindStepWithMatchingResult = true;
+    expect(thinBridge()?.perform(unverifiedStep)).toBe("pending");
+    await expect.element(findStatus).toHaveTextContent("2 of 3");
+    await expect.poll(() => thinBridge()?.status(unverifiedStep)).toBe("uncertain");
+    expect(world.browser.calls.filter((method) => method === "stepFind")).toHaveLength(2);
+    const priorSearch = nextId();
+    expect(priorSearch).not.toBe("");
+    await findField.fill("article");
+    await expect.element(findStatus).toHaveTextContent("1 of 1");
+    expect(thinBridge()?.perform(priorSearch)).toBe("refused");
+    expect(visits()).toEqual(before);
     await closeFind.click();
     await expect.element(findBar).not.toBeInTheDocument();
     await openMenu();

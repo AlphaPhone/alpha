@@ -10,6 +10,16 @@ module held {
   import { BrowserTabSession } from "@elizaos/os-bridges"
   import { plugin as capacitorPlugin } from "./capacitor.ts"
 
+  /** The position and direction of a step in one settled native page search. */
+  export type BrowserFindStep = {
+    readonly id: string
+    readonly navigation: string
+    readonly ticket: number
+    readonly index: number
+    readonly count: number
+    readonly forward: boolean
+  }
+
   /** A place of Alpha's on the page, rounded by `cornerRadius`. */
   type HostRect = { readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly cornerRadius: number }
 
@@ -26,6 +36,7 @@ module held {
     present(options: BrowserTabPresentation | (Extract<BrowserTabPresentation, { readonly id: string }> & { readonly layer: "below-host"; readonly hostRects: readonly HostRect[] })): Promise<void>
     pageContext(options: BrowserPageGuard): Promise<unknown>
     openFailedPage(options: BrowserPageGuard): Promise<void>
+    stepFind?(options: BrowserFindStep & { readonly session: string }): Promise<unknown>
     setDesktopSite(options: { readonly session: string; readonly id: string; readonly enabled: boolean }): Promise<unknown>
     /** Puts `query` in the search field of the page tab `id` shows and submits it (`AlphaBrowserPlugin.searchSite`): whether it did, and whether the page's document had finished loading. */
     searchSite(options: BrowserPageGuard & { readonly query: string }): Promise<unknown>
@@ -60,7 +71,7 @@ module held {
     return new BrowserTabSession()
   }
 }
-import { type AlphaTabHost, client, presented, session } from held
+import { type AlphaTabHost, type BrowserFindStep, client, presented, session } from held
 
 /** The tab host refused, broke or is absent: `method` is the plugin's method, `cause` what it said. */
 export error TabHostFailed { method: string; cause: unknown }
@@ -133,7 +144,24 @@ export effect function hosted<A>(method: string, call: (plugin: AlphaTabHost, se
   return try tryPromise({ try: () => call(plugin.value, session.session), catch: (cause) => new TabHostFailed({ method, cause }) })
 }
 
+schema FindStepReply { readonly applied: boolean }
+
+/** Asks the presented native document to confirm an exact match movement. */
+export effect function stepFind(move: BrowserFindStep): boolean!!TabHost {
+  const moved = effect {
+    const raw = try hosted("stepFind", (plugin, session) => plugin.stepFind?.({ ...move, session }) ?? Promise.resolve(undefined))
+    return Option.getOrUndefined(Schema.decodeUnknownOption(FindStepReply)(raw))?.applied === true
+  }
+  return try Effect.orElseSucceed(moved, () => false)
+}
+
 const name = "AlphaBrowser"
+
+/** Whether the native Browser can confirm an individual Find step. */
+export function nativeFindSteps(): boolean {
+  return registered(name, "stepFind")
+}
+
 const listenerTimeout = 3000
 const readWebLink = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.NonEmptyString }))
 

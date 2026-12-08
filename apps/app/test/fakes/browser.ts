@@ -81,6 +81,9 @@ export interface BrowserScene {
   readonly elsewhere: string[];
   /** When true, `find`/`findNext` hold back their automatic `findResult` reply so tests can emit custom replies. */
   holdFindReply?: boolean;
+  findStepSupport?: boolean;
+  holdFindStepPaint?: Promise<void>;
+  rejectFindStepWithMatchingResult?: boolean;
   emitFindResult?: (event: TabEvents["findResult"]) => void;
 }
 
@@ -251,6 +254,8 @@ export function alphaBrowser(world: BrowserScene): Faked {
   return plugin<BrowserTabHostPlugin & {
     openFailedPage(options: BrowserPageGuard): Promise<void>;
     pageContext(options: BrowserPageGuard): Promise<Record<string, unknown>>;
+    stepFind?(options: { readonly session: string; readonly id: string; readonly navigation: string;
+      readonly ticket: number; readonly index: number; readonly count: number; readonly forward: boolean }): Promise<{ readonly applied: boolean }>;
     searchSite(options: BrowserPageGuard & { readonly query: string }): Promise<{ readonly submitted: boolean; readonly ready: boolean }>;
     setDesktopSite(options: { readonly session: string; readonly id: string; readonly enabled: boolean }): Promise<BrowserTabState>;
     respondReading(options: { readonly session: string; readonly requestId: string; readonly approved: boolean }): Promise<void>;
@@ -272,14 +277,21 @@ export function alphaBrowser(world: BrowserScene): Faked {
         ...(tab.elsewhere === "" ? {} : { elsewhereUrl: tab.elsewhere }),
       };
     };
-    const found = (tab: Held) => {
+    const found = (tab: Held, paint = Promise.resolve()) => {
       if (world.holdFindReply) return;
       const navigation = tab.findNavigation ?? String(tab.navigation);
       const ticket = tab.findTicket;
-      void Promise.resolve().then(() => {
+      const index = tab.match;
+      const count = tab.matches;
+      void paint.then(() => {
         if (!active) return;
-        emit("findResult", { session, id: tab.id, navigation, ...(ticket === undefined ? {} : { ticket }), index: tab.match, count: tab.matches, done: true });
+        emit("findResult", { session, id: tab.id, navigation, ...(ticket === undefined ? {} : { ticket }), index, count, done: true });
       });
+    };
+    const nextMatch = (tab: Held, forward: boolean) => ((tab.match - 1 + (forward ? 1 : -1) + tab.matches) % tab.matches) + 1;
+    const moveMatch = (tab: Held, forward: boolean, paint?: Promise<void>) => {
+      if (tab.matches > 0) tab.match = nextMatch(tab, forward);
+      found(tab, paint);
     };
     const told = (tab: Held) => {
       if (!active) return;
@@ -449,10 +461,26 @@ export function alphaBrowser(world: BrowserScene): Faked {
       findNext: (options) => {
         const tab = held(options);
         if (tab.findTicket === undefined && tab.findNavigation === undefined) return Promise.resolve(stateOf(tab));
-        if (tab.matches > 0) tab.match = ((tab.match - 1 + (options.forward === false ? -1 : 1) + tab.matches) % tab.matches) + 1;
-        found(tab);
+        moveMatch(tab, options.forward !== false);
         return Promise.resolve(stateOf(tab));
       },
+      ...(world.findStepSupport ? {
+        stepFind: (options) => {
+          const tab = held(options);
+          const current = world.shown?.id === tab.id && !tab.private && tab.committed && !tab.loading
+            && tab.findNavigation === options.navigation && tab.findTicket === options.ticket
+            && tab.match === options.index && tab.matches === options.count && tab.matches > 1;
+          if (!current) return Promise.resolve({ applied: false });
+          if (world.rejectFindStepWithMatchingResult) {
+            emit("findResult", { session, id: tab.id, navigation: options.navigation, ticket: options.ticket,
+              index: nextMatch(tab, options.forward), count: tab.matches, done: true });
+            return Promise.resolve({ applied: false });
+          }
+          world.calls.push("stepFind");
+          moveMatch(tab, options.forward, world.holdFindStepPaint);
+          return Promise.resolve({ applied: true });
+        },
+      } : {}),
       clearFind: (options) => {
         const tab = held(options);
         tab.findTicket = undefined;
