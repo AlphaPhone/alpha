@@ -166,6 +166,12 @@ denied. The first build crashed in Threads because Android's action
 callback lacks Compose's animation clock.
 [Compose animation state](https://developer.android.com/develop/ui/compose/state-hoisting#ui-element-state)
 
+With signed Core from `da28b9f844` and Assistant from `6a5fc4129c`, the
+owner opened the empty manual voice fallback with microphone access denied.
+Ask Alpha described **Close voice input** as the available control. The
+press returned **Done.** Android showed the same conversation and the same
+unsent composer text. The lab restored the original permission flags.
+
 The shared launcher composer can stay inside an ordinary menu, sheet,
 dialog or choice list that offers it. The browser journeys exercise Notes,
 Calendar, Workflows, World Clock, Reminders and an alarm's Snooze duration.
