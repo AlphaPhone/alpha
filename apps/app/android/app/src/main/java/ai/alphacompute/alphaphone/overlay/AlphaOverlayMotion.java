@@ -12,6 +12,8 @@ import android.view.animation.PathInterpolator;
 final class AlphaOverlayMotion {
     static final long DURATION_FAST_MS = 120L;
     static final long DURATION_BASE_MS = 250L;
+    static final long DURATION_SHEET_RISE_MS = 280L;
+    static final long DURATION_SHEET_DISMISS_MS = 240L;
     static final long DURATION_SHEET_SETTLE_MS = 420L;
     static final long DURATION_RISE_MS = 460L;
     static final long SWEEP_DURATION_MS = 1_000L;

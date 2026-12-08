@@ -50,6 +50,12 @@ public final class AlphaOgCoreSheetParityTest {
         ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
     }
 
+    private static void advanceAnimFrames(int frames) {
+        for (int i = 0; i < frames; i++) {
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+        }
+    }
+
     private static View findByContentDescription(View root, String description) {
         if (root == null || description == null) return null;
         CharSequence cd = root.getContentDescription();
@@ -642,6 +648,119 @@ public final class AlphaOgCoreSheetParityTest {
             controller.setSpeechDispatchForTest(null);
             controller.onAssistantDone("", false);
             controller.onVoicePlaybackState(false);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void dragAllTheWayDownAndMidFlickDismissInSingleMotionWithoutSnapBack() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+
+            controller.expandFromAssist("launcher", "", false);
+            advanceAnimFrames(25);
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            View root = controller.debugRootView();
+            View sheetCard = root.findViewById(R.id.alpha_floating_sheet);
+            View grabber = root.findViewById(R.id.alpha_overlay_grabber);
+            View minimizeBtn = root.findViewById(R.id.alpha_overlay_minimize);
+            View messagesScroll = root.findViewById(R.id.alpha_overlay_messages);
+            assertNotNull(sheetCard);
+            assertEquals(0f, sheetCard.getTranslationY(), 0.5f);
+            assertEquals(1f, sheetCard.getAlpha(), 0.05f);
+
+            long t1 = 2000L;
+            MotionEvent d1 = MotionEvent.obtain(t1, t1, MotionEvent.ACTION_DOWN, 200f, 200f, 0);
+            MotionEvent m1 = MotionEvent.obtain(t1, t1 + 40L, MotionEvent.ACTION_MOVE, 200f, 800f, 0);
+            grabber.dispatchTouchEvent(d1);
+            grabber.dispatchTouchEvent(m1);
+            assertEquals(0, controller.currentSheetHeightPx());
+            assertTrue(sheetCard.getLayoutParams().height > 0);
+            assertTrue(sheetCard.getTranslationY() >= sheetCard.getLayoutParams().height - 1f);
+
+            MotionEvent u1 = MotionEvent.obtain(t1, t1 + 80L, MotionEvent.ACTION_UP, 200f, 820f, 0);
+            grabber.dispatchTouchEvent(u1);
+            d1.recycle();
+            m1.recycle();
+            u1.recycle();
+            drainFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertFalse(controller.isSheetDismissing());
+            assertEquals(0f, sheetCard.getTranslationY(), 0.01f);
+            assertEquals(1f, sheetCard.getAlpha(), 0.01f);
+
+            controller.expandFromAssist("launcher", "", false);
+            advanceAnimFrames(25);
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertEquals(0f, sheetCard.getTranslationY(), 0.5f);
+
+            long t2 = 3000L;
+            MotionEvent d2 = MotionEvent.obtain(t2, t2, MotionEvent.ACTION_DOWN, 200f, 260f, 0);
+            d2.offsetLocation(0f, -240f);
+            MotionEvent m2 = MotionEvent.obtain(t2, t2 + 10L, MotionEvent.ACTION_MOVE, 200f, 295f, 0);
+            m2.offsetLocation(0f, -275f);
+            MotionEvent u2 = MotionEvent.obtain(t2, t2 + 20L, MotionEvent.ACTION_UP, 200f, 320f, 0);
+            u2.offsetLocation(0f, -300f);
+            grabber.dispatchTouchEvent(d2);
+            grabber.dispatchTouchEvent(m2);
+            grabber.dispatchTouchEvent(u2);
+            d2.recycle();
+            m2.recycle();
+            u2.recycle();
+
+            assertTrue(controller.isSheetDismissing());
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            float initialY = sheetCard.getTranslationY();
+            float initialAlpha = sheetCard.getAlpha();
+
+            advanceAnimFrames(4);
+            float midY = sheetCard.getTranslationY();
+            float midAlpha = sheetCard.getAlpha();
+            assertTrue(midY > initialY);
+            assertTrue(midAlpha < initialAlpha);
+
+            minimizeBtn.performClick();
+            assertTrue(sheetCard.getTranslationY() >= midY);
+
+            advanceAnimFrames(25);
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertFalse(controller.isSheetDismissing());
+            assertEquals(0f, sheetCard.getTranslationY(), 0.01f);
+            assertEquals(1f, sheetCard.getAlpha(), 0.01f);
+
+            controller.expandFromAssist("launcher", "", false);
+            advanceAnimFrames(25);
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+
+            long t3 = 4000L;
+            MotionEvent d3 = MotionEvent.obtain(t3, t3, MotionEvent.ACTION_DOWN, 200f, 260f, 0);
+            MotionEvent m3 = MotionEvent.obtain(t3, t3 + 12L, MotionEvent.ACTION_MOVE, 200f, 340f, 0);
+            MotionEvent u3 = MotionEvent.obtain(t3, t3 + 24L, MotionEvent.ACTION_UP, 200f, 430f, 0);
+            messagesScroll.dispatchTouchEvent(d3);
+            messagesScroll.dispatchTouchEvent(m3);
+            messagesScroll.dispatchTouchEvent(u3);
+            d3.recycle();
+            m3.recycle();
+            u3.recycle();
+            advanceAnimFrames(25);
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+        } finally {
+            Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
             controller.collapseToPill();
             controller.resetCustomPosition();
             controller.detachFallbackService(app);
