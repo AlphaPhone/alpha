@@ -368,7 +368,7 @@ effect function read(ticket: number, item: number, revision: number): Shown.Even
       if (!rendered.imageUri || !(try current)) return failed
       const isolated = !("isolated" in rendered) || rendered.isolated !== false
       const readOnly = !("readOnly" in rendered) || rendered.readOnly !== false
-      try holder.hold({ viewer: viewer.viewer, firstPage: { uri: previewUrl(rendered.imageUri), revision, isolated, readOnly } })
+      try holder.hold({ viewer: viewer.viewer, firstPage: { uri: rendered.imageUri, revision, isolated, readOnly } })
       return { type: "contentRead", ticket, ok: true, pages, why: "Fine", secret: false }
     }
     if (viewer.kind === "Text") {
@@ -400,9 +400,10 @@ effect function drew(ticket: number, item: number, revision: number, page: numbe
     if (viewer.item !== item || viewer.revision !== revision || !Shown.canDrawn(viewer, ticket, "Phone")) return failed
     const holder = try Opened
     const content = try holder.content()
+    const drawing = { viewer: viewer.viewer, ticket }
     if (page === 1 && content.viewer === viewer.viewer && content.firstPage?.revision === revision) {
       const { uri, isolated, readOnly } = content.firstPage
-      if (isolated && readOnly) try holder.hold({ viewer: viewer.viewer, page: uri })
+      if (isolated && readOnly) try holder.hold({ viewer: viewer.viewer, page: previewUrl(uri, drawing) })
       return { type: "drawn", ticket, ok: true, isolated, readOnly }
     }
     const selection = try selectionOf(try grantOf(item))
@@ -420,7 +421,7 @@ effect function drew(ticket: number, item: number, revision: number, page: numbe
     if (drawn.status !== "rendered" || !drawn.imageUri) return failed
     const isolated = !("isolated" in drawn) || drawn.isolated !== false
     const readOnly = !("readOnly" in drawn) || drawn.readOnly !== false
-    if (isolated && readOnly) try holder.hold({ ...(try holder.content()), viewer: viewer.viewer, page: previewUrl(drawn.imageUri) })
+    if (isolated && readOnly) try holder.hold({ ...(try holder.content()), viewer: viewer.viewer, page: previewUrl(drawn.imageUri, drawing) })
     return { type: "drawn", ticket, ok: true, isolated, readOnly }
   } catch () => failed
 }

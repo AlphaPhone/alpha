@@ -563,7 +563,7 @@ December 2026 to January 2027 and back, then closed the chooser on the
 original selected day. In native Phone, Ask Alpha opened a new contact
 draft, filled Label (optional), and cancelled the draft. Ask Alpha filled and
 applied the Files filter, and the search found the synthetic Downloads file.
-Next page and Previous page rendered pages 2 and 1 of the same three-page PDF. In
+Next page and Previous page showed counters 2 and 1 in the same three-page PDF. In
 Messages, Ask Alpha opened search, filled Search conversations and returned
 to the list. In Settings it described Sound, opened and described Battery and
 Notifications, and returned from each page to General. In Browser,

@@ -42,9 +42,14 @@ module held {
     return made
   }
 
-  /** @throws {never} */
-  export function previewUrl(uri: string): string {
-    return Capacitor.convertFileSrc(uri)
+  /** Addresses a selected document or a particular draw of the native PDF preview. @throws {never} */
+  export function previewUrl(uri: string, drawing?: { readonly viewer: number; readonly ticket: number }): string {
+    const source = Capacitor.convertFileSrc(uri)
+    if (drawing === undefined || !uri.startsWith("file://")) return source
+    const url = URL.parse(source)
+    if (url === null) return source
+    url.searchParams.set("alphaPdfDraw", `${drawing.viewer}-${drawing.ticket}`)
+    return url.href
   }
 }
 import { client, host, previewUrl } from held
