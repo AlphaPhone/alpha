@@ -116,8 +116,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -164,7 +166,9 @@ internal fun AssistantScreen(
                 drawerState.isClosed && navigation.drawerWidth > 0 && drawerPosition == -navigation.drawerWidth.toFloat() -> AssistantPanel.CHAT
                 else -> null
             }
-        }, navigate)
+        }) { control ->
+            withContext(scope.coroutineContext.minusKey(Job)) { navigate(control) }
+        }
     }
 
     LaunchedEffect(activeTurns.size, uiState.isSending, uiState.lastError, uiState.activeThreadId) {
