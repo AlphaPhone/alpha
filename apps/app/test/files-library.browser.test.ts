@@ -342,7 +342,8 @@ it('Closes Details and keeps the selected file (spec/app/files/index.md, "Story:
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it.each(["Launcher", "standalone Files"] as const)('Closes Share and keeps the selected file in %s (spec/app/files/index.md, "The owner opens the share sheet for a selection of one to a hundred files and no folder while none is open, shares from it, and Android says whether it could open it")', async (surface) => {
+// spec/app/files/index.md, "The owner opens the share sheet for a selection of one to a hundred files and no folder while none is open, shares from it, and Android says whether it could open it"
+it.each(["Launcher", "standalone Files"] as const)('Closes Share and keeps the selected file in %s (spec/app/files/index.md, "Story: Change my files")', async (surface) => {
   const operationId = "close-files-share";
   const close = { type: "screen_press", label: "Close share" } as const;
   try {
