@@ -394,6 +394,10 @@ All 18 corresponding lab-signed APKs then reached a labeled view in their
 own foreground activity on Android 35, with each installed digest verified.
 The Settings companion reached its view after retrying an Android input
 dispatch timeout during the first cold launch.
+At `7f49a77f98`, all 18 companion debug APKs again matched their build
+records for package ID, version, byte length, SHA-256 and signing
+certificate. All 18 lab-signed copies reached their own foreground activity
+on Android 35 with the installed APK digests verified.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
