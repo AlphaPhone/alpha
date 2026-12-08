@@ -159,7 +159,12 @@ class MessagesLogicTest {
         fun offer() = actions.offer(assistant, frame())
         suspend fun perform(id: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, frame(), id, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+        var startDrawn = true
+        val listMount = MountedMessageList(MountedMessageControl { true }, MountedMessageControl { startDrawn })
+        fun drawList() { mounts.list(DrawnMessageList(listMount, store.uiState.value.searchQuery)) }
+        fun currentDraft() = requireNotNull(store.uiState.value.newChatDraft)
 
+        drawList()
         val list = requireNotNull(offer())
         assertEquals("messages-list", list.layer)
         assertEquals(setOf("Search messages" to "field", "Start chat" to "button"), list.targets.map { it.label to it.role }.toSet())
@@ -185,29 +190,79 @@ class MessagesLogicTest {
         assertEquals("", store.uiState.value.searchQuery)
         assertFalse(clearing.isCompleted)
         searchDrawing = SearchPillDrawing.EMPTY
+        drawList()
         frame()
         assertTrue(clearing.await())
         assertTrue(requireNotNull(offer()).targets.none { it.label == CLEAR_SEARCH_LABEL })
 
-        val filtered = requireNotNull(offer())
-        assertTrue(perform(filtered.id("Start chat"), ScreenInput.Press))
+        store.updateSearch("Maya")
+        drawList()
+        val clippedOpener = requireNotNull(offer()).id("Start chat")
+        startDrawn = false
+        assertFalse(perform(clippedOpener, ScreenInput.Press))
+        drawList()
+        assertTrue(requireNotNull(offer()).targets.none { it.label == "Start chat" })
+        startDrawn = true
+        drawList()
+        val entering = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(requireNotNull(offer()).id("Start chat"), ScreenInput.Press)
+        }
+        val opened = currentDraft()
+        assertFalse(entering.isCompleted)
+        assertNull(offer())
+        var titleDrawn = false
+        var cancelDrawn = true
+        var visibleFields = setOf(NewChatField.RECIPIENT)
+        val fields = NewChatField.entries.associateWith { field -> MountedMessageControl { field in visibleFields } }
+        val cancel = MountedMessageControl { cancelDrawn }
+        val dialog = MountedNewChat(opened.visit, MountedMessageControl { titleDrawn })
+        fun drawChat(mount: MountedNewChat = dialog) {
+            mounts.newChat(DrawnNewChat(mount, currentDraft(), fields, cancel))
+        }
+        drawChat()
+        assertFalse(entering.isCompleted)
+        titleDrawn = true
+        drawChat()
+        assertTrue(entering.await())
         val draft = requireNotNull(offer())
         assertEquals("messages-new-conversation", draft.layer)
         assertEquals(
-            setOf("Recipient" to "field", "Phone number" to "field", "Cancel" to "button"),
+            setOf("Recipient" to "field", "Cancel" to "button"),
             draft.targets.map { it.label to it.role }.toSet(),
         )
-        assertTrue(perform(draft.id("Recipient"), ScreenInput.Fill("QA Contact")))
+        val recipient = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(draft.id("Recipient"), ScreenInput.Fill("QA Contact"))
+        }
+        assertEquals("QA Contact", currentDraft().recipient)
+        assertFalse(recipient.isCompleted)
+        assertNull(offer())
+        visibleFields = setOf(NewChatField.PHONE_NUMBER)
+        drawChat()
+        assertFalse(recipient.isCompleted)
+        visibleFields = setOf(NewChatField.RECIPIENT, NewChatField.PHONE_NUMBER)
+        drawChat()
+        assertTrue(recipient.await())
         assertFalse(perform(draft.id("Cancel"), ScreenInput.Press))
-        assertTrue(perform(requireNotNull(offer()).id("Phone number"), ScreenInput.Fill("2025550100")))
+        val phone = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(requireNotNull(offer()).id("Phone number"), ScreenInput.Fill("2025550100"))
+        }
+        assertEquals("2025550100", currentDraft().phoneNumber)
+        assertFalse(phone.isCompleted)
+        drawChat()
+        assertTrue(phone.await())
         val beforeOwnerTyped = requireNotNull(offer())
         store.updateNewChatDraft(NewChatField.MESSAGE, "Local private draft")
-        val ownerDraft = requireNotNull(store.uiState.value.newChatDraft)
+        val ownerDraft = currentDraft()
         assertEquals(Triple("QA Contact", "2025550100", "Local private draft"), Triple(ownerDraft.recipient, ownerDraft.phoneNumber, ownerDraft.message))
         assertFalse(perform(beforeOwnerTyped.id("Cancel"), ScreenInput.Press))
-        mounts.newChat(ownerDraft, true)
+        visibleFields = NewChatField.entries.toSet()
+        drawChat()
+        val beforeRevert = requireNotNull(offer())
         store.updateNewChatDraft(NewChatField.MESSAGE, "An edit reverted before redraw")
         store.updateNewChatDraft(NewChatField.MESSAGE, ownerDraft.message)
+        assertNull(offer())
+        assertFalse(perform(beforeRevert.id("Message (optional)"), ScreenInput.Fill("Stale revision")))
+        drawChat()
         val withMessage = requireNotNull(offer())
         assertEquals(
             setOf("Recipient" to "field", "Phone number" to "field", "Message (optional)" to "field", "Cancel" to "button"),
@@ -216,28 +271,47 @@ class MessagesLogicTest {
         val message = "Bring a jacket.\nSee you soon."
         val messageId = withMessage.id("Message (optional)")
         assertFalse(perform(messageId, ScreenInput.Fill("Invalid\rcontrol character")))
-        val filling = async { perform(messageId, ScreenInput.Fill(message)) }
-        val filled = requireNotNull(store.uiState.first { it.newChatDraft?.message == message }.newChatDraft)
-        assertEquals(ownerDraft.copy(message = message), filled)
+        val filling = async(start = CoroutineStart.UNDISPATCHED) { perform(messageId, ScreenInput.Fill(message)) }
+        val filled = currentDraft()
+        assertEquals(Triple(ownerDraft.recipient, ownerDraft.phoneNumber, message), Triple(filled.recipient, filled.phoneNumber, filled.message))
         assertFalse(filling.isCompleted)
-        assertFalse(requireNotNull(offer()).targets.any { it.label == "Message (optional)" })
-        mounts.newChat(filled, true)
+        assertNull(offer())
+        drawChat()
         assertTrue(filling.await())
 
+        val clippedCancel = requireNotNull(offer()).id("Cancel")
+        cancelDrawn = false
+        assertFalse(perform(clippedCancel, ScreenInput.Press))
+        assertEquals(message, currentDraft().message)
+        cancelDrawn = true
+        drawChat()
         val beforeClose = requireNotNull(offer())
-        assertTrue(perform(requireNotNull(offer()).id("Cancel"), ScreenInput.Press))
+        val cancelling = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(beforeClose.id("Cancel"), ScreenInput.Press)
+        }
         assertNull(store.uiState.value.newChatDraft)
         assertNull(offer())
-        mounts.newChat(filled, false)
+        assertFalse(cancelling.isCompleted)
+        mounts.retireNewChat(dialog)
+        assertTrue(cancelling.await())
+        assertEquals("Maya", store.uiState.value.searchQuery)
         assertFalse(perform(draft.id("Recipient"), ScreenInput.Fill("replay")))
-        assertTrue(perform(requireNotNull(offer()).id("Start chat"), ScreenInput.Press))
-        val reopenedDraft = requireNotNull(store.uiState.value.newChatDraft)
-        mounts.newChat(reopenedDraft, true)
+        val reentering = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(requireNotNull(offer()).id("Start chat"), ScreenInput.Press)
+        }
+        val reopened = MountedNewChat(currentDraft().visit, MountedMessageControl { true })
+        drawChat(reopened)
+        assertTrue(reentering.await())
         val reopenedDialog = requireNotNull(offer())
         assertFalse(perform(beforeClose.id("Message (optional)"), ScreenInput.Fill("Wrong visit")))
-        assertTrue(perform(reopenedDialog.id("Cancel"), ScreenInput.Press))
-        mounts.newChat(reopenedDraft, false)
+        val recancelling = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(reopenedDialog.id("Cancel"), ScreenInput.Press)
+        }
+        assertFalse(recancelling.isCompleted)
+        mounts.retireNewChat(reopened)
+        assertTrue(recancelling.await())
         assertEquals(originalThreads, store.uiState.value.threads)
+        assertTrue(provider.markedReadThreads.isEmpty())
         assertTrue(provider.carrierSent.isEmpty())
 
         val rcs = originalThreads.first { it.transport == MessageTransportKind.RCS && !it.isVerificationOtp }

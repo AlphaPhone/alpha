@@ -10,7 +10,6 @@ import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
 enum class MessageTransportKind(val label: String, val composerLabel: String) {
@@ -54,7 +53,23 @@ data class NewChatDraft(
     val phoneNumber: String = "",
     val message: String = "",
     val visit: NewChatVisit = NewChatVisit(),
-)
+    internal val revision: Long = 0,
+) {
+    internal fun value(field: NewChatField): String = when (field) {
+        NewChatField.RECIPIENT -> recipient
+        NewChatField.PHONE_NUMBER -> phoneNumber
+        NewChatField.MESSAGE -> message
+    }
+
+    internal fun edit(field: NewChatField, value: String): NewChatDraft {
+        if (this.value(field) == value) return this
+        return when (field) {
+            NewChatField.RECIPIENT -> copy(recipient = value, revision = revision + 1)
+            NewChatField.PHONE_NUMBER -> copy(phoneNumber = value, revision = revision + 1)
+            NewChatField.MESSAGE -> copy(message = value, revision = revision + 1)
+        }
+    }
+}
 
 class NewChatVisit internal constructor()
 
@@ -383,27 +398,34 @@ class MessagesStore(
     }
 
     fun setNewChatDialogOpen(open: Boolean) {
-        _uiState.update { state ->
-            state.copy(
+        changeNewChatDialog(open) { true }
+    }
+
+    internal fun changeNewChatDialog(open: Boolean, accepts: (MessagesUiState) -> Boolean): MessagesUiState? {
+        while (true) {
+            val state = _uiState.value
+            if (!accepts(state)) return null
+            val next = state.copy(
                 newChatDraft = if (open) state.newChatDraft ?: NewChatDraft() else null,
                 attachmentVisit = state.attachmentVisit.takeUnless { open },
             )
+            if (_uiState.compareAndSet(state, next)) return next
         }
     }
 
-    fun updateNewChatDraft(field: NewChatField, value: String, expected: NewChatDraft? = null): Boolean =
-        _uiState.getAndUpdate { state ->
-            val draft = state.newChatDraft ?: return@getAndUpdate state
-            if (expected != null && (draft !== expected || state.activeThreadId != null)) return@getAndUpdate state
-            state.copy(newChatDraft = when (field) {
-                NewChatField.RECIPIENT -> draft.copy(recipient = value)
-                NewChatField.PHONE_NUMBER -> draft.copy(phoneNumber = value)
-                NewChatField.MESSAGE -> draft.copy(message = value)
-            })
-        }.let { previous ->
-            previous.newChatDraft != null &&
-                (expected == null || (previous.newChatDraft === expected && previous.activeThreadId == null))
+    fun updateNewChatDraft(field: NewChatField, value: String) {
+        editNewChatDraft(field, value) { true }
+    }
+
+    internal fun editNewChatDraft(field: NewChatField, value: String, accepts: (MessagesUiState) -> Boolean): NewChatDraft? {
+        while (true) {
+            val state = _uiState.value
+            val draft = state.newChatDraft ?: return null
+            if (!accepts(state)) return null
+            val next = draft.edit(field, value)
+            if (_uiState.compareAndSet(state, state.copy(newChatDraft = next))) return next
         }
+    }
 
     fun setAttachSheetOpen(open: Boolean) {
         _uiState.update { state ->

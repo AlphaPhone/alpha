@@ -21,10 +21,41 @@ internal const val MESSAGES_ATTACH_LABEL = "Attach"
 internal const val MESSAGES_ATTACHMENTS_TITLE = "Attachments"
 internal const val MESSAGES_CLOSE_ATTACHMENTS_LABEL = "Close attachments"
 
+internal val NewChatField.label: String
+    get() = when (this) {
+        NewChatField.RECIPIENT -> MESSAGES_RECIPIENT_LABEL
+        NewChatField.PHONE_NUMBER -> MESSAGES_PHONE_NUMBER_LABEL
+        NewChatField.MESSAGE -> MESSAGES_OPTIONAL_MESSAGE_LABEL
+    }
+
+internal class MountedMessageControl(val stillDrawn: () -> Boolean)
+internal class MountedMessageList(val content: MountedMessageControl, val startChat: MountedMessageControl)
+internal data class DrawnMessageList(
+    val mount: MountedMessageList,
+    val query: String,
+    val contentDrawn: Boolean = mount.content.stillDrawn(),
+    val startDrawn: Boolean = mount.startChat.stillDrawn(),
+)
+internal class MountedNewChat(val visit: NewChatVisit, val title: MountedMessageControl)
+internal data class DrawnNewChat(
+    val mount: MountedNewChat,
+    val draft: NewChatDraft,
+    val fields: Map<NewChatField, MountedMessageControl>,
+    val cancel: MountedMessageControl?,
+    val titleDrawn: Boolean = mount.title.stillDrawn(),
+) {
+    fun visible() = copy(
+        fields = fields.filterValues { it.stillDrawn() },
+        cancel = cancel?.takeIf { it.stillDrawn() },
+        titleDrawn = mount.title.stillDrawn(),
+    )
+}
+
 internal data class MessageScreenAnchors(
     val composer: String? = null,
     val attachment: MessageAttachmentVisit? = null,
-    val newChat: NewChatDraft? = null,
+    val list: DrawnMessageList? = null,
+    val newChat: DrawnNewChat? = null,
     val search: DrawnSearchPill<MessagesUiState>? = null,
 )
 
@@ -49,8 +80,20 @@ internal class MessagesScreenMounts {
         drawn.update { it.copy(attachment = if (visible) visit else it.attachment.takeUnless { previous -> previous === visit }) }
     }
 
-    fun newChat(draft: NewChatDraft, visible: Boolean) {
-        drawn.update { it.copy(newChat = if (visible) draft else it.newChat.takeUnless { previous -> previous?.visit === draft.visit }) }
+    fun list(list: DrawnMessageList) {
+        drawn.update { it.copy(list = list) }
+    }
+
+    fun retireList(mount: MountedMessageList) {
+        drawn.update { it.copy(list = it.list.takeUnless { previous -> previous?.mount === mount }) }
+    }
+
+    fun newChat(chat: DrawnNewChat) {
+        drawn.update { it.copy(newChat = chat.visible()) }
+    }
+
+    fun retireNewChat(mount: MountedNewChat) {
+        drawn.update { it.copy(newChat = it.newChat.takeUnless { previous -> previous?.mount === mount }) }
     }
 }
 
@@ -59,7 +102,7 @@ class MessagesScreenFrame internal constructor(internal val state: MessagesUiSta
 internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mounts: MessagesScreenMounts): ScreenSurface? {
     val state = frame.state
     val anchors = frame.anchors
-    if (anchors.newChat != null && anchors.newChat.visit !== state.newChatDraft?.visit) return null
+    if (anchors.newChat != null && anchors.newChat.mount.visit !== state.newChatDraft?.visit) return null
     if (state.activeThreadId != null) {
         val thread = state.activeThread ?: return null
         if (state.newChatDraft != null || MessagesOrganizer.looksLikeSensitiveOtp(thread)) return null
@@ -87,24 +130,19 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
         })
     }
     state.newChatDraft?.let { draft ->
+        val chat = anchors.newChat?.takeIf { it.draft === draft } ?: return null
         return ScreenSurface("messages", "messages-new-conversation", buildList {
-            add(ScreenControl.Field(MESSAGES_RECIPIENT_LABEL) { value ->
-                updateNewChatDraft(NewChatField.RECIPIENT, value)
-                uiState.value.newChatDraft?.recipient == value
-            })
-            add(ScreenControl.Field(MESSAGES_PHONE_NUMBER_LABEL) { value ->
-                updateNewChatDraft(NewChatField.PHONE_NUMBER, value)
-                uiState.value.newChatDraft?.phoneNumber == value
-            })
-            if (anchors.newChat == draft) {
-                add(ScreenControl.Field(MESSAGES_OPTIONAL_MESSAGE_LABEL, multiline = true) { value ->
-                    fillDrawnNewChatMessage(draft, value, mounts)
+            for ((field, mounted) in chat.fields) {
+                if (!mounted.stillDrawn()) continue
+                add(ScreenControl.Field(field.label, multiline = field == NewChatField.MESSAGE) { value ->
+                    fillDrawnNewChatField(state, chat, field, mounted, value, mounts)
                 })
             }
-            add(ScreenControl.Button(MESSAGES_CANCEL_NEW_CHAT_LABEL) {
-                setNewChatDialogOpen(false)
-                uiState.value.newChatDraft == null
-            })
+            val list = anchors.list
+            val cancel = chat.cancel
+            if (list != null && list.query == state.searchQuery && cancel != null && cancel.stillDrawn()) {
+                add(ScreenControl.Button(MESSAGES_CANCEL_NEW_CHAT_LABEL) { cancelDrawnNewChat(state, list, chat, cancel, mounts) })
+            }
         })
     }
     return ScreenSurface("messages", "messages-list", buildList {
@@ -113,25 +151,85 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
             uiState.value.searchQuery == value
         })
         if (state.searchQuery.isNotEmpty()) frame.anchors.search?.clearButton(uiState, state.copy(searchQuery = ""))?.let(::add)
-        add(ScreenControl.Button(MESSAGES_START_CHAT_LABEL) {
-            setNewChatDialogOpen(true)
-            uiState.value.newChatDraft != null
-        })
+        val list = anchors.list
+        if (list != null && list.query == state.searchQuery && list.startDrawn && list.mount.startChat.stillDrawn()) {
+            add(ScreenControl.Button(MESSAGES_START_CHAT_LABEL) { openDrawnNewChat(state, list, mounts) })
+        }
     })
 }
 
-private suspend fun MessagesStore.fillDrawnNewChatMessage(
-    before: NewChatDraft,
+private suspend fun MessagesStore.openDrawnNewChat(
+    before: MessagesUiState,
+    list: DrawnMessageList,
+    mounts: MessagesScreenMounts,
+): Boolean? {
+    val opened = changeNewChatDialog(true) { state ->
+        state === before && state.activeThreadId == null && state.newChatDraft == null
+            && mounts.drawn.value.list == list && mounts.drawn.value.newChat == null && list.mount.startChat.stillDrawn()
+    }?.newChatDraft ?: return false
+    return awaitDrawnNewChat(opened, mounts) { state, anchors, chat ->
+        if (state.searchQuery != before.searchQuery || anchors.list?.mount !== list.mount) false
+        else chat.titleDrawn.takeIf { it && chat.mount.title.stillDrawn() }
+    }
+}
+
+private suspend fun MessagesStore.fillDrawnNewChatField(
+    before: MessagesUiState,
+    source: DrawnNewChat,
+    field: NewChatField,
+    control: MountedMessageControl,
     value: String,
     mounts: MessagesScreenMounts,
 ): Boolean? {
-    if (mounts.drawn.value.newChat != before || !updateNewChatDraft(NewChatField.MESSAGE, value, before)) return false
-    val written = before.copy(message = value)
-    return combine(uiState, mounts.drawn) { state, mounted ->
-        if (state.activeThreadId != null || state.newChatDraft != written || mounted.newChat?.visit !== before.visit) false
-        else if (mounted.newChat == state.newChatDraft) true
-        else null
-    }.first { it != null }?.takeIf { it }
+    val written = editNewChatDraft(field, value) { state ->
+        val chat = mounts.drawn.value.newChat
+        state === before && state.activeThreadId == null && state.newChatDraft === source.draft
+            && chat != null && chat.mount === source.mount && chat.draft === source.draft
+            && chat.fields[field] === control && control.stillDrawn()
+    } ?: return false
+    return awaitDrawnNewChat(written, mounts) { _, _, chat ->
+        val fieldDrawn = chat.fields[field]
+        if (chat.mount !== source.mount || (fieldDrawn != null && fieldDrawn !== control)) false
+        else control.stillDrawn().takeIf { it && fieldDrawn === control }
+    }
+}
+
+private suspend fun MessagesStore.awaitDrawnNewChat(
+    expected: NewChatDraft,
+    mounts: MessagesScreenMounts,
+    confirms: (MessagesUiState, MessageScreenAnchors, DrawnNewChat) -> Boolean?,
+): Boolean? {
+    fun receipt(state: MessagesUiState, anchors: MessageScreenAnchors): Boolean? =
+        if (state.activeThreadId != null || state.newChatDraft !== expected) false
+        else anchors.newChat?.takeIf { it.draft === expected }?.let { confirms(state, anchors, it) }
+
+    val settled = combine(uiState, mounts.drawn, ::receipt).first { it != null }
+    return true.takeIf { settled == true && receipt(uiState.value, mounts.drawn.value) == true }
+}
+
+private suspend fun MessagesStore.cancelDrawnNewChat(
+    before: MessagesUiState,
+    list: DrawnMessageList,
+    source: DrawnNewChat,
+    control: MountedMessageControl,
+    mounts: MessagesScreenMounts,
+): Boolean? {
+    changeNewChatDialog(false) { state ->
+        val anchors = mounts.drawn.value
+        val chat = anchors.newChat
+        state === before && state.activeThreadId == null && state.newChatDraft === source.draft
+            && chat != null && chat.mount === source.mount && chat.draft === source.draft
+            && chat.cancel === control && control.stillDrawn() && anchors.list == list
+    } ?: return false
+    fun receipt(state: MessagesUiState, anchors: MessageScreenAnchors): Boolean? {
+        val mountedList = anchors.list ?: return false
+        if (state.activeThreadId != null || state.newChatDraft != null || state.searchQuery != list.query
+            || mountedList.mount !== list.mount || mountedList.query != list.query) return false
+        if (anchors.newChat != null) return if (anchors.newChat.mount === source.mount) null else false
+        return mountedList.contentDrawn.takeIf { it && mountedList.mount.content.stillDrawn() }
+    }
+    val settled = combine(uiState, mounts.drawn, ::receipt).first { it != null }
+    return true.takeIf { settled == true && receipt(uiState.value, mounts.drawn.value) == true }
 }
 
 private suspend fun MessagesStore.changeAttachmentView(
