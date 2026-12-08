@@ -63,6 +63,13 @@ selected tab. The owner closed the HUD, returned to the split sheet, and
 closed it to the same Photos activity. Digest content and session details
 stay in the HUD. Close HUD, Stop, Resume and Take Over are owner controls.
 
+With signed Core from `7d3c1056dc` and Overlay from `9d64c2648d`,
+Ask Alpha named only **Expand HUD sheet** while the HUD was collapsed.
+**Expand HUD sheet**, **Digest**, **Collapse HUD sheet**, and
+**Expand HUD sheet** again each returned **Done.** The same HUD redrew
+after each press and kept Digest selected on reopening. Closing the HUD
+and the split sheet returned to the same Photos activity.
+
 ## Verification
 
 ```bash
