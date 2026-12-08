@@ -70,6 +70,7 @@ fun LinuxTerminalScreen(
     onToggleLinuxBridge: (Boolean) -> Unit,
     onRotateToken: () -> Unit,
     onCopySetupCommand: () -> Unit,
+    refreshModifier: Modifier = Modifier,
 ) {
     val avfTone = when (avfState.availability) {
         "ready" -> StatusTone.Ok
@@ -99,10 +100,10 @@ fun LinuxTerminalScreen(
         title = NativeSettingsScreen.LINUX_TERMINAL_TITLE,
         onNavigateBack = onBack,
         actions = {
-            IconButton(onClick = onRefresh) {
+            IconButton(onClick = onRefresh, modifier = refreshModifier) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh status",
+                    contentDescription = NativeSettingsScreen.REFRESH_LINUX_TERMINAL_STATUS,
                 )
             }
         },

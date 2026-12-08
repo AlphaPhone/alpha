@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -115,6 +116,7 @@ class AlphaOsClient(
         },
     )
 
+    @Volatile
     private var agentBroker: IAlphaAgentBroker? = null
     private var agentServiceBound: Boolean = false
     @Volatile
@@ -543,11 +545,10 @@ class AlphaOsClient(
         _state.update { it.copy(themes = updated) }
     }
 
-    fun refreshAvfTerminal() {
-        scope.launch(ioDispatcher) {
-            val refreshed = probeAvfState()
-            _state.update { it.copy(avfTerminal = refreshed) }
-        }
+    fun refreshAvfTerminal(): Deferred<AvfTerminalState?> = scope.async(ioDispatcher) {
+        val refreshed = readAvfState()
+        _state.update { it.copy(avfTerminal = refreshed ?: AvfTerminalState()) }
+        refreshed
     }
 
     fun launchLinuxTerminal() {
@@ -583,11 +584,13 @@ class AlphaOsClient(
 
     // ---- Opt-in AVF Linux CLI Loopback Bridge ----
 
-    fun refreshLinuxBridgeStatus() {
-        if (linuxBridgeJob?.isActive == true) return
-        linuxBridgeJob = scope.launch(ioDispatcher) {
+    fun refreshLinuxBridgeStatus(): Deferred<LinuxCliBridgeState?>? {
+        if (linuxBridgeJob?.isActive == true) return null
+        val refresh = scope.async(ioDispatcher) {
             refreshLinuxBridgeStatusSync()
         }
+        linuxBridgeJob = refresh
+        return refresh
     }
 
     fun startLinuxBridge() {
@@ -702,10 +705,19 @@ class AlphaOsClient(
         }
     }
 
-    private fun refreshLinuxBridgeStatusSync() {
-        when (val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_STATUS)) {
-            is BrokerCallOutcome.Disconnected -> applyLinuxBridgeDisconnected()
-            is BrokerCallOutcome.Failed -> applyLinuxBridgeError(outcome.message)
+    private fun refreshLinuxBridgeStatusSync(): LinuxCliBridgeState? {
+        val broker = agentBroker
+        val outcome = invokeBrokerLifecycle(CMD_LINUX_BRIDGE_STATUS)
+        if (onLifecycleCommand == null && broker !== agentBroker) return null
+        return when (outcome) {
+            is BrokerCallOutcome.Disconnected -> {
+                applyLinuxBridgeDisconnected()
+                null
+            }
+            is BrokerCallOutcome.Failed -> {
+                applyLinuxBridgeError(outcome.message)
+                null
+            }
             is BrokerCallOutcome.Ok -> applyLinuxBridgeStatusReply(
                 rawJson = outcome.rawJson,
                 overrideMessage = null,
@@ -741,16 +753,16 @@ class AlphaOsClient(
         }
     }
 
-    private fun applyLinuxBridgeStatusReply(rawJson: String, overrideMessage: String?) {
+    private fun applyLinuxBridgeStatusReply(rawJson: String, overrideMessage: String?): LinuxCliBridgeState? {
         val parsed = runCatching { JSONObject(rawJson) }.getOrNull()
         if (parsed == null) {
             applyLinuxBridgeError("Invalid bridge status reply.")
-            return
+            return null
         }
         if (!parsed.optBoolean("ok", false)) {
             val err = parsed.optString("error", "").ifBlank { "Linux CLI bridge unavailable." }
             applyLinuxBridgeError(err)
-            return
+            return null
         }
         val running = parsed.optBoolean("running", false)
         val port = if (running) parsed.optInt("port", 0) else 0
@@ -775,13 +787,13 @@ class AlphaOsClient(
                     ),
                 )
             }
-            return
+            return null
         }
         if (!running) {
             activeLinuxBridgeToken = null
         }
         val hasToken = running && validUrl != null && !activeLinuxBridgeToken.isNullOrBlank()
-        _state.update { current ->
+        return _state.updateAndGet { current ->
             current.copy(
                 linuxBridge = current.linuxBridge.copy(
                     brokerConnected = true,
@@ -796,7 +808,7 @@ class AlphaOsClient(
                     errorMessage = null,
                 ),
             )
-        }
+        }.linuxBridge
     }
 
     private fun applyLinuxBridgeSessionReply(rawJson: String, rotated: Boolean) {
@@ -1356,10 +1368,10 @@ class AlphaOsClient(
         const val CMD_LINUX_BRIDGE_CLI_SCRIPT = "linuxBridgeCliScript"
     }
 
-    private fun probeAvfState(): AvfTerminalState {
-        val bridge = avfBridge ?: return AvfTerminalState()
-        return runCatching { mapAvfStatus(bridge.probe(), lastEvicted = false, lastMessage = null) }
-            .getOrDefault(AvfTerminalState())
+    private fun probeAvfState(): AvfTerminalState = readAvfState() ?: AvfTerminalState()
+
+    private fun readAvfState(): AvfTerminalState? = avfBridge?.let { bridge ->
+        runCatching { mapAvfStatus(bridge.probe(), lastEvicted = false, lastMessage = null) }.getOrNull()
     }
 
     private fun mapAvfStatus(

@@ -3,6 +3,8 @@ package ai.alphacompute.os.settings
 import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeipc.AvfTerminalState
+import ai.alphacompute.nativeipc.LinuxCliBridgeState
 import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiState
 import ai.alphacompute.nativeipc.ProfilePreviewState
@@ -121,6 +123,51 @@ internal class LocalAiRefreshVisit(
     fun buttons(): List<ScreenControl.Button> = if (canRefresh()) listOf(refreshButton) else emptyList()
 
     private fun canRefresh(): Boolean = current() && visible() && drawn?.let { it.brokerConnected && !it.busy } == true
+}
+
+internal class LinuxTerminalStatusRead(
+    val avf: Deferred<AvfTerminalState?>,
+    val bridge: Deferred<LinuxCliBridgeState?>?,
+)
+
+internal class LinuxTerminalRefreshVisit(
+    private val current: () -> Boolean,
+    private val refresh: () -> LinuxTerminalStatusRead,
+) {
+    private var drawn by mutableStateOf<Pair<AvfTerminalState, LinuxCliBridgeState>?>(null)
+    private var visible by mutableStateOf<() -> Boolean>({ false })
+    private var requested by mutableStateOf<LinuxTerminalStatusRead?>(null)
+
+    private val refreshButton = ScreenControl.Button(NativeSettingsScreen.REFRESH_LINUX_TERMINAL_STATUS) {
+        if (!canRefresh()) return@Button false
+        val request = refreshStatus()
+        val bridge = request.bridge ?: return@Button null
+        val avf = request.avf.await() ?: return@Button null
+        val bridgeStatus = bridge.await() ?: return@Button null
+        val expected = avf to bridgeStatus
+        fun confirmed(): Boolean? = if (requested !== request || !canRefresh()) null else drawn == expected
+        if (snapshotFlow { confirmed() }.first { it != false } == true && confirmed() == true) true else null
+    }
+
+    fun refreshStatus(): LinuxTerminalStatusRead = refresh().also { requested = it }
+
+    fun placed(visible: () -> Boolean) {
+        this.visible = visible
+    }
+
+    fun rendered(avf: AvfTerminalState, bridge: LinuxCliBridgeState) {
+        drawn = avf to bridge
+    }
+
+    fun retire() {
+        drawn = null
+        visible = { false }
+        requested = null
+    }
+
+    fun buttons(): List<ScreenControl.Button> = if (canRefresh()) listOf(refreshButton) else emptyList()
+
+    private fun canRefresh(): Boolean = current() && visible() && drawn != null
 }
 
 internal class LocalAiMeteredConfirmationVisit(

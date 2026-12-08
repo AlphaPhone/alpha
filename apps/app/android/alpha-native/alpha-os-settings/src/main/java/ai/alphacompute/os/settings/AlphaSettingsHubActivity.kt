@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -238,12 +239,7 @@ private fun AlphaSettingsNavApp(
                     onUnload = viewModel::unloadLocalAiModels,
                     onAdoptPreStaged = viewModel::adoptPreStagedLocalAiModels,
                     refreshModifier = Modifier.onGloballyPositioned { coordinates ->
-                        refresh.placed {
-                            coordinates.isAttached && coordinates.boundsInWindow().let { bounds ->
-                                !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
-                                    bounds.height + 1 >= coordinates.size.height
-                            }
-                        }
+                        refresh.placed(coordinates::fullyVisibleInWindow)
                     },
                 )
             }
@@ -331,20 +327,27 @@ private fun AlphaSettingsNavApp(
                     viewModel.refreshLinuxBridgeStatus()
                 }
             }
-            SettingsDetail(SettingsHubSection.LINUX_TERMINAL, entry, navController, onRouteRendered) { back ->
+            val refresh = remember(entry, navController) {
+                LinuxTerminalRefreshVisit({ navController.presents(entry) }) {
+                    LinuxTerminalStatusRead(viewModel.refreshAvfTerminal(), viewModel.refreshLinuxBridgeStatus())
+                }
+            }
+            DisposableEffect(refresh) { onDispose { refresh.retire() } }
+            SideEffect { refresh.rendered(state.avfTerminal, state.linuxBridge) }
+            SettingsDetail(SettingsHubSection.LINUX_TERMINAL, entry, navController, onRouteRendered, readButtons = refresh::buttons) { back ->
                 LinuxTerminalScreen(
                     avfState = state.avfTerminal,
                     bridgeState = state.linuxBridge,
                     clipboardFeedback = linuxClipboardFeedback,
                     onBack = back,
-                    onRefresh = {
-                        viewModel.refreshAvfTerminal()
-                        viewModel.refreshLinuxBridgeStatus()
-                    },
+                    onRefresh = { refresh.refreshStatus() },
                     onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
                     onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
                     onRotateToken = viewModel::rotateLinuxBridgeToken,
                     onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
+                    refreshModifier = Modifier.onGloballyPositioned { coordinates ->
+                        refresh.placed(coordinates::fullyVisibleInWindow)
+                    },
                 )
             }
         }
@@ -390,3 +393,8 @@ private fun SettingsDetail(
 
 private fun NavController.presents(entry: NavBackStackEntry): Boolean =
     currentBackStackEntry === entry && entry.lifecycle.currentState == Lifecycle.State.RESUMED
+
+private fun LayoutCoordinates.fullyVisibleInWindow(): Boolean =
+    isAttached && boundsInWindow().let { bounds ->
+        !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
+    }

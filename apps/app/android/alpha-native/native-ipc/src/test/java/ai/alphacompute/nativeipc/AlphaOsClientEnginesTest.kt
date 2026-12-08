@@ -438,6 +438,11 @@ class AlphaOsClientEnginesTest {
             assertTrue(client.state.value.avfTerminal.protectedVmSupported)
             assertTrue(client.state.value.avfTerminal.requiresLocalLlmEviction)
 
+            val status = client.refreshAvfTerminal()
+            advanceUntilIdle()
+            assertEquals(client.state.value.avfTerminal, status.await())
+            assertTrue(order.isEmpty())
+
             client.launchLinuxTerminal()
             advanceUntilIdle()
             assertEquals(listOf("evict_local_llm", "start_terminal"), order)
@@ -548,8 +553,10 @@ class AlphaOsClientEnginesTest {
             assertFalse(client.state.value.linuxBridge.running)
             assertFalse(client.state.value.linuxBridge.hasSessionToken)
 
-            client.refreshLinuxBridgeStatus()
+            val status = requireNotNull(client.refreshLinuxBridgeStatus())
+            assertNull(client.refreshLinuxBridgeStatus())
             advanceUntilIdle()
+            assertEquals(client.state.value.linuxBridge, status.await())
             assertTrue(client.state.value.linuxBridge.brokerConnected)
             assertFalse(client.state.value.linuxBridge.running)
             assertTrue(client.state.value.linuxBridge.cliAvailable)
@@ -617,8 +624,11 @@ class AlphaOsClientEnginesTest {
             ioDispatcher = dispatcher,
         )
         try {
-            unbound.refreshLinuxBridgeStatus()
+            val avf = unbound.refreshAvfTerminal()
+            val disconnected = requireNotNull(unbound.refreshLinuxBridgeStatus())
             advanceUntilIdle()
+            assertNull(avf.await())
+            assertNull(disconnected.await())
             assertFalse(unbound.state.value.linuxBridge.brokerConnected)
             assertFalse(unbound.state.value.linuxBridge.running)
             assertEquals("Resident agent service is disconnected.", unbound.state.value.linuxBridge.errorMessage)
@@ -694,8 +704,9 @@ class AlphaOsClientEnginesTest {
             ioDispatcher = dispatcher,
         )
         try {
-            nonLoopback.refreshLinuxBridgeStatus()
+            val invalid = requireNotNull(nonLoopback.refreshLinuxBridgeStatus())
             advanceUntilIdle()
+            assertNull(invalid.await())
             assertFalse(nonLoopback.state.value.linuxBridge.running)
             assertNull(nonLoopback.state.value.linuxBridge.baseUrl)
             assertEquals("Rejected non-loopback bridge endpoint.", nonLoopback.state.value.linuxBridge.errorMessage)

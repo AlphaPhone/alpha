@@ -197,12 +197,18 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(nativeAction("settings", metered, "field", "Cancel")), 3));
 
         var terminalBack = settingsAction("settings-os-linux-terminal", "Back");
-        var terminal = AlphaNativeScreen.Offer.parse(settings, List.of(terminalBack), 3);
+        var terminalRefresh = settingsAction("settings-os-linux-terminal", "Refresh status");
+        terminalRefresh.getExtras().putString("text", "Private endpoint and bearer fixture");
+        var terminal = AlphaNativeScreen.Offer.parse(settings, List.of(terminalBack, terminalRefresh), 3);
         assertNotNull(terminal);
-        assertEquals("Linux Terminal", terminal.text());
-        assertEquals(1, terminal.actions().size());
-        assertNull(AlphaNativeScreen.Offer.parse(settings,
-            List.of(terminalBack, settingsAction("settings-os-linux-terminal", "Copy setup")), 3));
+        assertEquals("Linux Terminal\n\nVisible controls include Back, Refresh status.", terminal.summary());
+        assertEquals(2, terminal.actions().size());
+        assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(settings.getPackageName(), "OtherActivity"), List.of(terminalRefresh), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction("settings-os-local-ai", "Refresh status")), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(nativeAction("settings", "settings-os-linux-terminal", "field", "Refresh status")), 3));
+        for (String withheld : List.of("Copy setup", "Launch Linux Terminal", "Enable loopback CLI bridge", "Rotate token")) {
+            assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(terminalBack, settingsAction("settings-os-linux-terminal", withheld)), 3));
+        }
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

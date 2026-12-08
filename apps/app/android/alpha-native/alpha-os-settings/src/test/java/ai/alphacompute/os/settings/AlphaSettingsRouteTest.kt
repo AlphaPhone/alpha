@@ -4,6 +4,8 @@ import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeipc.AvfTerminalState
+import ai.alphacompute.nativeipc.LinuxCliBridgeState
 import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.LocalAiState
@@ -444,5 +446,93 @@ class AlphaSettingsRouteTest {
         assertEquals(true, actions.perform(assistant, detail.frame(), back.id, ScreenInput.Press))
         assertEquals(AlphaSettingsRoute.HUB, route)
         assertEquals(false, actions.perform(assistant, detail.frame(), back.id, ScreenInput.Press))
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun linuxTerminalRefreshConfirmsBothOfItsOwnReadsOnTheSameVisibleVisit() = runTest {
+        val label = "Refresh status"
+        val oldAvf = AvfTerminalState()
+        val oldBridge = LinuxCliBridgeState(brokerConnected = true)
+        val newAvf = oldAvf.copy(availability = "ready", statusLabel = "Ready")
+        val newBridge = oldBridge.copy(running = true)
+        var avfRead = CompletableDeferred<AvfTerminalState?>()
+        var bridgeRead: CompletableDeferred<LinuxCliBridgeState?>? = CompletableDeferred()
+        var starts = 0
+        val refresh = LinuxTerminalRefreshVisit(current = { true }, refresh = {
+            starts += 1
+            LinuxTerminalStatusRead(avfRead, bridgeRead)
+        })
+        val detail = SettingsDetailVisit(SettingsHubSection.LINUX_TERMINAL, current = { true }, readButtons = refresh::buttons) { true }
+        val caller = Any()
+        val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+        fun offer() = requireNotNull(actions.offer(caller, detail.frame()))
+        fun target() = offer().targets.single { it.label == label }
+        suspend fun press(id: String) = actions.perform(caller, detail.frame(), id, ScreenInput.Press)
+
+        refresh.rendered(oldAvf, oldBridge)
+        assertEquals(listOf("Back"), offer().targets.map { it.label })
+        refresh.placed { true }
+        val clipped = target().id
+        refresh.placed { false }
+        assertEquals(false, press(clipped))
+        assertEquals(0, starts)
+
+        refresh.placed { true }
+        val reading = async { press(target().id) }
+        runCurrent()
+        assertEquals(1, starts)
+        avfRead.complete(newAvf)
+        refresh.rendered(newAvf, oldBridge)
+        runCurrent()
+        assertFalse(reading.isCompleted)
+        requireNotNull(bridgeRead).complete(newBridge)
+        runCurrent()
+        assertFalse(reading.isCompleted)
+        refresh.rendered(newAvf, newBridge)
+        assertEquals(true, reading.await())
+
+        avfRead = CompletableDeferred()
+        bridgeRead = CompletableDeferred()
+        val unchanged = async { press(target().id) }
+        runCurrent()
+        requireNotNull(bridgeRead).complete(newBridge)
+        runCurrent()
+        assertFalse(unchanged.isCompleted)
+        avfRead.complete(newAvf)
+        assertEquals(true, unchanged.await())
+
+        avfRead = CompletableDeferred(newAvf)
+        bridgeRead = null
+        assertNull(press(target().id))
+        bridgeRead = CompletableDeferred(value = null)
+        assertNull(press(target().id))
+        avfRead = CompletableDeferred(value = null)
+        bridgeRead = CompletableDeferred(newBridge)
+        assertNull(press(target().id))
+
+        avfRead = CompletableDeferred()
+        bridgeRead = CompletableDeferred()
+        val previousAvf = avfRead
+        val previousBridge = requireNotNull(bridgeRead)
+        val superseded = async { press(target().id) }
+        runCurrent()
+        avfRead = CompletableDeferred(newAvf)
+        bridgeRead = CompletableDeferred(newBridge)
+        refresh.refreshStatus()
+        previousAvf.complete(newAvf)
+        previousBridge.complete(newBridge)
+        assertNull(superseded.await())
+
+        avfRead = CompletableDeferred()
+        bridgeRead = CompletableDeferred()
+        val retired = async { press(target().id) }
+        runCurrent()
+        refresh.retire()
+        avfRead.complete(newAvf)
+        requireNotNull(bridgeRead).complete(newBridge)
+        assertNull(retired.await())
+        assertEquals(listOf("Back"), offer().targets.map { it.label })
     }
 }

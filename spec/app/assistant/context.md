@@ -728,8 +728,12 @@ links as navigation buttons. Each subpage offers Back once it is visible.
 The Local AI and Linux Terminal pages report their headings. With the
 Local AI status connection ready, Ask Alpha can press the fully visible
 **Refresh local AI status** button. It confirms when the same page reflects
-the status returned by that request. Local model status and management
-controls stay in Settings. An owner-opened cellular download confirmation
+the status returned by that request. The visible Linux Terminal
+**Refresh status** button runs the same AVF and Linux bridge status reads
+as the owner's tap. It confirms only when both reads return and the same
+visible page reflects both results. A skipped, failed, or retired read
+does not earn confirmation. Local model status and management controls
+stay in Settings. An owner-opened cellular download confirmation
 reports its fixed heading and offers **Cancel** while both are fully visible.
 Pressing Cancel dismisses only that opening and confirms after the same
 Local AI page has removed the confirmation. The model details and
