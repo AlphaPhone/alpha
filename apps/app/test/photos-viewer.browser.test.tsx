@@ -195,13 +195,17 @@ it.each(["empty library", "no gallery access"] as const)('Cancel a selected imag
   expect(bridge?.perform(previous)).toBe("refused");
   const selected = scan.getByRole("img", { name: "Selected image", exact: true }).element();
   if (granted) {
-    await perform("Read text");
     const line = scan.getByRole("textbox", { name: "Line 1", exact: true });
-    await expect.element(line).toBeVisible();
+    await expect.element(line, { timeout: 15_000 }).toBeVisible();
     const recognized = line.element();
     if (!(recognized instanceof HTMLInputElement)) throw new Error("Scan text did not render a text line");
     expect(recognized.value).toMatch(/ALPHA|SAMPLE/u);
-    expect(JSON.stringify(offered())).not.toMatch(/ALPHA|SAMPLE|Line 1/u);
+    const offer = offered();
+    expect(offer).toMatchObject({
+      layer: "photos-scan-text",
+      controls: expect.not.arrayContaining([expect.objectContaining({ label: "Read text" })]),
+    });
+    expect(JSON.stringify(offer)).not.toMatch(/ALPHA|SAMPLE|Line 1/u);
   }
   await expect.element(scan.getByRole("button", { name: "Searchable PDF", exact: true })).toBeEnabled();
   await perform("Searchable PDF");
