@@ -5,7 +5,6 @@ final class AlphaLauncher {
  private AlphaLauncher() {}
 
  static void register(MainActivity activity, boolean image) {
-  AlphaTelephonyRoles.sync(activity);
   if (image) {
    activity.registerPlugin(AlphaOngoingCallPlugin.class);
    AlphaTelephonyDeletions.get(activity).start();
