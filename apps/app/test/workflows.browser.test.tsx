@@ -260,21 +260,19 @@ it('Ask Alpha drafts a Workflows Clock alarm (spec/app/workflows/clock.md, "Stor
   await expect.element(opener).toHaveFocus();
 });
 
-it('Fill the current standalone Clock alarm draft (spec/app/workflows/clock.md, "Story: Describe an alarm for Clock")', async () => {
+it.each([{ account: "signed in", signedIn: true }, { account: "signed out", signedIn: false }])(
+  'Open and fill the current standalone Clock alarm draft while $account (spec/app/workflows/clock.md, "Story: Describe an alarm for Clock")', async ({ signedIn }) => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
-  const world = { ...scene(), phone: true };
+  const world = { ...scene(), phone: true, signedIn, residentAvailable: signedIn };
   const { alpha } = await openOver(fakeWorld(world), only("notice", "view:Workflows"), { world, surface: { mode: "app", view: "Workflows" } });
   const workflow = workflows.runtime(alpha);
   const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
   await page.getByRole("button", { name: "Add to Workflows", exact: true }).click();
   const openClock = page.getByRole("button", { name: "Clock alarms", exact: true });
-  await openClock.click();
   const clock = page.getByRole("dialog", { name: "Clock alarms", exact: true });
   const label = clock.getByRole("textbox", { name: "Alarm label", exact: true });
   const time = clock.getByLabelText("Alarm time", { exact: true });
-  await until(alpha, workflow, Clock, (state) => state.history.status === "Loaded");
-  await expect.element(label).toBeVisible();
   const fields = () => bridge?.read()?.offer;
   const handle = (name: string) => {
     const id = fields()?.controls.find(({ label }) => label === name)?.id;
@@ -286,6 +284,12 @@ it('Fill the current standalone Clock alarm draft (spec/app/workflows/clock.md, 
     const result = bridge?.perform(id, value);
     await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
   };
+  await expect.element(openClock).toBeVisible();
+  await expect.poll(() => fields()?.controls.some(({ label }) => label === "Clock alarms")).toBe(true);
+  const retiredOpener = handle("Clock alarms");
+  await perform("Clock alarms");
+  await until(alpha, workflow, Clock, (state) => state.history.status === "Loaded");
+  await expect.element(label).toBeVisible();
   expect(fields()).toMatchObject({ layer: "workflows-clock-alarms", controls: [
     { role: "button", label: "Close Clock" },
     { role: "field", label: "Alarm time" },
@@ -311,7 +315,8 @@ it('Fill the current standalone Clock alarm draft (spec/app/workflows/clock.md, 
   const staleVisit = handle("Alarm time");
   await perform("Close Clock");
   await expect.element(openClock).toBeVisible();
-  await openClock.click();
+  expect(bridge?.perform(retiredOpener)).toBe("refused");
+  await perform("Clock alarms");
   await until(alpha, workflow, Clock, (state) => state.history.status === "Loaded");
   await expect.element(time).toHaveValue("06:35");
   await expect.element(label).toHaveValue("Private new words");

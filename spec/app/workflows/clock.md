@@ -218,8 +218,12 @@ Closing waits for a handoff in flight. Hiding does not, so the handoff
 recorded for a review that is gone is never sent. Opening Ask Alpha inside
 Clock alarms keeps that draft open.
 
-In standalone Workflows, an ordinary Clock alarms page with its history read
-can offer Close Clock to Ask Alpha while no review or handoff is in progress.
+In standalone Workflows, Ask Alpha can press the visible Clock alarms row
+from the current Add to Workflows page, with or without an account. It
+confirms when the same visit's Clock form is drawn and its history has
+loaded. The press opens the form and does not send a handoff to Clock.
+An ordinary Clock alarms page with its history read can offer Close Clock
+to Ask Alpha while no review or handoff is in progress.
 Closing returns to the same Add to Workflows page and preserves the Clock
 draft. Standalone screen actions only edit the draft. Preparing the
 review and confirming the handoff are owner actions. While the review

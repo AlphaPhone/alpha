@@ -517,7 +517,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(telegram, offered.replace("Close file", "Retry")));
     }
 
-    @Test public void admitsOnlyTheSignedWorkflowsClockDraftAndClose() {
+    @Test public void admitsOnlyTheSignedWorkflowsClockOpenDraftAndClose() {
         var workflows = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(workflows.app(), ThinNotesObservation.ACTION);
         String offered = """
@@ -532,6 +532,14 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("workflows-clock-alarms", "workflows-add")));
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("Close Clock", "Confirm Clock request")));
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+        String opener = offered.replace("workflows-clock-alarms", "workflows-add").replace("Close Clock", "Clock alarms");
+        assertNotNull(ThinNotesObservation.offer(workflows, opener));
+        assertNotNull(ThinNotesObservation.offer(workflows, opener.replace("workflows-add", "workflows-add-more")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, opener));
+        assertNull(ThinNotesObservation.offer(workflows, opener.replace("workflows-add", "workflows-list")));
+        assertNull(ThinNotesObservation.offer(workflows, opener.replace("\"role\":\"button\"", "\"role\":\"field\"")));
+        assertNull(ThinNotesObservation.offer(workflows, opener.replace("\"label\":\"Clock alarms\"", "\"label\":\"Clock alarms\",\"value\":\"Private draft\"")));
+        assertNull(ThinNotesObservation.offer(workflows, opener.replace("\"label\":\"Clock alarms\"", "\"label\":\"Clock alarms\",\"disabled\":true")));
         String draft = """
             {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-clock-alarms","revision":13,"controls":[
             {"role":"button","label":"Close Clock","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},

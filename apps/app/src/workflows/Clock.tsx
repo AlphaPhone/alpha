@@ -2,7 +2,7 @@
 import { Effect, Exit } from "effect";
 import { Button, Dialog, DialogContent, DialogTitle, EmptyState, Input, Spinner, cn } from "@repo/ui";
 import { ChevronLeft, Clock as ClockIcon, Share2 } from "lucide-react";
-import { type RefCallback, use, useMemo, useState, useSyncExternalStore } from "react";
+import { type RefCallback, type RefObject, use, useMemo, useState, useSyncExternalStore } from "react";
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__clock.react.ts";
 import { type Clock, type Event, type Handoff, type Receipt, busy, canSetLabel, canSetTime, maxLabel, maxSnooze } from "../../gen/app__workflows__clock.ts";
@@ -14,6 +14,7 @@ import { AlarmLabel, reviewAlarm, setAlarmLabel } from "./clock.vibe";
 import { workflowTimeEdit } from "./when.ts";
 
 type ClockProps = Pick<Shown<Resident | Machine | AlarmLabel>, "runtime"> & {
+  panelRef: RefObject<HTMLDivElement | null>;
   restoreFocus: () => void;
   thinClose?: { readonly destination: string; readonly bind: RefCallback<HTMLButtonElement>; readonly current: () => boolean } | undefined;
 };
@@ -102,7 +103,7 @@ function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thi
 }
 
 /** Review a Clock handoff inside Workflows. Clock reports only whether it opened. */
-export function ClockPage({ runtime, restoreFocus, thinClose }: ClockProps) {
+export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockProps) {
   const machine = useMachine(runtime);
   const standalone = use(StandaloneView) === "Workflows";
   const labelService = runtime.runSync(AlarmLabel);
@@ -122,7 +123,7 @@ export function ClockPage({ runtime, restoreFocus, thinClose }: ClockProps) {
   const canSetSnooze = machine.can({ type: "setSnooze", minutes: state.snooze });
   const ownerOnly = standalone ? "" : undefined;
   return <Dialog open modal={false} onOpenChange={(open) => { if (!open) tell(close); }}>
-    <DialogContent withAskAlpha
+    <DialogContent withAskAlpha ref={panelRef}
       aria-label="Clock alarms" aria-labelledby={undefined} aria-describedby={undefined}
       data-alpha-thin-layer={thinClose === undefined ? undefined : workflowsClockLayer}
       className="absolute inset-0 mx-0 max-h-none max-w-none translate-y-0 gap-0 overflow-hidden rounded-none bg-background px-6 pt-[max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] text-foreground shadow-none"

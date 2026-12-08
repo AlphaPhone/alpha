@@ -857,6 +857,8 @@ public final class ThinNotesObservation {
                     || (telegramFile && !closesTelegramFile)
                     || (telegramApp && "Close file".equals(label) && !closesTelegramFile)
                     || (workflowsClock && !(index == 0 ? closesWorkflowClock : fillsWorkflowClock))
+                    || ("Clock alarms".equals(label) && (!workflows || !("workflows-add".equals(layer) || "workflows-add-more".equals(layer))
+                        || !"button".equals(role) || id == null || disabled || consequence != null || control.has("value")))
                     || ("workflows".equals(profile.app().id()) && "Close Clock".equals(label) && !closesWorkflowClock)
                     || ("workflows".equals(profile.app().id()) && workflowClockLabel(label) && !fillsWorkflowClock)
                     || (telegramApp && (("New chat".equals(label) && !opensTelegramChat)
