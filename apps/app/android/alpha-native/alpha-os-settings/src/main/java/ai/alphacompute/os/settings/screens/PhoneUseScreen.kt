@@ -6,6 +6,7 @@ import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeipc.PhoneUseState
 import ai.alphacompute.nativeipc.ReversibleProfileManager
 import ai.alphacompute.nativeipc.ProfilePreviewState
+import ai.alphacompute.os.settings.AlphaThemeProvider
 import ai.alphacompute.os.settings.SettingsProfilePreviewVisit
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -68,7 +70,9 @@ private enum class ProfilePreview(val id: String, val title: String, val label: 
 @Composable
 internal fun PhoneUseScreen(
     state: PhoneUseState,
+    seeScreenEnabled: Boolean = AlphaThemeProvider.DEFAULT_SEE_SCREEN_ENABLED,
     onBack: () -> Unit,
+    onSeeScreenToggle: (Boolean) -> Unit = {},
     onExecutionModeChange: (PhoneUseExecutionMode) -> Unit,
     onAccessibilityToggle: (Boolean) -> Unit,
     onPreviewProfile: (String, Boolean) -> ProfilePreviewState?,
@@ -141,6 +145,15 @@ internal fun PhoneUseScreen(
                                 tone = StatusTone.Active,
                             )
                         },
+                    )
+                }
+                item {
+                    SettingsSwitchRow(
+                        title = "See screen",
+                        summary = "Let Alpha read the current screen when you ask for help",
+                        leadingIcon = Icons.Rounded.Visibility,
+                        checked = seeScreenEnabled,
+                        onCheckedChange = onSeeScreenToggle,
                     )
                 }
                 item {
