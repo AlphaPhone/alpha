@@ -435,7 +435,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     resourceApk("product/overlay/framework-res__stallion__auto_generated_rro_product.apk", overlay("framework", "android", 1), alpha);
     resourceApk("product/overlay/SettingsProvider__stallion__auto_generated_rro_product.apk", overlay("settings", "com.android.providers.settings", 1), { "integer/def_location_mode": "3" });
     const declares = (to: string, pkg: string, activities: string, appAttributes = "") =>
-      resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}"><application ${appAttributes}>${activities}</application></manifest>`, {});
+      resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">${pkg === ALPHA ? launcherRequests.map((name) => `<uses-permission android:name="${name}" />`).join("") : ""}<application ${appAttributes}>${activities}</application></manifest>`, {});
     const filter = (action: string, categories: string[], priority = 0, data = "") =>
       `<intent-filter android:priority="${priority}"><action android:name="${action}" />${categories.map((name) => `<category android:name="android.intent.category.${name}" />`).join("")}${data}</intent-filter>`;
     const activity = (name: string, filters: string, attributes = 'android:exported="true"') =>
@@ -458,7 +458,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     const decoy = "system/apex/example.home.module/app/OtherHome/OtherHome.apk";
     declares(decoy, "com.android.settings", activity(".Home", filter("android.intent.action.MAIN", ["HOME", "DEFAULT"], 10, '<data android:scheme="https" />')));
     stock(home(-1));
-    const built = () => check(held, "--out", out, "--aapt2", tools.aapt2);
+    const built = (aapt = held.aapt) => check({ ...held, aapt }, "--out", out, "--aapt2", tools.aapt2);
     const refused = async (problem: string) => expect(await built()).toMatchObject({ ok: false, problems: expect.arrayContaining([expect.stringContaining(problem)]) });
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
     stock(home());
@@ -477,6 +477,16 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     declares(decoy, "com.android.settings", activity(".Home", filter("android.intent.action.MAIN", ["HOME", "DEFAULT", "SETUP_WIZARD"], 5)));
     await refused("after setup");
     declares(decoy, "com.android.settings", activity(".Home", home(5), 'android:enabled="false" android:exported="true"'));
+    const headlessConfig = join(held.root, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml");
+    mkdirSync(dirname(headlessConfig), { recursive: true });
+    writeFileSync(headlessConfig, "<resources />");
+    core("");
+    expect(await built(tools.aapt)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    stock("");
+    expect(await built(tools.aapt)).toMatchObject({ ok: false, problems: expect.arrayContaining([expect.stringContaining("after setup the built product's Home would not fall to StockLauncher3 alone")]) });
+    rmSync(headlessConfig);
+    core(activity(".Home", home()));
+    stock(home(-1));
     resourceApk("product/overlay/PixelConfigOverlayCommon.apk", overlay("pixel", "android", 8), { config_defaultDialer: "com.google.android.dialer" });
     expect(await built()).toMatchObject({ ok: false, problems: [`the built product's string/config_defaultDialer is "com.google.android.dialer" from /product/overlay/PixelConfigOverlayCommon.apk, not Alpha`] });
   });
