@@ -655,6 +655,11 @@ owner opened **Share** for one synthetic file. **Press Close share**
 returned **Done.** and the same Files activity showed **1 selected**
 with that same file. The share destinations were left untouched and the
 lab restored the original Files storage access.
+With signed Core and Files from `f1e739579f`, Ask Alpha confirmed
+**Parent folder** and **Cancel** in both the **Copy to** and **Move to**
+pickers. Each parent read returned to the exact folder. Both dismissals
+kept the same file selected, and its SHA-256 stayed the same. The lab
+restored Files' storage access and removed its synthetic fixture.
 With signed Core and Maps from `48d039997d`, **Press Search** opened the
 signed-out Maps search view. **Fill Search Maps with Alpha synthetic
 query** put the literal query in the real mounted field. **Press Back**
