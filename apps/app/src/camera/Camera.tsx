@@ -19,7 +19,7 @@ import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { approveCapture, CameraAssets, cameraScreenPress, focus, shutter, zoomStops, type CameraThumbnails, type ZoomSetting, type camera } from "./camera.vibe";
-import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
+import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { Effect, type Layer } from "effect";
 import { From } from "../runtime/index.vibe";
 
@@ -379,6 +379,24 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const canFlip = can(flip);
   const thinLens = thinViewfinder && native && canFlip;
   const thinZoom = thinViewfinder && native && free(state) && state.lens === "Back" && (lens?.maximum ?? oneTime) > (lens?.minimum ?? oneTime);
+  const viewfinderLayer = thinModes || thinLight || thinLens || thinZoom ? "camera-mode" : undefined;
+  const dismiss = { type: "dismiss" } as const;
+  const samePreview = (live: Visit) => live.visit === state.visit && live.preview === state.preview;
+  const sameNotice = (live: Visit) => samePreview(live) && live.said === state.said;
+  const noticeLayer = standalone && can(dismiss) ? viewfinderLayer : undefined;
+  const bindNotice = (button: HTMLButtonElement | null) => {
+    if (button === null) return;
+    const live = () => runtime.runSync(Effect.flatMap(CameraMachine, (machine) => machine.get()));
+    return thinScreenDestination(button, () => {
+      const anchor = button.closest("[data-alpha-camera-root]");
+      if (anchor === null || !sameNotice(live())) return undefined;
+      return (arrived) => {
+        const current = live();
+        return arrived === anchor && samePreview(current) && current.said === "Quiet" && !button.isConnected
+          && arrived.querySelector("[data-alpha-camera='said']") === null;
+      };
+    }, `${state.visit}:${state.preview}:${state.said}`);
+  };
   const bindSetting = (setting: Mode | FlashSetting | Lens | ZoomSetting, source?: number | FlashSetting): RefCallback<HTMLButtonElement> => (element) => {
     if (element === null) return;
     const witness = source === undefined ? `${state.visit}:${state.preview}:${setting}` : `${state.visit}:${state.preview}:${state.mode}:${source}:${setting}`;
@@ -398,7 +416,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       aria-label="Camera"
       data-alpha-camera-root=""
       data-alpha-camera-native={native ? "" : undefined}
-      data-alpha-thin-layer={thinModes || thinLight || thinLens || thinZoom ? "camera-mode" : undefined}
+      data-alpha-thin-layer={viewfinderLayer}
       data-alpha-thin-ready={thinLight && video ? lightSetting : undefined}
       ref={native ? pageMark("alpha-camera-native") : undefined}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": Camera keeps a dark viewfinder and controls in both themes, as in develop
@@ -450,7 +468,12 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       </header>
 
       {state.said !== "Quiet" && (
-        <button type="button" data-alpha-camera="said" aria-label="Dismiss camera message" className={cn("absolute inset-x-4 top-27 z-20 flex items-center rounded-tile bg-background/62 px-4 py-3 text-left text-foreground motion-safe:animate-drop landscape:right-37", focusRing)} onClick={() => fire({ type: "dismiss" })}>
+        <button key={state.said} ref={noticeLayer === undefined ? undefined : bindNotice}
+          type="button" data-alpha-camera="said" aria-label="Dismiss camera message" data-alpha-thin-control={noticeLayer}
+          className={cn("absolute inset-x-4 top-27 z-20 flex items-center rounded-tile bg-background/62 px-4 py-3 text-left text-foreground motion-safe:animate-drop landscape:right-37", focusRing)}
+          onClick={() => {
+            if (can(dismiss)) void runtime.runPromiseExit(Effect.flatMap(CameraMachine, (machine) => machine.send(dismiss, From.owner, sameNotice)));
+          }}>
           <span className="text-subject leading-normal">{notices[state.said]}</span>
         </button>
       )}

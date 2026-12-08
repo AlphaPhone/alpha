@@ -685,6 +685,8 @@ public final class ThinNotesObservation {
                 }
                 if ("Close list editor".equals(label) && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                     || !"reminders-list-draft".equals(layer) || !"button".equals(role) || disabled || consequence != null || id == null)) return null;
+                if ("Dismiss camera message".equals(label) && (!"camera".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
+                    || !"camera-mode".equals(layer) || !"button".equals(role) || control.length() != 3 || id == null)) return null;
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
                 boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;

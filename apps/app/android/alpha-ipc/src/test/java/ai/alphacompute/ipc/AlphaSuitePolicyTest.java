@@ -1684,6 +1684,27 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, offered.replace(",\"id\":\"" + handle + "\"", "")));
     }
 
+    @Test public void cameraDismissesOnlyThePublicViewfinderNotice() {
+        var policy = AlphaSuitePolicy.defaults();
+        var camera = new ThinNotesObservation.Profile(policy.ruleForView("Camera"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(camera.app(), ThinNotesObservation.ACTION);
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String offer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"camera","layer":"camera-mode","revision":8,
+             "controls":[{"role":"button","label":"Dismiss camera message","id":"%s"}]}
+            """.formatted(handle);
+        assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Dismiss camera message", null, false)),
+            ThinNotesObservation.offer(camera, offer).controls());
+        assertNull(ThinNotesObservation.offer(camera, offer.replace("camera-mode", "camera-other")));
+        assertNull(ThinNotesObservation.offer(camera, offer.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(camera, offer.replace(",\"id\":\"" + handle + "\"", "")));
+        assertNull(ThinNotesObservation.offer(camera, offer.replace("\"role\":\"button\"", "\"role\":\"button\",\"disabled\":true")));
+        assertNull(ThinNotesObservation.offer(camera, offer.replace("\"role\":\"button\"", "\"role\":\"button\",\"value\":\"private\"")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offer));
+        assertNull(ThinNotesObservation.offer(photos, offer.replace("\"view\":\"camera\"", "\"view\":\"photos\"")));
+    }
+
     @Test public void photosInfoCarriesOnlyItsPublicTitleAndCloseControl() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);

@@ -841,6 +841,9 @@ pure def alwaysRecordingHoldsThePreview(s: Camera): bool =
 
 ### The banner says what was not taken or not saved, until the owner dismisses it
 
+On the standalone viewfinder, a named press of Dismiss camera message clears
+the same banner. Alpha confirms the press when that viewfinder shows it gone.
+
 ```quint
 pure def canDismiss(s: Camera, by: Actor): bool = by == Owner and s.said != Quiet
 

@@ -5434,7 +5434,7 @@ describe("Browser hit-test", () => {
     }
   });
 
-  it('Thin Camera controls (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press")', async () => {
+  it('Thin Camera controls (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press"; spec/app/camera/index.md, "The banner says what was not taken or not saved, until the owner dismisses it")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     const { alpha } = await openOver(fakeWorld(world), only("view:Camera", "notice"), { world, surface: { mode: "app", view: "Camera" } });
@@ -5608,6 +5608,22 @@ describe("Browser hit-test", () => {
     expect(thinOffer()).toBeUndefined();
     await page.getByRole("button", { name: "Stop recording", exact: true }).click();
     await until(alpha, runtime, Camera, (state) => state.film.stage === "Empty");
+    const noticeLabel = "Dismiss camera message";
+    const notice = page.getByRole("button", { name: noticeLabel, exact: true });
+    await expect.element(notice).toHaveTextContent("Not saved");
+    const noticeOffer = thinOffer();
+    expect(noticeOffer).toMatchObject({ view: "camera", layer: "camera-mode", controls: expect.arrayContaining([
+      { role: "button", label: noticeLabel, id: expect.any(String) as unknown },
+    ]) as unknown });
+    const dismiss = noticeOffer?.controls.find(({ label }) => label === noticeLabel)?.id ?? "";
+    const viewfinder = page.getByRole("region", { name: "Camera", exact: true }).element();
+    expect(bridge?.perform(dismiss)).toBe("pending");
+    await expect.poll(() => bridge?.status(dismiss)).toBe("applied");
+    await expect.element(notice).not.toBeInTheDocument();
+    expect(page.getByRole("region", { name: "Camera", exact: true }).element()).toBe(viewfinder);
+    await expect.element(video).toHaveAttribute("aria-checked", "true");
+    expect(id(noticeLabel)).toBeUndefined();
+    expect(bridge?.perform(dismiss)).toBe("refused");
     expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
   }, 30_000);
 
