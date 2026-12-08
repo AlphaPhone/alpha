@@ -40,6 +40,8 @@ public final class ThinNotesObservation {
     private static final int MAX_CLOCK_TIMERS = 16;
     private static final int MAX_CLOCK_ALARMS = 64;
     private static final Pattern CLOCK_ROW_LABEL = Pattern.compile("(Pause timer|Resume timer|Edit alarm) in row ([1-9][0-9]?)");
+    private static final String FILES_FOLDER_POSITION = "Open folder in position";
+    private static final Pattern FILES_FOLDER_LABEL = Pattern.compile(FILES_FOLDER_POSITION + " [1-9][0-9]{0,8}");
     private static final Pattern CLIP_TRIM_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
     private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
@@ -214,6 +216,12 @@ public final class ThinNotesObservation {
         return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && ("files-copy-to".equals(layer) || "files-move-to".equals(layer))
             && "button".equals(role) && "Parent folder".equals(label);
+    }
+
+    public static boolean readsFilesFolder(Profile profile, String layer, String role, String label) {
+        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && "files-library".equals(layer) && "button".equals(role)
+            && label != null && FILES_FOLDER_LABEL.matcher(label).matches();
     }
 
     public static boolean handlesFilesScan(Profile profile, String layer, String role, String label) {
@@ -894,6 +902,8 @@ public final class ThinNotesObservation {
                     || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsCredits)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
+                    || (label != null && label.startsWith(FILES_FOLDER_POSITION)
+                        && (control.length() != 3 || id == null || disabled || consequence != null || !readsFilesFolder(profile, layer, role, label)))
                     || (files && "Select".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || ((fileDestinationTitle != null || files && "Parent folder".equals(label))
                         && (fileDestinationTitle == null || id == null || disabled || consequence != null

@@ -2888,8 +2888,40 @@ describe("Browser hit-test", () => {
     const downloadFolder = browseRows.getByRole("button", { name: "Download", exact: true });
     const ownerBack = page.getByRole("button", { name: "Back", exact: true });
     await expect.element(downloadFolder).toBeVisible();
-    await downloadFolder.click();
+    const ownerSortFolderRows = async (label: string) => {
+      await page.getByRole("button", { name: "Files options", exact: true }).click();
+      await page.getByRole("menuitem", { name: label, exact: true }).click();
+    };
+    await ownerSortFolderRows("Name A–Z");
+    const rootRows = () => Array.from(browseRows.element().children, (row) => row.querySelector("button")?.getAttribute("aria-label"));
+    await expect.poll(rootRows).toEqual(["Documents", "Download"]);
+    const folderLabels = () => thinOffer()?.controls.filter(({ label }) => label.startsWith("Open folder in position "));
+    const positions = ["Open folder in position 1", "Open folder in position 2"];
+    expect(folderLabels()?.map(({ label }) => label)).toEqual(positions);
+    const staleSorted = folderLabels()?.[1]?.id ?? "";
+    expect(staleSorted).not.toBe("");
+    const folderReadCount = library.files.calls.length;
+    await ownerSortFolderRows("Name Z–A");
+    await expect.poll(rootRows).toEqual(["Download", "Documents"]);
+    expect([thinBridge()?.perform(staleSorted), library.files.calls.length]).toEqual(["refused", folderReadCount]);
+    await ownerSortFolderRows("Name A–Z");
+    await expect.poll(rootRows).toEqual(["Documents", "Download"]);
+    const viewport = browseRows.element().closest<HTMLElement>("[data-screen-scrollport]");
+    const clipped = folderLabels()?.[1]?.id ?? "";
+    expect(clipped).not.toBe("");
+    if (viewport === null) throw new Error("Files rows need their scrolling viewport");
+    const priorHeight = viewport.style.maxHeight;
+    try {
+      viewport.style.maxHeight = "1px";
+      expect([thinBridge()?.perform(clipped), library.files.calls.length]).toEqual(["refused", folderReadCount]);
+      expect(folderLabels() ?? []).toEqual([]);
+    } finally {
+      viewport.style.maxHeight = priorHeight;
+    }
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Documents|Download|Internal storage/u);
+    await pressBeforeRead("Open folder in position 2");
     await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
+    await ownerSortFolderRows("Newest first");
     const settledFolder = browseRows.element();
     const refreshItem = page.getByRole("menuitem", { name: "Refresh", exact: true });
     await actThin("Files options");
@@ -3350,7 +3382,9 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(browseOffer)).not.toMatch(/Unindexed download|Private download folder|Internal storage/u);
     await userEvent.keyboard("{Escape}");
     await expect.element(ownerBrowse).not.toBeInTheDocument();
-    await privateFolder.click();
+    const childOffer = folderLabels();
+    expect(childOffer).toEqual([{ role: "button", label: "Open folder in position 1", id: expect.any(String) as unknown }]);
+    await pressBeforeRead("Open folder in position 1");
     await expect.element(page.getByText("Empty folder", { exact: true })).toBeVisible();
     await expect.poll(() => library.files.watching).toBe(`primary:Download/${folderName}`);
     const filesFrame = page.getByRole("region", { name: "Files", exact: true });

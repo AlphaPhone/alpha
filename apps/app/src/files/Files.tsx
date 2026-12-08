@@ -13,7 +13,7 @@ import type { Item, Kind } from "../../gen/app__files__shared.ts";
 import { Machine as TrashMachine } from "../../gen/app__files__trash.effect.vibe";
 import { busy as trashBusy, canEnter as canEnterTrash, enter as enterTrash, ordinaryList as ordinaryTrash } from "../../gen/app__files__trash.ts";
 import type { Alpha, Resident } from "../runtime/ui.tsx";
-import { AppBack } from "../shell/ui.tsx";
+import { AppBack, useStandaloneAppSurface } from "../shell/ui.tsx";
 import { launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { Handles } from "./handles.vibe";
@@ -38,7 +38,7 @@ import { type scan, startScan } from "./scan.vibe";
 import { scanDocumentLayer, type ScanLibraryReturn } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
 import { bindScreenFill, fillElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, thinScreenReview, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { type Answers, commitScreenFolder, prepareScreenFolder } from "./agent.vibe";
 
 export interface FilesProps {
@@ -476,10 +476,49 @@ interface ListingProps {
   readonly can: FilesMachine["can"];
   readonly send: FilesMachine["send"];
   readonly hold: (held: () => void) => () => void;
+  readonly folderNavigation?: { readonly library: RefObject<HTMLDivElement | null>; readonly visit: string };
+}
+
+type ListedFolder = Extract<FilesEvent, { type: "openFolder" }>;
+const maxFolderPosition = 999_999_999;
+const listedFolderPresses = new WeakMap<HTMLButtonElement, () => void>();
+
+function bindListedFolder(button: HTMLButtonElement, { runtime, state, folderNavigation }: Pick<ListingProps, "runtime" | "state" | "folderNavigation">,
+  item: Item, position: number, open: ListedFolder) {
+  if (folderNavigation === undefined) return undefined;
+  const { library, visit } = folderNavigation;
+  return thinScreenDestination(button, () => {
+    const source = library.current;
+    const listing = button.closest("[data-alpha-files-layout]");
+    const row = button.closest("[data-alpha-thin-row]");
+    if (source === null || listing === null || row === null) return undefined;
+    const current = (live: FilesState) => library.current === source && source.contains(listing)
+      && listing.contains(button) && row.contains(button) && !button.disabled
+      && source.dataset.alphaFilesNavigation === visit && libraryVisit(live) === visit
+      && !live.inCategory && !live.handed && !live.partial && settledLibrary(live)
+      && live.items === state.items && live.layout === state.layout && sortSetting(live) === sortSetting(state)
+      && orderItems(live.items, live)[position] === item && thinScreenRowAt(listing, row, position)
+      && enabled(live, open, "Owner");
+    const before = readFilesState(runtime);
+    if (!current(before)) return undefined;
+    const destination = libraryVisit(step(before, open, "Owner").state);
+    let accepted = false;
+    listedFolderPresses.set(button, () => {
+      void runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(open, From.owner, current)))
+        .then((result) => { accepted = Exit.isSuccess(result); });
+    });
+    return (anchor) => {
+      if (!accepted || anchor !== source || anchor !== library.current
+        || anchor.getAttribute("data-alpha-files-navigation") !== destination) return false;
+      const after = readFilesState(runtime);
+      return settledLibrary(after) && libraryVisit(after) === destination;
+    };
+  }, JSON.stringify([visit, state.layout, sortSetting(state), position, item.id]), "read");
 }
 
 /** What a folder or category lists, re-rendered only when the listing, the marks or the machine change, never for a draft or a dialog of Files. */
-const Listing = memo(function Listing({ runtime, state, sorted, marks, selecting, day, can, send, hold }: ListingProps) {
+const Listing = memo(function Listing(props: ListingProps) {
+  const { runtime, state, sorted, marks, selecting, day, can, send, hold, folderNavigation } = props;
   const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
   const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, From.owner);
   const grid = state.layout === "Grid";
@@ -487,7 +526,7 @@ const Listing = memo(function Listing({ runtime, state, sorted, marks, selecting
   const showFolder = state.inCategory && state.category !== "Download";
   return (
     <div role="group" aria-label="Listed" data-alpha-files-layout={state.layout} data-alpha-files-sort={sortSetting(state)} className={grid ? "grid grid-cols-3 gap-2" : undefined}>
-      {sorted.map((item) => {
+      {sorted.map((item, position) => {
         const toggle = { type: "toggle", target: item.id } as const;
         const open = item.kind === "Folder" ? ({ type: "openFolder", target: item.id } as const) : ({ type: "view", file: item } as const);
         const selectable = owner(toggle);
@@ -495,13 +534,25 @@ const Listing = memo(function Listing({ runtime, state, sorted, marks, selecting
         const { icon, name: kind } = kindOf(item);
         const detail = summaryOf(runtime, item, showFolder, today);
         const action = selecting ? toggle : open;
-        const onClick = owner(action) ? () => tell(action) : undefined;
+        const canClick = owner(action);
+        const openedFolder = folderNavigation !== undefined && position < maxFolderPosition
+          && action.type === "openFolder" && canClick ? action : undefined;
+        const onClick: ComponentProps<typeof FilesRow>["onClick"] = canClick ? (event) => {
+          const button = event.currentTarget;
+          const prepared = event.isTrusted ? undefined : listedFolderPresses.get(button);
+          listedFolderPresses.delete(button);
+          if (prepared !== undefined) prepared();
+          else tell(action);
+        } : undefined;
         return (
-          <div key={item.id} className={cn("group relative min-w-0", !grid && "[contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-within:[content-visibility:visible]")}>
+          <div key={item.id} data-alpha-thin-row={folderNavigation === undefined ? undefined : ""} className={cn("group relative min-w-0", !grid && "[contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-within:[content-visibility:visible]")}>
             <FilesRow
               layout={grid ? "tile" : "row"}
               aria-label={item.name}
               aria-description={[kind, detail].filter(Boolean).join(" · ")}
+              data-screen-label={openedFolder === undefined ? undefined : `Open folder in position ${position + 1}`}
+              data-alpha-thin-control={openedFolder === undefined ? undefined : "files-library"}
+              ref={openedFolder === undefined ? undefined : (button) => button === null ? undefined : bindListedFolder(button, props, item, position, openedFolder)}
               name={item.name}
               detail={detail}
               icon={createElement(icon)}
@@ -884,7 +935,7 @@ export function Files({ runtime, alpha }: FilesProps) {
     can={can} send={send} owner={owner} tell={tell} bindTrash={bindTrash} />;
 }
 
-function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGroups, CategoryIcon, category, grid, sorted, marks, selecting, day, can, send, hold, owner, tell }: {
+function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGroups, CategoryIcon, category, grid, sorted, marks, selecting, day, can, send, hold, owner, tell, folderNavigation }: {
   readonly runtime: FilesProps["runtime"];
   readonly state: FilesState;
   readonly shown: ReturnType<typeof browse>;
@@ -902,6 +953,7 @@ function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGrou
   readonly hold: (held: () => void) => () => void;
   readonly owner: (event: FilesEvent) => boolean;
   readonly tell: (event: FilesEvent) => void;
+  readonly folderNavigation?: ListingProps["folderNavigation"];
 }) {
   return (
     <>
@@ -917,7 +969,7 @@ function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGrou
           })}
         </div>
       )}
-      {!groupedCategory && sorted.length > 0 && <Listing runtime={runtime} state={state} sorted={sorted} marks={marks} selecting={selecting} day={day} can={can} send={send} hold={hold} />}
+      {!groupedCategory && sorted.length > 0 && <Listing runtime={runtime} state={state} sorted={sorted} marks={marks} selecting={selecting} day={day} can={can} send={send} hold={hold} folderNavigation={folderNavigation} />}
     </>
   );
 }
@@ -941,6 +993,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   readonly tell: <E extends Parameters<ReturnType<typeof useMachine>["send"]>[0]>(event: E) => void;
   readonly bindTrash: (homeVisit: string, move: TrashNavigation) => RefCallback<HTMLButtonElement>;
 }) {
+  const standalone = useStandaloneAppSurface();
   const recent = useRecent(runtime);
   const [naming, setNaming] = useState<Naming | undefined>(undefined);
   const [draft, setDraft] = useState<FilterDraft>({ text: "", kind: undefined, from: 0, visit: "" });
@@ -992,6 +1045,8 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const filterVisit = libraryVisit(state);
   const unblockedLibrary = !previewing && !scan.state?.open && !selecting && !filtering && activeNaming === undefined;
   const navigationVisit = unblockedLibrary && settledLibrary(state) ? filterVisit : undefined;
+  const folderVisit = standalone && !atTop && !state.inCategory && !state.handed && !state.partial ? navigationVisit : undefined;
+  const folderNavigation = useMemo(() => folderVisit === undefined ? undefined : { library: libraryRef, visit: folderVisit }, [folderVisit]);
   const navigationRef: BindLibraryMove | undefined = navigationVisit === undefined ? undefined : (move) => (element) => element === null ? undefined
     : bindLibraryMove({ element, move, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
   const parent = backThroughLibrary(state);
@@ -1260,7 +1315,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
         )}
         {filtering && showFilter && <FilterForm key={draft.from} draft={draft} read={state.search} search={(wanted) => tell({ type: "searchFor", wanted })}
           close={() => setFiltering(false)} bindClose={draft.visit === filterVisit && !selecting ? (element) => filterDestination(element, "library") : undefined} />}
-        <div data-alpha-files-refresh-read={refreshVisit ?? retryVisit} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
+        <div data-screen-scrollport={standalone ? "" : undefined} data-alpha-files-refresh-read={refreshVisit ?? retryVisit} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
           <div className="mb-2 flex flex-col gap-2 empty:hidden">
             {state.missing && <Alert variant="warn">Folder removed</Alert>}
             {(ended === "Refused" || ended === "Unknown") && <Alert variant="warn">{ended === "Unknown" ? `Couldn't confirm ${changeWords[change.work]}` : `Couldn't ${changeWords[change.work]}`}</Alert>}
@@ -1279,7 +1334,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
           ) : (
             <FilesFolderContent runtime={runtime} state={state} shown={shown} groupedCategory={groupedCategory} folderGroups={folderGroups}
               CategoryIcon={CategoryIcon} category={category} grid={grid} sorted={sorted} marks={marks} selecting={selecting} day={day}
-              can={can} send={send} hold={hold} owner={owner} tell={tell} />
+              can={can} send={send} hold={hold} owner={owner} tell={tell} folderNavigation={folderNavigation} />
           ))}
         </div>
         <Undo runtime={runtime} />

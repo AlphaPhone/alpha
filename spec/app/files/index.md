@@ -370,6 +370,14 @@ own listing to settle, or for the start page to be mounted again. The
 screen offer includes fixed control names and carries no volume names,
 paths, or listed file and folder names.
 
+In an ordinary loaded standalone Files listing, Ask Alpha can press Open
+folder in position N for a fully visible folder card. The position counts
+rows or tiles in the current sort order, including files. The press uses
+the same folder card as the owner's tap and reads the bound child only
+while that card still occupies its original position in the same listing.
+Confirmation waits for that child's mounted listing, including an empty
+folder.
+
 In the options menu of an ordinary settled nested folder, Browse storage
 returns to the start page in one press. Ask Alpha confirms when the same
 Files view shows the ready start page with its retained storage read.

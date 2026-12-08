@@ -1391,6 +1391,23 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, retry.replace(",\"id\":\"" + handle + "\"", "")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), retry));
 
+        String folder = retry.replace("Retry", "Open folder in position 2");
+        var folderOffer = ThinNotesObservation.offer(files, folder);
+        assertNotNull(folderOffer);
+        assertEquals(new ThinNotesObservation.Control(handle, "button", "Open folder in position 2", null, false, null),
+            folderOffer.controls().getFirst());
+        assertTrue(ThinNotesObservation.readsFilesFolder(files, folderOffer.layer(), "button", "Open folder in position 2"));
+        assertNull(ThinNotesObservation.offer(files, folder.replace("position 2", "position 02")));
+        assertNull(ThinNotesObservation.offer(files, folder.replace("position 2", "position Private folder")));
+        assertNull(ThinNotesObservation.offer(files, folder.replace("files-library", "files-copy-to")));
+        assertNull(ThinNotesObservation.offer(files, folder.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(files, folder.replace(",\"id\":\"" + handle + "\"", "")));
+        assertNull(ThinNotesObservation.offer(files, folder.replace("\"id\":", "\"value\":\"private path\",\"id\":")));
+        assertNull(ThinNotesObservation.offer(files, folder.replace("\"id\":", "\"consequence\":\"outward\",\"id\":")));
+        assertNull(ThinNotesObservation.offer(files, folder.replace("\"id\":", "\"disabled\":true,\"id\":")));
+        assertNull(ThinNotesObservation.offer(notes, folder.replace("\"view\":\"files\"", "\"view\":\"notes\"").replace("files-library", "notes-list")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), folder));
+
         String browseStorage = refresh.replace("Refresh", "Browse storage");
         var browse = ThinNotesObservation.offer(files, browseStorage);
         assertNotNull(browse);
