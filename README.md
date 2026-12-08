@@ -140,6 +140,13 @@ ambient pill had intercepted it reached the native **Message Alpha**
 field. Its exact local draft stayed unsent, the microphone permission
 stayed denied, and dismissal returned to the same Photos activity.
 
+The signed standalone sheet from `61e35c4a83` kept the rounded corners
+and one **Talk** button over the same Photos view on Android 35.
+**Describe the screen** gave the sheet's local unavailable answer.
+**Fill Message Alpha with Split local unsent fixture** put the exact text
+in the mounted composer and left it unsent. Dismissing the sheet returned
+to Photos with microphone permission still denied.
+
 With signed Core from `6559db8f02`, the same tile opened the live elected
 Assistant over the Photos scan without replacing the foreground Photos
 activity. The scan came from a synthetic JPEG chosen in Android's picker.
