@@ -61,16 +61,23 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.alphacompute.os.overlay.actionableTab
 import ai.alphacompute.os.overlay.model.ExecutionSurface
 import ai.alphacompute.os.overlay.model.HudLifecycleState
 import ai.alphacompute.os.overlay.model.HudSheetTab
@@ -94,6 +101,7 @@ fun PhoneUseHudScreen(
     onInstantStop: () -> Unit,
     onToggleSheetExpanded: () -> Unit,
     onSelectTab: (HudSheetTab) -> Unit,
+    onTabsRendered: (HudSheetTab?) -> Unit,
     onOwnerTakeOver: () -> Unit,
     onReconcileAndResume: () -> Unit,
     onDismiss: () -> Unit,
@@ -173,8 +181,18 @@ fun PhoneUseHudScreen(
                         )
                     }
 
+                    var tabsPlaced by remember { mutableStateOf(false) }
+                    DisposableEffect(onTabsRendered) {
+                        onDispose { onTabsRendered(null) }
+                    }
+                    SideEffect {
+                        onTabsRendered(state.actionableTab()?.takeIf { tabsPlaced })
+                    }
                     SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().onGloballyPositioned { coordinates ->
+                            val bounds = coordinates.boundsInWindow()
+                            tabsPlaced = coordinates.isAttached && bounds.width > 0f && bounds.height > 0f
+                        },
                     ) {
                         HudSheetTab.entries.forEachIndexed { index, tab ->
                             SegmentedButton(

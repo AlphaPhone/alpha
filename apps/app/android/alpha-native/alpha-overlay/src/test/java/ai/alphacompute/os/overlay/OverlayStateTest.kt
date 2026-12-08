@@ -2,6 +2,8 @@ package ai.alphacompute.os.overlay
 
 import android.content.Intent
 import android.os.RemoteException
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
@@ -101,6 +103,63 @@ class OverlayStateTest {
         val digestTab = PhoneUseHudReducer.selectTab(connectedIdle, HudSheetTab.NOTIFICATION_DIGEST)
         assertEquals(HudSheetTab.NOTIFICATION_DIGEST, digestTab.activeTab)
         assertTrue(digestTab.digestEntries.isEmpty())
+    }
+
+    @Test
+    fun phoneUseHud_confirmsOnlyTheOtherTabInTheSameMountedSheet() = runBlocking {
+        var state = PhoneUseHudState.idleState(brokerConnected = true)
+        var supportedWindow = true
+        val navigation = HudTabNavigation(
+            activeTab = { state.actionableTab().takeIf { supportedWindow } },
+            select = { state = PhoneUseHudReducer.selectTab(state, it) },
+            onRendered = {},
+        )
+        val actions = ScreenActions<Any, HudTabFrame>(navigation::describe)
+        val core = Any()
+
+        assertNull(actions.offer(core, navigation.current()))
+        state = PhoneUseHudReducer.toggleSheetExpanded(state)
+        assertNull(actions.offer(core, navigation.current()))
+        navigation.rendered(HudSheetTab.PHONE_USE)
+        val phone = requireNotNull(navigation.current())
+        val offer = requireNotNull(actions.offer(core, phone))
+        assertEquals("phone use hud", offer.view)
+        assertEquals("phone-use-hud-phone", offer.layer)
+        val digest = offer.targets.single()
+        assertEquals("Digest" to "button", digest.label to digest.role)
+        assertEquals(false, actions.perform(Any(), phone, digest.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(core, phone, digest.id, ScreenInput.Fill("anything")))
+
+        val before = state
+        val press = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(core, phone, digest.id, ScreenInput.Press)
+        }
+        assertEquals(before.copy(activeTab = HudSheetTab.NOTIFICATION_DIGEST), state)
+        assertFalse(press.isCompleted)
+        assertNull(navigation.current())
+        navigation.rendered(HudSheetTab.NOTIFICATION_DIGEST)
+        assertEquals(true, press.await())
+
+        val onDigest = requireNotNull(navigation.current())
+        state = state.copy(digestLoaded = true)
+        navigation.rendered(HudSheetTab.NOTIFICATION_DIGEST)
+        assertEquals(onDigest, navigation.current())
+        val reverse = requireNotNull(actions.offer(core, onDigest))
+        assertEquals("phone-use-hud-digest", reverse.layer)
+        assertEquals("Phone Use", reverse.targets.single().label)
+        supportedWindow = false
+        assertEquals(false, actions.perform(core, navigation.current(), reverse.targets.single().id, ScreenInput.Press))
+        supportedWindow = true
+        val mounted = requireNotNull(navigation.current())
+        val leaving = requireNotNull(actions.offer(core, mounted)).targets.single()
+        val interrupted = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(core, mounted, leaving.id, ScreenInput.Press)
+        }
+        state = PhoneUseHudReducer.triggerTakeover(state, TakeoverTrigger.PROTECTED_SCREEN)
+        navigation.hide()
+        assertNull(interrupted.await())
+        assertNull(actions.offer(core, navigation.current()))
+        assertEquals(false, actions.perform(core, navigation.current(), leaving.id, ScreenInput.Press))
     }
 
     @Test
