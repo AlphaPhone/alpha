@@ -6393,8 +6393,9 @@ describe("Browser hit-test", () => {
     const id = (label: string) => thinOffer()?.controls.find((control) => control.label === label)?.id;
     await expect.element(video).toBeEnabled();
     await expect.element(flashOn).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Open last photo", exact: true })).toBeEnabled();
     const before = await runtime.runPromise(Camera.use((machine) => machine.get()));
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode", "Open last photo"]);
     expect(id("Flash off")).toBeUndefined();
     const zoomTwo = page.getByRole("radio", { name: "Zoom 2x", exact: true });
     await expect.element(zoomTwo).toBeEnabled();
@@ -6592,7 +6593,8 @@ describe("Browser hit-test", () => {
     const before = await runtime.runPromise(Camera.use((machine) => machine.get()));
     const on = page.getByRole("radio", { name: "Flash on", exact: true });
     await expect.element(on).toBeEnabled();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x"]);
+    await expect.element(page.getByRole("button", { name: "Open last photo", exact: true })).toBeEnabled();
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Open last photo"]);
     const bridge = thinBridge();
     const flash = thinOffer()?.controls.find(({ label }) => label === "Flash on")?.id ?? "";
     const write = Promise.withResolvers<void>();
