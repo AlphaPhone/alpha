@@ -905,7 +905,14 @@ digest before using the tools. Run `pnpm --filter @repo/app aosp sign --request 
 run the same command without `--dry-run` after the reviewed inputs pass.
 Keep the signed target-files, OTA archive, AVB public metadata and
 `release-record.json`. Generate the flashable image from the signed
-target-files. The hosted preserving signer retains the APK, APEX and AVB
+target-files. Before upload, the production and qualification signers require the SDK
+release record’s `macPermissions` digests. They read the SELinux policy files from
+the flashable partitions, compare them with the signed target-files, and rebuild
+those partitions from the signed full OTA with the pinned Android tools. The protected
+signing receipt’s `finalImagePolicy` records the policy inventory hash and the exact
+target-files, factory, OTA and SDK release-record hashes. A missing
+policy record, different file inventory, unsupported filesystem or partition hash
+mismatch stops signing before publication. The hosted preserving signer retains the APK, APEX and AVB
 keys of its input image. Use full-image signing to establish the production
 `user/release-keys` base.
 

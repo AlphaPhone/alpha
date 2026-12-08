@@ -664,7 +664,7 @@ export function stageStallionVerifiedBoot(sourceRoot: string, features: string) 
 const productionImageFeature = (target: string) => `${target}.image_provisioning`;
 const productionImageFeatureXml = (target: string) => `<?xml version="1.0" encoding="utf-8"?>\n<permissions>\n    <feature name="${productionImageFeature(target)}" version="1" />\n</permissions>\n`;
 
-/** Installs the image owner's provisioning beside its legacy package overlay after the SDK admits the release host. */
+/** Installs the image provisioning feature beside the package overlay after the SDK admits the release host. */
 export const writeProductionImageProvisioning = (features: string, target: string, hostValues: string) => Effect.gen(function* () {
   yield* writeImageProvisioningOverlay(features, target, { mode: "StageProduction", hostValues, ...IMAGE_PROVISIONING });
   yield* attempt(() => {
