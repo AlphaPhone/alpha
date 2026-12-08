@@ -25,6 +25,9 @@ data class ScreenshotAttachment(
     val byteSize: Int,
     val sourceUri: String? = null,
 ) {
+    val isImage: Boolean
+        get() = mimeType.startsWith("image/", ignoreCase = true)
+
     fun toWireImage(): AlphaOverlayBrokerProtocol.OverlayImageAttachment =
         AlphaOverlayBrokerProtocol.OverlayImageAttachment(
             data = base64Data,
@@ -57,10 +60,14 @@ object ScreenshotAttachmentCodec {
     const val MAX_SOURCE_FILE_BYTES: Long = 20L * 1024L * 1024L
     const val MAX_IMAGE_BASE64_CHARS: Int = 5 * 1024 * 1024
     const val MAX_ENCODED_RAW_BYTES: Int = (MAX_IMAGE_BASE64_CHARS / 4) * 3
+    const val MAX_FILE_BASE64_CHARS: Int = 15 * 1024 * 1024
+    const val MAX_DOCUMENT_RAW_BYTES: Int = (MAX_FILE_BASE64_CHARS / 4) * 3
     const val MAX_BATCH_BASE64_CHARS: Int = 15 * 1024 * 1024
     const val MAX_NAME_LENGTH: Int = 255
     const val DEFAULT_SINGLE_SCREENSHOT_PROMPT: String = "What's in this screenshot?"
     const val DEFAULT_MULTI_SCREENSHOT_PROMPT: String = "What's in these screenshots?"
+    const val DEFAULT_SINGLE_FILE_PROMPT: String = "Summarize this attachment."
+    const val DEFAULT_MULTI_FILE_PROMPT: String = "Summarize these attachments."
 
     private val SELF_CHAT_PACKAGES: Set<String> = setOf(
         "ai.alphacompute.os.overlay",
@@ -69,11 +76,53 @@ object ScreenshotAttachmentCodec {
     private val EDGE_LADDER: IntArray = intArrayOf(2048, 1600, 1280, 1024, 768)
     private val JPEG_QUALITY_LADDER: IntArray = intArrayOf(85, 72, 60)
     private val SUPPORTED_IMAGE_MIMES: Set<String> = setOf("image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp")
+    val SUPPORTED_DOCUMENT_MIMES: Set<String> = setOf(
+        "application/pdf",
+        "text/plain",
+        "text/csv",
+        "text/markdown",
+        "application/json",
+    )
     private val DATA_URL_REGEX = Regex("^data:(image/(?:jpeg|jpg|png|gif|webp));base64,([A-Za-z0-9+/=]+)$", RegexOption.IGNORE_CASE)
-    private val IMAGE_EXT_REGEX = Regex("\\.(png|jpe?g|webp|heic|heif|bmp|gif|tiff?)$", RegexOption.IGNORE_CASE)
+    private val IMAGE_EXT_REGEX = Regex("\\.(png|jpe?g|webp|heic|heif|bmp|gif|tiff?|svg)$", RegexOption.IGNORE_CASE)
 
     fun defaultPromptForAttachments(count: Int): String =
         if (count > 1) DEFAULT_MULTI_SCREENSHOT_PROMPT else DEFAULT_SINGLE_SCREENSHOT_PROMPT
+
+    fun defaultPromptForAttachments(attachments: List<ScreenshotAttachment>): String {
+        if (attachments.isEmpty()) return DEFAULT_SINGLE_SCREENSHOT_PROMPT
+        val allImages = attachments.all { it.isImage }
+        return if (allImages) {
+            defaultPromptForAttachments(attachments.size)
+        } else if (attachments.size > 1) {
+            DEFAULT_MULTI_FILE_PROMPT
+        } else {
+            DEFAULT_SINGLE_FILE_PROMPT
+        }
+    }
+
+    fun normalizeDocumentMimeType(rawMime: String?, displayName: String? = null): String? {
+        val lowerMime = rawMime?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        when (lowerMime) {
+            "application/pdf" -> return "application/pdf"
+            "text/plain" -> return "text/plain"
+            "text/csv", "application/csv" -> return "text/csv"
+            "text/markdown", "text/x-markdown" -> return "text/markdown"
+            "application/json", "text/json" -> return "application/json"
+        }
+        val lowerName = displayName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return when {
+            lowerName.endsWith(".pdf") -> "application/pdf"
+            lowerName.endsWith(".txt") -> "text/plain"
+            lowerName.endsWith(".csv") -> "text/csv"
+            lowerName.endsWith(".md") || lowerName.endsWith(".markdown") -> "text/markdown"
+            lowerName.endsWith(".json") -> "application/json"
+            else -> null
+        }
+    }
+
+    fun isSupportedDocumentMime(rawMime: String?, displayName: String? = null): Boolean =
+        normalizeDocumentMimeType(rawMime, displayName) != null
 
     fun isSelfScreenshotSource(sourcePackage: String?): Boolean {
         val clean = sourcePackage?.trim().orEmpty()
@@ -103,7 +152,8 @@ object ScreenshotAttachmentCodec {
 
     fun batchFits(existing: List<ScreenshotAttachment>, candidate: ScreenshotAttachment): Boolean {
         if (existing.size >= MAX_ATTACHMENTS) return false
-        if (candidate.base64Data.length > MAX_IMAGE_BASE64_CHARS) return false
+        val perFileCap = if (candidate.isImage) MAX_IMAGE_BASE64_CHARS else MAX_FILE_BASE64_CHARS
+        if (candidate.base64Data.length > perFileCap) return false
         val total = existing.sumOf { it.base64Data.length } + candidate.base64Data.length
         return total <= MAX_BATCH_BASE64_CHARS
     }
@@ -348,6 +398,134 @@ object ScreenshotAttachmentCodec {
             }
         }
     }
+
+    /** Decodes either an image or supported document (`pdf/txt/csv/md/json`) from a content URI. */
+    fun decodeAttachmentFromContentUri(
+        context: Context,
+        uri: Uri,
+        fallbackIndex: Int = 1,
+        suggestedDisplayName: String? = null,
+    ): ScreenshotAttachment? {
+        val uriText = uri.toString()
+        if (!isAllowedAttachmentUri(uriText)) return null
+        val resolver = context.contentResolver
+        val rawMime = runCatching { resolver.getType(uri) }.getOrNull()
+        val displayName = queryDisplayName(context, uri) ?: suggestedDisplayName
+        val docMime = normalizeDocumentMimeType(rawMime, displayName)
+        if (docMime != null) {
+            return decodeDocumentFromContentUri(
+                context = context,
+                uri = uri,
+                resolvedMimeType = docMime,
+                fallbackIndex = fallbackIndex,
+                suggestedDisplayName = displayName,
+            )
+        }
+        return decodeFromContentUri(
+            context = context,
+            uri = uri,
+            fallbackIndex = fallbackIndex,
+            suggestedDisplayName = displayName,
+        )
+    }
+
+    /** Reads and base64-encodes a bounded OG document (`pdf/txt/csv/md/json`, <= 15 MiB base64). */
+    fun decodeDocumentFromContentUri(
+        context: Context,
+        uri: Uri,
+        resolvedMimeType: String? = null,
+        fallbackIndex: Int = 1,
+        suggestedDisplayName: String? = null,
+    ): ScreenshotAttachment? {
+        val uriText = uri.toString()
+        if (!isAllowedAttachmentUri(uriText)) return null
+        val resolver = context.contentResolver
+        val rawMime = resolvedMimeType ?: runCatching { resolver.getType(uri) }.getOrNull()
+        val queriedName = queryDisplayName(context, uri) ?: suggestedDisplayName
+        val mimeType = normalizeDocumentMimeType(rawMime, queriedName) ?: return null
+        val rawBytes = runCatching {
+            resolver.openInputStream(uri)?.use { stream ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_DOCUMENT_RAW_BYTES) return@use null
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
+        }.getOrNull() ?: return null
+        if (rawBytes.isEmpty()) return null
+        val base64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+        if (base64.length > MAX_FILE_BASE64_CHARS) return null
+        val ext = when (mimeType) {
+            "application/pdf" -> "pdf"
+            "text/csv" -> "csv"
+            "text/markdown" -> "md"
+            "application/json" -> "json"
+            else -> "txt"
+        }
+        val cleanName = sanitizeDisplayName(
+            rawName = queriedName?.takeIf { it.isNotBlank() } ?: "Document_$fallbackIndex.$ext",
+            fallbackIndex = fallbackIndex,
+            ensureJpgExtension = false,
+        )
+        return ScreenshotAttachment(
+            id = "doc-${UUID.randomUUID().toString().take(8)}",
+            displayName = cleanName,
+            mimeType = mimeType,
+            base64Data = base64,
+            dataUrl = "data:$mimeType;base64,$base64",
+            width = 0,
+            height = 0,
+            byteSize = rawBytes.size,
+            sourceUri = uriText,
+        )
+    }
+
+    /** Encodes a captured camera bitmap directly into a bounded JPEG attachment (<= 2048px, 5 MiB base64). */
+    fun encodeBitmapAsAttachment(
+        bitmap: Bitmap,
+        displayName: String = "Photo.jpg",
+        fallbackIndex: Int = 1,
+    ): ScreenshotAttachment? {
+        val encoded = encodeBitmapAcrossEdges(bitmap, MAX_LONG_EDGE_PX, MAX_ENCODED_RAW_BYTES) ?: return null
+        val base64 = Base64.encodeToString(encoded.bytes, Base64.NO_WRAP)
+        if (base64.length > MAX_IMAGE_BASE64_CHARS) return null
+        val cleanName = sanitizeDisplayName(
+            rawName = displayName,
+            fallbackIndex = fallbackIndex,
+            ensureJpgExtension = true,
+        )
+        return ScreenshotAttachment(
+            id = "photo-${UUID.randomUUID().toString().take(8)}",
+            displayName = cleanName,
+            mimeType = "image/jpeg",
+            base64Data = base64,
+            dataUrl = buildDataUrl("image/jpeg", base64),
+            width = encoded.width,
+            height = encoded.height,
+            byteSize = encoded.bytes.size,
+            sourceUri = null,
+        )
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+        }
+    }.getOrNull()
 
     private data class EncodedImage(
         val bytes: ByteArray,

@@ -213,6 +213,11 @@ class AlphaOverlayAgentClient internal constructor(
         releaseDeadBinding()
     }
 
+    /** Clears the cached conversation ID so the next turn forks into a fresh conversation. */
+    fun resetConversation() {
+        cachedConversationId = null
+    }
+
     /** Polls `GET /api/alpha/control/state` over Binder; returns null when broker is absent. */
     override suspend fun fetchControlState(
         timeoutMs: Long,
