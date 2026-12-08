@@ -318,6 +318,16 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             if (visit != null && component != null && !AlphaFloatingOverlayController.isPermissionController(component.getPackageName())) {
                 visit.admittedOwnedApp = ownedView != null || nativeScreen.isSignedOwnedActivity(component);
             }
+            if (component != null
+                && !AlphaFloatingOverlayController.isPermissionController(component.getPackageName())
+                && !AlphaNativeScreen.isOwnedScreenPackage(component.getPackageName())
+                && !AlphaControlPolicy.isBlockedTarget(component.getPackageName(), component.getClassName())) {
+                AssistContent content = state.getAssistContent();
+                Uri headlessWebUri = content == null ? null : content.getWebUri();
+                if (headlessWebUri != null) {
+                    AlphaControlRuntimeBridge.forwardAssistWebUri(component.getPackageName(), headlessWebUri);
+                }
+            }
             if (ownedView != null) webViewPool.prewarmCoreEngine();
             return;
         }

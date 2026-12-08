@@ -10,6 +10,7 @@ data class ActiveAppContext(
     val pillLabel: String,
     val availableAppFunctions: Int,
     val usesAppFunctions: Boolean,
+    val webUri: String? = null,
 )
 
 /** Clean structured tool execution receipt rendered inside an Ask Alpha turn. */

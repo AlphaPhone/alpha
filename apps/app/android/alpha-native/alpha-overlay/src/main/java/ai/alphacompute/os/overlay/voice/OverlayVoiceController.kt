@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -123,6 +124,12 @@ object VoiceCaptureReducer {
         return state.copy(voiceLevel = normalizeRmsDb(rmsdB))
     }
 
+    fun onNormalizedVoiceLevel(state: VoiceCaptureState, normalizedLevel: Float): VoiceCaptureState {
+        if (!state.isActive) return state
+        val safe = if (normalizedLevel.isFinite()) normalizedLevel.coerceIn(0f, 1f) else 0f
+        return state.copy(voiceLevel = safe)
+    }
+
     fun onEndOfSpeech(state: VoiceCaptureState): VoiceCaptureState =
         if (state.phase == VoiceCapturePhase.LISTENING_SYSTEM) {
             state.copy(phase = VoiceCapturePhase.PROCESSING, voiceLevel = 0f)
@@ -167,6 +174,7 @@ class OverlayVoiceController(
     private val onFinalTranscript: (String) -> Unit,
 ) {
     private val appContext: Context = context.applicationContext
+    private val noiseFloorGuard = VoiceNoiseFloorGuard()
     private var recognizer: SpeechRecognizer? = null
     private var currentState: VoiceCaptureState = VoiceCaptureState()
 
@@ -189,8 +197,14 @@ class OverlayVoiceController(
         onStateChanged(next)
 
         when (next.phase) {
-            VoiceCapturePhase.LISTENING_SYSTEM -> startSystemRecognition()
-            VoiceCapturePhase.IDLE, VoiceCapturePhase.PAUSED -> stopSystemRecognition()
+            VoiceCapturePhase.LISTENING_SYSTEM -> {
+                noiseFloorGuard.reset()
+                startSystemRecognition()
+            }
+            VoiceCapturePhase.IDLE, VoiceCapturePhase.PAUSED -> {
+                noiseFloorGuard.reset()
+                stopSystemRecognition()
+            }
             VoiceCapturePhase.LISTENING_FALLBACK, VoiceCapturePhase.PROCESSING -> Unit
         }
         return currentState
@@ -198,6 +212,7 @@ class OverlayVoiceController(
 
     /** Pauses active capture cleanly into the OG voice-paused state. */
     fun pause(): VoiceCaptureState {
+        noiseFloorGuard.reset()
         stopSystemRecognition()
         currentState = VoiceCaptureReducer.onPause(currentState)
         onStateChanged(currentState)
@@ -214,6 +229,7 @@ class OverlayVoiceController(
         currentState = next
         onStateChanged(next)
         if (next.phase == VoiceCapturePhase.LISTENING_SYSTEM) {
+            noiseFloorGuard.reset()
             startSystemRecognition()
         }
         return currentState
@@ -227,6 +243,7 @@ class OverlayVoiceController(
 
     /** Stops any active capture without emitting status/error clutter. */
     fun stop() {
+        noiseFloorGuard.reset()
         stopSystemRecognition()
         currentState = VoiceCaptureReducer.onStopOrError(currentState)
         onStateChanged(currentState)
@@ -287,7 +304,12 @@ class OverlayVoiceController(
         override fun onBeginningOfSpeech() = Unit
 
         override fun onRmsChanged(rmsdB: Float) {
-            currentState = VoiceCaptureReducer.onVoiceLevel(currentState, rmsdB)
+            val decision = noiseFloorGuard.onRmsSample(
+                rmsdB = rmsdB,
+                timestampMs = SystemClock.elapsedRealtime(),
+                alphaSpeaking = false,
+            )
+            currentState = VoiceCaptureReducer.onNormalizedVoiceLevel(currentState, decision.adjustedLevel)
             onStateChanged(currentState)
         }
 
