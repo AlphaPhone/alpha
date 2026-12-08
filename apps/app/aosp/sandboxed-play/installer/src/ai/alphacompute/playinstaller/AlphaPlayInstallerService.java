@@ -40,8 +40,11 @@ public final class AlphaPlayInstallerService extends Service {
     public static final String ACTION_INSTALL_COMMIT_RESULT =
             "ai.alphacompute.playinstaller.ACTION_INSTALL_COMMIT_RESULT";
 
-    /** Sole authorized requester package name. */
+    /** Authorized Alpha Core requester package name. */
     public static final String ALPHA_PACKAGE = "ai.alphacompute.alphaphone";
+
+    /** Authorized native Alpha OS Settings requester package name. */
+    public static final String ALPHA_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
 
     /** SHA-256 certificate digest of Alpha's canonical release signer. */
     static final byte[] ALPHA_SIGNER_SHA256 = new byte[] {
@@ -391,7 +394,12 @@ public final class AlphaPlayInstallerService extends Service {
         }
     }
 
-    /** Enforces that only the verified preinstalled Alpha system package invokes installation. */
+    /** Returns true only for verified Alpha Core or native Alpha OS Settings package names. */
+    static boolean isAuthorizedCallerPackage(String packageName) {
+        return ALPHA_PACKAGE.equals(packageName) || ALPHA_SETTINGS_PACKAGE.equals(packageName);
+    }
+
+    /** Enforces that only a verified preinstalled Alpha system package invokes installation. */
     private void enforceAlphaCaller() {
         final int callingUid = Binder.getCallingUid();
         if (callingUid <= 0) {
@@ -399,13 +407,14 @@ public final class AlphaPlayInstallerService extends Service {
         }
         final PackageManager pm = getPackageManager();
         final String[] packages = pm.getPackagesForUid(callingUid);
-        if (packages == null || packages.length != 1 || !ALPHA_PACKAGE.equals(packages[0])) {
+        if (packages == null || packages.length != 1 || !isAuthorizedCallerPackage(packages[0])) {
             throw new SecurityException("Caller UID does not belong exclusively to Alpha");
         }
+        final String callerPackage = packages[0];
         final PackageInfo info;
         try {
             info = pm.getPackageInfo(
-                    ALPHA_PACKAGE,
+                    callerPackage,
                     PackageManager.MATCH_SYSTEM_ONLY | PackageManager.GET_SIGNING_CERTIFICATES);
         } catch (PackageManager.NameNotFoundException missing) {
             throw new SecurityException("Preinstalled Alpha package not found", missing);
@@ -423,11 +432,11 @@ public final class AlphaPlayInstallerService extends Service {
             throw new SecurityException("Alpha package must be an active system app");
         }
         final boolean matchesReleaseCert = pm.hasSigningCertificate(
-                ALPHA_PACKAGE, ALPHA_SIGNER_SHA256, PackageManager.CERT_INPUT_SHA256);
+                callerPackage, ALPHA_SIGNER_SHA256, PackageManager.CERT_INPUT_SHA256);
         final boolean isDebuggableBuild = isDebuggableBuild();
         final boolean matchesDebugCert = isDebuggableBuild
                 && pm.hasSigningCertificate(
-                        ALPHA_PACKAGE,
+                        callerPackage,
                         decodeHexDigest(ALPHA_DEBUG_SIGNER_HEX),
                         PackageManager.CERT_INPUT_SHA256);
         if (info.signingInfo == null

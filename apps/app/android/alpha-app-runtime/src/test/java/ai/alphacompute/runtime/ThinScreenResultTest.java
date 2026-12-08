@@ -1,0 +1,168 @@
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+package ai.alphacompute.runtime;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+
+import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.ThinNotesObservation;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import org.junit.Test;
+
+public final class ThinScreenResultTest {
+    private static final long DEADLINE = 1_200;
+    private static final String DISPATCH = "perform(exactId)";
+    private static final String STATUS = "status(exactId)";
+
+    @Test public void readsTheSameAppliedReceiptWithNoDispatchOrFirstStatusCallback() {
+        var webView = new WebViewBoundary();
+        webView.start();
+        webView.nextPoll();
+        webView.nextPoll();
+        webView.respond(2, "\"applied\"");
+        webView.respond(0, "\"pending\"");
+        webView.respond(1, "\"applied\"");
+        assertEquals(List.of(DISPATCH, STATUS, STATUS), webView.scripts());
+        assertEquals(List.of("applied"), webView.replies);
+        assertNull(webView.scheduled);
+    }
+
+    @Test public void reportsUnconfirmedWhenTheOriginalVisitEndsOrTheDeadlinePasses() {
+        var backgrounded = new WebViewBoundary();
+        backgrounded.start();
+        backgrounded.nextPoll();
+        backgrounded.current = false;
+        backgrounded.respond(1, "\"applied\"");
+        assertEquals(List.of("uncertain"), backgrounded.replies);
+        assertNull(backgrounded.scheduled);
+
+        var expired = new WebViewBoundary();
+        expired.start();
+        expired.now = DEADLINE;
+        expired.respond(0, "\"applied\"");
+        assertEquals(List.of("uncertain"), expired.replies);
+        assertNull(expired.scheduled);
+    }
+
+    @Test public void keepsARefusalAndBoundsAnUnresponsiveRenderer() {
+        var refused = new WebViewBoundary();
+        refused.start();
+        refused.respond(0, "\"refused\"");
+        assertEquals(List.of(DISPATCH), refused.scripts());
+        assertEquals(List.of("refused"), refused.replies);
+        assertNull(refused.scheduled);
+
+        var unresponsive = new WebViewBoundary();
+        unresponsive.start();
+        for (int probe = 0; probe < 12 && unresponsive.scheduled != null; probe++) unresponsive.nextPoll();
+        assertNull(unresponsive.scheduled);
+        assertEquals(DEADLINE, unresponsive.now);
+        assertEquals(1, unresponsive.scripts().stream().filter(DISPATCH::equals).count());
+        assertEquals(List.of("uncertain"), unresponsive.replies);
+    }
+
+    @Test public void readsDelayedPlaybackOnceAfterFocusWithoutReplayingThePress() {
+        long focusWait = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS - 200;
+        long playbackDeadline = focusWait + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS;
+        var playback = new WebViewBoundary();
+        playback.now = focusWait;
+        playback.start(playbackDeadline);
+        playback.respond(0, "\"pending\"");
+        while (playback.now < ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS + 1_000) {
+            playback.nextPoll();
+            playback.respond(playback.calls.size() - 1, "\"pending\"");
+        }
+        assertEquals(List.of(), playback.replies);
+        playback.nextPoll();
+        playback.respond(playback.calls.size() - 1, "\"applied\"");
+        assertEquals(List.of("applied"), playback.replies);
+        assertEquals(1, playback.scripts().stream().filter(DISPATCH::equals).count());
+        assertNull(playback.scheduled);
+
+        var expired = new WebViewBoundary();
+        expired.now = focusWait;
+        expired.start(playbackDeadline);
+        while (expired.scheduled != null) expired.nextPoll();
+        assertEquals(playbackDeadline, expired.now);
+        assertEquals(List.of("uncertain"), expired.replies);
+        assertEquals(1, expired.scripts().stream().filter(DISPATCH::equals).count());
+    }
+
+    @Test public void confirmsWalletPassFieldsAfterAnOrdinaryCallbackDeadlineWithoutRepeatingTheFill() {
+        var profile = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Wallet"), ThinNotesObservation.APP_ACTION);
+        var offer = ThinNotesObservation.offer(profile, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"wallet","layer":"wallet-add-pass","revision":1,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"field","label":"Pass title"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"field","label":"Issuer"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5","role":"field","label":"Subtitle"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"Close add pass"}]}
+            """);
+        for (var field : offer.controls().subList(0, 3)) {
+            boolean needsFocus = ThinNotesObservation.needsActionFocus(profile, offer.layer(), field.role(), field.label());
+            assertFalse(needsFocus);
+            long deadline = AlphaBaseActivity.screenReadbackDuration(profile, offer, field, needsFocus, false);
+
+            var retained = new WebViewBoundary();
+            retained.start(deadline);
+            retained.respond(0, "\"pending\"");
+            while (retained.scheduled != null && retained.now < 1_800) retained.nextPoll();
+            retained.respond(retained.calls.size() - 1, "\"applied\"");
+            assertEquals(List.of("applied"), retained.replies);
+            assertEquals(1, retained.scripts().stream().filter(DISPATCH::equals).count());
+
+            var replaced = new WebViewBoundary();
+            replaced.start(deadline);
+            replaced.respond(0, "\"pending\"");
+            while (replaced.scheduled != null && replaced.now < 1_800) replaced.nextPoll();
+            replaced.current = false;
+            replaced.respond(replaced.calls.size() - 1, "\"applied\"");
+            assertEquals(List.of("uncertain"), replaced.replies);
+            assertEquals(1, replaced.scripts().stream().filter(DISPATCH::equals).count());
+        }
+        assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(profile, offer, offer.controls().get(3), false, false));
+    }
+
+    private static final class WebViewBoundary {
+        private record Evaluation(String javascript, Consumer<String> callback) {}
+
+        private final List<Evaluation> calls = new ArrayList<>();
+        private final List<String> replies = new ArrayList<>();
+        private boolean current = true;
+        private long now;
+        private long when;
+        private Runnable scheduled;
+
+        void start() {
+            start(DEADLINE);
+        }
+
+        void start(long expiry) {
+            var clock = new ThinScreenResult.Schedule(() -> now, (task, at) -> {
+                scheduled = task;
+                when = at;
+            }, task -> {
+                if (scheduled == task) scheduled = null;
+            });
+            ThinScreenResult.waitFor(DISPATCH, STATUS, expiry, clock, () -> current,
+                (javascript, callback) -> calls.add(new Evaluation(javascript, callback)), replies::add);
+        }
+
+        List<String> scripts() {
+            return calls.stream().map(Evaluation::javascript).toList();
+        }
+
+        void respond(int index, String result) {
+            calls.get(index).callback().accept(result);
+        }
+
+        void nextPoll() {
+            var next = scheduled;
+            scheduled = null;
+            now = when;
+            next.run();
+        }
+    }
+}

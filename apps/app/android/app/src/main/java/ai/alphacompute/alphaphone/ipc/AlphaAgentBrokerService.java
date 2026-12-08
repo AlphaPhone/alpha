@@ -27,12 +27,15 @@ import java.io.IOException;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -41,6 +44,12 @@ public final class AlphaAgentBrokerService extends Service {
     private static final String TAG = "AlphaAgentBroker";
     private static final String ARCHIVE_RECOVERY_PREFIX = "archiveRecovery:";
     private static final String OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
+    private static final String CLIENT_ID_HEADER = "x-elizaos-client-id";
+    private static final String ENROLLMENT_KEY_HEADER = "x-eliza-device-key";
+    private static final Pattern DEVICE_HEADER_PATTERN = Pattern.compile("^x-eliza-device-(?:[a-z0-9]+-)*([a-z0-9]+)$");
+    private static final Pattern PRINTABLE_HEADER_VALUE = Pattern.compile("^[\\x20-\\x7e]*$");
+    private static final Pattern ENROLLMENT_KEY_VALUE = Pattern.compile("^[a-f0-9]{64}$");
+    private static final Set<String> DEVICE_CREDENTIAL_WORDS = Set.of("key", "token", "secret", "password", "signature");
 
     static boolean isLocalLlmEvictAllowed(AlphaSuitePolicy suitePolicy, String callingPkg) {
         return suitePolicy != null
@@ -153,15 +162,15 @@ public final class AlphaAgentBrokerService extends Service {
         }
     }
 
+    private static final int IO_MAX_THREADS = 16;
+    private static final int IO_QUEUE_CAPACITY = 128;
+
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+    private volatile boolean destroyed;
     private final Map<String, AutoCloseable> statusObservers = new ConcurrentHashMap<>();
     private final Map<String, ActiveHandle> activeCalls = new ConcurrentHashMap<>();
     private final Map<String, ActiveHandle> activeSubs = new ConcurrentHashMap<>();
-    private final ExecutorService ioWorkers = Executors.newCachedThreadPool(task -> {
-        Thread thread = new Thread(task, "AlphaAgentBrokerIo");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService ioWorkers = PfdStreams.newBoundedDaemonPool(IO_MAX_THREADS, IO_QUEUE_CAPACITY, "AlphaAgentBrokerIo");
 
     private final IAlphaAgentBroker.Stub binder = new IAlphaAgentBroker.Stub() {
         @Override public String getStatusJson() {
@@ -236,10 +245,20 @@ public final class AlphaAgentBrokerService extends Service {
                 closeQuietly(bodyFd);
                 return;
             }
+            if (destroyed) {
+                closeQuietly(bodyFd);
+                notifyRequestError(cb, callId, AlphaIpcContract.FAIL_BROKEN, "Broker shutting down");
+                return;
+            }
             String callingPkg = verifyPackageOrNull();
             if (callingPkg == null) {
                 closeQuietly(bodyFd);
                 notifyRequestError(cb, callId, AlphaIpcContract.FAIL_UNAUTHORIZED, "Caller signature rejected");
+                return;
+            }
+            if (!isValidRequestEnvelope(callId, method)) {
+                closeQuietly(bodyFd);
+                notifyRequestError(cb, callId, AlphaIpcContract.FAIL_ROUTE_REFUSED, "Invalid request id or method");
                 return;
             }
             if (!policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, bodyFd != null)) {
@@ -249,8 +268,13 @@ public final class AlphaAgentBrokerService extends Service {
             }
             Log.i(TAG, "request caller=" + callingPkg + " method=" + method);
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
+            Runnable task = PfdStreams.pfdTask(
+                bodyFd,
+                () -> executeRequest(owner, callId, method, path, inlineBody, bodyFd, headersJson, cb),
+                () -> notifyRequestError(cb, callId, AlphaIpcContract.FAIL_BROKEN, "Broker shutting down")
+            );
             try {
-                ioWorkers.execute(() -> executeRequest(owner, callId, method, path, inlineBody, bodyFd, headersJson, cb));
+                ioWorkers.execute(task);
             } catch (RejectedExecutionException shuttingDown) {
                 closeQuietly(bodyFd);
                 notifyRequestError(cb, callId, AlphaIpcContract.FAIL_BROKEN, "Broker shutting down");
@@ -270,10 +294,20 @@ public final class AlphaAgentBrokerService extends Service {
                 closeQuietly(bodyFd);
                 return;
             }
+            if (destroyed) {
+                closeQuietly(bodyFd);
+                notifyStreamEnd(cb, callId, "failed", AlphaIpcContract.FAIL_BROKEN);
+                return;
+            }
             String callingPkg = verifyPackageOrNull();
             if (callingPkg == null) {
                 closeQuietly(bodyFd);
                 notifyStreamEnd(cb, callId, "failed", AlphaIpcContract.FAIL_UNAUTHORIZED);
+                return;
+            }
+            if (!isValidRequestEnvelope(callId, method)) {
+                closeQuietly(bodyFd);
+                notifyStreamEnd(cb, callId, "failed", AlphaIpcContract.FAIL_ROUTE_REFUSED);
                 return;
             }
             if (!policy.isAgentRouteAllowed(callingPkg, path)) {
@@ -283,8 +317,13 @@ public final class AlphaAgentBrokerService extends Service {
             }
             Log.i(TAG, "requestStream caller=" + callingPkg + " method=" + method);
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
+            Runnable task = PfdStreams.pfdTask(
+                bodyFd,
+                () -> executeStream(owner, callId, method, path, inlineBody, bodyFd, headersJson, cb),
+                () -> notifyStreamEnd(cb, callId, "failed", AlphaIpcContract.FAIL_BROKEN)
+            );
             try {
-                ioWorkers.execute(() -> executeStream(owner, callId, method, path, inlineBody, bodyFd, headersJson, cb));
+                ioWorkers.execute(task);
             } catch (RejectedExecutionException shuttingDown) {
                 closeQuietly(bodyFd);
                 notifyStreamEnd(cb, callId, "failed", AlphaIpcContract.FAIL_BROKEN);
@@ -301,6 +340,10 @@ public final class AlphaAgentBrokerService extends Service {
 
         @Override public void subscribeEvents(String subId, String topic, String clientId, IAlphaEventCallback cb) {
             if (cb == null) return;
+            if (destroyed) {
+                notifyEventEnd(cb, subId, "failed", AlphaIpcContract.FAIL_BROKEN);
+                return;
+            }
             String callingPkg = verifyPackageOrNull();
             if (callingPkg == null) {
                 notifyEventEnd(cb, subId, "failed", AlphaIpcContract.FAIL_UNAUTHORIZED);
@@ -376,6 +419,7 @@ public final class AlphaAgentBrokerService extends Service {
     }
 
     @Override public void onDestroy() {
+        destroyed = true;
         for (AutoCloseable handle : statusObservers.values()) {
             try {
                 handle.close();
@@ -393,7 +437,7 @@ public final class AlphaAgentBrokerService extends Service {
             AgentService.channel().abort(handle.owner(), handle.id());
         }
         activeSubs.clear();
-        ioWorkers.shutdownNow();
+        PfdStreams.shutdownAndClosePending(ioWorkers);
         super.onDestroy();
     }
 
@@ -409,7 +453,7 @@ public final class AlphaAgentBrokerService extends Service {
     ) {
         byte[] body;
         try {
-            body = PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES);
+            body = normalizeRequestBody(PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES));
         } catch (IOException failed) {
             String code = failed instanceof PfdStreams.PayloadTooLargeException
                 ? AlphaIpcContract.FAIL_TOO_LARGE
@@ -469,7 +513,7 @@ public final class AlphaAgentBrokerService extends Service {
     ) {
         byte[] body;
         try {
-            body = PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES);
+            body = normalizeRequestBody(PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES));
         } catch (IOException failed) {
             String code = failed instanceof PfdStreams.PayloadTooLargeException
                 ? AlphaIpcContract.FAIL_TOO_LARGE
@@ -534,12 +578,24 @@ public final class AlphaAgentBrokerService extends Service {
             }
         };
         AutoCloseable observer = AlphaAgentService.observe(push);
+        if (destroyed) {
+            releaseSub(owner, subId);
+            try {
+                observer.close();
+            } catch (Exception ignored) {
+            }
+            return;
+        }
         AutoCloseable previous = statusObservers.put(key, observer);
         if (previous != null) {
             try {
                 previous.close();
             } catch (Exception ignored) {
             }
+        }
+        if (destroyed) {
+            cleanupSubscription(owner, subId);
+            return;
         }
         push.run();
     }
@@ -605,6 +661,11 @@ public final class AlphaAgentBrokerService extends Service {
         return pkg;
     }
 
+    static boolean isValidRequestEnvelope(String callId, String method) {
+        return callId != null && !callId.isBlank() && callId.length() <= 256
+            && method != null && !method.isBlank() && method.length() <= 16;
+    }
+
     private static String ownerKey(String packageName, int callingPid) {
         return "ipc-" + packageName + "-" + callingPid;
     }
@@ -613,18 +674,41 @@ public final class AlphaAgentBrokerService extends Service {
         return owner + ":" + (id == null ? "" : id);
     }
 
-    private static Map<String, Object> parseHeaders(String headersJson) {
+    static byte[] normalizeRequestBody(byte[] body) {
+        return body == null || body.length == 0 ? null : body;
+    }
+
+    static Map<String, Object> parseHeaders(String headersJson) {
         Map<String, Object> headers = new LinkedHashMap<>();
         if (headersJson == null || headersJson.isBlank()) return headers;
         try {
             JSONObject obj = new JSONObject(headersJson);
             for (Iterator<String> keys = obj.keys(); keys.hasNext(); ) {
-                String key = keys.next();
-                headers.put(key, obj.opt(key));
+                String rawKey = keys.next();
+                if (rawKey == null || rawKey.isBlank()) continue;
+                Object rawValue = obj.opt(rawKey);
+                if (!(rawValue instanceof String value) || !PRINTABLE_HEADER_VALUE.matcher(value).matches()) {
+                    continue;
+                }
+                String normalizedKey = rawKey.trim().toLowerCase(Locale.ROOT);
+                if (isChannelPermittedHeader(normalizedKey, value)) {
+                    headers.put(normalizedKey, value);
+                }
             }
         } catch (JSONException ignored) {
         }
         return headers;
+    }
+
+    private static boolean isChannelPermittedHeader(String normalizedKey, String value) {
+        if (CLIENT_ID_HEADER.equals(normalizedKey)) {
+            return true;
+        }
+        if (ENROLLMENT_KEY_HEADER.equals(normalizedKey)) {
+            return ENROLLMENT_KEY_VALUE.matcher(value).matches();
+        }
+        Matcher matcher = DEVICE_HEADER_PATTERN.matcher(normalizedKey);
+        return matcher.matches() && !DEVICE_CREDENTIAL_WORDS.contains(matcher.group(1));
     }
 
     private static String encodeHeaders(Map<String, String> headers) {

@@ -172,4 +172,47 @@ describe("PENDING_REVIEWS provider and DECIDE_PENDING_REVIEW action", () => {
     });
     expect(badChoice).toMatchObject({ success: false, data: { code: "invalid_choice" } });
   });
+
+  it("auto-selects a single-option awaiting_choice review without asking which one", async () => {
+    const action = decidePendingReviewAction();
+    const provider = pendingReviewsProvider();
+    const runtime = {} as Parameters<typeof action.validate>[0];
+    const providerState = {} as Parameters<typeof provider.get>[2];
+    const actionState = {} as Parameters<typeof action.handler>[2];
+
+    const singleChoiceMessage = messageWith([
+      {
+        id: "media:shaw-1",
+        kind: "sms",
+        title: "Review SMS",
+        detail: "To: Shaw",
+        status: "awaiting_choice",
+        choices: [{ index: 0, label: "Shaw Walters (+14155550199)" }],
+      },
+    ]);
+
+    const providerResult = await provider.get(runtime, singleChoiceMessage, providerState);
+    expect(providerResult.text).toContain("When a card lists only one option, never ask which option they meant.");
+
+    const approvedSole = await action.handler(runtime, singleChoiceMessage, actionState, {
+      parameters: { reviewId: "media:shaw-1", decision: "approve" },
+    });
+    expect(approvedSole).toMatchObject({
+      success: true,
+      data: { reviewId: "media:shaw-1", kind: "sms", decision: "approve", choiceIndex: 0 },
+    });
+
+    const chosenSole = await action.handler(runtime, singleChoiceMessage, actionState, {
+      parameters: { reviewId: "media:shaw-1", decision: "choose" },
+    });
+    expect(chosenSole).toMatchObject({
+      success: true,
+      data: { reviewId: "media:shaw-1", kind: "sms", decision: "choose", choiceIndex: 0 },
+    });
+
+    const invalidSole = await action.handler(runtime, singleChoiceMessage, actionState, {
+      parameters: { reviewId: "media:shaw-1", decision: "choose", choiceIndex: 2 },
+    });
+    expect(invalidSole).toMatchObject({ success: false, data: { code: "invalid_choice" } });
+  });
 });

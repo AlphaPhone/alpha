@@ -395,6 +395,12 @@ pure def sometimesOwnBeforeAsking(s: Photos): bool =
 > told when they are loading, empty, locked, or could not be read, with a
 > way to try again.
 
+In standalone Photos, Ask Alpha can press **Clear filter** on the current
+unlocked Library, including an empty filtered result. Photos confirms it
+when the next unfiltered read appears in the same Library. Changing the
+filter or leaving the Library retires the action. The offer carries the
+control label without the search words, photos or filenames.
+
 ### Only the newest read's answer is shown, only while Photos is showing, and a further page only adds older items
 
 An answer to an older read is refused. An album list answers the Albums
@@ -709,6 +715,16 @@ pure def alwaysSelectionIsListed(s: Photos): bool =
 Select all takes every item listed in that grid. When all are already
 selected, Deselect all clears the selection and keeps selection mode open.
 
+In standalone Photos, Ask Alpha can press Photos tools and Select in
+the loaded, unlocked Library or an open album. It confirms the empty
+Select items view when the same grid and rows are showing. It can press
+Cancel selection with an empty selection or with items selected,
+including after returning from Add to album. It confirms the same grid
+with selection mode off and no items selected. Changing the displayed
+read, changing the selected items or opening the chooser retires the
+earlier offer. Only the fixed controls and title leave these views
+through the screen interface. These presses do not change any photo.
+
 ```quint
 pure def canStartSelect(s: Photos, by: Actor): bool =
   by == Owner and unlocked(s) and showsItems(s) and s.rows.size() > 0 and not(s.selecting) and s.shelf.dialog == AL::NoDialog
@@ -898,11 +914,19 @@ Ask Alpha is available in the album chooser and the name sheet. It can
 open New album and fill Album name. Saving that name or choosing an
 existing album to add photos to requires the owner's review.
 In standalone Photos, Ask Alpha can press Photos tools, open New album
-from the current Albums list, fill the local Album name and Cancel back
-to the same list. The offer uses fixed labels and keeps the draft name
-and existing albums private. Save remains an owner action.
+from the current Albums list or Rename album over the owned album showing,
+fill the local Album name and Cancel back to the same list or album.
+Renaming uses the displayed owned album and its current read. The offer
+uses fixed labels and keeps the existing and draft names private. Save
+remains an owner action.
 
 ### A new album opens over the Albums tab or from "Add to album"; Rename and Delete open over the album showing; "Add to album" opens over a selection
+
+In standalone Photos, Ask Alpha can press Add to album over the owner's
+nonempty grid selection, then press the chooser's Cancel to return to that
+same grid and selection. Opening only reads the available albums. The
+screen offer gives the fixed action labels and keeps the photos, album
+names and album choices with the owner.
 
 ```quint
 pure def canNewAlbum(s: Photos, by: Actor): bool =

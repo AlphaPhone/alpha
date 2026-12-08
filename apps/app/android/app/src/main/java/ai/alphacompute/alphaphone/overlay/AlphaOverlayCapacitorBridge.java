@@ -649,14 +649,14 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 ScreenAttachment attachment = screenAttachment;
                 boolean needsDraftReview = options.has("action");
                 AlphaNativeScreen.Operation action = AlphaNativeScreen.Operation.parse(options.optJSONObject("action"));
-                String draftApp = needsDraftReview && enrollmentAdmitted(attachment)
-                    ? attachment.session().nativeScreen().reviewedDraftApp(action) : null;
-                if (needsDraftReview && draftApp == null) {
+                String draftDetail = needsDraftReview && enrollmentAdmitted(attachment)
+                    ? attachment.session().nativeScreen().reviewedDraftDetail(action) : null;
+                if (needsDraftReview && draftDetail == null) {
                     resolveCall(callId, jsonObject("approved", false));
                     return;
                 }
                 String title = action == null ? options.optString("title") : action.draftReviewTitle();
-                String detail = action == null ? options.optString("detail") : action.draftReviewDetail(draftApp);
+                String detail = action == null ? options.optString("detail") : draftDetail;
                 turn.review(title, detail, action, approved -> resolveCall(callId, jsonObject("approved", approved)));
             }
             case "reply" -> {

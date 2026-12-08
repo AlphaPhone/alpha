@@ -2,15 +2,38 @@ package ai.alphacompute.os.settings
 
 import ai.alphacompute.nativeipc.AlphaOsClient
 import ai.alphacompute.nativeipc.AlphaOsUiState
+import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.NavPolicyMode
 import ai.alphacompute.nativeipc.NotificationSummaryMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
+import ai.alphacompute.os.settings.account.AccountBillingController
+import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.bridge.AndroidSettingsPlatformBridge
+import ai.alphacompute.os.settings.byok.AlphaByokKeyStore
+import ai.alphacompute.os.settings.byok.ProviderKeysController
+import ai.alphacompute.os.settings.byok.ProviderKeysUiState
+import ai.alphacompute.os.settings.oobe.AlphaOobeContract
+import ai.alphacompute.os.settings.oobe.AndroidOobePreferences
+import ai.alphacompute.os.settings.oobe.AndroidOobeSystemAdapter
+import ai.alphacompute.os.settings.oobe.OobeAiOption
+import ai.alphacompute.os.settings.oobe.OobeController
+import ai.alphacompute.os.settings.oobe.OobeStep
+import ai.alphacompute.os.settings.oobe.OobeUiState
+import ai.alphacompute.os.settings.updates.AndroidSystemUpdatesDeviceAdapter
+import ai.alphacompute.os.settings.updates.SystemUpdatesController
+import ai.alphacompute.os.settings.updates.SystemUpdatesUiState
+import ai.alphacompute.os.settings.vault.AlphaKeystorePasswordVault
+import ai.alphacompute.os.settings.vault.AndroidPasswordSystemAdapter
+import ai.alphacompute.os.settings.vault.PasswordVaultController
+import ai.alphacompute.os.settings.vault.PasswordVaultUiState
+import ai.alphacompute.os.settings.vault.VaultCredentialDraft
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.lifecycle.AndroidViewModel
@@ -24,13 +47,30 @@ import kotlinx.coroutines.launch
 /** Navigation routes inside the Alpha OS native Settings app. */
 object AlphaSettingsRoute {
     const val HUB = "hub"
+    const val ACCOUNT = "account"
+    const val UPDATES = "updates"
+    const val PASSWORDS = "passwords"
+    const val PROVIDER_KEYS = "provider-keys"
+    const val LOCAL_AI = "local-ai"
     const val PHONE_USE = "phone-use"
     const val NOTIFICATIONS = "notifications"
     const val SANDBOXED_PLAY = "sandboxed-play"
     const val THEMES = "themes"
     const val LINUX_TERMINAL = "linux-terminal"
 
-    private val allRoutes = setOf(HUB, PHONE_USE, NOTIFICATIONS, SANDBOXED_PLAY, THEMES, LINUX_TERMINAL)
+    private val allRoutes = setOf(
+        HUB,
+        ACCOUNT,
+        UPDATES,
+        PASSWORDS,
+        PROVIDER_KEYS,
+        LOCAL_AI,
+        PHONE_USE,
+        NOTIFICATIONS,
+        SANDBOXED_PLAY,
+        THEMES,
+        LINUX_TERMINAL,
+    )
 
     fun normalize(raw: String?): String {
         val candidate = raw?.trim()?.lowercase()
@@ -62,24 +102,92 @@ object SensitiveClipboard {
 
 /** Shared ViewModel coordinating [AlphaOsClient] across all native OS Settings screens. */
 class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(application) {
-    private val client = AlphaOsClient(context = application.applicationContext)
+    private val appContext = application.applicationContext
+    private val client = AlphaOsClient(context = appContext)
+    private val platformBridge = AndroidSettingsPlatformBridge(context = appContext)
+    private val accountController = AccountBillingController(
+        bridge = platformBridge,
+        onSignOutCompleted = {
+            if (!providerKeysController.state.value.hasSavedLlmKey && client.state.value.localAi.installedCount == 0) {
+                oobePreferences.setDeviceConfiguredFlag(false)
+            }
+        },
+    )
+    private val updatesController = SystemUpdatesController(
+        bridge = platformBridge,
+        deviceAdapter = AndroidSystemUpdatesDeviceAdapter(appContext),
+    )
+    private val vaultController = PasswordVaultController(
+        bridge = platformBridge,
+        vault = AlphaKeystorePasswordVault.forAndroid(appContext),
+        systemAdapter = AndroidPasswordSystemAdapter(appContext),
+    )
+    private val oobePreferences = AndroidOobePreferences(appContext)
+    private val oobeSystemAdapter = AndroidOobeSystemAdapter(appContext)
+    private val oobeController = OobeController(
+        preferences = oobePreferences,
+        systemAdapter = oobeSystemAdapter,
+    )
+    private val providerKeysController = ProviderKeysController(
+        keyStore = AlphaByokKeyStore.forAndroid(appContext),
+        bridge = platformBridge,
+        onSelectLocalAiMode = { mode -> client.setLocalAiMode(mode) },
+        onByokConfiguredChanged = { configured -> oobeController.syncDeviceConfigured(configured) },
+    )
     private val _linuxClipboardFeedback = MutableStateFlow<String?>(null)
     private var copySetupJob: Job? = null
 
     val uiState: StateFlow<AlphaOsUiState> = client.state
+    val accountState: StateFlow<AccountBillingUiState> = accountController.state
+    val updatesState: StateFlow<SystemUpdatesUiState> = updatesController.state
+    val vaultState: StateFlow<PasswordVaultUiState> = vaultController.state
+    val providerKeysState: StateFlow<ProviderKeysUiState> = providerKeysController.state
+    val oobeState: StateFlow<OobeUiState> = oobeController.state
     val linuxClipboardFeedback: StateFlow<String?> = _linuxClipboardFeedback.asStateFlow()
 
     init {
         client.start()
+        platformBridge.start()
+        accountController.start()
+        updatesController.start()
+        vaultController.start()
+        oobeController.start(
+            initialTheme = if (oobePreferences.isOobeCompleted()) {
+                client.state.value.themes.activeThemeMode
+            } else {
+                AlphaThemeMode.InkDark
+            },
+        )
+        providerKeysController.start(initialMode = client.state.value.localAi.mode ?: LocalAiMode.CLOUD)
+
+        viewModelScope.launch {
+            accountController.state.collect { account ->
+                if (account.isSignedIn) {
+                    oobeController.syncAccountSignedIn(true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            client.state.collect { osState ->
+                if (osState.localAi.loaded) {
+                    osState.localAi.mode?.let { mode ->
+                        providerKeysController.syncExternalMode(mode)
+                    }
+                    if (osState.localAi.installedCount > 0) {
+                        oobeController.syncDeviceConfigured(true)
+                    }
+                }
+            }
+        }
     }
 
     fun setExecutionMode(mode: PhoneUseExecutionMode) = client.setExecutionMode(mode)
 
     fun setAccessibilityEnabled(enabled: Boolean) = client.setAccessibilityEnabled(enabled)
 
-    fun previewProfile(profileId: String) = client.previewProfile(profileId)
+    fun previewProfile(profileId: String, onlyWhenClosed: Boolean) = client.previewProfile(profileId, onlyWhenClosed)
 
-    fun dismissProfilePreview() = client.dismissProfilePreview()
+    fun dismissProfilePreview(visit: Long) = client.dismissProfilePreview(visit)
 
     fun applyProfile(profileId: String) = client.applyProfile(profileId)
 
@@ -100,9 +208,28 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun uninstallSandboxedPlay() = client.uninstallSandboxedPlay()
 
-    fun selectThemeMode(mode: AlphaThemeMode) = client.selectThemeMode(mode)
+    fun selectThemeMode(mode: AlphaThemeMode, localOnly: Boolean = false) = client.selectThemeMode(mode, localOnly)
 
     fun selectNavPolicyMode(mode: NavPolicyMode) = client.selectNavPolicyMode(mode)
+
+    fun refreshLocalAiStatus() = client.refreshLocalAiStatus()
+
+    fun setLocalAiMode(mode: LocalAiMode, modelId: String? = null) = client.setLocalAiMode(mode, modelId)
+
+    fun downloadLocalAiModel(modelId: String, allowMetered: Boolean = false) =
+        client.downloadLocalAiModel(modelId, allowMetered)
+
+    fun dismissMeteredDownloadPrompt() = client.dismissMeteredDownloadPrompt()
+
+    fun cancelLocalAiDownload(modelId: String) = client.cancelLocalAiDownload(modelId)
+
+    fun activateLocalAiModel(modelId: String) = client.activateLocalAiModel(modelId)
+
+    fun deleteLocalAiModel(modelId: String) = client.deleteLocalAiModel(modelId)
+
+    fun unloadLocalAiModels() = client.unloadLocalAiModels()
+
+    fun adoptPreStagedLocalAiModels() = client.adoptPreStagedLocalAiModels()
 
     fun refreshAvfTerminal() = client.refreshAvfTerminal()
 
@@ -144,7 +271,200 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
+    fun refreshAccountBilling() = accountController.refresh(force = true)
+
+    fun onSettingsResumed() = accountController.onActivityResumed()
+
+    fun reconnectResidentAgent() = accountController.reconnectResidentAgent()
+
+    fun upgradeGoogleMailLease() = accountController.upgradeGoogleMailLease()
+
+    fun openAccountSignIn() = accountController.openSignIn()
+
+    fun startGoogleSignIn() = accountController.startGoogleSignIn()
+
+    fun openEmailSignInForm() = accountController.openEmailSignInForm()
+
+    fun closeEmailSignInForm() = accountController.closeEmailSignInForm()
+
+    fun sendEmailSignInCode(email: String) = accountController.startEmailSignIn(email)
+
+    fun verifyEmailSignInCode(code: String) = accountController.verifyEmailCode(code)
+
+    fun signOutAccount() = accountController.signOut()
+
+    fun chooseBillingPlan(planKey: String) = accountController.startPlanCheckout(planKey)
+
+    fun openBillingPortal() = accountController.openBillingPortal()
+
+    fun openBillingInvoice(url: String) = accountController.openInvoice(url)
+
+    fun cancelSubscription() = accountController.cancelSubscription()
+
+    fun keepSubscription() = accountController.keepSubscription()
+
+    fun redeemSubscriptionCode(code: String) = accountController.redeemCode(code)
+
+    fun applyReferralCode(code: String) = accountController.applyReferralCode(code)
+
+    fun copyReferralCode(code: String) {
+        runCatching {
+            val clipboard = appContext.getSystemService(ClipboardManager::class.java)
+            clipboard?.setPrimaryClip(ClipData.newPlainText("Alpha referral code", code))
+        }
+    }
+
+    fun shareReferralCode(code: String) {
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "Alpha Phone referral code")
+            .putExtra(Intent.EXTRA_TEXT, "Use my Alpha Phone referral code: $code")
+        val chooser = Intent.createChooser(send, "Share referral code")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { appContext.startActivity(chooser) }
+    }
+
+    fun connectGoogleAccount() = accountController.connectGoogleAccount()
+
+    fun disconnectGoogleAccount(grantId: String) = accountController.disconnectGoogleAccount(grantId)
+
+    fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean) =
+        accountController.updateAgentGoogleConsent(gmailChanges, calendarEdits)
+
+    fun refreshSystemUpdates() = updatesController.refresh()
+
+    fun checkForSystemUpdates() = updatesController.checkForUpdates()
+
+    fun installAvailableUpdate() = updatesController.installAvailableUpdate()
+
+    fun openUpdateInstallPermission() = updatesController.openInstallPermissionSettings()
+
+    fun openAndroidSystemUpdate() = updatesController.openAndroidSystemUpdate()
+
+    fun requestRebootConfirmation() = updatesController.requestRebootConfirmation()
+
+    fun dismissRebootConfirmation() = updatesController.dismissRebootConfirmation()
+
+    fun confirmReboot() = updatesController.confirmReboot()
+
+    fun refreshPasswordVaultStatus() = vaultController.refreshStatus()
+
+    fun onVaultUnlockAuthenticated() = vaultController.onUnlockAuthenticated()
+
+    fun onVaultAuthFailed(reason: String) = vaultController.onAuthenticationFailed(reason)
+
+    fun lockPasswordVault() = vaultController.lockVault()
+
+    fun onVaultRevealAuthenticated(entryId: String) = vaultController.onRevealAuthenticated(entryId)
+
+    fun hideRevealedVaultPassword(entryId: String) = vaultController.hideRevealedPassword(entryId)
+
+    fun copyVaultPassword(entryId: String) = vaultController.copyPassword(entryId)
+
+    fun updateVaultSearchQuery(query: String) = vaultController.updateSearchQuery(query)
+
+    fun openNewVaultEntry() = vaultController.openNewEntryEditor()
+
+    fun openEditVaultEntry(entryId: String) = vaultController.openEditEntryEditor(entryId)
+
+    fun updateVaultDraft(transform: (VaultCredentialDraft) -> VaultCredentialDraft) =
+        vaultController.updateEditorDraft(transform)
+
+    fun generateVaultPassword() = vaultController.generatePasswordIntoDraft()
+
+    fun saveVaultDraft() = vaultController.saveEditorDraft()
+
+    fun dismissVaultEditor() = vaultController.dismissEditor()
+
+    fun deleteVaultEntry(entryId: String) = vaultController.deleteEntry(entryId)
+
+    fun openAutofillSettings(preferProton: Boolean) = vaultController.openAutofillSettings(preferProton)
+
+    fun openCredentialProviderSettings() = vaultController.openCredentialProviderSettings()
+
+    fun openSecurityLockSettings() = vaultController.openSecurityLockSettings()
+
+    fun openProtonPass() = vaultController.openProtonPass()
+
+    fun installProtonPass() = vaultController.installProtonPass()
+
+    fun selectAiEngine(mode: LocalAiMode) = providerKeysController.selectAiEngine(mode)
+
+    fun selectByokLlmProvider(providerId: String) = providerKeysController.selectLlmProvider(providerId)
+
+    fun updateByokLlmBaseUrl(url: String) = providerKeysController.updateLlmBaseUrl(url)
+
+    fun updateByokLlmModel(model: String) = providerKeysController.updateLlmModel(model)
+
+    fun updateByokLlmApiKey(key: String) = providerKeysController.updateLlmApiKeyInput(key)
+
+    fun testByokLlmConnection() = providerKeysController.testLlmConnection()
+
+    fun saveByokLlmKey() = providerKeysController.saveLlmKey(verifyBeforeSave = true)
+
+    fun removeByokLlmKey() = providerKeysController.removeLlmKey()
+
+    fun selectByokVoiceProvider(providerId: String) = providerKeysController.selectVoiceProvider(providerId)
+
+    fun updateByokVoiceModelId(modelId: String) = providerKeysController.updateVoiceModelId(modelId)
+
+    fun updateByokVoiceVoiceId(voiceId: String) = providerKeysController.updateVoiceVoiceId(voiceId)
+
+    fun updateByokVoiceApiKey(key: String) = providerKeysController.updateVoiceApiKeyInput(key)
+
+    fun testByokVoiceConnection() = providerKeysController.testVoiceConnection()
+
+    fun saveByokVoiceKey() = providerKeysController.saveVoiceKey(verifyBeforeSave = true)
+
+    fun removeByokVoiceKey() = providerKeysController.removeVoiceKey()
+
+    fun resetOobeToWelcomePreview() = oobeController.resetToWelcomePreview()
+
+    fun beginOobeSetup() = oobeController.beginSetup()
+
+    fun nextOobeStep() = oobeController.nextStep()
+
+    fun previousOobeStep() = oobeController.previousStep()
+
+    fun goToOobeStep(step: OobeStep) = oobeController.goToStep(step)
+
+    fun skipOobeSignIn() = oobeController.skipSignIn()
+
+    fun selectOobeAiOption(option: OobeAiOption) = oobeController.selectAiOption(option)
+
+    fun selectOobeTheme(mode: AlphaThemeMode) {
+        oobeController.selectTheme(mode)
+        client.selectThemeMode(mode)
+    }
+
+    fun refreshOobePermissions() = oobeController.refreshPermissions()
+
+    fun openOobeOverlaySettings() = oobeController.openOverlayPermissionSettings()
+
+    fun completeOobeAndGoHome(): Boolean {
+        client.selectThemeMode(oobeController.state.value.selectedTheme)
+        return oobeController.completeOnboarding()
+    }
+
+    fun markAlreadyConfiguredAndSuppressFirstBoot() {
+        oobePreferences.setDeviceConfiguredFlag(true)
+        oobePreferences.setOobeCompleted(completed = true, completedAtMs = System.currentTimeMillis())
+        oobeSystemAdapter.disableFirstBootReceiver()
+    }
+
+    fun openWelcomeSetup() {
+        val intent = Intent(AlphaOobeContract.ACTION_WELCOME_SETUP)
+            .setClass(appContext, AlphaWelcomeActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { appContext.startActivity(intent) }
+    }
+
     override fun onCleared() {
+        providerKeysController.close()
+        accountController.close()
+        updatesController.close()
+        vaultController.close()
+        platformBridge.close()
         client.close()
         super.onCleared()
     }

@@ -7,12 +7,12 @@ import { SettingsAccessRow } from "./SettingsAccessRow.tsx";
 import { SettingsAndroidRow } from "./SettingsAndroidRow.tsx";
 import { SettingsDeviceSwitch, type SettingsDeviceSwitchProps } from "./SettingsDeviceSwitch.tsx";
 import { SettingsNavRow } from "./SettingsNavRow.tsx";
-import { SettingsPage } from "./SettingsPage.tsx";
+import { SettingsPage, type SettingsPageProps } from "./SettingsPage.tsx";
 import type { Access, AccessWord, AndroidTold, Neighbour, SettingsAndroidProps } from "./vocabulary.ts";
 
 type App = "inbox" | "calendar";
 
-export type SettingsAppPageProps = SettingsAndroidProps & {
+export type SettingsAppPageProps = SettingsAndroidProps & Pick<SettingsPageProps, "backLayer" | "backRef"> & {
   /** Which app's page. */
   app: App;
   /** Android-specific Calendar permissions follow the native host. */
@@ -60,13 +60,13 @@ const calendarDetails = {
  * the calendar access and the way into Android's permissions.
  * @model spec/app/settings/index.md
  */
-export function SettingsAppPage({ app, onPhone = true, showAndroidRows = true, calendarStatus, grants = {}, read = "loaded", images = false, inboxWatch, saving, recovering, onImagesChange, onRecover, told, onBack, onHandOver, starting, onAndroid }: SettingsAppPageProps) {
+export function SettingsAppPage({ app, onPhone = true, showAndroidRows = true, calendarStatus, grants = {}, read = "loaded", images = false, inboxWatch, saving, recovering, onImagesChange, onRecover, told, onBack, backLayer, backRef, onHandOver, starting, onAndroid }: SettingsAppPageProps) {
   const android = { starting, onAndroid };
   const deviceSettings = showAndroidRows && onPhone;
   const detail = calendarStatus === undefined || calendarStatus === "checking" ? undefined : calendarDetails[calendarStatus];
   const used = (deviceSettings ? accesses[app] : []).map((access) => ({ access, grant: grants[access] ?? ("unavailable" as const) }));
   return (
-    <SettingsPage title={titles[app]} told={told} onBack={onBack} backLabel="Back to Privacy">
+    <SettingsPage title={titles[app]} told={told} onBack={onBack} backLabel="Back to Privacy" backLayer={backLayer} backRef={backRef}>
       {app === "inbox" ? (
         <ListGroup>
           <SettingsNavRow title="Google & email" icon={<Link />} onOpen={onHandOver && (() => onHandOver("google-and-email"))} />

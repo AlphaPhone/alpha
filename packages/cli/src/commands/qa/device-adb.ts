@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { scheduler } from "node:timers/promises";
+import { sleepMs } from "../../lib/sleep.ts";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -90,13 +90,13 @@ export async function wakeAndUnlock(adb: Adb): Promise<boolean> {
   const locked = async () => /isKeyguardShowing=true/.test(await adb.shell("dumpsys window | grep -E 'isKeyguardShowing'"));
   if (!/mWakefulness=Awake/.test(await adb.shell("dumpsys power | grep 'mWakefulness='"))) {
     await pressKey(adb, "WAKEUP");
-    await scheduler.wait(1000);
+    await sleepMs(1000);
   }
   if (!(await locked())) return true;
   const [, width = "1080", height = "2400"] = /(\d+)x(\d+)/.exec(await adb.shell("wm size")) ?? [];
   const middle = Math.round(Number(width) / 2);
   await adb.shell(`input swipe ${String(middle)} ${String(Math.round(Number(height) * 0.82))} ${String(middle)} ${String(Math.round(Number(height) * 0.25))} 200`);
-  await scheduler.wait(1500);
+  await sleepMs(1500);
   return !(await locked());
 }
 

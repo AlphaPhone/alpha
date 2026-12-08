@@ -207,6 +207,7 @@ interface LocalModelParams {
   readonly onStreamChunk?: (chunk: string, messageId?: string, accumulated?: string) => void | Promise<void>;
   readonly providerOptions?: {
     readonly eliza?: {
+      readonly warmUp?: boolean;
       readonly onToolCalls?: (text: string, calls: readonly LocalToolCall[]) => void | Promise<void>;
     };
   };
@@ -467,7 +468,9 @@ export const LOCAL_PROMPT_HEAD_CHARS = 600;
 export const DEFAULT_LOCAL_MAX_TOKENS = 192;
 
 const MAX_LOCAL_TOOL_DESC_CHARS = 80;
-const MAX_LOCAL_TOOLS_CHARS = 1600;
+
+/** Maximum serialized tool-schema characters sent over the local UDS GGUF socket. */
+export const MAX_LOCAL_TOOLS_CHARS = 1600;
 const COMPACT_JOINER = "\n...\n";
 const HOST_CUE_PREFIX = "Note from the agent host, not the person: ";
 const HOST_CUE_END = "The cue is not evidence that any work succeeded.";
@@ -547,6 +550,105 @@ export function compactLocalUdsMessages(
 
 type NamedScreenOperation = Extract<DeviceOperation, { readonly type: "screen_press" | "screen_fill" }>;
 type ExactScreenCall = { readonly id: string; readonly operation: NamedScreenOperation };
+interface ExactScreenTurnTracker {
+  readonly ids: Set<string>;
+  readonly texts: Map<string, number>;
+}
+
+const MAX_TRACKED_EXACT_SCREEN_TURNS = 64;
+const EXACT_SCREEN_OWNER_FACT_TTL_MS = 60_000;
+const OWNER_TIMEZONE_EVALUATOR = "PERSONAL_ASSISTANT_OWNER_TIMEZONE";
+const OWNER_TRAVEL_EVALUATOR = "PERSONAL_ASSISTANT_OWNER_TRAVEL";
+const OWNER_MESSAGE_LINE = /(?:^|\n)The owner's message: ([^\n]+)$/u;
+
+function recordExactScreenTurn(tracker: ExactScreenTurnTracker, messageId: string | undefined, ownerText: string): void {
+  if (messageId !== undefined && messageId !== "") {
+    tracker.ids.delete(messageId);
+    tracker.ids.add(messageId);
+    while (tracker.ids.size > MAX_TRACKED_EXACT_SCREEN_TURNS) {
+      const oldest = tracker.ids.values().next().value;
+      if (oldest === undefined) break;
+      tracker.ids.delete(oldest);
+    }
+  }
+  tracker.texts.delete(ownerText);
+  tracker.texts.set(ownerText, Date.now());
+  while (tracker.texts.size > MAX_TRACKED_EXACT_SCREEN_TURNS) {
+    const oldest = tracker.texts.keys().next().value;
+    if (oldest === undefined) break;
+    tracker.texts.delete(oldest);
+  }
+}
+
+function isOwnerTimezoneSchema(value: unknown): boolean {
+  const schema = asRecord(value);
+  const props = asRecord(schema.properties);
+  const keys = Object.keys(props);
+  return schema.type === "object" && keys.length === 1 && keys[0] === "zone" && asRecord(props.zone).type === "string";
+}
+
+function isOwnerTravelSchema(value: unknown): boolean {
+  const schema = asRecord(value);
+  const props = asRecord(schema.properties);
+  const keys = Object.keys(props);
+  return schema.type === "object"
+    && keys.length === 2
+    && keys.includes("signal")
+    && keys.includes("until")
+    && asRecord(props.signal).type === "string"
+    && asRecord(props.until).type === "string";
+}
+
+function ownerFactNoOpPayload(responseSchema: unknown, promptText: string): Record<string, unknown> | undefined {
+  const schema = asRecord(responseSchema);
+  if (schema.type !== "object") return undefined;
+  const props = asRecord(schema.properties);
+  const keys = Object.keys(props);
+  if (keys.length === 0) return undefined;
+  if (keys.every((key) => (key === OWNER_TIMEZONE_EVALUATOR && isOwnerTimezoneSchema(props[key]))
+    || (key === OWNER_TRAVEL_EVALUATOR && isOwnerTravelSchema(props[key])))) {
+    return {
+      ...(OWNER_TIMEZONE_EVALUATOR in props ? { [OWNER_TIMEZONE_EVALUATOR]: { zone: "" } } : {}),
+      ...(OWNER_TRAVEL_EVALUATOR in props ? { [OWNER_TRAVEL_EVALUATOR]: { signal: "none", until: "" } } : {}),
+    };
+  }
+  if (isOwnerTimezoneSchema(schema) && promptText.includes("time zone")) return { zone: "" };
+  if (isOwnerTravelSchema(schema) && promptText.includes("away")) return { signal: "none", until: "" };
+  return undefined;
+}
+
+function evaluatorPromptText(params: LocalModelParams): string | undefined {
+  if (typeof params.prompt === "string" && params.prompt.trim() !== "") return params.prompt;
+  const lastUser = params.messages?.findLast((msg) => msg.role === "user");
+  return typeof lastUser?.content === "string" && lastUser.content.trim() !== "" ? lastUser.content : undefined;
+}
+
+function ownerMessageFromEvaluatorPrompt(promptText: string): string | undefined {
+  const matched = OWNER_MESSAGE_LINE.exec(promptText.trimEnd());
+  if (matched === null) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(matched[1]);
+    return typeof parsed === "string" ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function exactScreenOwnerFacts(params: LocalModelParams, tracker: ExactScreenTurnTracker): LocalGenerateResult | undefined {
+  if (params.responseSchema === undefined) return undefined;
+  const promptText = evaluatorPromptText(params);
+  if (promptText === undefined) return undefined;
+  const payload = ownerFactNoOpPayload(params.responseSchema, promptText);
+  if (payload === undefined) return undefined;
+  const ownerText = ownerMessageFromEvaluatorPrompt(promptText);
+  if (ownerText === undefined) return undefined;
+  const messageId = getTrajectoryContext()?.messageId;
+  const matchedById = typeof messageId === "string" && tracker.ids.has(messageId);
+  const recordedAt = tracker.texts.get(ownerText);
+  const matchedByText = recordedAt !== undefined && Date.now() - recordedAt <= EXACT_SCREEN_OWNER_FACT_TTL_MS;
+  if (!matchedById && !matchedByText) return undefined;
+  return { text: JSON.stringify(payload), toolCalls: [], finishReason: "stop" };
+}
 
 const pendingScreenResult = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
   success: Schema.Literal(true),
@@ -654,8 +756,8 @@ async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | unde
 }
 
 const menuQuestion = /^(?:what|which) menu is (?:open|visible|in front)(?: of (?:this|the|my) (?:[a-z]+ )?(?:preview|screen|view|app))?\??$/iu;
-const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can you see)(?: on (?:this|the|my) screen)?\??$/iu;
-const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:this|the|my) screen)?|what(?: is|['’]s) (?:visible )?on (?:this|the|my) screen)\??$/iu;
+const controlsQuestion = /^(?:what|which) controls (?:are (?:shown|visible)|can you see)(?: on (?:(?:this|the|my) )?screen)?\??$/iu;
+const screenQuestion = /^(?:what (?:do|can) you see(?: on (?:(?:this|the|my) )?screen)?|what(?: is|['’]s) (?:visible )?on (?:(?:this|the|my) )?screen)\??$/iu;
 const unqualifiedQuestion = /^what (?:do|can) you see\??$/iu;
 const controlList = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
 const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
@@ -665,22 +767,76 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["browser-switcher", "Tabs"],
     ["browser-menu", "Browser menu"],
     ["browser-find", "Find in page"],
+    ["browser-library", "Browser library"],
   ])],
-  ["clock", new Map([["clock-alarm-edit", "Edit alarm"]])],
+  ["calendar", new Map([
+    ["calendar-new-event", "New event"],
+    ["calendar-calendars", "Calendars"],
+    ["Calendars", "Calendars"],
+  ])],
+  ["clock", new Map([["clock-alarm-edit", "Edit alarm"], ["clock-alarm-draft", "New alarm"], ["clock-add-city", "Add city"]])],
+  ["phone", new Map([["phone-voicemail-playback", "Voicemail playback"], ["phone-contact-details", "Contact details"]])],
+  ["contacts", new Map([
+    ["contacts-detail", "Contact details"],
+    ["contacts-new", "New contact"],
+    ["contacts-edit", "Edit contact"],
+  ])],
   ["files", new Map([
     ["files-preview-details", "File details"],
     ["files-filter", "Filter files"],
+    ["files-trash", "Trash"],
+    ["files-trash-item", "Trash item"],
+    ["files-trash-empty-review", "Empty Trash"],
+    ["files-trash-delete-review", "Delete permanently"],
+    ["files-selection", "File selection"],
+    ["files-selection-empty", "File selection"],
+    ["files-selection-single", "File selection"],
+    ["files-selection-details", "File details"],
+    ["files-copy-to", "Copy to"],
+    ["files-move-to", "Move to"],
+    ["files-scan-document", "Scan document"],
+    ["files-scan-text", "Scan text"],
+    ["files-scan-searchable-review", "Review text"],
+    ["files-destination-folder-draft", "New folder"],
   ])],
-  ["inbox", new Map([["inbox-list", "Message list"], ["inbox-message", "Message details"]])],
+  ["inbox", new Map([["inbox-list", "Message list"], ["inbox-list-unreachable", "Gmail connection error"], ["inbox-message", "Message details"], ["inbox-search", "Search mail"], ["inbox-attachment", "Attachment"], ["inbox-options", "Mail options"]])],
+  ["messages", new Map([["messages-new", "New message"], ["messages-conversation", "Conversation"], ["messages-attachments", "Attachments"]])],
   ["maps", new Map([
+    ["maps-search", "Map search"],
+    ["maps-credits", "Map credits"],
     ["maps-place", "Place details"],
     ["maps-place-name", "Rename place"],
     ["maps-directions", "Directions"],
   ])],
+  ["notes", new Map([
+    ["notes-options", "Notes options"],
+    ["notes-editor-actions", "Note actions"],
+    ["notes-detail-actions", "Note actions"],
+    ["notes-checklist-draft", "Checklist"],
+    ["notes-share", "Share"],
+    ["notes-voice-note", "Voice note"],
+    ["notes-voice-playback", "Voice note"],
+    ["notes-voice-transcribing", "Voice transcription"],
+    ["notes-voice-transcript-review", "Review transcript"],
+    ["notes-selection-empty", "Select notes"],
+    ["notes-selection", "Select notes"],
+    ["notes-folder-rename", "Rename folder"],
+    ["notes-previous-list", "Previous notes"],
+    ["notes-previous-note", "Previous note"],
+    ["notes-trash", "Recently deleted"],
+  ])],
   ["photos", new Map([
     ["photos-crop", "Crop photo"],
+    ["photos-clip-viewer", "Video"],
+    ["photos-clip-editor", "Edit video"],
     ["photos-albums-tools", "Photos tools"],
+    ["photos-album-tools", "Photos tools"],
+    ["photos-selection-tools", "Photos tools"],
+    ["photos-selection", "Select items"],
+    ["photos-selected-items", "Select items"],
+    ["photos-add-to-album", "Add to album"],
     ["photos-new-album", "New album"],
+    ["photos-rename-album", "Rename album"],
     ["photos-photo-info", "Photo info"],
     ["photos-video-info", "Video info"],
   ])],
@@ -688,12 +844,46 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["settings-sound", "Sound"],
     ["settings-battery", "Battery"],
     ["settings-notifications", "Notifications"],
+    ["settings-display", "Display"],
+    ["settings-network", "Network"],
+    ["settings-privacy-notifications", "Notifications"],
+    ["settings-privacy", "Privacy"],
+    ["settings-privacy-calendar", "Calendar"],
+    ["settings-privacy-inbox", "Inbox"],
     ["settings-activity", "Agent activity"],
     ["settings-app-permissions", "App permissions"],
+    ["settings-os-themes", "Themes & navigation"],
+    ["settings-os-notifications", "Notifications"],
+    ["settings-os-phone-use", "Phone Use"],
+    ["settings-os-focus-preview", "Preview: Focus Mode"],
+    ["settings-os-recording-preview", "Preview: Recording Mode"],
+    ["settings-os-sandboxed-play", "Sandboxed Play"],
+  ])],
+  ["slack", new Map([["slack-thread", "Thread"]])],
+  ["telegram", new Map([
+    ["telegram-chat", "Chat"],
+    ["telegram-chat-options", "Chat options"],
+    ["telegram-chat-search", "Search in chat"],
+    ["telegram-new-chat", "New chat"],
+    ["telegram-profile", "Profile"],
+    ["telegram-file", "File"],
+  ])],
+  ["wallet", new Map([
+    ["wallet-sections", "Wallet sections"],
+    ["wallet-add-pass", "Add to Passes"],
   ])],
   ["workflows", new Map([
+    ["workflows-digests", "Scheduled digests"],
+    ["workflows-digest-draft", "Schedule digest"],
     ["workflows-run-details", "Run details"],
     ["workflows-run-history", "Run history"],
+    ["workflows-clock-alarms", "Clock alarms"],
+    ["workflows-filters", "Filter workflows"],
+    ["workflows-step-input-options", "Input from"],
+    ["workflows-step-operation-options", "Step"],
+    ["workflows-save-review", "Review workflow"],
+    ["workflows-generated-draft", "Generated workflow draft"],
+    ["workflows-drafting", "Drafting workflow"],
   ])],
 ]);
 
@@ -703,11 +893,23 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
   const panel = title === screen.text ? title : undefined;
   const fileMenu = screen.view === "files" && screen.layer === "files-preview-options" ? "File actions" : undefined;
   if (askingMenu) {
-    const menu = panel === "Browser menu" || panel === "Photos tools" ? panel : fileMenu;
+    const menu = panel === "Browser menu" || panel === "Photos tools" || panel === "Chat options"
+      || panel === "Notes options" || panel === "Note actions" ? panel : fileMenu;
     return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   }
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
-  const labels = screen.controls.map(({ label, disabled }) => disabled ? `${label} (disabled)` : label);
+  const phoneUse = panel === "Phone Use" && screen.layer === "settings-os-phone-use";
+  const sandboxedPlay = panel === "Sandboxed Play" && screen.layer === "settings-os-sandboxed-play";
+  const notifications = panel === "Notifications" && screen.layer === "settings-os-notifications";
+  const labels = screen.controls.map(({ label, role, value, disabled }) => {
+    const state = (notifications || phoneUse) && role === "toggle" && (value === "on" || value === "off") ? value
+      : ((panel === "Themes & navigation" || notifications || phoneUse) && role === "option"
+        || panel === "Wallet sections" && role === "tab") ? value === "selected" ? "selected" : "not selected" : undefined;
+    if (!disabled) return state === undefined ? label : `${label} (${state})`;
+    if (sandboxedPlay && (label === "Installing…" || label === "Installed in /data/app")) return label;
+    if (phoneUse || sandboxedPlay) return `${label} (${state === undefined ? "" : `${state}, `}owner control)`;
+    return `${label} (disabled)`;
+  });
   const scene = album ? "A photo album is open in Photos."
     : fileMenu === undefined ? `The current view is ${view}.` : `I can see the ${fileMenu} menu in ${view}.`;
   const listed = labels.length > 0 ? `I can see ${controlList.format(labels)}.` : undefined;
@@ -716,7 +918,9 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
   return screen.truncated ? `${visible} The screen description is partial.` : visible;
 }
 
-async function exactScreenRead(params: LocalModelParams, runtime: IAgentRuntime | undefined): Promise<LocalGenerateResult | undefined> {
+async function exactScreenRead(
+  params: LocalModelParams, runtime: IAgentRuntime | undefined, tracker: ExactScreenTurnTracker,
+): Promise<LocalGenerateResult | undefined> {
   if (runtime === undefined || params.responseSchema !== undefined
     || (params.toolChoice !== undefined && params.toolChoice !== "auto" && params.toolChoice !== "none")) return undefined;
   const request = ownerPrefix(params.messages?.at(-1));
@@ -730,6 +934,7 @@ async function exactScreenRead(params: LocalModelParams, runtime: IAgentRuntime 
   if (unqualifiedQuestion.test(request) && (browserPage !== undefined || reviewedEmail !== undefined
     || useSelectedVoiceNoteTranscript === true || message.content.inReplyTo !== undefined
     || (screen === undefined && observation === undefined && asRecord(message.content.metadata).screen === undefined))) return undefined;
+  recordExactScreenTurn(tracker, message.id, request);
   const text = screen === undefined ? "The current screen description is unavailable." : sharedScreenText(screen, askingMenu);
   return { text: `[answer] ${text}`, toolCalls: [], finishReason: "stop" };
 }
@@ -783,7 +988,11 @@ async function completeExactScreenTool(
 
 /** Offers one exact owner command through the SDK's planner, leaving the live device to admit and settle it. */
 async function exactScreenTool(
-  params: LocalModelParams, tools: readonly LocalWireTool[], runtime: IAgentRuntime | undefined, calls: WeakMap<DeviceTurn, ExactScreenCall>,
+  params: LocalModelParams,
+  tools: readonly LocalWireTool[],
+  runtime: IAgentRuntime | undefined,
+  calls: WeakMap<DeviceTurn, ExactScreenCall>,
+  tracker: ExactScreenTurnTracker,
 ): Promise<LocalGenerateResult | undefined> {
   if (runtime === undefined || params.toolChoice !== "auto" || params.responseSchema !== undefined) return undefined;
   const proposals = tools.filter((tool) => tool.function.name === PROPOSE_DEVICE_ACTION);
@@ -800,6 +1009,7 @@ async function exactScreenTool(
   if (operation?.type !== command.type || operation.label !== command.label) return undefined;
   const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
   calls.set(turn, { id, operation });
+  recordExactScreenTurn(tracker, turn.message.id, typeof turn.message.content.text === "string" ? turn.message.content.text : request);
   return {
     text: "", finishReason: "tool_calls",
     toolCalls: [{ id, name: PROPOSE_DEVICE_ACTION, arguments: { cue: "", operation } }],
@@ -824,6 +1034,87 @@ function localUdsMessagesFor(
   ];
 }
 
+function compactScreenBranch(type: NamedScreenOperation["type"]): Record<string, unknown> {
+  const properties: Record<string, unknown> = {
+    type: { type: "string", enum: [type] },
+    label: { type: "string" },
+  };
+  const required = type === "screen_fill" ? ["type", "label", "value"] : ["type", "label"];
+  if (type === "screen_fill") properties.value = { type: "string" };
+  return { type: "object", additionalProperties: false, required, properties };
+}
+
+function proposalOperationTypes(operation: Record<string, unknown>): readonly string[] {
+  const branches = Array.isArray(operation.anyOf)
+    ? operation.anyOf
+    : Array.isArray(operation.oneOf)
+      ? operation.oneOf
+      : [];
+  const seen = new Set<string>();
+  for (const branch of branches) {
+    const typeSchema = asRecord(asRecord(asRecord(branch).properties).type);
+    if (typeof typeSchema.const === "string" && typeSchema.const !== "") {
+      seen.add(typeSchema.const);
+    }
+    if (Array.isArray(typeSchema.enum)) {
+      for (const item of typeSchema.enum) {
+        if (typeof item === "string" && item !== "") seen.add(item);
+      }
+    }
+  }
+  return [...seen];
+}
+
+function compactLocalProposalParameters(tool: LocalWireTool, maxToolChars: number): Record<string, unknown> | undefined {
+  if (tool.function.name !== PROPOSE_DEVICE_ACTION) return undefined;
+  const paramsRec = asRecord(tool.function.parameters);
+  const props = asRecord(paramsRec.properties);
+  const opSchema = asRecord(props.operation);
+  if (!Array.isArray(opSchema.anyOf) && !Array.isArray(opSchema.oneOf)) return undefined;
+
+  const fits = (parameters: Record<string, unknown>) =>
+    JSON.stringify({ ...tool, function: { ...tool.function, parameters } }).length <= maxToolChars;
+
+  const screenBranches: Record<string, unknown>[] = [];
+  if (offersNamedScreenAction(tool, "screen_press")) screenBranches.push(compactScreenBranch("screen_press"));
+  if (offersNamedScreenAction(tool, "screen_fill")) screenBranches.push(compactScreenBranch("screen_fill"));
+  if (screenBranches.length > 0) {
+    const screenOnly: Record<string, unknown> = {
+      type: "object",
+      required: ["cue", "operation"],
+      properties: {
+        cue: { type: "string" },
+        operation: { anyOf: screenBranches },
+      },
+    };
+    if (fits(screenOnly)) return screenOnly;
+  }
+
+  const requiredFields = Array.isArray(paramsRec.required)
+    ? paramsRec.required.filter((item): item is string => typeof item === "string")
+    : [];
+  const hasCue = props.cue !== undefined;
+  const buildCompact = (opTypes: readonly string[]): Record<string, unknown> => ({
+    type: "object",
+    ...(requiredFields.length > 0 ? { required: requiredFields } : {}),
+    properties: {
+      ...(hasCue ? { cue: { type: "string" } } : {}),
+      operation: opTypes.length > 0
+        ? { type: "object", required: ["type"], properties: { type: { type: "string", enum: opTypes } } }
+        : { type: "object", required: ["type"], properties: { type: { type: "string" } } },
+    },
+  });
+
+  const keptTypes: string[] = [];
+  for (const opType of proposalOperationTypes(opSchema)) {
+    const next = [...keptTypes, opType];
+    if (!fits(buildCompact(next))) break;
+    keptTypes.push(opType);
+  }
+  const compact = buildCompact(keptTypes);
+  return fits(compact) ? compact : undefined;
+}
+
 function compactLocalUdsTools(tools: readonly LocalWireTool[]): readonly LocalWireTool[] {
   const screenProposal = tools.find((tool) => offersNamedScreenAction(tool));
   if (screenProposal === undefined && JSON.stringify(tools).length <= MAX_LOCAL_TOOLS_CHARS) return tools;
@@ -839,10 +1130,20 @@ function compactLocalUdsTools(tools: readonly LocalWireTool[]): readonly LocalWi
       ...tool,
       function: { ...tool.function, ...(description === undefined ? {} : { description }) },
     };
-    const serializedLen = JSON.stringify(slim).length + 1;
-    if (out.length > 0 && chars + serializedLen > MAX_LOCAL_TOOLS_CHARS) continue;
-    out.push(slim);
-    chars += serializedLen;
+    const sep = out.length > 0 ? 1 : 0;
+    const remaining = MAX_LOCAL_TOOLS_CHARS - chars - sep;
+    let candidate = slim;
+    let serializedLen = JSON.stringify(candidate).length;
+    if (serializedLen > remaining) {
+      const compactedParams = compactLocalProposalParameters(candidate, remaining);
+      if (compactedParams !== undefined) {
+        candidate = { ...candidate, function: { ...candidate.function, parameters: compactedParams } };
+        serializedLen = JSON.stringify(candidate).length;
+      }
+    }
+    if (serializedLen > remaining) continue;
+    out.push(candidate);
+    chars += sep + serializedLen;
   }
   return out;
 }
@@ -898,6 +1199,7 @@ export class AlphaLocalLlmController {
   private readonly socketPath: string | undefined;
   private readonly loopbackUrl: string | undefined;
   private readonly exactScreenCalls = new WeakMap<DeviceTurn, ExactScreenCall>();
+  private readonly exactScreenTurns: ExactScreenTurnTracker = { ids: new Set(), texts: new Map() };
   private currentMode: LocalAiMode;
   private currentModelId: string;
   private currentStatus: "idle" | "ready" | "failed";
@@ -1055,6 +1357,16 @@ export class AlphaLocalLlmController {
       throw new Error("Local LLM mode is inactive");
     }
     const params = asRecord(rawParams) as LocalModelParams;
+    const wantsResult = (params.tools?.length ?? 0) > 0
+      || (typeof params.toolChoice === "object" && params.toolChoice !== null)
+      || params.responseSchema !== undefined;
+    if (params.providerOptions?.eliza?.warmUp === true && this.socketPath !== undefined) {
+      const reply = await this.udsExchange({ id: randomUUID(), op: "load", modelId: this.currentModelId }, params.signal);
+      if (reply.ok !== true) {
+        throw new Error(readString(reply, "error") ?? "Local model warm-up failed");
+      }
+      return wantsResult ? { text: "", toolCalls: [], finishReason: "stop" } : "";
+    }
     const describeForTurn = this.socketPath === undefined
       ? undefined
       : async (imageBase64: string, prompt: string): Promise<string> => {
@@ -1071,14 +1383,12 @@ export class AlphaLocalLlmController {
     const availableTools = params.toolChoice === "none" ? [] : wireToolsOf(params);
     const tools = this.socketPath === undefined ? availableTools : compactLocalUdsTools(availableTools);
     const allowedToolNames = new Set(tools.map((tool) => tool.function.name));
-    const wantsResult = (params.tools?.length ?? 0) > 0
-      || (typeof params.toolChoice === "object" && params.toolChoice !== null)
-      || params.responseSchema !== undefined;
 
     const rawResult = this.socketPath !== undefined
-      ? await completeExactScreenTool(params, runtime, this.exactScreenCalls)
-        ?? await exactScreenRead(params, runtime)
-        ?? await exactScreenTool(params, tools, runtime, this.exactScreenCalls)
+      ? exactScreenOwnerFacts(params, this.exactScreenTurns)
+        ?? await completeExactScreenTool(params, runtime, this.exactScreenCalls)
+        ?? await exactScreenRead(params, runtime, this.exactScreenTurns)
+        ?? await exactScreenTool(params, tools, runtime, this.exactScreenCalls, this.exactScreenTurns)
         ?? await this.generateOverUds(messages, tools, allowedToolNames, params)
       : this.loopbackUrl !== undefined
         ? await this.generateOverLoopbackHttp(messages, tools, allowedToolNames, params)
@@ -1115,22 +1425,26 @@ export class AlphaLocalLlmController {
       ...(params.temperature === undefined ? {} : { temperature: params.temperature }),
     };
 
+    if (params.signal?.aborted) {
+      return Promise.reject(new Error("The local model call was aborted"));
+    }
+
     return new Promise<LocalGenerateResult>((resolve, reject) => {
       const conn = net.createConnection(socket);
       let buffer = "";
       let accumulated = "";
       let settled = false;
+      let requestSent = false;
 
       const onAbort = () => {
         if (settled) return;
         settled = true;
         conn.destroy();
+        if (requestSent) {
+          this.sendCancelOverUds(reqId);
+        }
         reject(new Error("The local model call was aborted"));
       };
-      if (params.signal?.aborted) {
-        onAbort();
-        return;
-      }
       params.signal?.addEventListener("abort", onAbort, { once: true });
 
       const finish = (fn: () => void) => {
@@ -1188,6 +1502,8 @@ export class AlphaLocalLlmController {
       let queue = Promise.resolve();
       conn.setEncoding("utf8");
       conn.on("connect", () => {
+        if (settled) return;
+        requestSent = true;
         conn.write(`${JSON.stringify(request)}\n`);
       });
       conn.on("data", (chunk: string) => {
@@ -1436,6 +1752,29 @@ export class AlphaLocalLlmController {
     const text = readString(reply, "text");
     if (text === undefined) throw new Error("Local vision returned empty description");
     return text;
+  }
+
+  private sendCancelOverUds(targetId: string): void {
+    const socket = this.socketPath;
+    if (socket === undefined) return;
+    const cancelConn = net.createConnection(socket);
+    let finished = false;
+    const close = () => {
+      if (finished) return;
+      finished = true;
+      cancelConn.destroy();
+    };
+    cancelConn.unref();
+    cancelConn.setEncoding("utf8");
+    cancelConn.on("connect", () => {
+      cancelConn.end(`${JSON.stringify({ id: randomUUID(), op: "cancel", targetId })}\n`);
+    });
+    cancelConn.on("data", (chunk: string) => {
+      if (chunk.includes("\n")) close();
+    });
+    cancelConn.on("end", close);
+    cancelConn.on("error", close);
+    cancelConn.on("close", close);
   }
 
   private udsExchange(frame: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {

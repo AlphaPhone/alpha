@@ -12,20 +12,26 @@ import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import android.net.Uri;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -44,6 +50,8 @@ public final class AlphaPlayBridge {
     public static final int TRANSACTION_INSTALL_PACKAGE = IBinder.FIRST_CALL_TRANSACTION;
 
     private static final long BIND_TIMEOUT_MS = 10_000L;
+    private static final long MAX_MANIFEST_BYTES = 256L * 1024L;
+    private static final int HASH_BUFFER_BYTES = 8 * 1024;
 
     /** Port querying installed package metadata and AOSP GmsCompat readiness. */
     public interface PackageInspector {
@@ -82,16 +90,20 @@ public final class AlphaPlayBridge {
 
     private final PackageInspector inspector;
     private final InstallerGateway gateway;
+    private final AtomicBoolean operationInFlight = new AtomicBoolean(false);
 
     /** Constructs a bridge backed by live Android {@link PackageManager} and {@code AlphaPlayInstaller}. */
     public AlphaPlayBridge(Context context) {
-        this(new AndroidPackageInspector(context.getApplicationContext()), new AndroidInstallerGateway(context.getApplicationContext()));
+        this(
+            new AndroidPackageInspector(Objects.requireNonNull(context, "context").getApplicationContext()),
+            new AndroidInstallerGateway(context.getApplicationContext())
+        );
     }
 
     /** Constructs a bridge with explicit ports for deterministic JVM unit verification. */
     public AlphaPlayBridge(PackageInspector inspector, InstallerGateway gateway) {
-        this.inspector = inspector;
-        this.gateway = gateway;
+        this.inspector = Objects.requireNonNull(inspector, "inspector");
+        this.gateway = Objects.requireNonNull(gateway, "gateway");
     }
 
     /** Audits current GmsCompat readiness, package installation status, and zero-priv-app isolation. */
@@ -125,9 +137,12 @@ public final class AlphaPlayBridge {
                 current
             );
         }
-        if (current.googlePrivAppGrants() > 0 || !current.sandboxedInDataApp()) {
+        if (current.googlePrivAppGrants() > 0 || !current.sandboxedInDataApp() || !current.signersVerified()) {
             return serializeOutcome(
-                SandboxedPlayPolicy.ValidationOutcome.fail("PRIVILEGED_GRANT_DETECTED", "Privileged Google grant detected"),
+                SandboxedPlayPolicy.ValidationOutcome.fail(
+                    current.failureCode().isEmpty() ? "PRIVILEGED_GRANT_DETECTED" : current.failureCode(),
+                    current.failureMessage().isEmpty() ? "Sandbox preconditions not met" : current.failureMessage()
+                ),
                 current
             );
         }
@@ -145,49 +160,65 @@ public final class AlphaPlayBridge {
      * package required in GSF -> GMS -> Play Store order and zero privileged grants exist.
      */
     public JSONObject installPackage(String packageName, JSONObject manifestJson) throws JSONException {
-        SandboxedPlayPolicy.SandboxAudit before = audit();
-        if (!before.gmsCompatReady() || before.googlePrivAppGrants() > 0 || !before.sandboxedInDataApp()) {
+        if (!operationInFlight.compareAndSet(false, true)) {
             return serializeOutcome(
                 SandboxedPlayPolicy.ValidationOutcome.fail(
-                    before.failureCode().isEmpty() ? "SANDBOX_PRECONDITION_FAILED" : before.failureCode(),
-                    before.failureMessage().isEmpty() ? "Sandbox preconditions not met" : before.failureMessage()
+                    "OPERATION_IN_PROGRESS",
+                    "Another Sandboxed Google Play operation is already running"
                 ),
-                before
+                audit()
             );
         }
-        SandboxedPlayPolicy.InstallManifestSpec manifest = resolveManifest(manifestJson);
-        SandboxedPlayPolicy.ValidationOutcome manifestCheck = SandboxedPlayPolicy.validateManifest(manifest);
-        if (!manifestCheck.ok()) {
-            return serializeOutcome(manifestCheck, before);
+        try {
+            SandboxedPlayPolicy.SandboxAudit before = audit();
+            if (!before.gmsCompatReady()
+                || before.googlePrivAppGrants() > 0
+                || !before.sandboxedInDataApp()
+                || !before.signersVerified()) {
+                return serializeOutcome(
+                    SandboxedPlayPolicy.ValidationOutcome.fail(
+                        before.failureCode().isEmpty() ? "SANDBOX_PRECONDITION_FAILED" : before.failureCode(),
+                        before.failureMessage().isEmpty() ? "Sandbox preconditions not met" : before.failureMessage()
+                    ),
+                    before
+                );
+            }
+            SandboxedPlayPolicy.InstallManifestSpec manifest = resolveManifest(manifestJson);
+            SandboxedPlayPolicy.ValidationOutcome manifestCheck = SandboxedPlayPolicy.validateManifest(manifest);
+            if (!manifestCheck.ok()) {
+                return serializeOutcome(manifestCheck, before);
+            }
+            Set<String> alreadyInstalled = installedPackageSet(before);
+            SandboxedPlayPolicy.ValidationOutcome orderCheck =
+                SandboxedPlayPolicy.validateStepOrder(packageName, alreadyInstalled);
+            if (!orderCheck.ok()) {
+                return serializeOutcome(orderCheck, before);
+            }
+            SandboxedPlayPolicy.ManifestPackageSpec targetEntry = findEntry(manifest, packageName);
+            if (targetEntry == null) {
+                return serializeOutcome(
+                    SandboxedPlayPolicy.ValidationOutcome.fail("UNKNOWN_PACKAGE", "Package missing from manifest"),
+                    before
+                );
+            }
+            SandboxedPlayPolicy.ValidationOutcome commitOutcome = gateway.installPackage(targetEntry);
+            SandboxedPlayPolicy.SandboxAudit after = audit();
+            if (!commitOutcome.ok()) {
+                return serializeOutcome(commitOutcome, after);
+            }
+            if (after.googlePrivAppGrants() > 0 || !after.sandboxedInDataApp() || !after.signersVerified()) {
+                return serializeOutcome(
+                    SandboxedPlayPolicy.ValidationOutcome.fail(
+                        after.failureCode().isEmpty() ? "PRIVILEGED_GRANT_DETECTED" : after.failureCode(),
+                        after.failureMessage().isEmpty() ? "Post-install sandbox audit failed" : after.failureMessage()
+                    ),
+                    after
+                );
+            }
+            return serializeOutcome(SandboxedPlayPolicy.ValidationOutcome.pass(), after);
+        } finally {
+            operationInFlight.set(false);
         }
-        Set<String> alreadyInstalled = installedPackageSet(before);
-        SandboxedPlayPolicy.ValidationOutcome orderCheck =
-            SandboxedPlayPolicy.validateStepOrder(packageName, alreadyInstalled);
-        if (!orderCheck.ok()) {
-            return serializeOutcome(orderCheck, before);
-        }
-        SandboxedPlayPolicy.ManifestPackageSpec targetEntry = findEntry(manifest, packageName);
-        if (targetEntry == null) {
-            return serializeOutcome(
-                SandboxedPlayPolicy.ValidationOutcome.fail("UNKNOWN_PACKAGE", "Package missing from manifest"),
-                before
-            );
-        }
-        SandboxedPlayPolicy.ValidationOutcome commitOutcome = gateway.installPackage(targetEntry);
-        SandboxedPlayPolicy.SandboxAudit after = audit();
-        if (!commitOutcome.ok()) {
-            return serializeOutcome(commitOutcome, after);
-        }
-        if (after.googlePrivAppGrants() > 0 || !after.sandboxedInDataApp() || !after.signersVerified()) {
-            return serializeOutcome(
-                SandboxedPlayPolicy.ValidationOutcome.fail(
-                    after.failureCode().isEmpty() ? "PRIVILEGED_GRANT_DETECTED" : after.failureCode(),
-                    after.failureMessage().isEmpty() ? "Post-install sandbox audit failed" : after.failureMessage()
-                ),
-                after
-            );
-        }
-        return serializeOutcome(SandboxedPlayPolicy.ValidationOutcome.pass(), after);
     }
 
     /**
@@ -195,104 +226,133 @@ public final class AlphaPlayBridge {
      * {@code verifying -> installing_gsf -> installing_gms -> installing_store -> installed | failed}.
      */
     public JSONObject installSuite(JSONObject manifestJson, ProgressListener listener) throws JSONException {
-        notifyProgress(listener, "verifying", "", "");
-        SandboxedPlayPolicy.SandboxAudit before = audit();
-        if (!before.gmsCompatReady()) {
-            String code = before.failureCode().isEmpty() ? "GMS_COMPAT_MISSING" : before.failureCode();
-            notifyProgress(listener, "failed", "", code);
+        if (!operationInFlight.compareAndSet(false, true)) {
+            notifyProgress(listener, "failed", "", "OPERATION_IN_PROGRESS");
             return serializeOutcome(
-                SandboxedPlayPolicy.ValidationOutcome.fail(code, before.failureMessage()),
-                before
+                SandboxedPlayPolicy.ValidationOutcome.fail(
+                    "OPERATION_IN_PROGRESS",
+                    "Another Sandboxed Google Play operation is already running"
+                ),
+                audit()
             );
         }
-        if (before.googlePrivAppGrants() > 0 || !before.sandboxedInDataApp()) {
-            notifyProgress(listener, "failed", "", "PRIVILEGED_GRANT_DETECTED");
-            return serializeOutcome(
-                SandboxedPlayPolicy.ValidationOutcome.fail("PRIVILEGED_GRANT_DETECTED", "Privileged Google grant detected"),
-                before
-            );
-        }
-        SandboxedPlayPolicy.InstallManifestSpec manifest = resolveManifest(manifestJson);
-        SandboxedPlayPolicy.ValidationOutcome manifestCheck = SandboxedPlayPolicy.validateManifest(manifest);
-        if (!manifestCheck.ok()) {
-            notifyProgress(listener, "failed", "", manifestCheck.failureCode());
-            return serializeOutcome(manifestCheck, before);
-        }
-        SandboxedPlayPolicy.ValidationOutcome verified = gateway.verifyRelease(manifest);
-        if (!verified.ok()) {
-            notifyProgress(listener, "failed", "", verified.failureCode());
-            return serializeOutcome(verified, before);
-        }
-        Set<String> completed = new HashSet<>();
-        for (SandboxedPlayPolicy.ManifestPackageSpec entry : manifest.entries()) {
-            SandboxedPlayPolicy.ValidationOutcome orderCheck =
-                SandboxedPlayPolicy.validateStepOrder(entry.packageName(), completed);
-            if (!orderCheck.ok()) {
-                notifyProgress(listener, "failed", entry.packageName(), orderCheck.failureCode());
-                return serializeOutcome(orderCheck, audit());
-            }
-            notifyProgress(listener, phaseForPackage(entry.packageName()), entry.packageName(), "");
-            SandboxedPlayPolicy.ValidationOutcome stepResult = gateway.installPackage(entry);
-            SandboxedPlayPolicy.SandboxAudit stepAudit = audit();
-            if (!stepResult.ok()) {
-                notifyProgress(listener, "failed", entry.packageName(), stepResult.failureCode());
-                return serializeOutcome(stepResult, stepAudit);
-            }
-            if (stepAudit.googlePrivAppGrants() > 0 || !stepAudit.sandboxedInDataApp() || !stepAudit.signersVerified()) {
-                String code = stepAudit.failureCode().isEmpty() ? "PRIVILEGED_GRANT_DETECTED" : stepAudit.failureCode();
-                notifyProgress(listener, "failed", entry.packageName(), code);
+        try {
+            notifyProgress(listener, "verifying", "", "");
+            SandboxedPlayPolicy.SandboxAudit before = audit();
+            if (!before.gmsCompatReady()) {
+                String code = before.failureCode().isEmpty() ? "GMS_COMPAT_MISSING" : before.failureCode();
+                notifyProgress(listener, "failed", "", code);
                 return serializeOutcome(
-                    SandboxedPlayPolicy.ValidationOutcome.fail(code, stepAudit.failureMessage()),
-                    stepAudit
+                    SandboxedPlayPolicy.ValidationOutcome.fail(code, before.failureMessage()),
+                    before
                 );
             }
-            completed.add(entry.packageName());
+            if (before.googlePrivAppGrants() > 0 || !before.sandboxedInDataApp() || !before.signersVerified()) {
+                String code = before.failureCode().isEmpty() ? "PRIVILEGED_GRANT_DETECTED" : before.failureCode();
+                String msg = before.failureMessage().isEmpty() ? "Sandbox preconditions not met" : before.failureMessage();
+                notifyProgress(listener, "failed", "", code);
+                return serializeOutcome(
+                    SandboxedPlayPolicy.ValidationOutcome.fail(code, msg),
+                    before
+                );
+            }
+            SandboxedPlayPolicy.InstallManifestSpec manifest = resolveManifest(manifestJson);
+            SandboxedPlayPolicy.ValidationOutcome manifestCheck = SandboxedPlayPolicy.validateManifest(manifest);
+            if (!manifestCheck.ok()) {
+                notifyProgress(listener, "failed", "", manifestCheck.failureCode());
+                return serializeOutcome(manifestCheck, before);
+            }
+            SandboxedPlayPolicy.ValidationOutcome verified = gateway.verifyRelease(manifest);
+            if (!verified.ok()) {
+                notifyProgress(listener, "failed", "", verified.failureCode());
+                return serializeOutcome(verified, before);
+            }
+            Set<String> completed = new HashSet<>();
+            for (SandboxedPlayPolicy.ManifestPackageSpec entry : manifest.entries()) {
+                SandboxedPlayPolicy.ValidationOutcome orderCheck =
+                    SandboxedPlayPolicy.validateStepOrder(entry.packageName(), completed);
+                if (!orderCheck.ok()) {
+                    notifyProgress(listener, "failed", entry.packageName(), orderCheck.failureCode());
+                    return serializeOutcome(orderCheck, audit());
+                }
+                notifyProgress(listener, phaseForPackage(entry.packageName()), entry.packageName(), "");
+                SandboxedPlayPolicy.ValidationOutcome stepResult = gateway.installPackage(entry);
+                SandboxedPlayPolicy.SandboxAudit stepAudit = audit();
+                if (!stepResult.ok()) {
+                    notifyProgress(listener, "failed", entry.packageName(), stepResult.failureCode());
+                    return serializeOutcome(stepResult, stepAudit);
+                }
+                if (stepAudit.googlePrivAppGrants() > 0 || !stepAudit.sandboxedInDataApp() || !stepAudit.signersVerified()) {
+                    String code = stepAudit.failureCode().isEmpty() ? "PRIVILEGED_GRANT_DETECTED" : stepAudit.failureCode();
+                    notifyProgress(listener, "failed", entry.packageName(), code);
+                    return serializeOutcome(
+                        SandboxedPlayPolicy.ValidationOutcome.fail(code, stepAudit.failureMessage()),
+                        stepAudit
+                    );
+                }
+                completed.add(entry.packageName());
+            }
+            SandboxedPlayPolicy.SandboxAudit finalAudit = audit();
+            if (!"installed".equals(finalAudit.phase())) {
+                String code = finalAudit.failureCode().isEmpty() ? "POST_INSTALL_INCOMPLETE" : finalAudit.failureCode();
+                notifyProgress(listener, "failed", "", code);
+                return serializeOutcome(
+                    SandboxedPlayPolicy.ValidationOutcome.fail(code, "Final sandbox audit did not confirm installed state"),
+                    finalAudit
+                );
+            }
+            notifyProgress(listener, "installed", "", "");
+            return serializeOutcome(SandboxedPlayPolicy.ValidationOutcome.pass(), finalAudit);
+        } finally {
+            operationInFlight.set(false);
         }
-        SandboxedPlayPolicy.SandboxAudit finalAudit = audit();
-        if (!"installed".equals(finalAudit.phase())) {
-            String code = finalAudit.failureCode().isEmpty() ? "POST_INSTALL_INCOMPLETE" : finalAudit.failureCode();
-            notifyProgress(listener, "failed", "", code);
-            return serializeOutcome(
-                SandboxedPlayPolicy.ValidationOutcome.fail(code, "Final sandbox audit did not confirm installed state"),
-                finalAudit
-            );
-        }
-        notifyProgress(listener, "installed", "", "");
-        return serializeOutcome(SandboxedPlayPolicy.ValidationOutcome.pass(), finalAudit);
     }
 
     /** Uninstalls sandboxed Google Play packages in reverse dependency order, refusing any privileged package. */
     public JSONObject uninstallSuite() throws JSONException {
-        SandboxedPlayPolicy.SandboxAudit before = audit();
-        if (before.googlePrivAppGrants() > 0) {
+        if (!operationInFlight.compareAndSet(false, true)) {
             return serializeOutcome(
                 SandboxedPlayPolicy.ValidationOutcome.fail(
-                    "PRIVILEGED_GRANT_DETECTED",
-                    "Refusing to remove privileged system Google packages"
+                    "OPERATION_IN_PROGRESS",
+                    "Another Sandboxed Google Play operation is already running"
                 ),
-                before
+                audit()
             );
         }
-        for (String pkg : SandboxedPlayPolicy.REQUIRED_UNINSTALL_ORDER) {
-            SandboxedPlayPolicy.PackageInspection inspection = inspector.inspect(pkg);
-            if (!inspection.installed()) {
-                continue;
-            }
-            if (!inspection.isSandboxedUserApp()) {
+        try {
+            SandboxedPlayPolicy.SandboxAudit before = audit();
+            if (before.googlePrivAppGrants() > 0) {
                 return serializeOutcome(
                     SandboxedPlayPolicy.ValidationOutcome.fail(
                         "PRIVILEGED_GRANT_DETECTED",
-                        "Refusing to remove non-sandboxed package: " + pkg
+                        "Refusing to remove privileged system Google packages"
                     ),
-                    audit()
+                    before
                 );
             }
-            SandboxedPlayPolicy.ValidationOutcome removed = gateway.uninstallPackage(pkg);
-            if (!removed.ok()) {
-                return serializeOutcome(removed, audit());
+            for (String pkg : SandboxedPlayPolicy.REQUIRED_UNINSTALL_ORDER) {
+                SandboxedPlayPolicy.PackageInspection inspection = inspector.inspect(pkg);
+                if (!inspection.installed()) {
+                    continue;
+                }
+                if (!inspection.isSandboxedUserApp()) {
+                    return serializeOutcome(
+                        SandboxedPlayPolicy.ValidationOutcome.fail(
+                            "PRIVILEGED_GRANT_DETECTED",
+                            "Refusing to remove non-sandboxed package: " + pkg
+                        ),
+                        audit()
+                    );
+                }
+                SandboxedPlayPolicy.ValidationOutcome removed = gateway.uninstallPackage(pkg);
+                if (!removed.ok()) {
+                    return serializeOutcome(removed, audit());
+                }
             }
+            return serializeOutcome(SandboxedPlayPolicy.ValidationOutcome.pass(), audit());
+        } finally {
+            operationInFlight.set(false);
         }
-        return serializeOutcome(SandboxedPlayPolicy.ValidationOutcome.pass(), audit());
     }
 
     /**
@@ -300,10 +360,7 @@ public final class AlphaPlayBridge {
      * symlinks, or missing regular files.
      */
     public static Path resolveStagedApkPath(Path stagingDir, String apkFileName) {
-        if (stagingDir == null || apkFileName == null || apkFileName.isBlank()) {
-            return null;
-        }
-        if (apkFileName.contains("/") || apkFileName.contains("\\") || apkFileName.contains("..")) {
+        if (stagingDir == null || !SandboxedPlayPolicy.isSafeApkFileName(apkFileName)) {
             return null;
         }
         Path normalizedRoot = stagingDir.toAbsolutePath().normalize();
@@ -317,7 +374,89 @@ public final class AlphaPlayBridge {
         if (!Files.isRegularFile(candidate) || Files.isSymbolicLink(candidate)) {
             return null;
         }
-        return candidate;
+        try {
+            Path realRoot = normalizedRoot.toRealPath();
+            Path realCandidate = candidate.toRealPath();
+            if (!realCandidate.startsWith(realRoot) || realCandidate.equals(realRoot)) {
+                return null;
+            }
+            return candidate;
+        } catch (IOException unreadable) {
+            return null;
+        }
+    }
+
+    /** Verifies every staged APK declared in {@code manifest} for path safety, exact size, and SHA-256 integrity. */
+    public static SandboxedPlayPolicy.ValidationOutcome verifyStagedArtifacts(
+        Path stagingDir,
+        SandboxedPlayPolicy.InstallManifestSpec manifest
+    ) {
+        SandboxedPlayPolicy.ValidationOutcome manifestCheck = SandboxedPlayPolicy.validateManifest(manifest);
+        if (!manifestCheck.ok()) {
+            return manifestCheck;
+        }
+        for (SandboxedPlayPolicy.ManifestPackageSpec entry : manifest.entries()) {
+            SandboxedPlayPolicy.ValidationOutcome entryCheck = verifyStagedApkFile(stagingDir, entry);
+            if (!entryCheck.ok()) {
+                return entryCheck;
+            }
+        }
+        return SandboxedPlayPolicy.ValidationOutcome.pass();
+    }
+
+    /** Verifies one staged APK file for path containment, exact byte size, and streaming SHA-256 match. */
+    public static SandboxedPlayPolicy.ValidationOutcome verifyStagedApkFile(
+        Path stagingDir,
+        SandboxedPlayPolicy.ManifestPackageSpec entry
+    ) {
+        if (entry == null) {
+            return SandboxedPlayPolicy.ValidationOutcome.fail("NULL_ENTRY", "Manifest entry is required");
+        }
+        Path stagedApk = resolveStagedApkPath(stagingDir, entry.apkFileName());
+        if (stagedApk == null) {
+            return SandboxedPlayPolicy.ValidationOutcome.fail(
+                "STAGED_APK_MISSING",
+                "Verified staged APK missing or unsafe: " + entry.apkFileName()
+            );
+        }
+        try {
+            long actualSize = Files.size(stagedApk);
+            if (actualSize != entry.sizeBytes()) {
+                return SandboxedPlayPolicy.ValidationOutcome.fail(
+                    "STAGED_APK_SIZE_MISMATCH",
+                    "Staged APK size mismatch for " + entry.apkFileName()
+                );
+            }
+            String actualSha256 = sha256FileHex(stagedApk);
+            if (!SandboxedPlayPolicy.constantTimeHexEquals(entry.apkSha256(), actualSha256)) {
+                return SandboxedPlayPolicy.ValidationOutcome.fail(
+                    "STAGED_APK_SHA256_MISMATCH",
+                    "Staged APK SHA-256 mismatch for " + entry.apkFileName()
+                );
+            }
+            return SandboxedPlayPolicy.ValidationOutcome.pass();
+        } catch (IOException unreadable) {
+            return SandboxedPlayPolicy.ValidationOutcome.fail(
+                "STAGED_APK_UNREADABLE",
+                "Unable to verify staged APK " + entry.apkFileName()
+            );
+        }
+    }
+
+    private static String sha256FileHex(Path file) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[HASH_BUFFER_BYTES];
+            try (InputStream input = Files.newInputStream(file)) {
+                int read;
+                while ((read = input.read(buf)) > 0) {
+                    digest.update(buf, 0, read);
+                }
+            }
+            return SandboxedPlayPolicy.bytesToHex(digest.digest());
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
     }
 
     /** Executes one cross-process Binder transaction carrying entry metadata and a read-only APK descriptor. */
@@ -326,6 +465,12 @@ public final class AlphaPlayBridge {
         SandboxedPlayPolicy.ManifestPackageSpec entry,
         ParcelFileDescriptor apkFd
     ) {
+        if (binder == null || entry == null || apkFd == null) {
+            return SandboxedPlayPolicy.ValidationOutcome.fail(
+                "INSTALLER_INVALID_ARGS",
+                "Binder, manifest entry, and APK descriptor are required"
+            );
+        }
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
@@ -431,7 +576,10 @@ public final class AlphaPlayBridge {
 
     private static void notifyProgress(ProgressListener listener, String phase, String pkg, String failureCode) {
         if (listener != null) {
-            listener.onPhase(phase, pkg, failureCode);
+            try {
+                listener.onPhase(phase, pkg, failureCode);
+            } catch (RuntimeException ignored) {
+            }
         }
     }
 
@@ -483,6 +631,30 @@ public final class AlphaPlayBridge {
             this.context = context;
         }
 
+        static boolean isVerifiedPlatformInstallerService(PackageManager pm) {
+            if (pm == null) {
+                return false;
+            }
+            Intent intent = new Intent(SandboxedPlayPolicy.INSTALLER_ACTION)
+                .setPackage(SandboxedPlayPolicy.INSTALLER_PACKAGE);
+            ResolveInfo resolved = pm.resolveService(intent, PackageManager.MATCH_SYSTEM_ONLY);
+            if (resolved == null || resolved.serviceInfo == null || !resolved.serviceInfo.enabled) {
+                return false;
+            }
+            if (!SandboxedPlayPolicy.INSTALLER_PACKAGE.equals(resolved.serviceInfo.packageName)) {
+                return false;
+            }
+            ApplicationInfo appInfo = resolved.serviceInfo.applicationInfo;
+            if (appInfo == null || !appInfo.enabled) {
+                return false;
+            }
+            boolean isSystem = (appInfo.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+            if (!isSystem) {
+                return false;
+            }
+            return pm.checkSignatures("android", SandboxedPlayPolicy.INSTALLER_PACKAGE) == PackageManager.SIGNATURE_MATCH;
+        }
+
         @Override public boolean isGmsCompatPresent() {
             PackageManager pm = context.getPackageManager();
             try {
@@ -490,18 +662,18 @@ public final class AlphaPlayBridge {
                     SandboxedPlayPolicy.GMS_COMPAT_PACKAGE,
                     PackageManager.MATCH_SYSTEM_ONLY
                 );
-                return info != null && info.applicationInfo != null && info.applicationInfo.enabled;
+                if (info == null || info.applicationInfo == null || !info.applicationInfo.enabled) {
+                    return false;
+                }
+                int flags = info.applicationInfo.flags;
+                return (flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
             } catch (PackageManager.NameNotFoundException missing) {
                 return false;
             }
         }
 
         @Override public boolean isInstallerServicePresent() {
-            PackageManager pm = context.getPackageManager();
-            Intent intent = new Intent(SandboxedPlayPolicy.INSTALLER_ACTION)
-                .setPackage(SandboxedPlayPolicy.INSTALLER_PACKAGE);
-            ResolveInfo resolved = pm.resolveService(intent, PackageManager.MATCH_SYSTEM_ONLY);
-            return resolved != null && resolved.serviceInfo != null;
+            return isVerifiedPlatformInstallerService(context.getPackageManager());
         }
 
         @Override public SandboxedPlayPolicy.PackageInspection inspect(String packageName) {
@@ -525,7 +697,9 @@ public final class AlphaPlayBridge {
                     Signature[] signers = signingInfo.getApkContentsSigners();
                     if (signers != null) {
                         for (Signature sig : signers) {
-                            digests.add(SandboxedPlayPolicy.sha256Hex(sig.toByteArray()));
+                            if (sig != null) {
+                                digests.add(SandboxedPlayPolicy.sha256Hex(sig.toByteArray()));
+                            }
                         }
                     }
                 }
@@ -555,14 +729,26 @@ public final class AlphaPlayBridge {
             this.context = context;
         }
 
+        private Path stagingDir() {
+            return context.getNoBackupFilesDir().toPath().resolve(STAGED_DIR);
+        }
+
         @Override public SandboxedPlayPolicy.InstallManifestSpec loadStagedManifest() {
-            Path manifestPath = context.getNoBackupFilesDir().toPath()
-                .resolve(STAGED_DIR)
-                .resolve(STAGED_MANIFEST_FILE);
-            if (!Files.isRegularFile(manifestPath) || Files.isSymbolicLink(manifestPath)) {
+            Path dir = stagingDir().toAbsolutePath().normalize();
+            if (!Files.isDirectory(dir) || Files.isSymbolicLink(dir)) {
+                return null;
+            }
+            Path manifestPath = dir.resolve(STAGED_MANIFEST_FILE).normalize();
+            if (!manifestPath.startsWith(dir)
+                || !Files.isRegularFile(manifestPath)
+                || Files.isSymbolicLink(manifestPath)) {
                 return null;
             }
             try {
+                long size = Files.size(manifestPath);
+                if (size <= 0L || size > MAX_MANIFEST_BYTES) {
+                    return null;
+                }
                 String raw = new String(Files.readAllBytes(manifestPath), StandardCharsets.UTF_8);
                 return parseManifest(new JSONObject(raw));
             } catch (IOException | JSONException unreadable) {
@@ -573,24 +759,36 @@ public final class AlphaPlayBridge {
         @Override public SandboxedPlayPolicy.ValidationOutcome verifyRelease(
             SandboxedPlayPolicy.InstallManifestSpec manifest
         ) {
-            PackageManager pm = context.getPackageManager();
-            Intent intent = new Intent(SandboxedPlayPolicy.INSTALLER_ACTION)
-                .setPackage(SandboxedPlayPolicy.INSTALLER_PACKAGE);
-            ResolveInfo resolved = pm.resolveService(intent, PackageManager.MATCH_SYSTEM_ONLY);
-            if (resolved == null || resolved.serviceInfo == null) {
+            if (!AndroidPackageInspector.isVerifiedPlatformInstallerService(context.getPackageManager())) {
                 return SandboxedPlayPolicy.ValidationOutcome.fail(
                     "INSTALLER_MISSING",
-                    "AlphaPlayInstaller service is not installed on this system image"
+                    "Verified platform AlphaPlayInstaller service is not installed on this system image"
                 );
             }
-            return SandboxedPlayPolicy.validateManifest(manifest);
+            return verifyStagedArtifacts(stagingDir(), manifest);
         }
 
         @Override public SandboxedPlayPolicy.ValidationOutcome installPackage(
             SandboxedPlayPolicy.ManifestPackageSpec entry
         ) {
-            Path stagingDir = context.getNoBackupFilesDir().toPath().resolve(STAGED_DIR);
-            Path stagedApk = resolveStagedApkPath(stagingDir, entry.apkFileName());
+            if (isMainThread()) {
+                return SandboxedPlayPolicy.ValidationOutcome.fail(
+                    "MAIN_THREAD_BLOCKED",
+                    "installPackage must run off the Android main thread"
+                );
+            }
+            if (!AndroidPackageInspector.isVerifiedPlatformInstallerService(context.getPackageManager())) {
+                return SandboxedPlayPolicy.ValidationOutcome.fail(
+                    "INSTALLER_MISSING",
+                    "Verified platform AlphaPlayInstaller service is not installed on this system image"
+                );
+            }
+            Path dir = stagingDir();
+            SandboxedPlayPolicy.ValidationOutcome artifactCheck = verifyStagedApkFile(dir, entry);
+            if (!artifactCheck.ok()) {
+                return artifactCheck;
+            }
+            Path stagedApk = resolveStagedApkPath(dir, entry.apkFileName());
             if (stagedApk == null) {
                 return SandboxedPlayPolicy.ValidationOutcome.fail(
                     "STAGED_APK_MISSING",
@@ -609,6 +807,16 @@ public final class AlphaPlayBridge {
 
                 @Override public void onServiceDisconnected(ComponentName name) {
                     binderRef.set(null);
+                }
+
+                @Override public void onBindingDied(ComponentName name) {
+                    binderRef.set(null);
+                    connected.countDown();
+                }
+
+                @Override public void onNullBinding(ComponentName name) {
+                    binderRef.set(null);
+                    connected.countDown();
                 }
             };
             boolean bound = false;
@@ -660,7 +868,18 @@ public final class AlphaPlayBridge {
             }
         }
 
+        private static boolean isMainThread() {
+            Looper main = Looper.getMainLooper();
+            return main != null && Looper.myLooper() == main;
+        }
+
         @Override public SandboxedPlayPolicy.ValidationOutcome uninstallPackage(String packageName) {
+            if (packageName == null || !SandboxedPlayPolicy.REQUIRED_UNINSTALL_ORDER.contains(packageName)) {
+                return SandboxedPlayPolicy.ValidationOutcome.fail(
+                    "UNKNOWN_PACKAGE",
+                    "Refusing to uninstall non-Play package: " + packageName
+                );
+            }
             try {
                 Intent uninstall = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + packageName))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

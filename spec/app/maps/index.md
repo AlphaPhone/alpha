@@ -290,7 +290,9 @@ pure def stepBackLeavesOneMode(before: Maps, via: str, after: Maps): bool =
 ### The sheet can be raised or lowered in search, on a place and on directions
 
 Browsing shows the map with the sheet lowered; navigating shows the next
-turns and the footer instead.
+turns and the footer instead. In ordinary standalone Directions on a
+loaded route, Ask Alpha can press Resize directions sheet as the owner
+does. The receipt waits for the same sheet to settle at its next size.
 
 ```quint
 pure def canResize(m: Maps, sheet: Sheet): bool =
@@ -340,6 +342,11 @@ An empty query asks nothing and shows the prompt. A search ends a pending
 coverage is read where it may be, and the search is sent once a provider
 is installed; Back or another search drops it. A hidden screen takes no
 input.
+
+In standalone Maps, Ask Alpha can press Clear search in the ordinary
+Search view. Maps confirms it after the same search field and sheet show
+the empty prompt. Previous searches and saved places stay available to the
+owner. Query text and place details stay on the phone.
 
 ```quint
 pure def canOpenSearch(m: Maps): bool = mode(m) == Browse and onScreen(m)
@@ -853,8 +860,13 @@ pure def sometimesASavedPlaceShown(m: Maps): bool = mode(m) == Place and S::isSa
 A route kept from an earlier visit to this place shows again. A place whose
 details are still on their way, or could not be read, opens no directions.
 With no route yet and location already allowed, the phone's position is
-found and the route asked from it. Only the ways of travelling the provider
-offers are listed, and a way it does not offer is refused by name.
+found and the route asked from it. The standalone app offers Directions from
+the current place card and Back to place when it returns directly to that
+same card. The phone confirms either change when the chosen place's
+destination panel is drawn. The Directions panel can be described while
+routing is under way. A Back that first clears the starting-place choices
+stays with the owner. Only the ways of travelling the provider offers are
+listed, and a way it does not offer is refused by name.
 
 ```quint
 pure def canOpenDirections(m: Maps): bool =
@@ -876,11 +888,14 @@ pure def stepDirectionsOpenOnlyFromACard(before: Maps, via: str, after: Maps): b
 ### A route is asked from coordinates or another place, which ends a pending "Use my location"
 
 From my location, the route is asked when the fix arrives; from coordinates
-or another place, from the coordinates the screen keeps for it. No control
-of Maps prompts the owner for coordinates: a starting point is the phone, a
-saved place or a place found by its name, and only coordinates typed into
-Search drop a pin. Coordinates come only with the agent's proposal, and
-never on Google's map.
+or another place, from the coordinates the screen keeps for it. The
+Starting point field in Directions accepts a place name or coordinates
+when the provider allows it. On the standalone Directions screen, Ask
+Alpha may fill the enabled field as a local draft. An owner edit retires
+the earlier offer, the current draft is withheld from the turn, and
+filling it neither searches nor plans a route. The owner submits the field
+to use it. An agent proposal still uses its own review, and Google Maps
+refuses coordinate origins.
 
 ```quint
 pure def canPlanFrom(m: Maps, origin: N::Origin, lat: int, lng: int): bool =
@@ -937,9 +952,11 @@ pure def answerRoute(m: Maps, ticket: int, ok: bool, turns: int, routes: int): M
 
 They read Recommended, Alternative 1 and Alternative 2; Start guides along
 the route chosen.
-In standalone Maps, Ask Alpha can describe the settled Directions panel and
-press its Steps button to show or hide the instructions on that route. The
-screen description omits the locations and instructions.
+In standalone Maps, Ask Alpha can describe the settled Directions panel
+and press an available route choice on the same loaded plan. The checked
+receipt waits for that route to be selected in the same group. Ask Alpha
+can press Steps to show or hide its instructions. The screen description
+omits locations, durations, distances and instructions.
 
 ```quint
 pure def canChooseRoute(m: Maps, index: int, turns: int): bool =

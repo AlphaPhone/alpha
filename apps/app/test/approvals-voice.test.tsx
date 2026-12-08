@@ -7,13 +7,15 @@
 // spec/app/calendar/sharing.md, "The days the owner asked about are read from the calendars Calendar shows, with titles and times alone"
 // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
+import { Effect, Layer, Stream } from "effect";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
+import { Agent, type Reached } from "../src/platform/agent.vibe";
+import { forgetOwner, launchOwnerOf, ownerAt } from "../src/platform/owner.vibe";
 import { closeAll, drawn, later, only, press, underAct, until } from "./alpha.tsx";
 import { prepared } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
@@ -367,5 +369,80 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     await drawn(() => speak(world, "Turn on dark mode"));
     await drawn(() => vi.waitFor(() => expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "voice-ask-dark" })), { timeout: 10_000 }));
     expect([approveButtons(), document.documentElement.classList.contains("dark")]).toEqual([[], true]);
+  });
+
+  it("caches ownerAt and launchOwnerOf per running agent epoch and invalidates on visibility change, forgetOwner, epoch change, or non-running state", async () => {
+    let state: "running" | "starting" = "running";
+    let epoch = 1;
+    let ownerId = "agent-1";
+    let identityId = "identity-1";
+    let failNext = false;
+    let authMeCalls = 0;
+    let capsCalls = 0;
+    const fakeAgent = {
+      call: (request: Parameters<Reached["call"]>[0]) => Effect.suspend((): Effect.Effect<unknown, unknown> => {
+        if (request.url === "/api/auth/me") {
+          authMeCalls += 1;
+          if (failNext) {
+            failNext = false;
+            return Effect.fail({ _tag: "Refused" as const, status: 503 });
+          }
+          return Effect.succeed({ identity: { kind: "owner", id: ownerId }, access: { role: "OWNER", mode: "local" } });
+        }
+        if (request.url === "/api/client-devices/capabilities") {
+          capsCalls += 1;
+          return Effect.succeed({ protocol: 1, agentId: ownerId, identityId });
+        }
+        return Effect.fail({ _tag: "Unsent" as const, cause: request.url });
+      }),
+      events: () => Stream.empty,
+      feed: () => Stream.empty,
+      runtime: {} as Reached["runtime"],
+      life: {
+        status: () => Effect.sync(() => ({ available: true, state, epoch, requestBodyLimit: 1_048_576 })),
+        changes: Stream.empty,
+        start: () => Effect.sync(() => ({ available: true, state, epoch, requestBodyLimit: 1_048_576 })),
+        stop: () => Effect.sync(() => ({ available: true, state: "stopped" as const, epoch, requestBodyLimit: 1_048_576 })),
+        review: () => Effect.fail({ _tag: "Unsent" as const, cause: "unused" }),
+        archive: () => Effect.fail({ _tag: "Unsent" as const, cause: "unused" }),
+        reviewMessages: () => Effect.fail({ _tag: "Unsent" as const, cause: "unused" }),
+      },
+    } as unknown as Reached;
+    const layer = Layer.succeed(Agent, fakeAgent);
+    const readOwner = () => Effect.runPromise(Effect.provide(ownerAt(), layer));
+    const readLaunch = (id: string) => Effect.runPromise(Effect.provide(launchOwnerOf(id), layer));
+
+    expect(await readOwner()).toBe("agent-1");
+    expect(await readOwner()).toBe("agent-1");
+    expect(await readLaunch("agent-1")).toEqual({ agentId: "agent-1", identityId: "identity-1" });
+    expect(await readLaunch("agent-1")).toEqual({ agentId: "agent-1", identityId: "identity-1" });
+    expect([authMeCalls, capsCalls]).toEqual([1, 1]);
+
+    identityId = "identity-foreground";
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(await readOwner()).toBe("agent-1");
+    expect(await readLaunch("agent-1")).toEqual({ agentId: "agent-1", identityId: "identity-foreground" });
+    expect([authMeCalls, capsCalls]).toEqual([2, 2]);
+
+    ownerId = "agent-fresh";
+    identityId = "identity-fresh";
+    await Effect.runPromise(Effect.provide(forgetOwner(), layer));
+    expect(await readOwner()).toBe("agent-fresh");
+    expect(await readLaunch("agent-fresh")).toEqual({ agentId: "agent-fresh", identityId: "identity-fresh" });
+    expect([authMeCalls, capsCalls]).toEqual([3, 3]);
+
+    epoch = 2;
+    ownerId = "agent-2";
+    identityId = "identity-2";
+    expect(await readOwner()).toBe("agent-2");
+    expect(await readLaunch("agent-2")).toEqual({ agentId: "agent-2", identityId: "identity-2" });
+    expect(await readOwner()).toBe("agent-2");
+    expect([authMeCalls, capsCalls]).toEqual([4, 4]);
+
+    state = "starting";
+    failNext = true;
+    await expect(readOwner()).rejects.toBeDefined();
+    expect(await readOwner()).toBe("agent-2");
+    expect(authMeCalls).toBe(6);
   });
 });

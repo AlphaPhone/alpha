@@ -8,6 +8,8 @@ import java.util.Set;
 /** Shared IPC constants, authorities, actions, size limits, and signature verification for the Alpha NEXT app suite. */
 public final class AlphaIpcContract {
     public static final String CORE_PACKAGE = "ai.alphacompute.alphaphone";
+    public static final String LEGACY_MESSAGES_DRAFT_PLUGIN = "AlphaLegacyMessagesDraft";
+    public static final String LEGACY_MESSAGES_DRAFT_PRESENCE = "presence";
     public static final String PERMISSION_AGENT_IPC = "ai.alphacompute.permission.AGENT_IPC";
 
     public static final String ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER";

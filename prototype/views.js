@@ -566,6 +566,8 @@ function renderClock(S) {
 
 function renderContacts(S) {
   const open = S.contactsOpenId ? S.contacts.find((c) => c.id === S.contactsOpenId) : null;
+  const labelFor = (label, index) => index === 0 ? label : `${label} ${index + 1}`;
+  const contactValues = (label, values) => values.map((value, index) => `<div class="list-row"><span class="list-row-body"><span class="list-row-sub">${labelFor(label, index)}</span><span class="list-row-title">${esc(value)}</span></span></div>`).join("");
   if (open) {
     return `<div style="display:flex;flex-direction:column;height:100%" data-proto-id="view-contact-detail">
       <header class="app-header detail">
@@ -582,15 +584,21 @@ function renderContacts(S) {
           <button type="button" class="btn btn-secondary" style="flex:1" data-act="nav" data-view="Messages" data-proto-id="ct-msg-btn">${icon("messages", "ico-sm")} Message</button>
         </div>
         <div class="list-group" style="width:100%">
-          <div class="list-row"><span class="list-row-body"><span class="list-row-sub">Phone</span><span class="list-row-title">${esc(open.phone)}</span></span></div>
-          <div class="list-row"><span class="list-row-body"><span class="list-row-sub">Email</span><span class="list-row-title">${esc(open.email)}</span></span></div>
+          ${contactValues("Phone", open.phones)}
+          ${contactValues("Email", open.emails)}
+          ${open.notes ? contactValues("Notes", [open.notes]) : ""}
         </div>
       </div>
     </div>`;
   }
 
   const q = S.contactsQuery.trim().toLowerCase();
-  const list = S.scenario === "empty" ? [] : S.contacts.filter((c) => !q || c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q));
+  const list = S.scenario === "empty" ? [] : S.contacts.filter((c) => !q || c.name.toLowerCase().includes(q) || c.emails.some((email) => email.toLowerCase().includes(q)));
+  const draft = S.contactsDraft;
+  const inputs = (label, field, type) => draft[field].map((value, index) => {
+    const name = labelFor(label, index);
+    return `<input class="field" type="${type}" aria-label="${name}" placeholder="${name}" value="${esc(value)}" data-input="ct-draft" data-field="${field}" data-slot="${index}" data-proto-id="ct-draft-${field}-${index}" />`;
+  }).join("");
   return `<div style="display:flex;flex-direction:column;height:100%" data-proto-id="view-contacts">
     <header class="app-header">
       <button type="button" class="icon-btn" data-act="back" aria-label="Back">${icon("chevronLeft")}</button>
@@ -611,12 +619,20 @@ function renderContacts(S) {
             <span class="list-row-end">${c.favorite ? `<span style="color:var(--primary)">${icon("star", "ico-sm")}</span>` : ""}</span>
           </button>`).join("")}</div>`}
     </div>
-    ${S.contactsEditorOpen ? `<div class="modal-scrim" data-act="ct-close-editor">
-      <div class="modal-sheet" data-stop="1" data-proto-id="ct-editor-sheet">
+    ${draft ? `<div class="modal-scrim" data-act="ct-close-editor">
+      <div class="modal-sheet" role="dialog" aria-label="New contact" data-stop="1" data-proto-id="ct-editor-sheet">
         <h2 class="display-font" style="margin:0;font-size:1.5rem">New contact</h2>
-        <input class="field" placeholder="Full name" id="ct-new-name" value="Alex Rivera" />
-        <input class="field" placeholder="Phone" id="ct-new-phone" value="+1 (415) 555-0177" />
-        <input class="field" placeholder="Email" id="ct-new-email" value="alex@alphacompute.ai" />
+        <div style="display:grid;gap:8px">
+          <input class="field" aria-label="First name" placeholder="First name" value="${esc(draft.givenName)}" data-input="ct-draft" data-field="givenName" data-proto-id="ct-draft-first-name" />
+          <input class="field" aria-label="Last name" placeholder="Last name" value="${esc(draft.familyName)}" data-input="ct-draft" data-field="familyName" data-proto-id="ct-draft-last-name" />
+          ${inputs("Phone", "phones", "tel")}
+          ${inputs("Email", "emails", "email")}
+          <textarea class="field" aria-label="Notes" placeholder="Notes" rows="3" data-input="ct-draft" data-field="notes" data-proto-id="ct-draft-notes">${esc(draft.notes)}</textarea>
+          <div style="display:flex;gap:8px">
+            ${draft.phones.length < 32 ? `<button type="button" class="btn btn-secondary" data-act="ct-add-field" data-field="phones" data-proto-id="ct-add-phone">Add phone</button>` : ""}
+            ${draft.emails.length < 32 ? `<button type="button" class="btn btn-secondary" data-act="ct-add-field" data-field="emails" data-proto-id="ct-add-email">Add email</button>` : ""}
+          </div>
+        </div>
         <div style="display:flex;gap:8px">
           <button type="button" class="btn btn-secondary" style="flex:1" data-act="ct-close-editor">Cancel</button>
           <button type="button" class="btn btn-primary" style="flex:1" data-act="ct-save">Save</button>

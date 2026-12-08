@@ -1,9 +1,9 @@
 {
   "key": "alpha/app/shell/index@6",
   "spec": "spec/app/shell/index.md",
-  "shape": "08f9a49259699ae3",
+  "shape": "efe67c274e09e043",
   "sealed": {
-    "shape": "08f9a49259699ae3",
+    "shape": "efe67c274e09e043",
     "state": "b898be65991789ae"
   },
   "state": {

@@ -658,11 +658,46 @@
     }
   ],
   "native": [
-    { "id": "native_assistant", "applicationId": "ai.alphacompute.native.assistant", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/chat", "/api/alpha/control/state", "/api/alpha/notifications/status"] },
+    { "id": "native_assistant", "applicationId": "ai.alphacompute.native.assistant", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/notifications/status"] },
     { "id": "native_phone", "applicationId": "ai.alphacompute.native.phone", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/views/phone/lookup"] },
-    { "id": "native_messages", "applicationId": "ai.alphacompute.native.messages", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"] },
-    { "id": "native_notes", "applicationId": "ai.alphacompute.native.notes", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/notes/ask"] },
-    { "id": "os_overlay", "applicationId": "ai.alphacompute.os.overlay", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"] },
-    { "id": "os_settings", "applicationId": "ai.alphacompute.os.settings", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"] }
+    { "id": "native_messages", "applicationId": "ai.alphacompute.native.messages", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/messages/reply-draft"] },
+    { "id": "native_notes", "applicationId": "ai.alphacompute.native.notes", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/notes/ask", "/api/alpha/notes/transcription"] },
+    { "id": "os_overlay", "applicationId": "ai.alphacompute.os.overlay", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"] },
+    {
+      "id": "os_settings",
+      "applicationId": "ai.alphacompute.os.settings",
+      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm"],
+      "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"]
+    },
+    { "id": "native_contacts", "applicationId": "ai.alphacompute.native.contacts", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"] },
+    { "id": "native_browser", "applicationId": "ai.alphacompute.native.browser", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me"] },
+    {
+      "id": "native_inbox",
+      "applicationId": "ai.alphacompute.native.inbox",
+      "allowedAgentRoutePrefixes": ["/api/health", "/api/status"],
+      "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/eliza/google/status", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/connect/initiate", "/api/v1/eliza/google/disconnect", "/api/v1/eliza/google/gmail/"]
+    },
+    { "id": "native_telegram", "applicationId": "ai.alphacompute.native.telegram", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/messages/reply-draft", "/api/telegram/account"] },
+    { "id": "native_slack", "applicationId": "ai.alphacompute.native.slack", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/messages/reply-draft", "/api/slack"] },
+    { "id": "native_signal", "applicationId": "ai.alphacompute.native.signal", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/messages/reply-draft", "/api/signal/account"] },
+    {
+      "id": "native_calendar",
+      "applicationId": "ai.alphacompute.native.calendar",
+      "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/lifeops/calendar"],
+      "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/eliza/google/status", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/calendar/"]
+    },
+    { "id": "native_clock", "applicationId": "ai.alphacompute.native.clock", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/alpha/clock"] },
+    { "id": "native_reminders", "applicationId": "ai.alphacompute.native.reminders", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/alpha/reminders", "/api/scheduled-tasks"] },
+    { "id": "native_camera", "applicationId": "ai.alphacompute.native.camera", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"] },
+    { "id": "native_photos", "applicationId": "ai.alphacompute.native.photos", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"] },
+    {
+      "id": "native_maps",
+      "applicationId": "ai.alphacompute.native.maps",
+      "allowedAgentRoutePrefixes": ["/api/health", "/api/status"],
+      "allowedCloudRoutePrefixes": ["/api/v1/user", "/api/v1/maps/"]
+    },
+    { "id": "native_files", "applicationId": "ai.alphacompute.native.files", "allowedAgentRoutePrefixes": ["/api/health", "/api/status"] },
+    { "id": "native_workflows", "applicationId": "ai.alphacompute.native.workflows", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/auth/me", "/api/workflow/", "/api/triggers", "/api/scheduled-tasks", "/api/notifications", "/api/approvals", "/api/lifeops/calendar", "/api/alpha/reminders"] },
+    { "id": "native_wallet", "applicationId": "ai.alphacompute.native.wallet", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/wallet", "/api/approvals"] }
   ]
 }

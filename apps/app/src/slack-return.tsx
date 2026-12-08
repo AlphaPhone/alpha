@@ -8,7 +8,9 @@ import "./main.css";
 
 Effect.runSync(clearSlackBrowserReturn);
 
-createRoot(document.getElementById("root")!).render(
+const rootElement = document.getElementById("root");
+if (!rootElement) throw new Error("Missing #root element");
+createRoot(rootElement).render(
   <main className="flex min-h-dvh items-center justify-center bg-background text-foreground">
     <EmptyState title="On your Android phone, go to Slack in Alpha and try connecting again.">
       <Button asChild>

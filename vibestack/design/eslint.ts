@@ -44,7 +44,7 @@ const noLiteralColors = {
       const within = attribute(node)
       if (names.test(within ?? "")) return
       const holder = propertyOf(node)
-      const keyName = holder?.type === "Property" ? String(holder.key?.name ?? holder.key?.value ?? "") : ""
+      const keyName = holder?.type === "Property" ? (holder.key?.name ?? (typeof holder.key?.value === "string" ? holder.key.value : "")) : ""
       const style = within === "style" || colored.test(within ?? "") || (holder?.type === "Property" && colored.test(keyName))
       if (style ? (hasHexOrFn ? inStyle.test(trimmed) : true) : (hasHexOrFn && anywhere.test(trimmed))) {
         context.report({ node, messageId: "literal", data: { value } })
@@ -53,7 +53,7 @@ const noLiteralColors = {
     return {
       Program() {
         for (const comment of context.sourceCode.getAllComments())
-          if (/eslint-disable.*design-system\/no-literal-colors(?!.* -- \S)/.test(comment.value) && comment.loc) context.report({ loc: comment.loc, messageId: "reason" })
+          if (/eslint-disable.*design-system\/no-literal-colors(?!.*\s--\s+\S)/s.test(comment.value) && comment.loc) context.report({ loc: comment.loc, messageId: "reason" })
       },
       Literal: (node: DesignNode & { value?: unknown }) => report(node, node.value),
       TemplateElement: (node: DesignNode & { value: { cooked?: string | null } }) => report(node, node.value.cooked),

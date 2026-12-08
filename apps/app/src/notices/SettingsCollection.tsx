@@ -21,7 +21,13 @@ function reviewCopy(selection: PolicySelection, label?: string): { title: string
     case "EnablePreview": return { title: "Allow notification previews?", label: "Allow", detail: label ? `${label} previews` : undefined };
     case "EnableHistory": return { title: "Keep notification history?", label: "Turn on", detail: "100 events · 24 h · no text" };
     case "ClearPolicyHistory": return { title: "Clear notification history?", label: "Clear" };
-    default: return undefined;
+    case "AddApp":
+    case "DisableCollection":
+    case "DisableHistory":
+    case "DisablePreview":
+    case "NoPolicyChange":
+    case "RemoveApp":
+      return undefined;
   }
 }
 

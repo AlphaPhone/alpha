@@ -1,5 +1,5 @@
 import { Archive, Check, ChevronLeft, Ellipsis, Mail, MailOpen, Plus, RotateCw, Search, Star, Trash2 } from "lucide-react";
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, type RefCallback, useCallback, useRef } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../Menu.tsx";
@@ -20,7 +20,7 @@ const emptyIn = {
   incoming: "empty", sent: "emptySent", archived: "emptyArchive", trashed: "emptyTrash", drafts: "emptyDrafts", starred: "noResults", allMail: "noResults", spam: "noResults",
 } as const satisfies Record<InboxListScreenProps["folder"], InboxListStateKind>;
 
-export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "onLoadMore" | "loadingMore"> &
+export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "onLoadMore" | "thinLoadMore" | "loadingMore"> &
   Pick<InboxFolderBarProps, "folder" | "unavailable"> &
   Pick<InboxSearchBarProps, "onSearch"> &
   {
@@ -58,12 +58,16 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
     onOpenSearch?: () => void;
     /** Closes the search and returns to the unfiltered folder. */
     onCloseSearch?: () => void;
+    thinSearch?: { readonly to: "inbox-search"; readonly navigate: RefCallback<HTMLButtonElement> }
+      | { readonly to: "inbox-list"; readonly navigate: RefCallback<HTMLButtonElement>; readonly form: RefCallback<HTMLDivElement>; readonly clear: RefCallback<HTMLButtonElement> };
     /** Called with the folder chosen; offered only where mail can be read. */
     onChooseFolder?: InboxFolderBarProps["onChoose"];
+    thinChooseFolder?: InboxFolderBarProps["thinChoose"];
     /** What the list is in need of telling: saved, out of date, missing newer mail, or access withdrawn. */
     notice?: InboxNoticeKind;
     /** Does the one thing the notice offers, such as reading the list again. */
     onNoticeAction?: () => void;
+    thinRetry?: RefCallback<HTMLButtonElement> | undefined;
     /** Why there is no list to show: shown in its place when there are no rows. */
     state?: InboxListStateKind;
     /** Does what the state asks, such as signing in or connecting Gmail. */
@@ -78,6 +82,8 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
     onClearSelection?: () => void;
     /** Reads the first page again; offered while mail can be read and no read is under way. */
     onRefresh?: () => void;
+    /** Binds the real Mail options button and Refresh item on a current standalone folder. */
+    thinOptions?: { readonly open: RefCallback<HTMLButtonElement>; readonly refresh: RefCallback<HTMLDivElement> } | undefined;
     /** Starts a new message; offered once an account is chosen. */
     onCompose?: () => void;
     composeLayer?: string;
@@ -109,17 +115,20 @@ const searchHeader = "[&>header]:min-h-14 [&>header]:px-4 [&>header_button[aria-
  * @model spec/app/inbox/index.md
  */
 export function InboxListScreen({
-  account, onBack, launcher = false, folder, unavailable, onChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch,
-  notice, onNoticeAction, state, onStateAction, chosen = 0, onStartSelection, onFinishSelection, onClearSelection,
-  onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, onCompose, composeLayer, accounts = [], onChooseAccount, onAddAccount, chooser, aside = [], rows, loading, onLoadMore, loadingMore,
+  account, onBack, launcher = false, folder, unavailable, onChooseFolder, thinChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch, thinSearch, thinLoadMore,
+  notice, onNoticeAction, thinRetry, state, onStateAction, chosen = 0, onStartSelection, onFinishSelection, onClearSelection,
+  onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, thinOptions, onCompose, composeLayer, accounts = [], onChooseAccount, onAddAccount, chooser, aside = [], rows, loading, onLoadMore, loadingMore,
 }: InboxListScreenProps) {
   const focusSearchAfterCloseRef = useRef(false);
+  const opening = thinSearch?.to === "inbox-search" ? thinSearch.navigate : undefined;
+  const activeSearch = searching && thinSearch?.to === "inbox-list" ? thinSearch : undefined;
   const attachSearchButton = useCallback((button: HTMLButtonElement | null) => {
     if (button && focusSearchAfterCloseRef.current) {
       focusSearchAfterCloseRef.current = false;
       button.focus();
     }
-  }, []);
+    return opening?.(button);
+  }, [opening]);
   const closeSearch = () => {
     focusSearchAfterCloseRef.current = true;
     onCloseSearch?.();
@@ -129,23 +138,28 @@ export function InboxListScreen({
   const compose = asksSignIn ? undefined : onCompose;
   const hasAccount = account !== undefined;
   const hasOptions = hasAccount || Boolean(onStartSelection || onFinishSelection || onRefresh || loading || onAddAccount);
+  const withheldOptions = thinOptions === undefined ? undefined : "";
   const actions = (
     <>
-      <Button variant="ghost" size="icon" aria-label="Search email" disabled={!onOpenSearch} onClick={onOpenSearch} ref={attachSearchButton}><Search aria-hidden className="size-5" /></Button>
+      <Button variant="ghost" size="icon" aria-label="Search email" data-alpha-thin-control={opening ? "inbox-search" : undefined}
+        disabled={!onOpenSearch} onClick={onOpenSearch} ref={attachSearchButton}><Search aria-hidden className="size-5" /></Button>
       {!asksSignIn ? <Button variant="ghost" size="icon" aria-label="Compose" data-alpha-thin-control={compose ? composeLayer : undefined} disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button> : null}
       {hasOptions ? (
         <Menu>
-          <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Mail options"><Ellipsis aria-hidden /></Button></MenuTrigger>
-          <MenuContent className="min-w-52">
+          <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Mail options" ref={thinOptions?.open}
+            data-alpha-thin-control={thinOptions === undefined ? undefined : "inbox-options"}><Ellipsis aria-hidden /></Button></MenuTrigger>
+          <MenuContent className="min-w-52" aria-label={thinOptions === undefined ? undefined : "Mail options"}
+            data-alpha-thin-layer={thinOptions === undefined ? undefined : "inbox-options"}>
             {onRefresh || loading ? (
-              <MenuItem disabled={!onRefresh} aria-busy={loading || undefined} onSelect={onRefresh}>
+              <MenuItem ref={thinOptions?.refresh} data-alpha-thin-control={thinOptions === undefined ? undefined : "inbox-list"}
+                disabled={!onRefresh} aria-busy={loading || undefined} onSelect={onRefresh}>
                 <RotateCw aria-hidden className={cn("size-5.5", loading && "motion-safe:animate-spin")} />
                 Refresh
               </MenuItem>
             ) : null}
-            <MenuItem disabled={!onStartSelection && !onFinishSelection} onSelect={onFinishSelection ?? onStartSelection}><Check aria-hidden className="size-5.5" />{onFinishSelection ? "Finish selection" : folder === "drafts" ? "Select drafts" : "Select emails"}</MenuItem>
+            <MenuItem disabled={!onStartSelection && !onFinishSelection} data-screen-withheld={withheldOptions} onSelect={onFinishSelection ?? onStartSelection}><Check aria-hidden className="size-5.5" />{onFinishSelection ? "Finish selection" : folder === "drafts" ? "Select drafts" : "Select emails"}</MenuItem>
             {onAddAccount ? (
-              <MenuItem onSelect={onAddAccount}><Plus aria-hidden className="size-5.5" />Add another Google account</MenuItem>
+              <MenuItem data-screen-withheld={withheldOptions} onSelect={onAddAccount}><Plus aria-hidden className="size-5.5" />Add another Google account</MenuItem>
             ) : null}
             {onFinishSelection ? (
               <>
@@ -170,13 +184,16 @@ export function InboxListScreen({
   );
   return (
     <Screen
+      ref={activeSearch?.form} data-alpha-thin-layer={activeSearch ? "inbox-search" : undefined}
       title={chosen > 0 || onFinishSelection ? `${chosen} selected` : inboxFolders[folder]}
-      leading={(searching && !launcher) || (!searching && onBack) ? <Button variant="ghost" size="icon" aria-label={searching ? "Back to inbox" : "Back to apps"} onClick={searching ? closeSearch : onBack}><ChevronLeft aria-hidden className="size-5.5" /></Button> : undefined}
-      titleControl={searching ? <InboxSearchBar key={`${account ?? ""}/${folder}`} value={search} onValueChange={onSearchChange} onSearch={onSearch} onClose={closeSearch} focusOnOpen /> : undefined}
+      leading={(searching && !launcher) || (!searching && onBack) ? <Button variant="ghost" size="icon" aria-label={searching ? "Back to inbox" : "Back to apps"}
+        data-alpha-thin-control={activeSearch?.to} ref={activeSearch?.navigate} onClick={searching ? closeSearch : onBack}><ChevronLeft aria-hidden className="size-5.5" /></Button> : undefined}
+      titleControl={searching ? <InboxSearchBar key={`${account ?? ""}/${folder}`} value={search} onValueChange={onSearchChange} onSearch={onSearch}
+        onClose={closeSearch} focusOnOpen thin={activeSearch !== undefined} thinClear={activeSearch?.clear} /> : undefined}
       actions={searching ? undefined : actions}
       className={cn("@container [&_main>div]:gap-0 [&_main>div]:pt-1 in-data-[alpha-wide]:[&>header]:max-w-none", searching ? searchHeader : launcherHeader)}
     >
-      {!searching && hasAccount && !asksSignIn ? <InboxFolderBar folder={folder} unavailable={unavailable} onChoose={onChooseFolder} /> : null}
+      {!searching && hasAccount && !asksSignIn ? <InboxFolderBar folder={folder} unavailable={unavailable} onChoose={onChooseFolder} thinChoose={thinChooseFolder} /> : null}
       {!searching && !chooser && (aside.length > 0 || accounts.length > 1) ? (
         <div role="group" aria-label="Mail actions" className="-mx-4 flex touch-pan-x gap-2 overflow-x-auto px-5 pb-2">
           {aside.map(({ id, onOpen }) => (
@@ -190,11 +207,11 @@ export function InboxListScreen({
           ) : null}
         </div>
       ) : null}
-      {notice ? <InboxNotice kind={notice} onAction={onNoticeAction} plain /> : null}
+      {notice ? <InboxNotice kind={notice} onAction={onNoticeAction} thinRetry={notice === "unreachable" ? thinRetry : undefined} plain /> : null}
       {chooser ? <div className="pt-2">{chooser}</div>
         : rows.length === 0 && loading ? <InboxListState kind="loading" />
-        : emptyState && rows.length === 0 ? <InboxListState kind={emptyState} onAction={onStateAction} />
-        : <InboxList rows={rows} searching={searching} loading={loading} onLoadMore={onLoadMore} loadingMore={loadingMore} />}
+        : emptyState && rows.length === 0 ? <InboxListState kind={emptyState} onAction={onStateAction} thinRetry={notice === "unreachable" ? undefined : thinRetry} />
+        : <InboxList rows={rows} searching={searching} loading={loading} onLoadMore={onLoadMore} thinLoadMore={thinLoadMore} loadingMore={loadingMore} />}
     </Screen>
   );
 }

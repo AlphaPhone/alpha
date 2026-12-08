@@ -145,6 +145,11 @@ pure def leave(s: Contacts): Contacts =
 
 ### A refresh reads the list again and keeps the rows shown until it answers
 
+In the standalone Contacts list with address-book access already granted,
+Ask Alpha can press the visible Retry after an ordinary unfiltered read
+fails. The same list must show the next read or its empty result before the
+press is confirmed. The screen offer carries no contacts or details.
+
 ```quint
 pure def readable(s: Contacts): bool = s.front and P::allows(s.access)
 
@@ -192,6 +197,11 @@ pure def clearFilter(s: Contacts): Moved =
 ### "More contacts" reads further only when the phone said there are more
 
 The next page is appended to the contacts already on screen.
+
+In the ordinary unfiltered standalone Contacts list with access already
+granted, Ask Alpha can press More contacts on a settled page. The same list
+must keep its previous contacts and show at least one more before the press
+is confirmed. The screen offer carries no contacts or paging cursor.
 
 ```quint
 pure def canLoadMore(s: Contacts): bool = readable(s) and s.more and s.list.status == R::Loaded
@@ -310,6 +320,10 @@ pure def sometimesSettingsNeeded(s: Contacts): bool = s.front and P::needsSettin
 The open contact is named by the phone's ID for it, which stays the same
 however often it is read again.
 
+When the current signed standalone Contacts app offers its open screen,
+Core describes it as Contacts, Contact details, New contact or Edit contact.
+These titles disclose no contact names, saved values or draft values.
+
 ```quint
 pure def canOpenContact(s: Contacts, contact: str): bool = readable(s) and s.rows > 0 and not(s.opened) and s.form == Shut and contact != ""
 
@@ -391,9 +405,13 @@ pure def shown(s: Contacts): bool = s.opened and s.card.status == R::Loaded
 
 ### Closing the contact returns to the list
 
-On the standalone loaded contact, Ask Alpha can press Back to contacts to
-return to the same list and filter. The offer covers a read-only contact too,
-keeps its details private, and is withheld during a change or review.
+On a loaded contact in its own Contacts view in Launcher or the standalone
+app, Ask Alpha can press Back to contacts to return to the same list and
+filter. The offer covers a read-only contact too and is withheld during a
+change or review. The Launcher card description uses the fixed Contact
+details title and Back to contacts label. Names, addresses, numbers, notes
+and other card actions stay with the owner. The Launcher press settles when
+that card closes and its same kept list and filter are in front again.
 
 ```quint
 pure def canCloseContact(s: Contacts): bool = s.opened
@@ -470,6 +488,11 @@ and draft values and custom labels. A write still requires the owner's Save.
 
 In standalone Contacts, the New contact form also offers fills for the
 uniquely named default Phone and Email fields and its writable Notes field.
+Ask Alpha can press Add phone or Add email when the button is visible and
+the form has room. It confirms one new empty field in the same draft.
+Additional fields are numbered, such as Phone 2 or Email 2, and can be filled
+by their displayed labels while in reach on the screen. Changing the draft
+ends the last offer.
 These fills stay in the local draft and its offer withholds their values.
 The name-only Save review is available on a new contact without a number,
 address or notes. The owner can save a draft containing those fields, or

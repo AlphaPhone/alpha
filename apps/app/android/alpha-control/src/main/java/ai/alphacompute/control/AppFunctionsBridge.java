@@ -52,6 +52,7 @@ public final class AppFunctionsBridge {
     public static final int MAX_PARAMETERS_PER_FUNCTION = 16;
 
     private static final long DEFAULT_TIMEOUT_MS = 10_000L;
+    private static final int MAX_RESULT_ARRAY_ITEMS = 64;
     private static final Pattern FUNCTION_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_.:/-]{1,160}$");
     private static final String SYSTEM_METADATA_PACKAGE = "android";
     private static final String STATIC_METADATA_SCHEMA = "AppFunctionStaticMetadata";
@@ -353,14 +354,16 @@ public final class AppFunctionsBridge {
     /** Translate an Android AppFunctionException error code into a canonical refusal code. */
     public static String mapAppFunctionErrorCode(int errorCode) {
         switch (errorCode) {
-            case 2000:
+            case 1000:
                 return "APP_FUNCTION_DENIED";
+            case 1001:
+                return "INVALID_PARAMETERS";
             case 1002:
                 return "APP_FUNCTION_DISABLED";
             case 1003:
                 return "APP_FUNCTION_NOT_FOUND";
-            case 1001:
-                return "INVALID_PARAMETERS";
+            case 2000:
+                return "APP_FUNCTION_SYSTEM_ERROR";
             case 2001:
                 return "APP_FUNCTION_CANCELLED";
             case 2002:
@@ -403,8 +406,111 @@ public final class AppFunctionsBridge {
                     out.add(truncate(s.trim(), 64));
                 }
             }
+        } else if (value instanceof String single) {
+            String trimmed = single.trim();
+            if (!trimmed.isEmpty() && limit > 0) {
+                out.add(truncate(trimmed, 64));
+            }
         }
         return out;
+    }
+
+    interface DocumentView {
+        String id();
+        Set<String> propertyNames();
+        String[] stringArray(String prop);
+        long[] longArray(String prop);
+        double[] doubleArray(String prop);
+        boolean[] booleanArray(String prop);
+        DocumentView[] documentArray(String prop);
+    }
+
+    static Map<String, Object> extractDocumentViewMap(DocumentView doc) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("id", doc.id());
+        Set<String> propNames = doc.propertyNames();
+        if (propNames == null) return map;
+        for (String prop : propNames) {
+            String[] strArray = doc.stringArray(prop);
+            if (strArray != null && strArray.length > 0) {
+                map.put(prop, strArray.length == 1 && !"parameters".equals(prop) ? strArray[0] : strArray);
+                continue;
+            }
+            boolean[] boolArray = doc.booleanArray(prop);
+            if (boolArray != null && boolArray.length > 0) {
+                map.put(prop, boolArray[0]);
+                continue;
+            }
+            DocumentView[] subDocs = doc.documentArray(prop);
+            if (subDocs != null && subDocs.length > 0 && "parameters".equals(prop)) {
+                List<String> paramNames = new ArrayList<>();
+                for (DocumentView sub : subDocs) {
+                    if (sub == null) continue;
+                    String[] names = sub.stringArray("name");
+                    if (names != null && names.length > 0 && names[0] != null && !names[0].isEmpty()) {
+                        paramNames.add(names[0]);
+                    }
+                }
+                map.put("parameters", paramNames);
+            }
+        }
+        return map;
+    }
+
+    static JSONObject documentViewToJson(DocumentView doc, int depth) throws JSONException {
+        JSONObject obj = new JSONObject();
+        if (doc == null || depth > 3) return obj;
+        Set<String> propNames = doc.propertyNames();
+        if (propNames == null) return obj;
+        for (String prop : propNames) {
+            String[] strings = doc.stringArray(prop);
+            if (strings != null && strings.length > 0) {
+                if (strings.length == 1) {
+                    obj.put(prop, truncate(strings[0], 1024));
+                } else {
+                    JSONArray arr = new JSONArray();
+                    int limit = Math.min(strings.length, MAX_RESULT_ARRAY_ITEMS);
+                    for (int i = 0; i < limit; i++) {
+                        if (strings[i] != null) arr.put(truncate(strings[i], 1024));
+                    }
+                    obj.put(prop, arr);
+                }
+                continue;
+            }
+            long[] longs = doc.longArray(prop);
+            if (longs != null && longs.length > 0) {
+                obj.put(prop, longs.length == 1 ? longs[0] : new JSONArray(longs));
+                continue;
+            }
+            double[] doubles = doc.doubleArray(prop);
+            if (doubles != null && doubles.length > 0) {
+                obj.put(prop, doubles.length == 1 ? doubles[0] : new JSONArray(doubles));
+                continue;
+            }
+            boolean[] bools = doc.booleanArray(prop);
+            if (bools != null && bools.length > 0) {
+                obj.put(prop, bools.length == 1 ? bools[0] : new JSONArray(bools));
+                continue;
+            }
+            DocumentView[] nestedDocs = doc.documentArray(prop);
+            if (nestedDocs != null && nestedDocs.length > 0) {
+                if (nestedDocs.length == 1) {
+                    if (nestedDocs[0] != null) {
+                        obj.put(prop, documentViewToJson(nestedDocs[0], depth + 1));
+                    }
+                } else {
+                    JSONArray arr = new JSONArray();
+                    int limit = Math.min(nestedDocs.length, MAX_RESULT_ARRAY_ITEMS);
+                    for (int i = 0; i < limit; i++) {
+                        if (nestedDocs[i] != null) {
+                            arr.put(documentViewToJson(nestedDocs[i], depth + 1));
+                        }
+                    }
+                    obj.put(prop, arr);
+                }
+            }
+        }
+        return obj;
     }
 
     private static String truncate(String text, int maxLen) {
@@ -653,74 +759,57 @@ public final class AppFunctionsBridge {
             return builder.build();
         }
 
-        private static Map<String, Object> extractDocumentMap(GenericDocument doc) {
-            Map<String, Object> map = new LinkedHashMap<>();
-            map.put("id", doc.getId());
-            Set<String> propNames = doc.getPropertyNames();
-            if (propNames == null) return map;
-            for (String prop : propNames) {
-                String str = doc.getPropertyString(prop);
-                if (str != null) {
-                    map.put(prop, str);
-                    continue;
+        private static DocumentView wrapGenericDocument(GenericDocument doc) {
+            return new DocumentView() {
+                @Override
+                public String id() {
+                    return doc.getId();
                 }
-                String[] strArray = doc.getPropertyStringArray(prop);
-                if (strArray != null && strArray.length > 0) {
-                    map.put(prop, strArray);
-                    continue;
+
+                @Override
+                public Set<String> propertyNames() {
+                    return doc.getPropertyNames();
                 }
-                boolean[] boolArray = doc.getPropertyBooleanArray(prop);
-                if (boolArray != null && boolArray.length > 0) {
-                    map.put(prop, boolArray[0]);
-                    continue;
+
+                @Override
+                public String[] stringArray(String prop) {
+                    return doc.getPropertyStringArray(prop);
                 }
-                GenericDocument[] subDocs = doc.getPropertyDocumentArray(prop);
-                if (subDocs != null && subDocs.length > 0 && "parameters".equals(prop)) {
-                    List<String> paramNames = new ArrayList<>();
-                    for (GenericDocument sub : subDocs) {
-                        String paramName = sub.getPropertyString("name");
-                        if (paramName != null && !paramName.isEmpty()) {
-                            paramNames.add(paramName);
-                        }
+
+                @Override
+                public long[] longArray(String prop) {
+                    return doc.getPropertyLongArray(prop);
+                }
+
+                @Override
+                public double[] doubleArray(String prop) {
+                    return doc.getPropertyDoubleArray(prop);
+                }
+
+                @Override
+                public boolean[] booleanArray(String prop) {
+                    return doc.getPropertyBooleanArray(prop);
+                }
+
+                @Override
+                public DocumentView[] documentArray(String prop) {
+                    GenericDocument[] raw = doc.getPropertyDocumentArray(prop);
+                    if (raw == null) return null;
+                    DocumentView[] wrapped = new DocumentView[raw.length];
+                    for (int i = 0; i < raw.length; i++) {
+                        wrapped[i] = raw[i] == null ? null : wrapGenericDocument(raw[i]);
                     }
-                    map.put("parameters", paramNames);
+                    return wrapped;
                 }
-            }
-            return map;
+            };
+        }
+
+        private static Map<String, Object> extractDocumentMap(GenericDocument doc) {
+            return extractDocumentViewMap(wrapGenericDocument(doc));
         }
 
         private static JSONObject documentToJson(GenericDocument doc, int depth) throws JSONException {
-            JSONObject obj = new JSONObject();
-            if (depth > 3) return obj;
-            Set<String> propNames = doc.getPropertyNames();
-            if (propNames == null) return obj;
-            for (String prop : propNames) {
-                String str = doc.getPropertyString(prop);
-                if (str != null) {
-                    obj.put(prop, truncate(str, 1024));
-                    continue;
-                }
-                long[] longs = doc.getPropertyLongArray(prop);
-                if (longs != null && longs.length > 0) {
-                    obj.put(prop, longs.length == 1 ? longs[0] : new JSONArray(longs));
-                    continue;
-                }
-                double[] doubles = doc.getPropertyDoubleArray(prop);
-                if (doubles != null && doubles.length > 0) {
-                    obj.put(prop, doubles.length == 1 ? doubles[0] : new JSONArray(doubles));
-                    continue;
-                }
-                boolean[] bools = doc.getPropertyBooleanArray(prop);
-                if (bools != null && bools.length > 0) {
-                    obj.put(prop, bools.length == 1 ? bools[0] : new JSONArray(bools));
-                    continue;
-                }
-                GenericDocument nested = doc.getPropertyDocument(prop);
-                if (nested != null) {
-                    obj.put(prop, documentToJson(nested, depth + 1));
-                }
-            }
-            return obj;
+            return documentViewToJson(wrapGenericDocument(doc), depth);
         }
     }
 }

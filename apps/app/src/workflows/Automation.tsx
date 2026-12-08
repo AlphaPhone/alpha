@@ -26,7 +26,15 @@ function menuLabel(row: WorkflowRow, wanted: Change): string {
     case "Snooze": return "10 min";
     case "Complete": return "Complete";
     case "Remove": return row.kind === "Prompt" ? "Delete prompt" : row.kind === "Reminder" ? "Cancel reminder" : "Remove";
-    default: return actions.find(([kind]) => kind === wanted)?.[1] ?? wanted;
+    case "Create":
+    case "Disable":
+    case "Dismiss":
+    case "Edit":
+    case "Enable":
+    case "Fire":
+    case "Reopen":
+    case "Skip":
+      return actions.find(([kind]) => kind === wanted)?.[1] ?? wanted;
   }
 }
 const editLabels = { Prompt: "Edit prompt", Reminder: "Edit reminder", Schedule: "Edit schedule", Routine: "Edit" } as const;

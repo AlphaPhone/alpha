@@ -136,6 +136,7 @@ class ReversibleProfileManager(
     private var simulatedEditKey: SettingKey? = null
     private var simulatedEditNote: String? = null
     private var previewState: ProfilePreviewState? = null
+    private var nextPreviewVisit = 0L
     private var lastRestore: ProfileRestoreSummary? = null
 
     fun currentValues(): Map<SettingKey, String> =
@@ -164,6 +165,7 @@ class ReversibleProfileManager(
         val spec = resolveSpec(profileId) ?: return null
         val raw = controller.preview(spec)
         val preview = ProfilePreviewState(
+            visit = ++nextPreviewVisit,
             profileId = raw.profileId,
             displayName = raw.displayName,
             changes = raw.changes.map { change ->
@@ -180,8 +182,10 @@ class ReversibleProfileManager(
         return preview
     }
 
-    fun dismissPreview() {
+    fun dismissPreview(visit: Long): Boolean {
+        if (previewState?.visit != visit) return false
         previewState = null
+        return true
     }
 
     /** Apply [profileId] and record an immutable attribution receipt. */

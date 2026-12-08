@@ -8,7 +8,7 @@ import { fromAreas } from "../home/cards.vibe"
 import type { Shell as ShellState } from "../../gen/app__shell.effect.vibe"
 import type { Agent } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
-import { type ResidentOwner, launchOwnerOf, ownerAt, residentOwnerKey } from "../platform/index.vibe"
+import { type ResidentOwner, forgetOwner, launchOwnerOf, ownerAt, residentOwnerKey } from "../platform/index.vibe"
 import { type Job, answer, applying, reacting, started, together } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { WorkflowsApi, type Prompt, type ScheduledTask, readPrompts, readSchedules, workflowsApi } from "./api.vibe"
@@ -198,17 +198,36 @@ function carry(fx: Out): Job<Event, Agent | WorkflowsApi | Rows | List.Machine, 
   }
 }
 
-export effect function refresh(): void!!(Agent | WorkflowsApi | Rows | List.Machine) {
+export type RefreshSource = "Filters" | "Retry"
+
+export function listReadVisit(state: List.Listing): string {
+  return [state.owner, state.place.tag, state.list.ticket, state.list.status, state.kind, state.status,
+    state.sheet, state.pickedKind, state.pickedStatus].join("/")
+}
+
+export effect function refresh(request?: { readonly source: RefreshSource; readonly visit?: string }): (number | undefined)!!(Agent | WorkflowsApi | Rows | List.Machine) {
+  const list = try List.Machine
+  const before = try list.get()
+  const visit = request?.visit
+  if (visit !== undefined && listReadVisit(before) !== visit) return undefined
+  const matches = (state: List.Listing) => listReadVisit(state) === visit
+  const dismissed = request?.source === "Filters"
+    ? (list.send({ type: "dismissFilters" }, visit === undefined ? undefined : matches) catch () => undefined)
+    : undefined
+  if (visit !== undefined && request?.source === "Filters" && dismissed === undefined) return undefined
+  const current = dismissed?.state ?? before
+  try forgetOwner()
   const key = ownerAt() catch () => ""
   const store = try Rows
-  const list = try List.Machine
-  const current = try list.get()
   const proof = key === "" ? undefined : (launchOwnerOf(key) catch () => undefined)
-  try (try WorkflowsApi).scope(key)
   const owner = key === "" ? 0 : try store.owner(key, proof)
+  if (visit !== undefined && owner !== current.owner) return undefined
+  try (try WorkflowsApi).scope(key)
   if (key === "") try store.clear()
   if (owner !== current.owner) try ignore(list.send({ type: "ownerChanged", owner }))
-  try ignore(list.send({ type: "readList" }))
+  const ready = listReadVisit(current)
+  const asked = list.send({ type: "readList" }, visit === undefined ? undefined : (state) => listReadVisit(state) === ready) catch () => undefined
+  return asked?.state.list.ticket
 }
 
 export effect function backList(): boolean!!List.Machine {

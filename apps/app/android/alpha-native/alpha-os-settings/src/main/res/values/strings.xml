@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">Alpha OS</string>
     <string name="ia_settings_title">Alpha OS</string>
-    <string name="ia_settings_summary">Agent, Phone Use, Notification summaries, Play</string>
+    <string name="ia_settings_summary">Account, Updates, Passwords, AI Keys, Local AI, Phone Use, Play</string>
+    <string name="welcome_setup_title">Alpha Welcome Setup</string>
 </resources>

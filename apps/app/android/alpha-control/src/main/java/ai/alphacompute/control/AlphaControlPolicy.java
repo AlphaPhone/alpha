@@ -1,6 +1,7 @@
 // spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"; spec/app/control/index.md, "Story: Enforce formal safety guarantees over external app control"
 package ai.alphacompute.control;
 
+import android.text.InputType;
 import android.view.KeyEvent;
 import java.net.URI;
 import java.util.Collections;
@@ -49,7 +50,18 @@ public final class AlphaControlPolicy {
     public static final Map<String, Integer> ALLOWLISTED_KEY_CODES;
 
     private static final Pattern PACKAGE_PATTERN = Pattern.compile("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$");
+    private static final Pattern ACRONYM_BOUNDARY = Pattern.compile("([A-Z]+)([A-Z][a-z])");
+    private static final Pattern LOWER_UPPER_BOUNDARY = Pattern.compile("([a-z])([A-Z])");
+    private static final Pattern LOWER_DIGIT_UPPER_BOUNDARY = Pattern.compile("([a-z])([0-9]+[A-Z])");
+    private static final Pattern DIGIT_WORD_BOUNDARY = Pattern.compile("([0-9])([A-Z][a-z])");
+    private static final Pattern NON_ALNUM = Pattern.compile("[^a-z0-9]+");
     private static final Set<String> FIREFOX_PACKAGES;
+    private static final Set<String> BROWSER_PACKAGES;
+    private static final Set<String> SYSTEM_SECURITY_OVERLAY_PACKAGES;
+    private static final Set<String> SENSITIVE_EXACT_TOKENS;
+    private static final List<String> SENSITIVE_EDITABLE_PHRASES;
+    private static final List<String> SENSITIVE_DISPLAY_RESOURCE_PHRASES;
+    private static final Set<String> SENSITIVE_DISPLAY_RESOURCE_TOKENS;
 
     static {
         Set<String> blocked = new HashSet<>();
@@ -57,6 +69,11 @@ public final class AlphaControlPolicy {
         blocked.add("com.google.android.permissioncontroller");
         blocked.add("com.android.packageinstaller");
         blocked.add("com.google.android.packageinstaller");
+        blocked.add("com.android.credentialmanager");
+        blocked.add("com.android.vpndialogs");
+        blocked.add("com.android.certinstaller");
+        blocked.add("com.android.keychain");
+        blocked.add("com.android.managedprovisioning");
         blocked.add("com.android.systemui");
         blocked.add("com.android.settings");
         blocked.add("com.google.android.apps.walletnfcrel");
@@ -65,14 +82,25 @@ public final class AlphaControlPolicy {
         blocked.add("com.onepassword.android");
         blocked.add("com.agilebits.onepassword");
         blocked.add("keepass2android.keepass2android");
+        blocked.add("org.keepassxc.android");
+        blocked.add("com.kunzisoft.keepass.free");
+        blocked.add("com.kunzisoft.keepass.libre");
+        blocked.add("com.lastpass.lpandroid");
+        blocked.add("com.dashlane");
+        blocked.add("com.nordpass.android.app.password.manager");
         blocked.add("com.google.android.apps.authenticator2");
         blocked.add("com.authy.authy");
+        blocked.add("com.azure.authenticator");
+        blocked.add("com.yubico.yubioath");
+        blocked.add("com.beemdevelopment.aegis");
         blocked.add("ai.alphacompute.alphaphone");
         blocked.add("ai.alphacompute.calendar");
         blocked.add("ai.alphacompute.workflows");
         blocked.add("ai.alphacompute.wallet");
         blocked.add("ai.alphacompute.settings");
         blocked.add("ai.alphacompute.native.assistant");
+        blocked.add("ai.alphacompute.native.workflows");
+        blocked.add("ai.alphacompute.native.wallet");
         blocked.add("ai.alphacompute.os.overlay");
         blocked.add("ai.alphacompute.os.settings");
         BLOCKED_PACKAGES = Collections.unmodifiableSet(blocked);
@@ -103,6 +131,107 @@ public final class AlphaControlPolicy {
         firefox.add("org.mozilla.fenix");
         firefox.add("org.mozilla.focus");
         FIREFOX_PACKAGES = Collections.unmodifiableSet(firefox);
+
+        Set<String> browsers = new HashSet<>(firefox);
+        browsers.add("com.android.chrome");
+        browsers.add("com.chrome.beta");
+        browsers.add("com.chrome.dev");
+        browsers.add("com.chrome.canary");
+        browsers.add("com.brave.browser");
+        browsers.add("com.microsoft.emmx");
+        browsers.add("com.sec.android.app.sbrowser");
+        browsers.add("com.opera.browser");
+        browsers.add("com.opera.mini.native");
+        browsers.add("com.vivaldi.browser");
+        browsers.add("com.duckduckgo.mobile.android");
+        BROWSER_PACKAGES = Collections.unmodifiableSet(browsers);
+
+        Set<String> overlays = new HashSet<>();
+        overlays.add("com.android.permissioncontroller");
+        overlays.add("com.google.android.permissioncontroller");
+        overlays.add("com.android.packageinstaller");
+        overlays.add("com.google.android.packageinstaller");
+        overlays.add("com.android.credentialmanager");
+        overlays.add("com.android.vpndialogs");
+        overlays.add("com.android.certinstaller");
+        overlays.add("com.android.keychain");
+        SYSTEM_SECURITY_OVERLAY_PACKAGES = Collections.unmodifiableSet(overlays);
+
+        Set<String> exactTokens = new HashSet<>();
+        exactTokens.add("password");
+        exactTokens.add("passwd");
+        exactTokens.add("passcode");
+        exactTokens.add("passphrase");
+        exactTokens.add("passkey");
+        exactTokens.add("pincode");
+        exactTokens.add("otp");
+        exactTokens.add("totp");
+        exactTokens.add("2fa");
+        exactTokens.add("mfa");
+        exactTokens.add("cvv");
+        exactTokens.add("cvc");
+        exactTokens.add("ssn");
+        exactTokens.add("iban");
+        exactTokens.add("mnemonic");
+        SENSITIVE_EXACT_TOKENS = Collections.unmodifiableSet(exactTokens);
+
+        SENSITIVE_EDITABLE_PHRASES = List.of(
+            "pin code",
+            "enter pin",
+            "your pin",
+            "card pin",
+            "security pin",
+            "atm pin",
+            "pin input",
+            "pin field",
+            "pin entry",
+            "verification code",
+            "one time code",
+            "one time password",
+            "security code",
+            "auth code",
+            "authentication code",
+            "card number",
+            "credit card",
+            "debit card",
+            "routing number",
+            "account number",
+            "bank account",
+            "social security",
+            "tax id",
+            "seed phrase",
+            "recovery phrase",
+            "secret phrase",
+            "private key",
+            "secret key",
+            "api key",
+            "access token"
+        );
+
+        Set<String> displayTokens = new HashSet<>();
+        displayTokens.add("otp");
+        displayTokens.add("totp");
+        displayTokens.add("2fa");
+        displayTokens.add("cvv");
+        displayTokens.add("cvc");
+        displayTokens.add("ssn");
+        displayTokens.add("iban");
+        displayTokens.add("mnemonic");
+        displayTokens.add("passcode");
+        displayTokens.add("pincode");
+        SENSITIVE_DISPLAY_RESOURCE_TOKENS = Collections.unmodifiableSet(displayTokens);
+
+        SENSITIVE_DISPLAY_RESOURCE_PHRASES = List.of(
+            "seed phrase",
+            "recovery phrase",
+            "secret phrase",
+            "private key",
+            "secret key",
+            "card number",
+            "routing number",
+            "account number",
+            "pin code"
+        );
     }
 
     private AlphaControlPolicy() {}
@@ -121,10 +250,10 @@ public final class AlphaControlPolicy {
         if (pkg.isEmpty() || BLOCKED_PACKAGES.contains(pkg)) return true;
         List<String> restricted = BLOCKED_ACTIVITY_SUBSTRINGS.get(pkg);
         if (restricted == null || activityName == null) return false;
-        String activity = activityName.trim();
+        String activity = activityName.trim().toLowerCase(Locale.ROOT);
         if (activity.isEmpty()) return false;
         for (String marker : restricted) {
-            if (activity.contains(marker)) return true;
+            if (activity.contains(marker.toLowerCase(Locale.ROOT))) return true;
         }
         return false;
     }
@@ -157,13 +286,110 @@ public final class AlphaControlPolicy {
         return packageName != null && FIREFOX_PACKAGES.contains(packageName.trim());
     }
 
-    /** Detect private browsing windows in Firefox or similar browsers. */
+    /** Whether {@code packageName} is a supported browser that may expose private or incognito tabs. */
+    public static boolean isBrowserPackage(String packageName) {
+        return packageName != null && BROWSER_PACKAGES.contains(packageName.trim());
+    }
+
+    /** Whether {@code packageName} is an OS security overlay window (permissions, installer, credentials, VPN, certs). */
+    public static boolean isSystemSecurityOverlayPackage(String packageName) {
+        return packageName != null && SYSTEM_SECURITY_OVERLAY_PACKAGES.contains(packageName.trim());
+    }
+
+    /** Detect private or incognito browsing windows across Firefox, Chrome, Brave, Edge, Opera, Vivaldi, and Samsung Internet. */
     public static boolean isPrivateBrowserWindow(String packageName, String windowTitle, boolean flagSecure) {
-        if (!isFirefoxPackage(packageName)) return false;
+        if (!isBrowserPackage(packageName)) return false;
         if (flagSecure) return true;
         if (windowTitle == null) return false;
         String lower = windowTitle.toLowerCase(Locale.ROOT);
-        return lower.contains("private browsing") || lower.contains("private tab");
+        return lower.contains("private browsing")
+            || lower.contains("private tab")
+            || lower.contains("incognito")
+            || lower.contains("inprivate")
+            || lower.contains("secret mode");
+    }
+
+    /** Whether an Android {@link InputType} bitmask indicates a password or numeric PIN input (including visible passwords). */
+    public static boolean isSensitiveInputType(int inputType) {
+        int inputClass = inputType & InputType.TYPE_MASK_CLASS;
+        int variation = inputType & InputType.TYPE_MASK_VARIATION;
+        if (inputClass == InputType.TYPE_CLASS_TEXT) {
+            return variation == InputType.TYPE_TEXT_VARIATION_PASSWORD
+                || variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                || variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
+        }
+        if (inputClass == InputType.TYPE_CLASS_NUMBER) {
+            return variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        }
+        return false;
+    }
+
+    /**
+     * Classify whether an accessibility node carries or collects sensitive credentials, OTP/2FA codes,
+     * PINs, payment card details, banking identifiers, or recovery phrases and must be redacted and
+     * excluded from automated actuation.
+     */
+    public static boolean isSensitiveField(
+        boolean isPassword,
+        boolean accessibilityDataSensitive,
+        int inputType,
+        boolean editable,
+        String resourceId,
+        String hintText,
+        String contentDescription
+    ) {
+        if (isPassword || accessibilityDataSensitive || isSensitiveInputType(inputType)) {
+            return true;
+        }
+        String shortId = extractResourceShortId(resourceId);
+        if (editable) {
+            if (isShortIdPinField(shortId)) return true;
+            return matchesSensitiveMetadata(shortId, SENSITIVE_EXACT_TOKENS, SENSITIVE_EDITABLE_PHRASES)
+                || matchesSensitiveMetadata(hintText, SENSITIVE_EXACT_TOKENS, SENSITIVE_EDITABLE_PHRASES)
+                || matchesSensitiveMetadata(contentDescription, SENSITIVE_EXACT_TOKENS, SENSITIVE_EDITABLE_PHRASES);
+        }
+        return matchesSensitiveMetadata(shortId, SENSITIVE_DISPLAY_RESOURCE_TOKENS, SENSITIVE_DISPLAY_RESOURCE_PHRASES);
+    }
+
+    private static String extractResourceShortId(String resourceId) {
+        if (resourceId == null || resourceId.isBlank()) return "";
+        int slash = resourceId.lastIndexOf('/');
+        return slash >= 0 && slash + 1 < resourceId.length() ? resourceId.substring(slash + 1) : resourceId;
+    }
+
+    private static boolean isShortIdPinField(String shortId) {
+        String normalized = normalizeFieldTokens(shortId);
+        if (normalized.isEmpty()) return false;
+        if ("pin".equals(normalized)) return true;
+        return normalized.startsWith("pin ") || normalized.endsWith(" pin") || normalized.contains(" pin ");
+    }
+
+    private static String normalizeFieldTokens(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String split = ACRONYM_BOUNDARY.matcher(raw).replaceAll("$1 $2");
+        split = LOWER_UPPER_BOUNDARY.matcher(split).replaceAll("$1 $2");
+        split = LOWER_DIGIT_UPPER_BOUNDARY.matcher(split).replaceAll("$1 $2");
+        split = DIGIT_WORD_BOUNDARY.matcher(split).replaceAll("$1 $2");
+        String lowered = split.toLowerCase(Locale.ROOT);
+        return NON_ALNUM.matcher(lowered).replaceAll(" ").trim();
+    }
+
+    private static boolean matchesSensitiveMetadata(
+        String raw,
+        Set<String> exactTokens,
+        List<String> phrases
+    ) {
+        String normalized = normalizeFieldTokens(raw);
+        if (normalized.isEmpty()) return false;
+        String[] tokens = normalized.split(" ");
+        for (String token : tokens) {
+            if (exactTokens.contains(token)) return true;
+        }
+        String padded = " " + normalized + " ";
+        for (String phrase : phrases) {
+            if (padded.contains(" " + phrase + " ")) return true;
+        }
+        return false;
     }
 
     /** Classify overall foreground screen protection in strict priority order. */

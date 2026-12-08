@@ -1,0 +1,348 @@
+package ai.alphacompute.nativeapp.slack
+
+import ai.alphacompute.nativeapp.chatkit.UrlQueryCodec
+import java.net.URI
+import java.util.Locale
+
+enum class SlackSection(val wireValue: String, val label: String) {
+    ALL("all", "All"),
+    UNREAD("unread", "Unread"),
+    MENTIONS("mentions", "Mentions"),
+    CHANNELS("channels", "Channels"),
+    DIRECT("direct", "Direct"),
+}
+
+data class SlackAccount(
+    val accountId: String,
+    val teamId: String,
+    val teamName: String,
+    val userId: String,
+    val userName: String,
+)
+
+data class SlackOAuthStart(
+    val authorizeUrl: String,
+    val state: String,
+    val expiresAt: Long,
+)
+
+data class SlackConversation(
+    val id: String,
+    val kind: String,
+    val name: String,
+    val title: String,
+    val topic: String? = null,
+    val latestTs: String = "",
+    val lastRead: String = "",
+    val unread: Int = 0,
+    val mentions: Int = 0,
+    val threadReplies: Int = 0,
+    val muted: Boolean = false,
+) {
+    val isChannel: Boolean
+        get() = kind == "channel" || kind == "private"
+
+    val isPrivateChannel: Boolean
+        get() = kind == "private"
+
+    val displayTitle: String
+        get() = SlackTextFormatter.formatTitle(this)
+}
+
+data class SlackReaction(
+    val name: String,
+    val count: Int,
+    val mine: Boolean,
+)
+
+data class SlackMessage(
+    val ts: String,
+    val user: String,
+    val userName: String,
+    val text: String,
+    val threadTs: String? = null,
+    val replyCount: Int = 0,
+    val latestReply: String? = null,
+    val reactions: List<SlackReaction> = emptyList(),
+    val edited: Boolean = false,
+    val own: Boolean = false,
+) {
+    val epochMs: Long
+        get() = SlackTextFormatter.tsToEpochMs(ts)
+}
+
+data class SlackUser(
+    val id: String,
+    val name: String,
+    val realName: String,
+) {
+    val displayName: String
+        get() = realName.ifBlank { name.ifBlank { id } }
+}
+
+data class SlackSearchMatch(
+    val channel: String,
+    val channelName: String,
+    val ts: String,
+    val user: String,
+    val userName: String,
+    val text: String,
+) {
+    val epochMs: Long
+        get() = SlackTextFormatter.tsToEpochMs(ts)
+}
+
+data class SlackDraft(
+    val id: String,
+    val accountId: String,
+    val teamName: String,
+    val channel: String,
+    val destination: String,
+    val text: String,
+    val revision: Int,
+    val phase: String,
+) {
+    val isOpen: Boolean
+        get() = phase == "open"
+}
+
+object SlackTextFormatter {
+    private val tokenRegex = Regex("<([^<>]+)>")
+    private val reactionGlyphs = mapOf(
+        "+1" to "\uD83D\uDC4D",
+        "thumbsup" to "\uD83D\uDC4D",
+        "-1" to "\uD83D\uDC4E",
+        "thumbsdown" to "\uD83D\uDC4E",
+        "heart" to "\u2764\uFE0F",
+        "fire" to "\uD83D\uDD25",
+        "eyes" to "\uD83D\uDC40",
+        "joy" to "\uD83D\uDE02",
+        "tada" to "\uD83C\uDF89",
+        "rocket" to "\uD83D\uDE80",
+        "white_check_mark" to "\u2705",
+        "check" to "\u2714\uFE0F",
+        "sparkles" to "\u2728",
+        "clap" to "\uD83D\uDC4F",
+        "pray" to "\uD83D\uDE4F",
+        "100" to "\uD83D\uDCAF",
+        "thinking_face" to "\uD83E\uDD14",
+        "wave" to "\uD83D\uDC4B",
+        "warning" to "\u26A0\uFE0F",
+        "bulb" to "\uD83D\uDCA1",
+    )
+
+    fun tsToEpochMs(ts: String): Long {
+        val seconds = ts.trim().substringBefore('.').toLongOrNull() ?: return 0L
+        return seconds * 1_000L
+    }
+
+    fun formatTitle(conversation: SlackConversation): String {
+        if (conversation.kind == "channel" || conversation.kind == "private") {
+            return "#${conversation.name.trimStart('#')}"
+        }
+        if (conversation.kind == "group" && conversation.title.startsWith("mpdm-")) {
+            return conversation.title
+                .removePrefix("mpdm-")
+                .replace(Regex("-\\d+$"), "")
+                .split("--")
+                .joinToString(", ")
+        }
+        return conversation.title.ifBlank { conversation.name.ifBlank { conversation.id } }
+    }
+
+    fun formatMessageText(
+        raw: String,
+        directory: Map<String, SlackUser> = emptyMap(),
+    ): String {
+        if (raw.isEmpty()) return ""
+        val unwrapped = tokenRegex.replace(raw) { match ->
+            val token = match.groupValues[1]
+            val pipe = token.indexOf('|')
+            val target = if (pipe >= 0) token.substring(0, pipe) else token
+            val label = if (pipe >= 0) token.substring(pipe + 1) else null
+            when {
+                target.startsWith("#") -> {
+                    val name = label?.takeIf { it.isNotBlank() } ?: target.drop(1)
+                    "#${name.trimStart('#')}"
+                }
+                target.startsWith("@") -> {
+                    val uid = target.drop(1)
+                    val resolved = directory[uid]?.displayName
+                        ?: label?.takeIf { it.isNotBlank() }
+                        ?: "member"
+                    "@${resolved.trimStart('@')}"
+                }
+                target.startsWith("!") -> {
+                    val directive = target.drop(1)
+                    when {
+                        directive in setOf("here", "channel", "everyone") -> "@$directive"
+                        !label.isNullOrBlank() -> label
+                        else -> "@$directive"
+                    }
+                }
+                target.startsWith("mailto:") -> {
+                    val addr = target.removePrefix("mailto:")
+                    if (label.isNullOrBlank() || label.equals(addr, ignoreCase = true)) addr else "$label ($addr)"
+                }
+                target.startsWith("http://", ignoreCase = true) || target.startsWith("https://", ignoreCase = true) -> {
+                    if (label.isNullOrBlank() || label.equals(target, ignoreCase = true)) target else "$label ($target)"
+                }
+                !label.isNullOrBlank() -> label
+                else -> token
+            }
+        }
+        return unwrapped
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+    }
+
+    fun reactionDisplay(name: String): String {
+        val base = name.substringBefore("::skin-tone-")
+        return reactionGlyphs[base] ?: ":$base:"
+    }
+
+    fun workspaceMonogram(teamName: String): String {
+        val words = teamName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return "SL"
+        if (words.size == 1) {
+            return words.first().take(2).uppercase(Locale.ROOT)
+        }
+        return "${words[0].first().uppercaseChar()}${words[1].first().uppercaseChar()}"
+    }
+}
+
+data class SlackChannelGroups(
+    val channels: List<SlackConversation>,
+    val directMessages: List<SlackConversation>,
+) {
+    val totalCount: Int
+        get() = channels.size + directMessages.size
+
+    val channelsUnread: Int
+        get() = channels.sumOf { it.unread }
+
+    val directMessagesUnread: Int
+        get() = directMessages.sumOf { it.unread }
+}
+
+data class SlackThreadPresentation(
+    val parent: SlackMessage?,
+    val replies: List<SlackMessage>,
+) {
+    val replyCount: Int
+        get() = replies.size
+}
+
+object SlackChannelGrouping {
+    fun partition(
+        conversations: List<SlackConversation>,
+        section: SlackSection,
+        searchQuery: String = "",
+    ): SlackChannelGroups {
+        val needle = searchQuery.trim().lowercase(Locale.ROOT)
+        val filtered = if (needle.isEmpty()) {
+            conversations
+        } else {
+            conversations.filter { conv ->
+                conv.displayTitle.lowercase(Locale.ROOT).contains(needle) ||
+                    conv.name.lowercase(Locale.ROOT).contains(needle) ||
+                    conv.title.lowercase(Locale.ROOT).contains(needle) ||
+                    conv.topic?.lowercase(Locale.ROOT)?.contains(needle) == true
+            }
+        }
+        val channels = when (section) {
+            SlackSection.DIRECT -> emptyList()
+            else -> filtered.filter { it.isChannel }
+        }
+        val directMessages = when (section) {
+            SlackSection.CHANNELS -> emptyList()
+            else -> filtered.filterNot { it.isChannel }
+        }
+        return SlackChannelGroups(
+            channels = channels,
+            directMessages = directMessages,
+        )
+    }
+
+    fun buildThreadPresentation(
+        activeThreadTs: String?,
+        channelMessages: List<SlackMessage>,
+        threadReplies: List<SlackMessage>,
+    ): SlackThreadPresentation {
+        if (activeThreadTs.isNullOrBlank()) {
+            return SlackThreadPresentation(parent = null, replies = emptyList())
+        }
+        val parent = threadReplies.firstOrNull { it.ts == activeThreadTs }
+            ?: channelMessages.firstOrNull { it.ts == activeThreadTs }
+        val replies = threadReplies.filterNot { it.ts == activeThreadTs }
+        return SlackThreadPresentation(parent = parent, replies = replies)
+    }
+}
+
+sealed interface ParsedSlackIntent {
+    data class OAuthCallback(
+        val code: String?,
+        val state: String?,
+        val error: String?,
+    ) : ParsedSlackIntent
+
+    data class DeepLink(
+        val teamId: String? = null,
+        val channelId: String? = null,
+        val userId: String? = null,
+    ) : ParsedSlackIntent
+}
+
+object SlackOAuthValidator {
+    private val stateRegex = Regex("^[A-Za-z0-9_-]{4,128}$")
+
+    fun isValidAuthorizeUrl(rawUrl: String): Boolean {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+        if (!"https".equals(uri.scheme, ignoreCase = true)) return false
+        if (!"slack.com".equals(uri.host, ignoreCase = true)) return false
+        if (uri.rawPath != "/oauth/v2/authorize") return false
+        val query = UrlQueryCodec.parseQueryParams(uri.rawQuery)
+        val redirect = query["redirect_uri"].orEmpty()
+        if (redirect != "alphaphone://slack/oauth/standalone" && redirect != "alphaphone://slack/oauth/callback") {
+            return false
+        }
+        if (query["code_challenge_method"] != "S256") return false
+        val state = query["state"].orEmpty()
+        return stateRegex.matches(state)
+    }
+}
+
+object SlackIntentParser {
+    fun parse(action: String?, dataUri: String?): ParsedSlackIntent? {
+        if (action != "android.intent.action.VIEW") return null
+        val raw = dataUri?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        val query = UrlQueryCodec.parseQueryParams(uri.rawQuery)
+        if (scheme == "alphaphone" && host == "slack") {
+            val path = uri.rawPath.orEmpty()
+            if (path == "/oauth/standalone" || path == "/oauth/callback") {
+                return ParsedSlackIntent.OAuthCallback(
+                    code = query["code"]?.trim()?.takeIf { it.isNotEmpty() },
+                    state = query["state"]?.trim()?.takeIf { it.isNotEmpty() },
+                    error = query["error"]?.trim()?.takeIf { it.isNotEmpty() },
+                )
+            }
+            return null
+        }
+        if (scheme == "slack") {
+            val team = query["team"]?.trim()?.takeIf { it.isNotEmpty() }
+            val id = query["id"]?.trim()?.takeIf { it.isNotEmpty() }
+            return when (host) {
+                "channel" -> ParsedSlackIntent.DeepLink(teamId = team, channelId = id)
+                "user" -> ParsedSlackIntent.DeepLink(teamId = team, userId = id)
+                "open" -> ParsedSlackIntent.DeepLink(teamId = team)
+                else -> if (team != null || id != null) ParsedSlackIntent.DeepLink(teamId = team, channelId = id) else null
+            }
+        }
+        return null
+    }
+}

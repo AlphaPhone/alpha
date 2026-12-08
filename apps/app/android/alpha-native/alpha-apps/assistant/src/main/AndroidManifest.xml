@@ -5,8 +5,12 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <queries>
+        <package android:name="ai.alphacompute.os.settings" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="ai.alphacompute.os.settings.ACTION_WELCOME_SETUP" />
         </intent>
     </queries>
 
@@ -62,6 +66,23 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <activity-alias
+            android:name=".AddScreenshotToChatAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/add_to_chat_label"
+            android:targetActivity=".AssistantActivity">
+            <intent-filter>
+                <action android:name="ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
 
         <activity
             android:name="ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity"

@@ -4,7 +4,7 @@ import type { ActionJournalPlugin } from "@elizaos/os-bridges";
 import type { AddressBookNativePlugin } from "@elizaos/os-bridges";
 import type { MessagesNativePlugin } from "@elizaos/os-bridges";
 import type { PhoneNativePlugin, TelephonySubscription } from "@elizaos/os-bridges";
-import { type Faked, plugin, rejection } from "./phone.ts";
+import { type Faked, plugin, rejection, voicemailTone } from "./phone.ts";
 import type { Route } from "./routes.ts";
 import { type TextReviewScene, textReviewEnrollment } from "./text-review.ts";
 
@@ -47,6 +47,8 @@ export interface TelephonyScene {
   callStateKnown: boolean;
   readonly emergencyNumbers: Set<string>;
   voicemails: HeldVoicemail[];
+  playableVoicemail?: boolean;
+  readonly voicemailHeardWrites: string[];
   /** True while this fake phone's voicemail deletion is still in Android's Undo window. */
   holdVoicemailDeletion: boolean;
   readonly voicemailObservations: boolean[];
@@ -55,6 +57,7 @@ export interface TelephonyScene {
   texts: Text[];
   /** How many conversations Android lists on one page, when fewer than Alpha asks for. */
   threadPageLimit?: number;
+  beforeThreadPage?: (cursor: string | undefined) => Promise<void> | undefined;
   /** How many messages Android lists on one page, when fewer than Alpha asks for. */
   messagePageLimit?: number;
   /** Leaves the staged SMS deletion open so the owner can Undo. */
@@ -73,12 +76,13 @@ export interface TelephonyScene {
   sent: { operationId: string; recipients: string[]; body: string }[];
   journal: Map<string, Record<string, unknown>>;
   contacts: boolean;
+  contactPermissionRequests: number;
   contactSaveGate?: Promise<void>;
   /** Whether the phone lets Alpha write contacts, beside reading them. */
   editable: boolean;
   /** While this waits, Android has queued the contact deletion and still holds the contact. */
   holdContactDeletion: Promise<void> | undefined;
-  readContacts?: (query: string) => Promise<void>;
+  readContacts?: (query: string, cursor?: string) => Promise<void>;
   /** Optional cap on contacts returned per list page, to exercise cursor pagination in tests. */
   contactPageLimit?: number;
   /** Optional failure mode for contacts.list reads. */
@@ -146,6 +150,7 @@ export function telephonyScene(): TelephonyScene {
     callStateKnown: true,
     emergencyNumbers: new Set(["911", "112"]),
     voicemails: [{ id: 11, number: "+14155550100", date: 1_700_000_100_000, heard: false, deleted: false }],
+    voicemailHeardWrites: [],
     holdVoicemailDeletion: false,
     voicemailObservations: [],
     voicemailRetirementRefused: false,
@@ -165,6 +170,7 @@ export function telephonyScene(): TelephonyScene {
     sent: [],
     journal: new Map(),
     contacts: true,
+    contactPermissionRequests: 0,
     editable: true,
     editors: [],
     people: [
@@ -322,9 +328,14 @@ function telephony(world: TelephonyScene): Faked {
         })),
       }),
       fetchVoicemailAudio: () => Promise.resolve({ status: "ready" }),
-      voicemailAudio: ({ id }) => (voicemail(id) === undefined ? Promise.reject(rejection("Voicemail not found", "not-found")) : Promise.resolve({ id, mimeType: "audio/amr", size: 3, data: "AAAA" })),
+      voicemailAudio: ({ id }) => {
+        if (voicemail(id) === undefined) return Promise.reject(rejection("Voicemail not found", "not-found"));
+        if (world.playableVoicemail) return voicemailTone({ id }).then((audio) => ({ ...audio, id }));
+        return Promise.resolve({ id, mimeType: "audio/amr", size: 3, data: "AAAA" });
+      },
       voicemailPcm: () => Promise.reject(rejection("No recognizer here", "unavailable")),
       markVoicemailHeard: ({ id }) => {
+        world.voicemailHeardWrites.push(id);
         const one = voicemail(id);
         if (one === undefined) return Promise.resolve({ status: "not-found" });
         one.heard = true;
@@ -370,15 +381,17 @@ function telephony(world: TelephonyScene): Faked {
         }
         return Promise.resolve({ status: "handed-off", target: "sms", handler: "ai.alphacompute.alphaphone", message: "Text is ready in your messaging app. Nothing has been sent." });
       },
-      listThreads: ({ limit, cursor }) => {
+      listThreads: async ({ limit, cursor }) => {
         smsGranted();
+        const waiting = world.beforeThreadPage?.(cursor);
+        if (waiting !== undefined) await waiting;
         const [date, , number] = (cursor ?? "").split(":").map(Number);
         const listed = [...new Set(world.texts.map((one) => one.thread))].map((n) => ({ n, row: thread(n) }))
           .sort((x, y) => y.row.date - x.row.date || y.n - x.n)
           .filter(({ n, row }) => cursor === undefined || row.date < date || (row.date === date && n < number));
         const page = listed.slice(0, Math.min(limit, world.threadPageLimit ?? limit));
         const last = page.at(-1);
-        return Promise.resolve({ threads: page.map(({ row }) => row), next: last !== undefined && listed.length > page.length ? `${last.row.date}:thread:${last.n}` : null });
+        return { threads: page.map(({ row }) => row), next: last !== undefined && listed.length > page.length ? `${last.row.date}:thread:${last.n}` : null };
       },
       listMessages: ({ threadId, limit, cursor }) => {
         smsGranted();
@@ -482,11 +495,12 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
     return {
       status: () => Promise.resolve(status()),
       requestPermissions: () => {
+        world.contactPermissionRequests += 1;
         world.contacts = true;
         return Promise.resolve(status());
       },
       list: async ({ query, limit, cursor }) => {
-        if (world.readContacts) await world.readContacts(query);
+        if (world.readContacts) await world.readContacts(query, cursor);
         if (world.contactsListFails) throw rejection("Contacts unavailable", "unavailable");
         const q = query.toLowerCase();
         const digits = query.replace(/[^\d+]/g, "");

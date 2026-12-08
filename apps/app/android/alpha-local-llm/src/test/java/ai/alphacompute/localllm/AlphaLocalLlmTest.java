@@ -562,7 +562,7 @@ public final class AlphaLocalLlmTest {
 
         allowReset.set(false);
         AlphaLocalChatTemplate.ParsedCompletion fallback = host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, msg, List.of(), 32, 0.2f, null);
-        assertEquals("Turn 4 ok", fallback.text());
+        assertEquals("Turn 3 ok", fallback.text());
         assertTrue(host.lastGenerationMetrics().coldLoad());
         assertEquals(2, openStreams.get());
         assertEquals(3, resetStreams.get());
@@ -570,7 +570,7 @@ public final class AlphaLocalLlmTest {
 
         allowReset.set(true);
         AlphaLocalChatTemplate.ParsedCompletion switched = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, null);
-        assertEquals("Turn 5 ok", switched.text());
+        assertEquals("Turn 4 ok", switched.text());
         assertEquals(2, openContexts.get());
         assertEquals(3, openStreams.get());
         assertEquals(2, closeStreams.get());
@@ -1392,6 +1392,561 @@ public final class AlphaLocalLlmTest {
         } finally {
             releaseSlow.countDown();
             exec.shutdownNow();
+            host.stop();
+        }
+    }
+
+    @Test public void catalogDynamicContextTokensScalesWithLiveRamAndHysteresis() {
+        AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
+        AlphaLocalLlmCatalog.ModelEntry bge = AlphaLocalLlmCatalog.byId(AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID);
+
+        assertEquals(8192, AlphaLocalLlmCatalog.recommendedContextTokens(gemma, 7326L, -1L, 0));
+        assertEquals(4096, AlphaLocalLlmCatalog.recommendedContextTokens(gemma, 7326L, 2400L, 0));
+        assertEquals(4096, AlphaLocalLlmCatalog.recommendedContextTokens(gemma, 7326L, 2400L, 8192));
+        assertEquals(8192, AlphaLocalLlmCatalog.recommendedContextTokens(gemma, 7326L, 3600L, 4096));
+        assertEquals(8192, AlphaLocalLlmCatalog.recommendedContextTokens(gemma, 7326L, 3000L, 8192));
+        assertEquals(4096, AlphaLocalLlmCatalog.recommendedContextTokens(gemma, 7326L, 3000L, 4096));
+        assertEquals(4096, AlphaLocalLlmCatalog.recommendedContextTokens(gemma, 7326L, 3000L, 0));
+
+        assertEquals(16384, AlphaLocalLlmCatalog.recommendedContextTokens(gemma, 12288L, 4096L, 0));
+        assertEquals(4096, AlphaLocalLlmCatalog.recommendedContextTokens(gemma, 12288L, 2400L, 16384));
+        assertEquals(16384, AlphaLocalLlmCatalog.recommendedContextTokens(gemma, 12288L, 3000L, 16384));
+
+        assertEquals(4096, AlphaLocalLlmCatalog.recommendedContextTokens(gemma, 6144L, 4096L, 0));
+        assertEquals(512, AlphaLocalLlmCatalog.recommendedContextTokens(bge, 7326L, 2400L, 0));
+    }
+
+    @Test public void inferenceHostDynamicallyCapsKvContextWithHysteresisAndReportsActiveContextTokens() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-local-llm-ctx-scale-");
+        Path socketPath = tempDir.resolve("ipc/local-llm.sock");
+        java.util.concurrent.atomic.AtomicLong liveAvailableRamMb = new java.util.concurrent.atomic.AtomicLong(3600L);
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            tempDir.resolve("models").toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 7326L; }
+                @Override public long freeDiskMb() { return 100_000L; }
+                @Override public long availableRamMb() { return liveAvailableRamMb.get(); }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+
+        List<Integer> configuredContextSizes = new ArrayList<>();
+        AtomicInteger openStreams = new AtomicInteger(0);
+        AtomicInteger resetStreams = new AtomicInteger(0);
+        AtomicInteger closeStreams = new AtomicInteger(0);
+
+        AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            private long nextStream = 500L;
+            @Override public boolean isAvailable() { return true; }
+            @Override public long openContext(String bundleDir) { return 101L; }
+            @Override public void closeContext(long contextHandle) {}
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return new int[] { 1, 2 }; }
+            @Override public void configureContextTokens(int contextTokens) { configuredContextSizes.add(contextTokens); }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                openStreams.incrementAndGet();
+                return ++nextStream;
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) {}
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                return "{\"text\":\"ok<end_of_turn>\",\"done\":true,\"nout\":1}";
+            }
+            @Override public void resetStream(long streamHandle) { resetStreams.incrementAndGet(); }
+            @Override public void closeStream(long streamHandle) { closeStreams.incrementAndGet(); }
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, fakeEngine, hostUnixSocketServerFactory());
+        host.start();
+        try {
+            List<AlphaLocalChatTemplate.ChatMessage> messages = List.of(
+                new AlphaLocalChatTemplate.ChatMessage("user", "Hello", null, null, List.of())
+            );
+
+            host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, messages, null, 64, 0.2f, null);
+            assertEquals(List.of(8192), configuredContextSizes);
+            assertEquals(8192, host.activeContextTokens());
+            assertEquals(1, openStreams.get());
+
+            try (SocketChannel client = openHostUnixClient(socketPath)) {
+                BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(client), StandardCharsets.UTF_8));
+                BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(client), StandardCharsets.UTF_8));
+                out.write(new JSONObject().put("id", "st-1").put("op", "status").toString());
+                out.write('\n');
+                out.flush();
+                JSONObject statusResp = new JSONObject(in.readLine());
+                assertTrue(statusResp.getBoolean("ok"));
+                assertEquals(8192, statusResp.getInt("activeContextTokens"));
+                JSONObject gemmaItem = findCatalogModel(statusResp.getJSONArray("models"), AlphaLocalLlmCatalog.DEFAULT_MODEL_ID);
+                assertEquals(8192, gemmaItem.getJSONObject("fit").getInt("recommendedContextTokens"));
+            }
+
+            liveAvailableRamMb.set(3000L);
+            host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, messages, null, 64, 0.2f, null);
+            assertEquals(1, openStreams.get());
+            assertEquals(1, resetStreams.get());
+            assertEquals(0, closeStreams.get());
+            assertEquals(8192, host.activeContextTokens());
+
+            liveAvailableRamMb.set(2400L);
+            host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, messages, null, 64, 0.2f, null);
+            assertEquals(List.of(8192, 4096), configuredContextSizes);
+            assertEquals(2, openStreams.get());
+            assertEquals(1, closeStreams.get());
+            assertEquals(4096, host.activeContextTokens());
+            JSONObject tightStatus = manager.statusJson(true, socketPath.toString());
+            assertEquals(
+                4096,
+                findCatalogModel(tightStatus.getJSONArray("models"), AlphaLocalLlmCatalog.DEFAULT_MODEL_ID)
+                    .getJSONObject("fit")
+                    .getInt("recommendedContextTokens")
+            );
+
+            liveAvailableRamMb.set(3500L);
+            host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, messages, null, 64, 0.2f, null);
+            assertEquals(List.of(8192, 4096, 8192), configuredContextSizes);
+            assertEquals(3, openStreams.get());
+            assertEquals(2, closeStreams.get());
+            assertEquals(8192, host.activeContextTokens());
+        } finally {
+            host.stop();
+        }
+    }
+
+    @Test public void inferenceHostReleasesVisionMmprojAfterTurnUnderTightRamAndKeepsWarmWithHeadroom() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-local-llm-vision-release-");
+        Path modelsDir = tempDir.resolve("models");
+        Path socketPath = tempDir.resolve("ipc/local-llm.sock");
+        AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
+        AlphaLocalLlmCatalog.Artifact vision = gemma.optionalArtifacts().get(1);
+        Path gemmaDir = modelsDir.resolve(gemma.id());
+        Files.createDirectories(gemmaDir.resolve("vision"));
+        Files.write(gemmaDir.resolve(vision.relativePath()), new byte[] { 5, 6, 7, 8 });
+
+        java.util.concurrent.atomic.AtomicLong liveAvailableRamMb = new java.util.concurrent.atomic.AtomicLong(2400L);
+        AtomicBoolean failVision = new AtomicBoolean(false);
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            modelsDir.toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 7326L; }
+                @Override public long freeDiskMb() { return 100_000L; }
+                @Override public long availableRamMb() { return liveAvailableRamMb.get(); }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+
+        List<String> events = new ArrayList<>();
+        List<Integer> visionContextSizes = new ArrayList<>();
+        AtomicInteger closedContexts = new AtomicInteger(0);
+
+        AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            private long nextCtx = 100L;
+            private long nextStream = 500L;
+            @Override public boolean isAvailable() { return true; }
+            @Override public boolean isVisionAvailable() { return true; }
+            @Override public long openContext(String bundleDir) {
+                events.add("openContext");
+                return ++nextCtx;
+            }
+            @Override public void closeContext(long contextHandle) {
+                closedContexts.incrementAndGet();
+                events.add("closeContext");
+            }
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return new int[] { 1, 2 }; }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                events.add("openStream");
+                return ++nextStream;
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) {}
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                return "{\"text\":\"hi<end_of_turn>\",\"done\":true,\"nout\":1}";
+            }
+            @Override public void resetStream(long streamHandle) {}
+            @Override public void closeStream(long streamHandle) {
+                events.add("closeStream");
+            }
+            @Override public void configureVisionContextTokens(int contextTokens) {
+                visionContextSizes.add(contextTokens);
+            }
+            @Override public String describeImage(long contextHandle, byte[] imageBytes, String mmprojPath, String prompt) {
+                events.add("describeImage");
+                if (failVision.get()) {
+                    throw new RuntimeException("simulated native vision failure");
+                }
+                return "screen summary";
+            }
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, fakeEngine, hostUnixSocketServerFactory());
+        try {
+            List<AlphaLocalChatTemplate.ChatMessage> messages = List.of(
+                new AlphaLocalChatTemplate.ChatMessage("user", "Warm text", null, null, List.of())
+            );
+            host.generate(gemma.id(), messages, null, 64, 0.2f, null);
+            assertEquals(0, closedContexts.get());
+
+            String summary = host.describeImage(gemma.id(), new byte[] { 1, 2, 3 }, "What is shown?");
+            assertEquals("screen summary", summary);
+            assertEquals(List.of(2048), visionContextSizes);
+            assertEquals(1, closedContexts.get());
+            assertEquals(
+                List.of("openContext", "openStream", "closeStream", "describeImage", "closeContext"),
+                events
+            );
+
+            failVision.set(true);
+            try {
+                host.describeImage(gemma.id(), new byte[] { 1, 2, 3 }, "Trigger error");
+                fail("Expected RuntimeException");
+            } catch (RuntimeException expected) {
+                assertEquals("simulated native vision failure", expected.getMessage());
+            }
+            assertEquals(2, closedContexts.get());
+
+            failVision.set(false);
+            liveAvailableRamMb.set(4500L);
+            host.generate(gemma.id(), messages, null, 64, 0.2f, null);
+            String warmSummary = host.describeImage(gemma.id(), new byte[] { 4, 5, 6 }, "Describe warm");
+            assertEquals("screen summary", warmSummary);
+            assertEquals(List.of(2048, 2048, 4096), visionContextSizes);
+            assertEquals(2, closedContexts.get());
+        } finally {
+            host.stop();
+        }
+    }
+
+    @Test public void kvPrefixReuseTrimsOnlyDivergentTailAndFallsBackSafely() throws Exception {
+        assertEquals(0, AlphaLocalInferenceHost.commonPrefixLength(null, new int[] { 1, 2 }));
+        assertEquals(0, AlphaLocalInferenceHost.commonPrefixLength(new int[] { 1 }, new int[] { 1 }));
+        assertEquals(2, AlphaLocalInferenceHost.commonPrefixLength(new int[] { 1, 2, 3 }, new int[] { 1, 2, 3 }));
+        assertEquals(3, AlphaLocalInferenceHost.commonPrefixLength(new int[] { 10, 20, 30, 40 }, new int[] { 10, 20, 30, 99, 100 }));
+
+        Path tempDir = Files.createTempDirectory("alpha-llm-kv-prefix-");
+        Path socketPath = tempDir.resolve("ipc/local-llm.sock");
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            tempDir.resolve("models").toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 8_192L; }
+                @Override public long freeDiskMb() { return 50_000L; }
+                @Override public long availableRamMb() { return 4_096L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+
+        AtomicReference<int[]> nextTokens = new AtomicReference<>(new int[] { 10, 20, 30, 40, 50 });
+        AtomicInteger forcedKeepReturn = new AtomicInteger(Integer.MIN_VALUE);
+        List<int[]> prefilledBatches = new ArrayList<>();
+        List<Integer> resetKeepRequests = new ArrayList<>();
+        AtomicInteger fullResets = new AtomicInteger(0);
+        AtomicInteger openStreams = new AtomicInteger(0);
+
+        AlphaLocalInferenceHost.NativeLlmEngine engine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            @Override public boolean isAvailable() { return true; }
+            @Override public long openContext(String bundleDir) { return 901L; }
+            @Override public void closeContext(long contextHandle) {}
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return nextTokens.get(); }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                return 950L + openStreams.incrementAndGet();
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) {
+                prefilledBatches.add(Arrays.copyOf(tokens, tokens.length));
+            }
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                return "{\"text\":\"Prefix ok<end_of_turn>\",\"done\":true,\"nout\":2}";
+            }
+            @Override public void resetStream(long streamHandle) { fullResets.incrementAndGet(); }
+            @Override public boolean tryResetStream(long streamHandle) {
+                fullResets.incrementAndGet();
+                return true;
+            }
+            @Override public int resetStreamKeep(long streamHandle, int nKeep) {
+                resetKeepRequests.add(nKeep);
+                int override = forcedKeepReturn.get();
+                return override == Integer.MIN_VALUE ? nKeep : override;
+            }
+            @Override public void closeStream(long streamHandle) {}
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, engine, hostUnixSocketServerFactory(), 0L);
+        host.start();
+        try (SocketChannel client = openHostUnixClient(socketPath)) {
+            BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(client), StandardCharsets.UTF_8));
+            BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(client), StandardCharsets.UTF_8));
+            String modelId = AlphaLocalLlmCatalog.DEFAULT_MODEL_ID;
+
+            out.write(new JSONObject()
+                .put("id", "t1")
+                .put("op", "generate")
+                .put("modelId", modelId)
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Turn 1")))
+                .toString());
+            out.write('\n');
+            out.flush();
+            JSONObject r1 = new JSONObject(in.readLine());
+            assertTrue(r1.getBoolean("ok"));
+            assertTrue(r1.getBoolean("coldLoad"));
+            assertEquals(0, r1.getInt("reusedPrefixTokens"));
+            assertEquals(0, host.lastGenerationMetrics().reusedPrefixTokens());
+            assertEquals(1, prefilledBatches.size());
+            assertTrue(Arrays.equals(new int[] { 10, 20, 30, 40, 50 }, prefilledBatches.get(0)));
+            assertEquals(0, fullResets.get());
+            assertTrue(resetKeepRequests.isEmpty());
+
+            nextTokens.set(new int[] { 10, 20, 30, 60, 70 });
+            out.write(new JSONObject()
+                .put("id", "t2")
+                .put("op", "generate")
+                .put("modelId", modelId)
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Turn 2")))
+                .toString());
+            out.write('\n');
+            out.flush();
+            JSONObject r2 = new JSONObject(in.readLine());
+            assertTrue(r2.getBoolean("ok"));
+            assertFalse(r2.getBoolean("coldLoad"));
+            assertEquals(3, r2.getInt("reusedPrefixTokens"));
+            assertEquals(3, host.lastGenerationMetrics().reusedPrefixTokens());
+            assertEquals(List.of(3), resetKeepRequests);
+            assertEquals(0, fullResets.get());
+            assertEquals(1, openStreams.get());
+            assertTrue(Arrays.equals(new int[] { 60, 70 }, prefilledBatches.get(1)));
+
+            nextTokens.set(new int[] { 10, 20, 30, 60, 70 });
+            AlphaLocalChatTemplate.ParsedCompletion r3 = host.generate(
+                modelId,
+                List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Turn 3 identical")),
+                List.of(),
+                32,
+                0.2f,
+                null
+            );
+            assertEquals("Prefix ok", r3.text());
+            assertEquals(4, host.lastGenerationMetrics().reusedPrefixTokens());
+            assertEquals(List.of(3, 4), resetKeepRequests);
+            assertTrue(Arrays.equals(new int[] { 70 }, prefilledBatches.get(2)));
+            assertEquals(0, fullResets.get());
+
+            nextTokens.set(new int[] { 99, 98, 97 });
+            host.generate(modelId, List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Divergent")), List.of(), 32, 0.2f, null);
+            assertEquals(0, host.lastGenerationMetrics().reusedPrefixTokens());
+            assertEquals(List.of(3, 4), resetKeepRequests);
+            assertEquals(1, fullResets.get());
+            assertTrue(Arrays.equals(new int[] { 99, 98, 97 }, prefilledBatches.get(3)));
+
+            forcedKeepReturn.set(0);
+            nextTokens.set(new int[] { 99, 98, 91 });
+            host.generate(modelId, List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "SWA clear")), List.of(), 32, 0.2f, null);
+            assertEquals(0, host.lastGenerationMetrics().reusedPrefixTokens());
+            assertEquals(List.of(3, 4, 2), resetKeepRequests);
+            assertEquals(1, fullResets.get());
+            assertTrue(Arrays.equals(new int[] { 99, 98, 91 }, prefilledBatches.get(4)));
+
+            forcedKeepReturn.set(-1);
+            nextTokens.set(new int[] { 99, 98, 92 });
+            host.generate(modelId, List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Unsupported keep")), List.of(), 32, 0.2f, null);
+            assertEquals(0, host.lastGenerationMetrics().reusedPrefixTokens());
+            assertEquals(2, fullResets.get());
+            assertTrue(Arrays.equals(new int[] { 99, 98, 92 }, prefilledBatches.get(5)));
+
+            forcedKeepReturn.set(999);
+            nextTokens.set(new int[] { 99, 98, 93 });
+            host.generate(modelId, List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Out of bounds keep")), List.of(), 32, 0.2f, null);
+            assertEquals(0, host.lastGenerationMetrics().reusedPrefixTokens());
+            assertEquals(3, fullResets.get());
+            assertTrue(Arrays.equals(new int[] { 99, 98, 93 }, prefilledBatches.get(6)));
+
+            forcedKeepReturn.set(Integer.MIN_VALUE);
+            host.unload();
+            nextTokens.set(new int[] { 99, 98, 93 });
+            host.generate(modelId, List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Post unload")), List.of(), 32, 0.2f, null);
+            assertEquals(0, host.lastGenerationMetrics().reusedPrefixTokens());
+            assertTrue(host.lastGenerationMetrics().coldLoad());
+            assertEquals(2, openStreams.get());
+            assertTrue(Arrays.equals(new int[] { 99, 98, 93 }, prefilledBatches.get(7)));
+        } finally {
+            host.stop();
+        }
+    }
+
+    @Test public void chunkedPrefillAbortsOnUdsCancelBetweenBatchesAndReusesPrefilledPrefix() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-llm-prefill-cancel-");
+        Path socketPath = tempDir.resolve("ipc/local-llm.sock");
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            tempDir.resolve("models").toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 8_192L; }
+                @Override public long freeDiskMb() { return 50_000L; }
+                @Override public long availableRamMb() { return 4_096L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+
+        int[] longPrompt = new int[1300];
+        for (int i = 0; i < longPrompt.length; i++) {
+            longPrompt[i] = 1000 + i;
+        }
+        int[] followUpPrompt = new int[600];
+        System.arraycopy(longPrompt, 0, followUpPrompt, 0, 512);
+        for (int i = 512; i < followUpPrompt.length; i++) {
+            followUpPrompt[i] = 9000 + i;
+        }
+
+        AtomicReference<int[]> currentTokens = new AtomicReference<>(longPrompt);
+        CountDownLatch chunkOneStarted = new CountDownLatch(1);
+        CountDownLatch releaseChunkOne = new CountDownLatch(1);
+        List<Integer> prefillChunkSizes = new ArrayList<>();
+        List<Integer> resetKeepCalls = new ArrayList<>();
+        AtomicInteger decodeSteps = new AtomicInteger(0);
+        AtomicInteger closeStreams = new AtomicInteger(0);
+
+        AlphaLocalInferenceHost.NativeLlmEngine engine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            @Override public boolean isAvailable() { return true; }
+            @Override public long openContext(String bundleDir) { return 1101L; }
+            @Override public void closeContext(long contextHandle) {}
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return currentTokens.get(); }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                return 1201L;
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) {
+                prefillChunkSizes.add(tokens.length);
+                if (prefillChunkSizes.size() == 1) {
+                    chunkOneStarted.countDown();
+                    try {
+                        assertTrue(releaseChunkOne.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                decodeSteps.incrementAndGet();
+                return "{\"text\":\"Recovered<end_of_turn>\",\"done\":true,\"nout\":2}";
+            }
+            @Override public void resetStream(long streamHandle) {}
+            @Override public int resetStreamKeep(long streamHandle, int nKeep) {
+                resetKeepCalls.add(nKeep);
+                return nKeep;
+            }
+            @Override public void closeStream(long streamHandle) { closeStreams.incrementAndGet(); }
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, engine, hostUnixSocketServerFactory(), 0L);
+        host.start();
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        try {
+            String modelId = AlphaLocalLlmCatalog.DEFAULT_MODEL_ID;
+            Future<AlphaLocalChatTemplate.ParsedCompletion> cancelledTurn = exec.submit(() -> host.generate(
+                modelId,
+                List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Long prompt")),
+                List.of(),
+                32,
+                0.0f,
+                null
+            ));
+            assertTrue(chunkOneStarted.await(5, TimeUnit.SECONDS));
+
+            try (SocketChannel cancelClient = openHostUnixClient(socketPath)) {
+                BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(cancelClient), StandardCharsets.UTF_8));
+                BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(cancelClient), StandardCharsets.UTF_8));
+                out.write(new JSONObject().put("id", "cancel-1").put("op", "cancel").toString());
+                out.write('\n');
+                out.flush();
+                JSONObject cancelResp = new JSONObject(in.readLine());
+                assertTrue(cancelResp.getBoolean("ok"));
+            }
+
+            releaseChunkOne.countDown();
+            AlphaLocalChatTemplate.ParsedCompletion aborted = cancelledTurn.get(5, TimeUnit.SECONDS);
+            assertEquals("", aborted.text());
+            assertEquals(0, aborted.usage().completionTokens());
+            assertEquals(List.of(512), prefillChunkSizes);
+            assertEquals(0, decodeSteps.get());
+            assertEquals(0, closeStreams.get());
+
+            currentTokens.set(followUpPrompt);
+            AlphaLocalChatTemplate.ParsedCompletion next = host.generate(
+                modelId,
+                List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Follow up")),
+                List.of(),
+                32,
+                0.0f,
+                null
+            );
+            assertEquals("Recovered", next.text());
+            assertEquals(List.of(512), resetKeepCalls);
+            assertEquals(512, host.lastGenerationMetrics().reusedPrefixTokens());
+            assertEquals(List.of(512, 88), prefillChunkSizes);
+            assertEquals(1, decodeSteps.get());
+            assertEquals(0, closeStreams.get());
+        } finally {
+            releaseChunkOne.countDown();
+            exec.shutdownNow();
+            host.stop();
+        }
+    }
+
+    @Test public void mtpStreamsBypassPrefixKeepAndPrefillInOneBatch() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-llm-mtp-no-keep-");
+        Path modelsDir = tempDir.resolve("models");
+        Path socketPath = tempDir.resolve("ipc/local-llm.sock");
+        AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
+        AlphaLocalLlmCatalog.Artifact mtp = gemma.optionalArtifacts().get(0);
+        Path gemmaDir = modelsDir.resolve(gemma.id());
+        Files.createDirectories(gemmaDir.resolve("mtp"));
+        Files.write(gemmaDir.resolve(mtp.relativePath()), new byte[] { 1, 2, 3, 4 });
+
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            modelsDir.toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 8_192L; }
+                @Override public long freeDiskMb() { return 50_000L; }
+                @Override public long availableRamMb() { return 4_096L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+
+        AtomicInteger resetKeepCalls = new AtomicInteger(0);
+        AtomicInteger fullResets = new AtomicInteger(0);
+        List<Integer> prefillLengths = new ArrayList<>();
+
+        AlphaLocalInferenceHost.NativeLlmEngine engine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            @Override public boolean isAvailable() { return true; }
+            @Override public long openContext(String bundleDir) { return 1301L; }
+            @Override public void closeContext(long contextHandle) {}
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return new int[] { 5, 6, 7, 8 }; }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                return 1401L;
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) { prefillLengths.add(tokens.length); }
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                return "{\"text\":\"Mtp ok<end_of_turn>\",\"done\":true,\"nout\":2}";
+            }
+            @Override public void resetStream(long streamHandle) { fullResets.incrementAndGet(); }
+            @Override public boolean tryResetStream(long streamHandle) {
+                fullResets.incrementAndGet();
+                return true;
+            }
+            @Override public int resetStreamKeep(long streamHandle, int nKeep) {
+                resetKeepCalls.incrementAndGet();
+                return nKeep;
+            }
+            @Override public void closeStream(long streamHandle) {}
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, engine, hostUnixSocketServerFactory(), 0L);
+        try {
+            List<AlphaLocalChatTemplate.ChatMessage> msgs = List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Fast"));
+            host.generate(gemma.id(), msgs, List.of(), 16, 0.0f, null);
+            host.generate(gemma.id(), msgs, List.of(), 16, 0.0f, null);
+            assertEquals(0, resetKeepCalls.get());
+            assertEquals(1, fullResets.get());
+            assertEquals(List.of(4, 4), prefillLengths);
+            assertTrue(host.lastGenerationMetrics().mtpActive());
+            assertEquals(0, host.lastGenerationMetrics().reusedPrefixTokens());
+        } finally {
             host.stop();
         }
     }

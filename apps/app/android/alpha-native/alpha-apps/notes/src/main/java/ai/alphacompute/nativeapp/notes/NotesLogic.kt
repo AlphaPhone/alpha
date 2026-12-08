@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +28,29 @@ data class ChecklistItem(
     val checked: Boolean = false,
 )
 
+data class VoiceNoteClip(
+    val id: String,
+    val filePath: String,
+    val durationMs: Long,
+    val createdEpochSec: Long,
+    val transcript: String = "",
+)
+
+data class VoiceRecordingUiState(
+    val noteId: String,
+    val isRecording: Boolean = false,
+    val elapsedMs: Long = 0L,
+    val levels: List<Float> = emptyList(),
+    val errorMessage: String? = null,
+)
+
+data class VoicePlaybackUiState(
+    val clipId: String? = null,
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+)
+
 data class NoteEntry(
     val id: String,
     val title: String,
@@ -36,6 +60,7 @@ data class NoteEntry(
     val tint: NoteTint = NoteTint.DEFAULT,
     val updatedEpochSec: Long,
     val editedLabel: String,
+    val voiceClips: List<VoiceNoteClip> = emptyList(),
 ) {
     val uncheckedItems: List<ChecklistItem>
         get() = checklist.filterNot { it.checked }
@@ -58,12 +83,110 @@ data class NotesUiState(
     val editor: NotesEditor? = null,
     val alphaAnalysis: NoteAgentAnalysis? = null,
     val isAskingAlpha: Boolean = false,
+    val recentlyDeletedNote: NoteEntry? = null,
+    val voiceRecording: VoiceRecordingUiState? = null,
+    val voicePlayback: VoicePlaybackUiState = VoicePlaybackUiState(),
+    val transcribingClipId: String? = null,
+    val voiceStatusMessage: String? = null,
+    val hasRecordAudioPermission: Boolean = false,
 ) {
     val editingNoteId: String?
         get() = editor?.noteId
 
     val editingNote: NoteEntry?
         get() = editingNoteId?.let { id -> notes.firstOrNull { it.id == id } }
+}
+
+object NotesShareFormatter {
+    fun format(note: NoteEntry): String {
+        val parts = mutableListOf<String>()
+        val title = note.title.trim()
+        if (title.isNotEmpty()) {
+            parts += title
+        }
+        val body = note.body.trim()
+        if (body.isNotEmpty()) {
+            parts += body
+        }
+        val checklistLines = note.checklist
+            .map { item ->
+                val text = item.text.trim()
+                if (text.isEmpty()) null else if (item.checked) "[x] $text" else "[ ] $text"
+            }
+            .filterNotNull()
+        if (checklistLines.isNotEmpty()) {
+            parts += checklistLines.joinToString("\n")
+        }
+        val transcriptLines = note.voiceClips
+            .map { it.transcript.trim() }
+            .filter { it.isNotEmpty() }
+        if (transcriptLines.isNotEmpty()) {
+            parts += transcriptLines.joinToString("\n")
+        }
+        return parts.joinToString("\n\n")
+    }
+}
+
+data class ParsedNotesIntent(
+    val title: String = "",
+    val body: String = "",
+    val openInEditor: Boolean = true,
+    val useStylusMode: Boolean = false,
+)
+
+object NotesIntentParser {
+    const val ACTION_CREATE_NOTE = "android.intent.action.CREATE_NOTE"
+    const val ACTION_SEND = "android.intent.action.SEND"
+    const val EXTRA_USE_STYLUS_MODE = "android.intent.extra.USE_STYLUS_MODE"
+
+    fun parse(
+        action: String?,
+        mimeType: String?,
+        subjectExtra: String?,
+        textExtra: String?,
+        createTitleExtra: String?,
+        createBodyExtra: String?,
+        useStylusMode: Boolean = false,
+    ): ParsedNotesIntent? {
+        val cleanSubject = subjectExtra?.trim().orEmpty()
+        val cleanText = textExtra?.trim().orEmpty()
+        val cleanCreateTitle = createTitleExtra?.trim().orEmpty()
+        val cleanCreateBody = createBodyExtra?.trim().orEmpty()
+
+        if (action == ACTION_CREATE_NOTE) {
+            return ParsedNotesIntent(
+                title = cleanCreateTitle.ifEmpty { cleanSubject },
+                body = cleanCreateBody.ifEmpty { cleanText },
+                openInEditor = true,
+                useStylusMode = useStylusMode,
+            )
+        }
+        if (action == ACTION_SEND && isPlainTextMime(mimeType)) {
+            if (cleanText.isNotEmpty() || cleanSubject.isNotEmpty()) {
+                return ParsedNotesIntent(
+                    title = cleanSubject,
+                    body = cleanText,
+                    openInEditor = true,
+                    useStylusMode = false,
+                )
+            }
+            return null
+        }
+        if (cleanCreateTitle.isNotEmpty() || cleanCreateBody.isNotEmpty()) {
+            return ParsedNotesIntent(
+                title = cleanCreateTitle,
+                body = cleanCreateBody,
+                openInEditor = false,
+                useStylusMode = false,
+            )
+        }
+        return null
+    }
+
+    private fun isPlainTextMime(mimeType: String?): Boolean {
+        val base = mimeType?.substringBefore(';')?.trim().orEmpty()
+        return base.equals("text/plain", ignoreCase = true)
+    }
 }
 
 /**
@@ -78,7 +201,8 @@ object NotesOrganizer {
             notes.filter { note ->
                 note.title.lowercase().contains(trimmed) ||
                     note.body.lowercase().contains(trimmed) ||
-                    note.checklist.any { it.text.lowercase().contains(trimmed) }
+                    note.checklist.any { it.text.lowercase().contains(trimmed) } ||
+                    note.voiceClips.any { it.transcript.lowercase().contains(trimmed) }
             }
         }
         val sorted = matching.sortedByDescending { it.updatedEpochSec }
@@ -111,6 +235,7 @@ class NotesStore(
     private val transport: AlphaAgentTransport,
     private val persistence: NotesPersistence = InMemoryNotesPersistence(),
     initialSeedNotes: List<NoteEntry> = emptyList(),
+    private val voiceTranscriber: NotesVoiceTranscriber = NoOpNotesVoiceTranscriber,
 ) {
     private val _uiState: MutableStateFlow<NotesUiState>
     val uiState: StateFlow<NotesUiState>
@@ -144,7 +269,13 @@ class NotesStore(
     }
 
     fun openNote(noteId: String) {
-        _uiState.update { it.copy(editor = NotesEditor(noteId), alphaAnalysis = null) }
+        _uiState.update {
+            it.copy(
+                editor = NotesEditor(noteId),
+                alphaAnalysis = null,
+                recentlyDeletedNote = null,
+            )
+        }
     }
 
     fun setEditorMenuOpen(open: Boolean) {
@@ -158,7 +289,9 @@ class NotesStore(
         val currentId = _uiState.value.editingNoteId
         if (currentId != null) {
             val target = _uiState.value.notes.firstOrNull { it.id == currentId }
-            if (target != null && target.title.isBlank() && target.body.isBlank() && target.checklist.isEmpty()) {
+            val hasChecklistText = target?.checklist?.any { it.text.isNotBlank() } == true
+            val hasVoiceClips = target?.voiceClips?.isNotEmpty() == true
+            if (target != null && target.title.isBlank() && target.body.isBlank() && !hasChecklistText && !hasVoiceClips) {
                 persistence.delete(currentId)
                 _uiState.update { state ->
                     state.copy(
@@ -193,6 +326,7 @@ class NotesStore(
                 notes = listOf(fresh) + state.notes,
                 editor = if (openInEditor) NotesEditor(id) else state.editor,
                 alphaAnalysis = null,
+                recentlyDeletedNote = null,
             )
         }
         return id
@@ -274,6 +408,16 @@ class NotesStore(
         }
     }
 
+    fun clearCompletedChecklistItems(noteId: String) {
+        mutateNote(noteId) { note ->
+            if (note.checkedItems.isEmpty()) return@mutateNote note
+            note.copy(
+                checklist = note.uncheckedItems,
+                editedLabel = "Edited just now",
+            )
+        }
+    }
+
     fun addToChecklist(noteId: String) {
         val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return
         if (note.checklist.isEmpty()) convertBodyToChecklist(noteId) else addChecklistItem(noteId)
@@ -295,24 +439,54 @@ class NotesStore(
     }
 
     fun deleteNote(noteId: String) {
+        val deleted = _uiState.value.notes.firstOrNull { it.id == noteId }
         persistence.delete(noteId)
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.filterNot { it.id == noteId },
                 editor = state.editor?.takeUnless { it.noteId == noteId },
                 alphaAnalysis = null,
+                recentlyDeletedNote = deleted ?: state.recentlyDeletedNote,
             )
         }
+    }
+
+    fun undoDelete() {
+        val deleted = _uiState.value.recentlyDeletedNote ?: return
+        persistence.upsert(deleted)
+        _uiState.update { state ->
+            val restoredList = if (state.notes.any { it.id == deleted.id }) {
+                state.notes
+            } else {
+                listOf(deleted) + state.notes
+            }
+            state.copy(
+                notes = restoredList,
+                recentlyDeletedNote = null,
+            )
+        }
+    }
+
+    fun dismissUndoDelete() {
+        _uiState.update { it.copy(recentlyDeletedNote = null) }
     }
 
     suspend fun askAlphaAboutNote(noteId: String) {
         val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return
         _uiState.update { it.copy(isAskingAlpha = true) }
-        val result = transport.analyzeNote(
-            title = note.title,
-            body = note.body,
-            uncheckedItems = note.uncheckedItems.map { it.text }.filter { it.isNotBlank() },
-        )
+        val result = try {
+            transport.analyzeNote(
+                title = note.title,
+                body = note.body,
+                uncheckedItems = note.uncheckedItems.map { it.text }.filter { it.isNotBlank() },
+            )
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isAskingAlpha = false) }
+            throw e
+        } catch (_: Throwable) {
+            _uiState.update { it.copy(isAskingAlpha = false) }
+            return
+        }
         _uiState.update { it.copy(isAskingAlpha = false, alphaAnalysis = result) }
     }
 
@@ -335,6 +509,180 @@ class NotesStore(
             note.copy(body = combined, editedLabel = "Edited just now")
         }
         dismissAlphaAnalysis()
+    }
+
+    fun setRecordAudioPermission(granted: Boolean) {
+        _uiState.update { it.copy(hasRecordAudioPermission = granted) }
+    }
+
+    fun beginVoiceRecording(noteId: String) {
+        _uiState.update { state ->
+            state.copy(
+                voiceRecording = VoiceRecordingUiState(
+                    noteId = noteId,
+                    isRecording = true,
+                    elapsedMs = 0L,
+                    levels = emptyList(),
+                ),
+                voiceStatusMessage = null,
+            )
+        }
+    }
+
+    fun updateVoiceRecordingMeter(elapsedMs: Long, normalizedLevel: Float) {
+        _uiState.update { state ->
+            val active = state.voiceRecording ?: return@update state
+            if (!active.isRecording) return@update state
+            val clamped = normalizedLevel.coerceIn(0.08f, 1f)
+            val nextLevels = (active.levels + clamped).takeLast(NotesVoiceContract.MAX_WAVEFORM_BARS)
+            state.copy(
+                voiceRecording = active.copy(
+                    elapsedMs = elapsedMs.coerceAtLeast(0L),
+                    levels = nextLevels,
+                ),
+            )
+        }
+    }
+
+    fun finishVoiceRecording(
+        noteId: String,
+        filePath: String,
+        durationMs: Long,
+        clipId: String? = null,
+    ): VoiceNoteClip? {
+        if (filePath.isBlank()) {
+            cancelVoiceRecording("Recording could not be saved.")
+            return null
+        }
+        epochClock += 1L
+        val resolvedId = clipId?.takeIf { it.isNotBlank() } ?: "voice-${epochClock}-${++idCounter}"
+        val clip = VoiceNoteClip(
+            id = resolvedId,
+            filePath = filePath,
+            durationMs = durationMs.coerceAtLeast(500L),
+            createdEpochSec = epochClock,
+        )
+        mutateNote(noteId) { note ->
+            note.copy(
+                voiceClips = note.voiceClips + clip,
+                editedLabel = "Edited just now",
+            )
+        }
+        _uiState.update {
+            it.copy(
+                voiceRecording = null,
+                voiceStatusMessage = "Voice recording saved (${NotesTranscriptionCodec.formatDuration(clip.durationMs)})",
+            )
+        }
+        return clip
+    }
+
+    fun cancelVoiceRecording(errorMessage: String? = null) {
+        _uiState.update { state ->
+            state.copy(
+                voiceRecording = null,
+                voiceStatusMessage = errorMessage ?: state.voiceStatusMessage,
+            )
+        }
+    }
+
+    fun updateVoicePlayback(playback: VoicePlaybackUiState) {
+        _uiState.update { it.copy(voicePlayback = playback) }
+    }
+
+    fun removeVoiceClip(noteId: String, clipId: String) {
+        mutateNote(noteId) { note ->
+            note.copy(
+                voiceClips = note.voiceClips.filterNot { it.id == clipId },
+                editedLabel = "Edited just now",
+            )
+        }
+        _uiState.update { state ->
+            val clearedPlayback = if (state.voicePlayback.clipId == clipId) {
+                VoicePlaybackUiState()
+            } else {
+                state.voicePlayback
+            }
+            state.copy(voicePlayback = clearedPlayback)
+        }
+    }
+
+    suspend fun transcribeVoiceClip(noteId: String, clipId: String): Boolean {
+        val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return false
+        val clip = note.voiceClips.firstOrNull { it.id == clipId } ?: return false
+        _uiState.update {
+            it.copy(
+                transcribingClipId = clipId,
+                voiceStatusMessage = null,
+            )
+        }
+        val outcome = try {
+            voiceTranscriber.transcribeFile(clip.filePath)
+        } catch (cancelled: CancellationException) {
+            _uiState.update { it.copy(transcribingClipId = null) }
+            throw cancelled
+        } catch (_: Throwable) {
+            _uiState.update {
+                it.copy(
+                    transcribingClipId = null,
+                    voiceStatusMessage = "Transcription failed unexpectedly.",
+                )
+            }
+            return false
+        }
+        return when (outcome) {
+            is VoiceTranscriptionResult.Unavailable -> {
+                _uiState.update {
+                    it.copy(
+                        transcribingClipId = null,
+                        voiceStatusMessage = outcome.reason,
+                    )
+                }
+                false
+            }
+            is VoiceTranscriptionResult.Success -> {
+                val transcript = outcome.text.trim()
+                if (transcript.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            transcribingClipId = null,
+                            voiceStatusMessage = "No speech detected in this recording.",
+                        )
+                    }
+                    return false
+                }
+                mutateNote(noteId) { current ->
+                    val updatedClips = current.voiceClips.map { item ->
+                        if (item.id == clipId) item.copy(transcript = transcript) else item
+                    }
+                    val nextBody = when {
+                        current.body.isBlank() -> transcript
+                        current.body.contains(transcript) -> current.body
+                        else -> "${current.body.trimEnd()}\n\n$transcript"
+                    }
+                    current.copy(
+                        body = nextBody,
+                        voiceClips = updatedClips,
+                        editedLabel = "Edited just now",
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        transcribingClipId = null,
+                        voiceStatusMessage = if (outcome.local) {
+                            "Transcribed on device and added to note"
+                        } else {
+                            "Transcript added to note"
+                        },
+                    )
+                }
+                true
+            }
+        }
+    }
+
+    fun clearVoiceStatusMessage() {
+        _uiState.update { it.copy(voiceStatusMessage = null) }
     }
 
     private fun mutateNote(noteId: String, transform: (NoteEntry) -> NoteEntry) {
@@ -370,6 +718,7 @@ object NotesContextBuilder {
                     "pinned" to editing.isPinned.toString(),
                     "checklistCount" to editing.checklist.size.toString(),
                     "uncheckedCount" to editing.uncheckedItems.size.toString(),
+                    "voiceClipCount" to editing.voiceClips.size.toString(),
                 ),
             )
         } else {

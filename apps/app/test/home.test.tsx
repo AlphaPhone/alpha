@@ -19,6 +19,7 @@ import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { saveEarlierDefaultHome } from "./fakes/launcher.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { agentEvent } from "./fakes/calendar.ts";
+import { actOnAddHome } from "../src/home/addHome.vibe";
 import { actInApps, chooseApp, closeApps, openApps, told } from "../src/home/home.vibe";
 import { savedKey, written } from "../src/home/saved.vibe";
 import { waiting } from "../src/home/waiting.vibe";
@@ -44,7 +45,7 @@ const pulled = (startY = 68, dx = 0) => drawn(() => {
   zone?.dispatchEvent(pointer("pointerdown", 100, startY));
   zone?.dispatchEvent(pointer("pointerup", 100 + dx, startY + 80));
 });
-const alphaApps = ["view:Inbox", "view:Telegram", "view:Slack", "view:Calendar", "view:Clock", "view:Reminders", "view:Browser", "view:Camera", "view:Photos", "view:Maps", "view:Notes", "view:Files", "view:Workflows", "view:Settings"];
+const alphaApps = ["view:Inbox", "view:Telegram", "view:Slack", "view:Signal", "view:Calendar", "view:Clock", "view:Reminders", "view:Browser", "view:Camera", "view:Photos", "view:Maps", "view:Notes", "view:Files", "view:Workflows", "view:Settings"];
 const imageDefaults = ["view:Phone", "view:Messages", ...alphaApps];
 const holdingHome = (world: Scene) => {
   world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
@@ -220,10 +221,10 @@ describe("Home on a phone", () => {
   });
 
   it.each([false, true])("Opens an app or Apps beside the landscape Ask sheet with coarse pointer %s (spec/app/home/index.md, \"An Alpha tile beside the landscape Ask sheet opens its app beside that sheet\"; spec/app/shell/index.md, \"Apps can open beside the landscape Ask sheet and Close leaves Ask open\")", async (coarse) => {
-    const pointer = window.matchMedia("(pointer: coarse)");
-    Object.defineProperty(pointer, "matches", { configurable: true, value: coarse });
+    const coarsePointerQuery = window.matchMedia("(pointer: coarse)");
+    Object.defineProperty(coarsePointerQuery, "matches", { configurable: true, value: coarse });
     const originalMatch = window.matchMedia.bind(window);
-    const media = vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(pointer: coarse)" ? pointer : originalMatch(query));
+    const media = vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(pointer: coarse)" ? coarsePointerQuery : originalMatch(query));
     const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
     const height = Object.getOwnPropertyDescriptor(window, "innerHeight");
     onTestFinished(() => {
@@ -305,8 +306,23 @@ describe("Home on a phone", () => {
     await drawn(() => held("Notes"));
     await vi.waitFor(() => expect(button("Done")).toBeDefined());
     await rotate(false);
-    expect(button("Done")).toBeUndefined();
+    await vi.waitFor(() => {
+      const addToHome = button("Add to Home"), done = button("Done");
+      expect([addToHome?.disabled, addToHome?.closest("[inert]"), done?.disabled, done?.closest("[inert]")]).toEqual([false, null, false, null]);
+      expect(tileButton("view:Notes")?.closest("[inert]")).toBeInstanceOf(HTMLElement);
+      expect(tileButton(`app:${clock}`)?.closest("[inert]")).toBeInstanceOf(HTMLElement);
+      expect(button("Remove Clock")).toBeUndefined();
+    });
+    await press("Done");
+    await until(alpha, homes, Home.Machine, (state) => !state.editing);
+    expect([button("Done"), tiles(), chat() !== null]).toEqual([undefined, ["view:Notes", `app:${clock}`], true]);
     await rotate(true);
+    await drawn(() => {
+      const notes = tileButton("view:Notes");
+      notes?.dispatchEvent(pointer("pointerdown", 120, 180));
+      held("Notes");
+      notes?.dispatchEvent(pointer("pointerup", 120, 180));
+    });
     await vi.waitFor(() => expect(button("Done")).toBeDefined());
     await press("Remove Clock");
     await vi.waitFor(() => expect(tiles()).toEqual(["view:Notes"]));
@@ -315,10 +331,26 @@ describe("Home on a phone", () => {
     const add = () => [...document.querySelectorAll('[role="dialog"]')].find((node) => node.querySelector("h2")?.textContent === "Add to Home");
     await press("Add to Home");
     await vi.waitFor(() => expect(add()).toBeDefined());
+    const landscapeAdd = add();
+    const landscapeVisit = landscapeAdd?.getAttribute("data-home-add-visit");
+    if (!landscapeVisit) throw new Error("The landscape Add to Home visit is missing");
     expect(chat()?.closest("[inert]")).toBeNull();
     await rotate(false);
     await vi.waitFor(() => expect(add()).toBeUndefined());
     await until(alpha, homes, Home.Machine, (state) => !state.adding);
+    expect(landscapeAdd?.isConnected).toBe(false);
+    await vi.waitFor(() => expect(button("Add to Home")?.disabled).toBe(false));
+    await press("Add to Home");
+    await vi.waitFor(() => expect(add()).toBeDefined());
+    const portraitAdd = add();
+    const portraitVisit = portraitAdd?.getAttribute("data-home-add-visit");
+    if (!portraitVisit) throw new Error("The portrait Add to Home visit is missing");
+    expect(portraitVisit).not.toBe(landscapeVisit);
+    await drawn(() => homes.runPromise(actOnAddHome(landscapeVisit, { tag: "Own", view: "Files" })));
+    expect(add()).toBe(portraitAdd);
+    expect(tiles()).toEqual(["view:Notes"]);
+    await drawn(() => homes.runPromise(actOnAddHome(portraitVisit)));
+    await vi.waitFor(() => expect(add()).toBeUndefined());
     await rotate(true);
     await vi.waitFor(() => expect(button("Add to Home")?.disabled).toBe(false));
     await press("Add to Home");
@@ -537,9 +569,9 @@ describe("Home on a phone", () => {
     await until(alpha, homes, Home.Machine, (h) => h.tiles.load.status === "Loaded");
     expect([(await homes.runPromise(Cards.Machine.use((cards) => cards.get()))).agent.source, document.querySelectorAll("section[aria-label='Your day'] button").length]).toEqual(["Unanswered", 0]);
     const scroller = document.querySelector("h1")?.parentElement?.parentElement;
-    const parts = [...(scroller?.children ?? [])].map((part) => part.querySelector("h1") ? "heading" : part.querySelector("[data-home-tile]") ? "tiles" : part.getAttribute("aria-hidden") === "true" ? "space" : "other");
-    const aboveTiles = parts.slice(0, parts.indexOf("tiles"));
-    expect([aboveTiles[0], aboveTiles.filter((part) => part === "space")]).toEqual(["heading", ["space"]]);
+    const parts = [...(scroller?.querySelectorAll("h1, section[aria-label='Your day'], div[aria-hidden='true'], nav[aria-label='Apps on Home']") ?? [])]
+      .map((part) => part.matches("h1") ? "heading" : part.matches("nav") ? "tiles" : part.matches("section") ? "cards" : "space");
+    expect(parts.slice(0, parts.indexOf("tiles") + 1)).toEqual(["heading", "space", "tiles"]);
   });
 
   // spec/app/home/cards.md, "Story: See my day at a glance"

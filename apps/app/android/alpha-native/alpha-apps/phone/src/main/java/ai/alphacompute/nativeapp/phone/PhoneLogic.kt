@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +19,7 @@ enum class PhoneTab(val label: String) {
     RECENTS("Recents"),
     CONTACTS("Contacts"),
     KEYPAD("Keypad"),
+    VOICEMAIL("Voicemail"),
 }
 
 internal data class DialKeySpec(val digit: String, val letters: String)
@@ -70,6 +72,7 @@ data class ActiveCallState(
     val phoneNumber: String,
     val isMuted: Boolean = false,
     val isSpeakerOn: Boolean = false,
+    val isIncomingRinging: Boolean = false,
 )
 
 enum class NewContactField(val label: String) {
@@ -85,20 +88,81 @@ data class NewContactDraft(
     val label: String = "",
 )
 
+data class PhoneContactDetail(val visit: Long, val contact: ContactEntry)
+
 data class PhoneUiState(
     val selectedTab: PhoneTab = PhoneTab.RECENTS,
     val searchQuery: String = "",
     val dialInput: String = "",
     val contacts: List<ContactEntry> = emptyList(),
     val recents: List<CallLogEntry> = emptyList(),
+    val voicemails: List<VoicemailEntry> = emptyList(),
     val contactsSource: PhoneDataSource = PhoneDataSource.PERMISSION_REQUIRED,
     val recentsSource: PhoneDataSource = PhoneDataSource.PERMISSION_REQUIRED,
+    val voicemailSource: PhoneDataSource = PhoneDataSource.PERMISSION_REQUIRED,
+    val voicemailPlayback: VoicemailPlaybackState = VoicemailPlaybackState(),
+    val blockedNumbers: List<BlockedNumberEntry> = emptyList(),
+    val canUseSystemBlocking: Boolean = false,
+    val showBlockedNumbersSheet: Boolean = false,
+    val blockedInput: String = "",
+    val phoneStatusMessage: String? = null,
     val permissions: PhonePermissionsSnapshot = PhonePermissionsSnapshot(),
     val expandedRecentId: String? = null,
-    val selectedContact: ContactEntry? = null,
+    val contactDetail: PhoneContactDetail? = null,
     val newContactDraft: NewContactDraft? = null,
     val activeCall: ActiveCallState? = null,
 )
+
+object PhoneDialUriParser {
+    fun decodePercentEscapes(raw: String): String {
+        if (!raw.contains('%')) return raw
+        val out = ByteArrayOutputStream(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '%' && i + 2 < raw.length) {
+                val hi = raw[i + 1].digitToIntOrNull(16)
+                val lo = raw[i + 2].digitToIntOrNull(16)
+                if (hi != null && lo != null) {
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            out.write(ch.toString().toByteArray(Charsets.UTF_8))
+            i += 1
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    fun parseDialableNumber(raw: String): String {
+        val trimmed = raw.trim()
+        val withoutScheme = if (trimmed.startsWith("tel:", ignoreCase = true)) {
+            trimmed.substring(4)
+        } else {
+            trimmed
+        }
+        val withoutParams = withoutScheme.substringBefore(';').substringBefore('?').substringBefore('#')
+        val decoded = decodePercentEscapes(withoutParams)
+        return decoded.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+    }
+
+    fun extractDialableFromIntent(
+        action: String?,
+        scheme: String?,
+        rawSchemeSpecificPart: String?,
+    ): String {
+        val isDial = action == "android.intent.action.DIAL"
+        val isView = action == "android.intent.action.VIEW"
+        if (!isDial && !isView) return ""
+        val cleanScheme = scheme?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (isView && cleanScheme != "tel") return ""
+        if (isDial && cleanScheme.isNotEmpty() && cleanScheme != "tel") return ""
+        val raw = rawSchemeSpecificPart?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        return parseDialableNumber(raw)
+    }
+}
 
 /**
  * Pure-Kotlin T9 keypad matcher and North American phone number formatter.
@@ -210,21 +274,27 @@ class PhoneStore(
     private val systemProvider: PhoneSystemProvider = NoOpPhoneSystemProvider(),
     initialContacts: List<ContactEntry> = emptyList(),
     initialRecents: List<CallLogEntry> = emptyList(),
+    private val blockedNumbersStore: BlockedNumbersStore = InMemoryBlockedNumbersStore(),
+    initialVoicemails: List<VoicemailEntry> = emptyList(),
 ) {
     private val _uiState = MutableStateFlow(
         PhoneUiState(
             contacts = initialContacts,
             recents = initialRecents,
+            voicemails = initialVoicemails,
+            blockedNumbers = blockedNumbersStore.readBlockedNumbers(),
+            canUseSystemBlocking = blockedNumbersStore.canUseSystemBlocking(),
         ),
     )
     val uiState: StateFlow<PhoneUiState> = _uiState.asStateFlow()
 
     private var nextId = 100
-    private var nextContactDraft = 0L
+    private var nextContactVisit = 0L
 
     /**
-     * Queries real Android `ContactsContract` and `CallLog.Calls` providers.
-     * Uses real system contacts and call logs whenever permissions are granted (including empty
+     * Queries real Android `ContactsContract`, `CallLog.Calls`, `VoicemailContract`,
+     * and `BlockedNumberContract` providers.
+     * Uses real system records whenever permissions are granted (including empty
      * results on a fresh device) and reports `PERMISSION_REQUIRED` when ungranted.
      */
     fun refreshFromSystemProviders() {
@@ -233,6 +303,9 @@ class PhoneStore(
         val activeContacts = sysContacts ?: _uiState.value.contacts
 
         val sysCallLogs = if (perms.readCallLog) systemProvider.readSystemCallLogs(activeContacts).orEmpty() else null
+        val sysVoicemails = systemProvider.readSystemVoicemails(activeContacts)
+        val blocked = blockedNumbersStore.readBlockedNumbers()
+        val canSystemBlock = blockedNumbersStore.canUseSystemBlocking()
 
         _uiState.update { state ->
             state.copy(
@@ -241,12 +314,16 @@ class PhoneStore(
                 contactsSource = if (sysContacts != null) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.PERMISSION_REQUIRED,
                 recents = sysCallLogs ?: state.recents,
                 recentsSource = if (sysCallLogs != null) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.PERMISSION_REQUIRED,
+                voicemails = sysVoicemails ?: state.voicemails,
+                voicemailSource = if (sysVoicemails != null) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.PERMISSION_REQUIRED,
+                blockedNumbers = blocked,
+                canUseSystemBlocking = canSystemBlock,
             )
         }
     }
 
     fun selectTab(tab: PhoneTab) {
-        _uiState.update { it.copy(selectedTab = tab) }
+        _uiState.update { state -> state.copy(selectedTab = tab, contactDetail = state.contactDetail.takeIf { state.selectedTab == tab }) }
     }
 
     fun selectTabByName(tabName: String?) {
@@ -254,6 +331,7 @@ class PhoneStore(
             "contacts" -> PhoneTab.CONTACTS
             "keypad", "dialer" -> PhoneTab.KEYPAD
             "recents" -> PhoneTab.RECENTS
+            "voicemail", "voicemails" -> PhoneTab.VOICEMAIL
             else -> null
         }
         if (target != null) selectTab(target)
@@ -280,9 +358,9 @@ class PhoneStore(
     }
 
     fun prefillDialFromIntent(number: String) {
-        val cleaned = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        val cleaned = PhoneDialUriParser.parseDialableNumber(number)
         if (cleaned.isNotEmpty()) {
-            _uiState.update { it.copy(selectedTab = PhoneTab.KEYPAD, dialInput = cleaned) }
+            _uiState.update { it.copy(selectedTab = PhoneTab.KEYPAD, dialInput = cleaned, contactDetail = null) }
         }
     }
 
@@ -292,16 +370,45 @@ class PhoneStore(
         }
     }
 
-    fun openContactDetail(contact: ContactEntry?) {
-        _uiState.update { it.copy(selectedContact = contact) }
+    fun openContactDetail(contact: ContactEntry) {
+        val detail = PhoneContactDetail(visit = ++nextContactVisit, contact = contact)
+        _uiState.update { state ->
+            if (!state.showsPhoneSearch || state.activeCall != null || state.newContactDraft != null) state
+            else state.copy(contactDetail = detail)
+        }
+    }
+
+    fun closeContactDetail(visit: Long, matches: (PhoneUiState) -> Boolean = { true }): Boolean {
+        val before = _uiState.getAndUpdate { state ->
+            if (state.contactDetail?.visit == visit && matches(state)) state.copy(contactDetail = null) else state
+        }
+        return before.contactDetail?.visit == visit && matches(before) && _uiState.value.contactDetail == null
     }
 
     fun openNewContactDraft(): Boolean {
-        val draft = NewContactDraft(visit = ++nextContactDraft)
+        val draft = NewContactDraft(visit = ++nextContactVisit)
         _uiState.update { state ->
             if (state.selectedTab != PhoneTab.CONTACTS || state.activeCall != null ||
-                state.selectedContact != null || state.newContactDraft != null
+                state.contactDetail != null || state.newContactDraft != null
             ) state else state.copy(newContactDraft = draft)
+        }
+        return _uiState.value.newContactDraft === draft
+    }
+
+    fun startAddContactFromNumber(phoneNumber: String): Boolean {
+        val formatted = T9DialMatcher.formatDialNumber(phoneNumber.trim())
+        val draft = NewContactDraft(visit = ++nextContactVisit, phone = formatted)
+        _uiState.update { state ->
+            if (state.activeCall != null || state.newContactDraft != null) {
+                state
+            } else {
+                state.copy(
+                    selectedTab = PhoneTab.CONTACTS,
+                    contactDetail = null,
+                    expandedRecentId = null,
+                    newContactDraft = draft,
+                )
+            }
         }
         return _uiState.value.newContactDraft === draft
     }
@@ -327,14 +434,17 @@ class PhoneStore(
     }
 
     fun toggleFavorite(contactId: String) {
+        val target = _uiState.value.contacts.firstOrNull { it.id == contactId } ?: return
+        val nextStarred = !target.isFavorite
+        systemProvider.setContactStarred(contactId, nextStarred)
         _uiState.update { state ->
             val updated = state.contacts.map { contact ->
-                if (contact.id == contactId) contact.copy(isFavorite = !contact.isFavorite) else contact
+                if (contact.id == contactId) contact.copy(isFavorite = nextStarred) else contact
             }
-            val updatedSelected = state.selectedContact?.let { sel ->
-                updated.firstOrNull { it.id == sel.id }
+            val updatedDetail = state.contactDetail?.let { prior ->
+                updated.firstOrNull { it.id == prior.contact.id }?.let { prior.copy(contact = it) }
             }
-            state.copy(contacts = updated, selectedContact = updatedSelected)
+            state.copy(contacts = updated, contactDetail = updatedDetail)
         }
     }
 
@@ -408,12 +518,13 @@ class PhoneStore(
                 } else {
                     ActiveCallState(displayName = label, phoneNumber = formattedNumber)
                 },
-                selectedContact = null,
+                contactDetail = null,
             )
         }
     }
 
     fun toggleMute() {
+        if (TelecomCallBridge.toggleMuted()) return
         _uiState.update { state ->
             val next = state.activeCall?.copy(isMuted = !state.activeCall.isMuted)
             if (next != null) TelecomCallBridge.setMuted(next.isMuted)
@@ -422,6 +533,7 @@ class PhoneStore(
     }
 
     fun toggleSpeaker() {
+        if (TelecomCallBridge.toggleSpeaker()) return
         _uiState.update { state ->
             val next = state.activeCall?.copy(isSpeakerOn = !state.activeCall.isSpeakerOn)
             if (next != null) TelecomCallBridge.setSpeaker(next.isSpeakerOn)
@@ -429,8 +541,15 @@ class PhoneStore(
         }
     }
 
+    fun answerCall() {
+        TelecomCallBridge.answerActiveCall()
+        _uiState.update { state ->
+            state.copy(activeCall = state.activeCall?.copy(isIncomingRinging = false))
+        }
+    }
+
     fun endCall() {
-        TelecomCallBridge.disconnectActiveCall()
+        TelecomCallBridge.endOrRejectActiveCall()
         _uiState.update { it.copy(activeCall = null) }
     }
 
@@ -444,6 +563,99 @@ class PhoneStore(
                 },
             )
         }
+    }
+
+    fun updateVoicemailPlayback(playback: VoicemailPlaybackState) {
+        _uiState.update { it.copy(voicemailPlayback = playback) }
+    }
+
+    fun markVoicemailRead(voicemailId: String) {
+        systemProvider.markVoicemailRead(voicemailId)
+        _uiState.update { state ->
+            state.copy(
+                voicemails = state.voicemails.map { vm ->
+                    if (vm.id == voicemailId) vm.copy(isRead = true) else vm
+                },
+            )
+        }
+    }
+
+    fun deleteVoicemail(voicemailId: String) {
+        systemProvider.deleteSystemVoicemail(voicemailId)
+        _uiState.update { state ->
+            val clearedPlayback = if (state.voicemailPlayback.voicemailId == voicemailId) {
+                VoicemailPlaybackState(speakerOn = state.voicemailPlayback.speakerOn)
+            } else {
+                state.voicemailPlayback
+            }
+            state.copy(
+                voicemails = state.voicemails.filterNot { it.id == voicemailId },
+                voicemailPlayback = clearedPlayback,
+                phoneStatusMessage = "Voicemail deleted",
+            )
+        }
+    }
+
+    fun openBlockedNumbersSheet() {
+        _uiState.update { state ->
+            state.copy(
+                showBlockedNumbersSheet = true,
+                blockedNumbers = blockedNumbersStore.readBlockedNumbers(),
+                canUseSystemBlocking = blockedNumbersStore.canUseSystemBlocking(),
+                contactDetail = null,
+            )
+        }
+    }
+
+    fun closeBlockedNumbersSheet() {
+        _uiState.update { it.copy(showBlockedNumbersSheet = false, blockedInput = "") }
+    }
+
+    fun updateBlockedInput(value: String) {
+        _uiState.update { it.copy(blockedInput = value) }
+    }
+
+    fun blockNumber(phoneNumber: String, label: String? = null): Boolean {
+        val trimmed = phoneNumber.trim()
+        if (PhoneBlockingUtils.normalizeDigits(trimmed).length < 3) {
+            _uiState.update { it.copy(phoneStatusMessage = "Enter a valid phone number to block.") }
+            return false
+        }
+        val ok = blockedNumbersStore.blockNumber(trimmed, label)
+        val refreshed = blockedNumbersStore.readBlockedNumbers()
+        val formatted = T9DialMatcher.formatDialNumber(trimmed).ifEmpty { trimmed }
+        _uiState.update { state ->
+            state.copy(
+                blockedNumbers = refreshed,
+                canUseSystemBlocking = blockedNumbersStore.canUseSystemBlocking(),
+                blockedInput = "",
+                phoneStatusMessage = if (ok) "Blocked $formatted" else "Could not block number.",
+            )
+        }
+        return ok
+    }
+
+    fun unblockNumber(phoneNumber: String): Boolean {
+        val trimmed = phoneNumber.trim()
+        val ok = blockedNumbersStore.unblockNumber(trimmed)
+        val refreshed = blockedNumbersStore.readBlockedNumbers()
+        val formatted = T9DialMatcher.formatDialNumber(trimmed).ifEmpty { trimmed }
+        _uiState.update { state ->
+            state.copy(
+                blockedNumbers = refreshed,
+                canUseSystemBlocking = blockedNumbersStore.canUseSystemBlocking(),
+                phoneStatusMessage = if (ok) "Unblocked $formatted" else state.phoneStatusMessage,
+            )
+        }
+        return ok
+    }
+
+    fun isNumberBlocked(phoneNumber: String): Boolean {
+        return PhoneBlockingUtils.isBlocked(phoneNumber, _uiState.value.blockedNumbers)
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(phoneStatusMessage = null) }
     }
 }
 
@@ -470,7 +682,7 @@ object PhoneContextBuilder {
                 ),
             )
         }
-        val selectedContact = state.selectedContact
+        val selectedContact = state.contactDetail?.contact
         if (selectedContact != null) {
             val safeContactName = selectedContact.name
                 .trim()
@@ -499,6 +711,8 @@ object PhoneContextBuilder {
                 "tab" to tabKey,
                 "contactCount" to state.contacts.size.toString(),
                 "recentCount" to state.recents.size.toString(),
+                "voicemailCount" to state.voicemails.size.toString(),
+                "blockedCount" to state.blockedNumbers.size.toString(),
             ),
         )
     }
@@ -512,8 +726,13 @@ object PhoneAgentOpenHandler {
             return false
         }
         val firstLower = target.firstSegment()?.lowercase(Locale.ROOT)
+        if (firstLower == "blocked") {
+            store.openBlockedNumbersSheet()
+            verified.reply(true, """{"view":"phone","sheet":"blocked"}""", null)
+            return true
+        }
         val tabCandidate = when (firstLower) {
-            "recents", "contacts", "keypad" -> firstLower
+            "recents", "contacts", "keypad", "voicemail" -> firstLower
             else -> target.queryOrPayload("tab")
         }
         if (!tabCandidate.isNullOrBlank()) {

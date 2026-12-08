@@ -6,6 +6,7 @@ name: Promotion checks
 # Eliza commit is reachable upstream.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
   workflow_dispatch:
 
@@ -23,8 +24,9 @@ jobs:
   simulate:
     name: Fresh simulations ${{ matrix.shard }}
     if: >-
-      github.event_name == 'workflow_dispatch' || github.head_ref == github.event.repository.default_branch ||
-      startsWith(github.head_ref, 'promote/')
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.pull_request.draft &&
+        (github.head_ref == github.event.repository.default_branch || startsWith(github.head_ref, 'promote/')))
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -43,7 +45,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
-        run: node vibestack/spec.ts ci precompute-simulations
+        run: node vibestack/spec.ts ci precompute-simulations --weights scripts/ci/simulation-weights.json
       - uses: actions/upload-artifact@v7
         with:
           name: promotion-simulations-${{ matrix.shard }}
@@ -56,8 +58,9 @@ jobs:
   build-and-unit-fresh:
     name: Fresh build, typecheck, and non-app tests
     if: >-
-      github.event_name == 'workflow_dispatch' || github.head_ref == github.event.repository.default_branch ||
-      startsWith(github.head_ref, 'promote/')
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.pull_request.draft &&
+        (github.head_ref == github.event.repository.default_branch || startsWith(github.head_ref, 'promote/')))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -71,12 +74,13 @@ jobs:
           cache-verification: "false"
           eliza: "true"
           playwright: "true"
-      - name: Verify zero Bun, Eliza upstream reachability, and signer record
+      - name: Verify zero Bun, Eliza upstream reachability, signer record, and Pixel host inputs
         run: |
           pnpm no-bun
           pnpm eliza
           pnpm --filter @repo/app android pin
           python3 scripts/ci/app_update_producer.py signer-record apps/app/aosp/signing/release-signer.json
+          python3 scripts/ci/check_pixel_inputs.py
       - name: Run fresh build, typecheck, and non-app unit tests
         run: >-
           node vibestack/spec.ts tasks build typecheck //#test @repo/agent#test @repo/cloud#test @repo/deployment#test
@@ -92,23 +96,30 @@ jobs:
         with:
           name: promotion-receipts-unit
           path: |
+            dist
+            gen
             .cache/test-result-*.json
             apps/*/.cache/test-result-*.json
-            packages/*/.cache/test-result-*.json
-            vibestack/studio/.cache/test-result-*.json
+            apps/*/gen
             apps/*/dist
+            apps/cloud/.cache/public-pages
+            packages/*/.cache/test-result-*.json
+            packages/*/gen
             packages/*/dist
             packages/design-system/generated
             packages/ui/generated
+            vibestack/studio/.cache/test-result-*.json
+            vibestack/studio/gen
+            vibestack/studio/dist
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 1
 
   app-test-fresh:
     name: Fresh app tests ${{ matrix.shard }}/8
+    needs: build-and-unit-fresh
     if: >-
-      github.event_name == 'workflow_dispatch' || github.head_ref == github.event.repository.default_branch ||
-      startsWith(github.head_ref, 'promote/')
+      !cancelled() && needs.build-and-unit-fresh.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -128,9 +139,13 @@ jobs:
           eliza: "true"
           playwright: "true"
           chromium-mode: shell
+          skip-prepare: "true"
       - run: pnpm eliza
-      - name: Build @repo/app test dependencies
-        run: node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
+      - name: Restore freshly built workspace dependencies from this promotion
+        uses: actions/download-artifact@v8
+        with:
+          name: promotion-receipts-unit
+          path: .
       - name: Run fresh @repo/app node test shard ${{ matrix.shard }}/8
         run: pnpm --filter @repo/app exec vitest run --project node --shard=${{ matrix.shard }}/8
       - name: Upload fresh shard receipt
@@ -145,9 +160,9 @@ jobs:
 
   app-test-browser-fresh:
     name: Fresh app browser tests ${{ matrix.shard }}/4
+    needs: build-and-unit-fresh
     if: >-
-      github.event_name == 'workflow_dispatch' || github.head_ref == github.event.repository.default_branch ||
-      startsWith(github.head_ref, 'promote/')
+      !cancelled() && needs.build-and-unit-fresh.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -166,17 +181,22 @@ jobs:
           eliza: "true"
           playwright: "true"
           chromium-mode: shell
+          skip-prepare: "true"
       - run: pnpm eliza
-      - name: Build @repo/app browser test dependencies
-        run: node vibestack/spec.ts tasks //#gen @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/ui#gen --concurrency=4 --log-order=stream
+      - name: Restore freshly built workspace dependencies from this promotion
+        uses: actions/download-artifact@v8
+        with:
+          name: promotion-receipts-unit
+          path: .
       - name: Run fresh @repo/app browser test shard ${{ matrix.shard }}/4
         run: pnpm --filter @repo/app exec vitest run --project browser --shard=${{ matrix.shard }}/4
 
   lint-analyze-fresh:
     name: Fresh lint, analyze, and docs
     if: >-
-      github.event_name == 'workflow_dispatch' || github.head_ref == github.event.repository.default_branch ||
-      startsWith(github.head_ref, 'promote/')
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.pull_request.draft &&
+        (github.head_ref == github.event.repository.default_branch || startsWith(github.head_ref, 'promote/')))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -195,9 +215,9 @@ jobs:
 
   selftests-fresh:
     name: Fresh ${{ matrix.name }}
+    needs: build-and-unit-fresh
     if: >-
-      github.event_name == 'workflow_dispatch' || github.head_ref == github.event.repository.default_branch ||
-      startsWith(github.head_ref, 'promote/')
+      !cancelled() && needs.build-and-unit-fresh.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -206,20 +226,44 @@ jobs:
         include:
           - name: selftest-a
             task: //#selftest:tools:a
+            playwright: "true"
+            chromium_mode: full
+            only: "true"
           - name: selftest-b
             task: //#selftest:tools:b
+            playwright: "false"
+            chromium_mode: auto
+            only: "true"
           - name: selftest-c
             task: //#selftest:tools:c
+            playwright: "false"
+            chromium_mode: auto
+            only: "true"
           - name: selftest-rest
             task: //#selftest:tools:rest
+            playwright: "false"
+            chromium_mode: auto
+            only: "true"
           - name: examples-assistant
             task: //#selftest:examples:assistant
+            playwright: "false"
+            chromium_mode: auto
+            only: "false"
           - name: examples-dashboard
             task: //#selftest:examples:dashboard
+            playwright: "false"
+            chromium_mode: auto
+            only: "false"
           - name: examples-fullstack
             task: //#selftest:examples:fullstack
+            playwright: "true"
+            chromium_mode: both
+            only: "false"
           - name: examples-order
             task: //#selftest:examples:order
+            playwright: "false"
+            chromium_mode: auto
+            only: "false"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -229,10 +273,24 @@ jobs:
           job: ${{ matrix.name }}
           verification: "true"
           cache-verification: "false"
-          playwright: "true"
-          chromium-mode: both
+          playwright: ${{ matrix.playwright }}
+          chromium-mode: ${{ matrix.chromium_mode }}
+          skip-prepare: ${{ matrix.only }}
+      - name: Restore freshly built vibestack artifacts from this promotion
+        if: matrix.only == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: promotion-receipts-unit
+          path: .
       - name: Run fresh ${{ matrix.task }}
-        run: node vibestack/spec.ts tasks "${{ matrix.task }}" --force --concurrency=2 --log-order=stream
+        env:
+          ONLY: ${{ matrix.only }}
+        run: |
+          options=()
+          if [[ $ONLY == true ]]; then
+            options+=(--only)
+          fi
+          node vibestack/spec.ts tasks "${{ matrix.task }}" --force --concurrency=2 --log-order=stream "${options[@]}"
 
   verify-fresh:
     name: Fresh verification, specs, browser tests and notices

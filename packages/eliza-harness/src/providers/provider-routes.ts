@@ -3,7 +3,7 @@ import http, { type ClientRequest, type IncomingMessage, type ServerResponse } f
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream";
-import { scheduler } from "node:timers/promises";
+import { Effect } from "effect";
 import { PayloadTooLargeError } from "vibestack/emulate";
 import type { googleGmailFake } from "./google-gmail.ts";
 import type { googleMapsFake } from "./google-maps.ts";
@@ -167,7 +167,7 @@ function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: Se
     if (answer.statusCode === 429 && attempt === 0 && !outgoing.destroyed) {
       answer.resume();
       const seconds = Number(wait);
-      void scheduler.wait(Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 30_000, 45_000)).then(() => {
+      void Effect.runPromise(Effect.sleep(Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 30_000, 45_000))).then(() => {
         if (!outgoing.destroyed) forwarded(real, input, outgoing, attempt + 1);
       });
       return;

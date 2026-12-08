@@ -53,6 +53,13 @@ is under way. Only the newest reading's answer is taken; one that fails
 keeps the count shown before, and a list is complete only when a reading
 succeeds with nothing missing.
 
+In standalone Workflows, Ask Alpha can press Refresh list from the open
+Filter workflows sheet. Refresh closes that sheet, leaves the applied filters
+in place and reads the list again. If the read fails, Ask Alpha can press
+Retry workflows on the failure notice. A press is confirmed only when its
+own fresh read shows the same owner's list with the same applied filters.
+An older sheet or a failed read earns no success receipt.
+
 When Ask Alpha reports a confirmed creation, change or run of a workflow,
 scheduled prompt or scheduled task, Alpha reads the list again from its rows
 or a row's detail. What the agent saved from chat then shows in Workflows and

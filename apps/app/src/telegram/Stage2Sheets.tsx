@@ -31,7 +31,7 @@ import type {
   UpdateMeProfileInput,
 } from "@elizaos/plugin-telegram-client";
 import { Bell, BellOff, Bookmark, Camera, Copy, FileText, Forward, Image, MessageSquare, Mic, Pin, Square, Trash2, Users, X } from "lucide-react";
-import { type ChangeEvent, type ReactNode, useId, useRef, useState } from "react";
+import { type ChangeEvent, type ReactNode, type RefCallback, useId, useRef, useState } from "react";
 import { sized } from "../files/entries.vibe";
 import { type TelegramMeProfileOutcome, type TelegramPhotos, telegramMediaLabel } from "./desk.vibe";
 import {
@@ -126,6 +126,7 @@ export function PeerProfileSheet({
   onLoadMoreMembers,
   onRetry,
   onClose,
+  closeForAlpha,
 }: {
   target: TelegramProfileTarget | undefined;
   loaded: TelegramPeerProfile | undefined;
@@ -142,6 +143,7 @@ export function PeerProfileSheet({
   onLoadMoreMembers: (peer: string, offset: number) => void;
   onRetry: (peer: string) => void;
   onClose: () => void;
+  closeForAlpha?: RefCallback<HTMLButtonElement> | undefined;
 }) {
   const active = target !== undefined && loaded?.chat === target.peer ? loaded : undefined;
   const displayName = target?.saved ? "Saved Messages" : (active?.title || target?.name || "Profile");
@@ -160,9 +162,11 @@ export function PeerProfileSheet({
 
   return (
     <Sheet open={target !== undefined} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent title={displayName} closeLabel="Close profile" className="bottom-0">
+      <SheetContent title={<span data-screen-withheld="">{displayName}</span>} aria-label="Profile" closeLabel="Close profile" className="bottom-0"
+        data-alpha-thin-layer={closeForAlpha === undefined ? undefined : "telegram-profile"}
+        closeButtonProps={closeForAlpha === undefined ? undefined : { ref: closeForAlpha, "data-alpha-thin-control": "telegram-composer" }}>
         {target === undefined ? null : (
-          <div data-alpha-telegram-profile-sheet="" className="flex flex-col gap-4 pb-2">
+          <div data-alpha-telegram-profile-sheet="" data-screen-withheld="" className="flex flex-col gap-4 pb-2">
             <div className="flex flex-col items-center gap-2.5 text-center">
               {target.saved ? (
                 <SavedBadge size="lg" />
@@ -276,18 +280,21 @@ export function PeerProfileSheet({
                         })}
                       </ListGroup>
                     </div>
-                    {active?.nextMembersOffset !== undefined ? (
-                      <div className="flex justify-center">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          loading={loading}
-                          onClick={() => onLoadMoreMembers(target.peer, active.nextMembersOffset!)}
-                        >
-                          Load more members
-                        </Button>
-                      </div>
-                    ) : null}
+                    {active?.nextMembersOffset !== undefined ? (() => {
+                      const offset = active.nextMembersOffset;
+                      return (
+                        <div className="flex justify-center">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            loading={loading}
+                            onClick={() => onLoadMoreMembers(target.peer, offset)}
+                          >
+                            Load more members
+                          </Button>
+                        </div>
+                      );
+                    })() : null}
                   </div>
                 ) : !loading ? (
                   <p className="px-1 text-xs text-muted-foreground">No members listed.</p>

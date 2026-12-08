@@ -2,9 +2,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import timersPromises from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
+import { Effect } from "effect";
+
+const pauseMs = (ms: number): Promise<void> => Effect.runPromise(Effect.sleep(ms));
 
 /** Parsed command-line options for the Cuttlefish Alpha NEXT E2E runner. */
 export interface CuttlefishE2eOptions {
@@ -1003,7 +1005,7 @@ async function dismissPermissionDialogs(adb: AdbClient): Promise<number> {
     if (!allowBtn) break;
     adb.shellSafe(`input tap ${String(allowBtn.centerX)} ${String(allowBtn.centerY)}`);
     dismissed++;
-    await timersPromises.scheduler.wait(700);
+    await pauseMs(700);
   }
   return dismissed;
 }
@@ -1175,10 +1177,10 @@ async function runStage2Launcher3(
   const failures: string[] = [];
 
   adb.shellSafe("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard && input keyevent KEYCODE_HOME");
-  await timersPromises.scheduler.wait(1500);
+  await pauseMs(1500);
   await dismissPermissionDialogs(adb);
   adb.shellSafe("input keyevent KEYCODE_HOME");
-  await timersPromises.scheduler.wait(1400);
+  await pauseMs(1400);
 
   const resumedHome = parseTopResumedPackage(adb.shellSafe("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity'"));
   if (resumedHome !== "com.android.launcher3") {
@@ -1216,12 +1218,12 @@ async function runStage2Launcher3(
   const startY = Math.round(display.height * 0.80);
   const endY = Math.round(display.height * 0.20);
   adb.shellSafe(`input swipe ${String(drawerSwipeX)} ${String(startY)} ${String(drawerSwipeX)} ${String(endY)} 220`);
-  await timersPromises.scheduler.wait(1400);
+  await pauseMs(1400);
 
   let drawerNodes = dumpUiNodes(adb);
   if (!drawerNodes.some((node) => /search apps/i.test(nodeLabel(node)))) {
     adb.shellSafe("input keyevent 284");
-    await timersPromises.scheduler.wait(1400);
+    await pauseMs(1400);
     drawerNodes = dumpUiNodes(adb);
   }
   const drawerLabels = drawerNodes
@@ -1249,7 +1251,7 @@ async function runStage2Launcher3(
   if (!drawerShot.nonBlank) failures.push("02-launcher3-drawer.png appears blank");
 
   adb.shellSafe("input keyevent KEYCODE_HOME");
-  await timersPromises.scheduler.wait(700);
+  await pauseMs(700);
 
   const ok = failures.length === 0;
   return {
@@ -1303,23 +1305,23 @@ async function pollUiNodes(
   while (Date.now() < deadline) {
     last = dumpUiNodes(adb);
     if (predicate(last)) return last;
-    await timersPromises.scheduler.wait(intervalMs);
+    await pauseMs(intervalMs);
   }
   return last;
 }
 
 async function tapNode(adb: AdbClient, node: UiNode, waitMs = 800): Promise<void> {
   adb.shellSafe(`input tap ${String(node.centerX)} ${String(node.centerY)}`);
-  await timersPromises.scheduler.wait(waitMs);
+  await pauseMs(waitMs);
 }
 
 async function clearAndTypeText(adb: AdbClient, text: string): Promise<void> {
   adb.shellSafe("input keycombination 113 29");
-  await timersPromises.scheduler.wait(150);
+  await pauseMs(150);
   adb.shellSafe("input keyevent 67");
-  await timersPromises.scheduler.wait(150);
+  await pauseMs(150);
   adb.shellSafe(`input text "${formatAdbInputText(text)}"`);
-  await timersPromises.scheduler.wait(500);
+  await pauseMs(500);
 }
 
 function pointInsideFrame(x: number, y: number, frame: readonly [number, number, number, number] | null): boolean {
@@ -1413,7 +1415,7 @@ async function dismissOnboardingDialogs(adb: AdbClient): Promise<number> {
     const target = resolveOnboardingTapTarget(nodes, skipBtn, pillFrame);
     if (!target) break;
     adb.shellSafe(`input tap ${String(target.x)} ${String(target.y)}`);
-    await timersPromises.scheduler.wait(1200);
+    await pauseMs(1200);
     dismissed++;
   }
   if (readVoiceOverlayState(adb).sheetVisible) {
@@ -1459,7 +1461,7 @@ async function pollSharedPrefValue(
   let last = readAlphaSharedPrefs(adb);
   while (Date.now() < deadline) {
     if (last.get(key) === expected) return last;
-    await timersPromises.scheduler.wait(400);
+    await pauseMs(400);
     last = readAlphaSharedPrefs(adb);
   }
   return last;
@@ -1608,7 +1610,7 @@ async function interactNotes(
   if ("failure" in opened) return opened.failure;
   await tapNode(adb, opened.titleNode, 400);
   await clearAndTypeText(adb, "Cuttlefish E2E Note");
-  await timersPromises.scheduler.wait(900);
+  await pauseMs(900);
 
   const afterTypeNodes = dumpUiNodes(adb);
   const backBtn = findNodeMatching(afterTypeNodes, /back to notes/i);
@@ -1616,9 +1618,9 @@ async function interactNotes(
     await tapNode(adb, backBtn, 1000);
   } else {
     adb.shellSafe("input keyevent KEYCODE_BACK");
-    await timersPromises.scheduler.wait(700);
+    await pauseMs(700);
     adb.shellSafe("input keyevent KEYCODE_BACK");
-    await timersPromises.scheduler.wait(900);
+    await pauseMs(900);
   }
 
   const finalNodes = await pollUiNodes(
@@ -1652,7 +1654,7 @@ async function interactReminders(
   if ("failure" in opened) return opened.failure;
   await tapNode(adb, opened.titleNode, 400);
   await clearAndTypeText(adb, "Cuttlefish E2E Reminder");
-  await timersPromises.scheduler.wait(400);
+  await pauseMs(400);
 
   const readyNodes = dumpUiNodes(adb);
   const saveBtn = findNodeMatching(readyNodes, /^save$/i);
@@ -1720,12 +1722,12 @@ async function performAppSpecificInteraction(
 
   if (app.id === "camera") {
     await dismissPermissionDialogs(adb);
-    await timersPromises.scheduler.wait(800);
+    await pauseMs(800);
     return { summary: "Virtual camera preview rendered without crash", ok: true, extraShots: [] };
   }
 
   swipeUp();
-  await timersPromises.scheduler.wait(600);
+  await pauseMs(600);
   return { summary: "Rendered non-blank WebView and handled scroll gesture", ok: true, extraShots: [] };
 }
 
@@ -1753,9 +1755,9 @@ async function runStage3AllStandaloneApps(
     adb.shellSafe("logcat -c");
     adb.shellSafe(`am force-stop ${app.applicationId}`);
     adb.shellSafe(`am start -W -n ${activity}`, 30_000);
-    await timersPromises.scheduler.wait(2200);
+    await pauseMs(2200);
     await dismissPermissionDialogs(adb);
-    await timersPromises.scheduler.wait(700);
+    await pauseMs(700);
 
     const deadline = Date.now() + 4500;
     let verdict = parseThinAppLaunchLog("", app.id, app.applicationId, coreUid, appUid);
@@ -1763,7 +1765,7 @@ async function runStage3AllStandaloneApps(
       const logcat = adb.shellSafe("logcat -d -s AlphaThinApp AlphaAgentBroker AlphaPlatformBroker AlphaPreferencesProvider AndroidRuntime ActivityManager");
       verdict = parseThinAppLaunchLog(logcat, app.id, app.applicationId, coreUid, appUid);
       if (verdict.passed || verdict.hasCrash) break;
-      await timersPromises.scheduler.wait(450);
+      await pauseMs(450);
     }
 
     const resumedPackage = parseTopResumedPackage(adb.shellSafe("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity'"));
@@ -1834,7 +1836,7 @@ async function pollVoiceOverlayState(
   let last = readVoiceOverlayState(adb);
   while (Date.now() < deadline) {
     if (predicate(last)) return last;
-    await timersPromises.scheduler.wait(intervalMs);
+    await pauseMs(intervalMs);
     last = readVoiceOverlayState(adb);
   }
   return last;
@@ -1850,7 +1852,7 @@ async function collapseNativeSheetToPill(adb: AdbClient): Promise<{ readonly col
     }
     adb.shellSafe("input keyevent KEYCODE_BACK");
     backPresses++;
-    await timersPromises.scheduler.wait(900);
+    await pauseMs(900);
     overlay = readVoiceOverlayState(adb);
   }
   const sheetOpen = findNodeByResourceId(dumpUiNodes(adb), "alpha_floating_sheet") !== undefined;
@@ -1862,7 +1864,7 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
   const failures: string[] = [];
 
   adb.shellSafe("input keyevent KEYCODE_HOME");
-  await timersPromises.scheduler.wait(1200);
+  await pauseMs(1200);
   if (readVoiceOverlayState(adb).sheetVisible) {
     await collapseNativeSheetToPill(adb);
   }
@@ -1887,7 +1889,7 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
   let replyPreview = "";
   if (homeOverlayWindow.pillVisible && homeOverlayWindow.centerX !== null && homeOverlayWindow.centerY !== null) {
     adb.shellSafe(`input tap ${String(homeOverlayWindow.centerX)} ${String(homeOverlayWindow.centerY)}`);
-    await timersPromises.scheduler.wait(1000);
+    await pauseMs(1000);
     const sheetNodes = await pollUiNodes(
       adb,
       (list) => findNodeByResourceId(list, "alpha_floating_sheet") !== undefined
@@ -1913,7 +1915,7 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
 
       await tapNode(adb, inputNode, 500);
       await clearAndTypeText(adb, "Hello Alpha");
-      await timersPromises.scheduler.wait(400);
+      await pauseMs(400);
       const readyNodes = await pollUiNodes(
         adb,
         (list) => findNodeByResourceId(list, "alpha_overlay_send") !== undefined,
@@ -1925,7 +1927,7 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
         await tapNode(adb, sendBtn, 1500);
       } else {
         adb.shellSafe("input keyevent KEYCODE_ENTER");
-        await timersPromises.scheduler.wait(1500);
+        await pauseMs(1500);
       }
 
       const replyDeadline = Date.now() + 90_000;
@@ -1936,10 +1938,10 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
         if (turn.promptSubmitted && !turn.thinking && turn.replyText !== null) {
           liveReplyReceived = true;
           replyPreview = turn.replyText;
-          await timersPromises.scheduler.wait(600);
+          await pauseMs(600);
           break;
         }
-        await timersPromises.scheduler.wait(2000);
+        await pauseMs(2000);
       }
     } else {
       failures.push("Tapping AskAlphaOverlay pill did not open native alpha_floating_sheet with alpha_overlay_input");
@@ -1974,7 +1976,7 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
   }
 
   adb.shellSafe("am start -W -n ai.alphacompute.notes/ai.alphacompute.thinapp.ThinAppActivity", 20_000);
-  await timersPromises.scheduler.wait(1500);
+  await pauseMs(1500);
   const notesOverlay = await pollVoiceOverlayState(adb, (state) => state.pillVisible, 6000, 400);
   const pillOverNotes = notesOverlay.pillVisible;
   const notesShot = adb.screencap("overlay-ask-alpha-over-notes.png");
@@ -2039,7 +2041,7 @@ async function runStage5LocalSelfTest(adb: AdbClient, options: CuttlefishE2eOpti
         receipt = parsed;
         break;
       }
-      await timersPromises.scheduler.wait(2000);
+      await pauseMs(2000);
     }
     stageReceipts[stageName] = receipt;
     if (!receipt) {
@@ -2100,7 +2102,7 @@ async function runStage6ThirdPartyControl(
   if (/error:/i.test(launchOut) && chosen?.fallbackCmd) {
     adb.shellSafe(chosen.fallbackCmd, 30_000);
   }
-  await timersPromises.scheduler.wait(2200);
+  await pauseMs(2200);
   await dismissPermissionDialogs(adb);
   const onboardingDismissed = await dismissOnboardingDialogs(adb);
 
@@ -2108,22 +2110,22 @@ async function runStage6ThirdPartyControl(
   let observeDeadline = Date.now() + 8_000;
   while (Date.now() < observeDeadline) {
     if (parseControlTelemetry(readControlLog(), targetPkg).observedNodes > 0) break;
-    await timersPromises.scheduler.wait(600);
+    await pauseMs(600);
   }
   if (parseControlTelemetry(readControlLog(), targetPkg).observedNodes === 0) {
     adb.shellSafe("settings put secure accessibility_enabled 0");
-    await timersPromises.scheduler.wait(400);
+    await pauseMs(400);
     adb.shellSafe(`settings put secure enabled_accessibility_services ${ACCESSIBILITY_COMPONENT} && settings put secure accessibility_enabled 1`);
     observeDeadline = Date.now() + 6_000;
     while (Date.now() < observeDeadline) {
       if (parseControlTelemetry(readControlLog(), targetPkg).observedNodes > 0) break;
-      await timersPromises.scheduler.wait(600);
+      await pauseMs(600);
     }
   }
 
   const midX = Math.round(display.width / 2);
   adb.shellSafe(`input swipe ${String(midX)} ${String(Math.round(display.height * 0.65))} ${String(midX)} ${String(Math.round(display.height * 0.30))} 260`);
-  await timersPromises.scheduler.wait(800);
+  await pauseMs(800);
   const thirdPartyOverlay = readVoiceOverlayState(adb);
   const firefoxNodes = dumpUiNodes(adb);
   const sheetOverThirdParty = thirdPartyOverlay.sheetVisible || findNodeByResourceId(firefoxNodes, "alpha_floating_sheet") !== undefined;
@@ -2136,18 +2138,18 @@ async function runStage6ThirdPartyControl(
   if (selfOverlayCounted) failures.push(`AlphaAccessibilityService counted self-overlay package ${CORE_PACKAGE} during ${targetPkg} observation`);
 
   adb.shellSafe("am start -W -a android.settings.SETTINGS", 20_000);
-  await timersPromises.scheduler.wait(1200);
+  await pauseMs(1200);
   let telemetry = parseControlTelemetry(readControlLog(), targetPkg);
   if (!telemetry.settingsObservedZeroNodes) {
     adb.shellSafe("settings put secure accessibility_enabled 0");
-    await timersPromises.scheduler.wait(400);
+    await pauseMs(400);
     adb.shellSafe(`settings put secure enabled_accessibility_services ${ACCESSIBILITY_COMPONENT} && settings put secure accessibility_enabled 1`);
   }
   const settingsDeadline = Date.now() + 14_000;
   while (Date.now() < settingsDeadline) {
     telemetry = parseControlTelemetry(readControlLog(), targetPkg);
     if (telemetry.passed) break;
-    await timersPromises.scheduler.wait(600);
+    await pauseMs(600);
   }
 
   const settingsNodes = dumpUiNodes(adb);

@@ -9,7 +9,7 @@ import {
   calendarEdits, configurationExit, coreActions, entryCarried, gmailChanges, googleAdmitted, launchViews, loadList, packedPlugins, productPluginName, proposalsAdmitted, refusedActions,
   serviceAvailable, pageBodyLimits, viewsAdmitted, workerAdmitted,
 } from "../gen/agent.effect.vibe"
-import { type Running, call, hostFile, launchFor, listed, manifest, pinnedWorker, policy, ready, socketBridge, startInboxBroker, startPhoneAgent, startRun, taskStorageKey } from "./phone.ts"
+import { type Running, call, hostFile, launchFor, listed, manifest, pinnedWorker, policy, readWorkerWithExtra, ready, socketBridge, startInboxBroker, startPhoneAgent, startRun, taskStorageKey } from "./phone.ts"
 
 type Run = Awaited<ReturnType<typeof startRun>>
 
@@ -175,10 +175,11 @@ describe("Build the pack only from the pinned eliza", () => {
     ])
     expect(coreActions.every((name) => actions.allowed.includes(name))).toBe(true)
     expect(Object.values(actions.refused).every((reason) => reason.trim() !== "")).toBe(true)
-    const worker = packagedWorkflowWorker()
+    const worker = await packagedWorkflowWorker()
     const closure = await runPromise(verifyWorkerArtifact(worker.runtimeDir))
     expect(workerAdmitted(worker.sha256, built.workflowWorkerSha256 ?? "")).toBe(true)
     expect(closure.manifest.files[worker.executable]).toBe(worker.sha256)
+    await expect(readWorkerWithExtra(worker.runtimeDir)).rejects.toMatchObject({ reason: "Unexpected worker file" })
     const admitted = (target: string) => gate.admit({ method: "GET", target, streamed: false, body: undefined }).tag === "Admitted"
     expect([
       "/api/notifications?nativeTransport=true",
@@ -330,7 +331,7 @@ describe("Run Alpha's agent on the phone", () => {
       expect(keptReminders.body).toContain("Buy heron seed")
     })
     const refused = try Effect.try(() => run.place("refused"))
-    const worker = { workflowWorker: { ...(try Effect.try(() => pinnedWorker())), sha256: "0".repeat(64) } }
+    const worker = { workflowWorker: { ...(try promise(() => pinnedWorker())), sha256: "0".repeat(64) } }
     const launch = try promise(() => launchFor(run.cloud, run.key, refused, worker))
     const code = try promise(() => startPhoneAgent(launch, refused, run.cloud, run.key).exited)
     try Effect.try(() => expect(code).toBe(configurationExit))
@@ -356,7 +357,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const agent = try acquireRelease(
       promise(async () => {
         const launch = await launchFor(run.cloud, run.key, phone, {
-          workflowWorker: pinnedWorker(), character: { name: "Alpha", system, bio: [] }, timeZone: "UTC",
+          workflowWorker: await pinnedWorker(), character: { name: "Alpha", system, bio: [] }, timeZone: "UTC",
         })
         const running = startPhoneAgent(launch, phone, run.cloud, run.key, taskStorageKey(), { preload: slackNetwork(slack.origin) })
         await ready(running)
@@ -591,7 +592,7 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
   const agent = try acquireRelease(
     promise(async () => {
       const launch = await launchFor(run.cloud, run.key, state, {
-        character: { name: "Alpha", system, bio: [] }, workflowWorker: pinnedWorker(), timeZone: zone,
+        character: { name: "Alpha", system, bio: [] }, workflowWorker: await pinnedWorker(), timeZone: zone,
       })
       const running = startPhoneAgent(launch, state, run.cloud, run.key, taskStorageKey(), { environment: broker.environment })
       await ready(running)

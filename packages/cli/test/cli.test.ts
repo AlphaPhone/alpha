@@ -11,7 +11,7 @@ import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey, verifyCompiledUpdater, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable, stableRollout } from "../src/commands/pixel-bundle.ts";
 import type { PixelPublication } from "../src/commands/pixel-stable.ts";
-import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/pixel-release-mapping.ts";
+import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources } from "../src/commands/pixel-release-mapping.ts";
 import { type Expect, type Placement, ruleOf, voiceCases } from "../src/commands/qa/voice-cases.ts";
 import { playbackOf } from "../src/commands/qa/voice-dumpsys.ts";
 import { grade, gradePair, groupOutcome, groupPasses, isEcho, observe, quietRates, signalsOf, wordErrorRate } from "../src/commands/qa/voice-oracles.ts";
@@ -450,6 +450,7 @@ esac
       run("transport.sh", ["create"], { TEST_BOOT_ID: "102" });
       const instance = fs.readFileSync(path.join(root, "instance"), "utf8").trim().split("\n");
       expect(instance).toEqual(expect.arrayContaining(["--image=alpha-pixel-signer-" + tool,
+        "--machine-type=n2-standard-32", "--boot-disk-size=1500GB", "--boot-disk-type=pd-ssd",
         "--service-account=alpha-pixel-sign@alpha-aosp-lab-20261024.iam.gserviceaccount.com", "--no-address"]));
 
       fs.writeFileSync(path.join(bin, "ssh"), `#!/usr/bin/env python3
@@ -487,6 +488,8 @@ sys.exit(2)
         const runner = path.join(root, "build-" + attempt);
         const compiler = { PIXEL_ROLE: "build", GITHUB_RUN_ATTEMPT: attempt, RUNNER_TEMP: runner, GITHUB_OUTPUT: path.join(runner, "output"), TEST_BOOT_ID: "102" };
         run("transport.sh", ["create"], compiler);
+        const buildInstance = fs.readFileSync(path.join(runner, "instance"), "utf8").trim().split("\n");
+        expect(buildInstance).toEqual(expect.arrayContaining(["--machine-type=n2-highmem-64", "--boot-disk-size=1500GB", "--boot-disk-type=pd-ssd"]));
         fs.writeFileSync(path.join(runner, "pixel-build/user"), "operator\n");
         run("transport.sh", ["build"], compiler);
         const buildArgs = fs.readFileSync(path.join(runner, "build-cmd"), "utf8").split("guest.sh build ")[1]?.split(" ");
@@ -1071,6 +1074,9 @@ sys.exit(2)
   });
 
   test('Pixel release maps the packaged APK and APEX keys (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key")', () => {
+    const manifest: unknown = JSON.parse(fs.readFileSync(path.join(templateRoot, "apps/app/aosp/signing/alpha-key-manifest.json"), "utf8"));
+    const signingSources = pixelSigningSources(manifest);
+    const mapArchive = (archive: string) => pixelReleaseMapping(archive, signingSources);
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-mapping-"));
     try {
       fs.mkdirSync(path.join(directory, "META"));
@@ -1097,7 +1103,7 @@ sys.exit(2)
         execFileSync("zip", ["-q", "-r", file, "META", "PRODUCT", "SYSTEM"], { cwd: directory });
         return file;
       };
-      const mapping = pixelReleaseMapping(archive("reviewed", inputs.apk, inputs.apex));
+      const mapping = mapArchive(archive("reviewed", inputs.apk, inputs.apex));
       expect(mapping).toEqual({
         keyMap: { [platform]: "platform", [moduleSource]: "adservices_api" },
         apexKeys: { "com.android.foo.apex": { container: "apex", payload: "apex_payload" } },
@@ -1112,16 +1118,16 @@ sys.exit(2)
       expect(verifyPixelLauncher(archive("presigned", inputs.apk, inputs.apex), enrolled, directory)).toBe(enrolled);
       fs.writeFileSync(launcher, "changed by signing");
       expect(() => verifyPixelLauncher(archive("signed", inputs.apk, inputs.apex), enrolled, directory)).toThrow("Packaged launcher differs");
-      expect(() => pixelReleaseMapping(archive("unknown-apk", inputs.apk.replaceAll(platform, "vendor/other/platform"), inputs.apex)))
+      expect(() => mapArchive(archive("unknown-apk", inputs.apk.replaceAll(platform, "vendor/other/platform"), inputs.apex)))
         .toThrow(/unreviewed source certificate/);
-      expect(() => pixelReleaseMapping(archive("remapped-inner", inputs.apk.replaceAll(moduleSource, platform).replace('partition="system"', 'partition="data"'), inputs.apex)))
+      expect(() => mapArchive(archive("remapped-inner", inputs.apk.replaceAll(moduleSource, platform).replace('partition="system"', 'partition="data"'), inputs.apex)))
         .toThrow(/differs from its enrolled module source/);
-      expect(() => pixelReleaseMapping(archive("partial-apex", inputs.apk, inputs.apex.replace("apex/foo.pk8", "PRESIGNED"))))
+      expect(() => mapArchive(archive("partial-apex", inputs.apk, inputs.apex.replace("apex/foo.pk8", "PRESIGNED"))))
         .toThrow(/partly presigned/);
-      expect(() => pixelReleaseMapping(archive("nonstandard-key", inputs.apk, inputs.apex.replace("apex/foo.pk8", "apex/foo@bar.pk8"))))
+      expect(() => mapArchive(archive("nonstandard-key", inputs.apk, inputs.apex.replace("apex/foo.pk8", "apex/foo@bar.pk8"))))
         .toThrow(/invalid or partly presigned/);
       fs.writeFileSync(path.join(directory, "SYSTEM/bin/unsafe\npath"), "");
-      expect(() => pixelReleaseMapping(archive("control-path", inputs.apk, inputs.apex))).toThrow(/unsafe ZIP paths/);
+      expect(() => mapArchive(archive("control-path", inputs.apk, inputs.apex))).toThrow(/unsafe ZIP paths/);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

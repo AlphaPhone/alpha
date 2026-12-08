@@ -83,6 +83,7 @@ export interface SettingsScene {
   reset: { status: string; message: string };
   readonly reviews: number[];
   networks: WiFiNetwork[];
+  wifiScans: number;
   /** The code Android rejects a scan with, where it refuses one. */
   scanRefusal?: "LOCATION_PERMISSION_REQUIRED" | "LOCATION_DISABLED";
   wifiScanGate?: Promise<unknown>;
@@ -137,6 +138,7 @@ export function settingsScene(): SettingsScene {
     gate: Promise.resolve(), hour24: false, grantsHome: true, opened: [], copied: [], refusesCopy: false, shared: [], haptics: [], systemBars: [], timeoutScalePercent: 100,
     crashes: [], reset: { status: "cancelled", message: "Nothing was reset." }, reviews: [],
     networks: [{ ssid: "home", bssid: "00:11:22:33:44:55", rssi: -50, frequency: 2412, capabilities: "[WPA2-PSK-CCMP]", secured: true, security: "wpa2" }],
+    wifiScans: 0,
     joinAnswer: "connected", joins: [], connectivity: { online: true, validated: true, captivePortal: false, ssid: "home" }, consents: [], told: 0, refusesConsent: false, consentGate: Promise.resolve(),
     carrier: {
       slots: [{ slotIndex: 0, imei: { status: "available", value: "356938035643809" }, simState: { status: "available", value: "Ready" } }, { slotIndex: 1, imei: { status: "permission-denied" }, simState: { status: "available", value: "No SIM" } }],
@@ -279,6 +281,7 @@ export function elizaWiFi(scene: SettingsScene): Faked {
       return Promise.resolve({ network: current ? { ...current } : null });
     },
     listAvailableNetworks: async () => {
+      scene.wifiScans += 1;
       await scene.wifiScanGate;
       if (scene.scanRefusal !== undefined) throw Object.assign(new Error("Android refused the Wi-Fi scan"), { code: scene.scanRefusal });
       return { networks: scene.networks.map((network) => ({ ...network })) };

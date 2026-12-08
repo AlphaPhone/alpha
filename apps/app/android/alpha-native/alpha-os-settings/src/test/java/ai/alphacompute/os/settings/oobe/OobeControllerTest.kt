@@ -1,0 +1,290 @@
+package ai.alphacompute.os.settings.oobe
+
+import ai.alphacompute.nativeipc.LocalAiModelFit
+import ai.alphacompute.nativeipc.LocalAiModelItem
+import ai.alphacompute.nativeui.theme.AlphaThemeMode
+import ai.alphacompute.os.settings.bridge.CorePluginReply
+import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
+import ai.alphacompute.os.settings.bridge.SettingsJson
+import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import ai.alphacompute.os.settings.selectRecommendedLocalModel
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OobeControllerTest {
+    private class FakeOobePreferences : OobePreferences {
+        var completed = false
+        var completedAtMs = 0L
+        var configuredFlag = false
+        var engine: String? = null
+
+        override fun isOobeCompleted(): Boolean = completed
+
+        override fun setOobeCompleted(completed: Boolean, completedAtMs: Long, preferredEngineId: String?) {
+            this.completed = completed
+            this.completedAtMs = completedAtMs
+            if (preferredEngineId != null) {
+                this.engine = preferredEngineId
+            }
+        }
+
+        override fun isDeviceConfiguredFlag(): Boolean = configuredFlag
+
+        override fun setDeviceConfiguredFlag(configured: Boolean) {
+            configuredFlag = configured
+        }
+
+        override fun preferredEngineId(): String? = engine
+    }
+
+    private class FakeOobeSystemAdapter(
+        var userUnlocked: Boolean = true,
+        var userSetupComplete: Boolean = true,
+        var micGranted: Boolean = false,
+        var overlayGranted: Boolean = false,
+    ) : OobeSystemAdapter {
+        var receiverDisabledCount = 0
+        var overlaySettingsOpenedCount = 0
+        var homeLaunchedCount = 0
+
+        override fun isUserUnlocked(): Boolean = userUnlocked
+        override fun isUserSetupComplete(): Boolean = userSetupComplete
+        override fun disableFirstBootReceiver(): Boolean {
+            receiverDisabledCount += 1
+            return true
+        }
+
+        override fun hasRecordAudioPermission(): Boolean = micGranted
+        override fun canDrawOverlays(): Boolean = overlayGranted
+        override fun openOverlayPermissionSettings(): Boolean {
+            overlaySettingsOpenedCount += 1
+            return true
+        }
+
+        override fun launchHome(): Boolean {
+            homeLaunchedCount += 1
+            return true
+        }
+    }
+
+    private class FakeCoreBridge(
+        private val signInJson: String?,
+        private val localStatusJson: String?,
+    ) : SettingsPlatformBridge {
+        val coreCalls = mutableListOf<Triple<String, String, String>>()
+        override val isPlatformConnected: Boolean = true
+        override val isAgentConnected: Boolean = true
+        override fun start() = Unit
+        override fun close() = Unit
+        override suspend fun agentRequest(method: String, path: String, bodyJson: String?, timeoutMs: Long) =
+            SettingsBrokerReply(status = 200, body = "{}")
+        override suspend fun cloudRequest(
+            method: String,
+            path: String,
+            queryJson: String,
+            headersJson: String,
+            bodyJson: String?,
+            expectedCredentialId: String?,
+            timeoutMs: Long,
+        ) = SettingsBrokerReply(status = 200, body = "{}")
+
+        override suspend fun signInCall(method: String, argsJson: String): String? = signInJson
+
+        override suspend fun corePluginCall(pluginName: String, method: String, argsJson: String): CorePluginReply {
+            coreCalls += Triple(pluginName, method, argsJson)
+            if (pluginName != "AlphaLocalLlm" || method != "status") {
+                return CorePluginReply(ok = false, errorCode = "UNSUPPORTED_METHOD")
+            }
+            val obj = SettingsJson.parseObject(localStatusJson)
+            return if (obj != null) CorePluginReply(ok = true, result = obj) else CorePluginReply(ok = false)
+        }
+
+        override suspend fun setAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean): Boolean = true
+        override suspend fun diagnosticsFactsJson(): String? = null
+        override fun openExternalUrl(url: String): Boolean = true
+        override fun observePlatformEvents(listener: (String, String) -> Unit): () -> Unit = {}
+    }
+
+    @Test
+    fun firstBootPolicyFiresOnlyWhenUnlockedSetupCompleteNotCompletedAndUnconfigured() {
+        assertTrue(
+            AlphaOobePolicy.shouldAutoLaunchFirstBoot(
+                userUnlocked = true,
+                userSetupComplete = true,
+                oobeCompleted = false,
+                alreadyConfigured = false,
+            ),
+        )
+        assertFalse(
+            AlphaOobePolicy.shouldAutoLaunchFirstBoot(
+                userUnlocked = false,
+                userSetupComplete = true,
+                oobeCompleted = false,
+                alreadyConfigured = false,
+            ),
+        )
+        assertFalse(
+            AlphaOobePolicy.shouldAutoLaunchFirstBoot(
+                userUnlocked = true,
+                userSetupComplete = false,
+                oobeCompleted = false,
+                alreadyConfigured = false,
+            ),
+        )
+        assertFalse(
+            AlphaOobePolicy.shouldAutoLaunchFirstBoot(
+                userUnlocked = true,
+                userSetupComplete = true,
+                oobeCompleted = true,
+                alreadyConfigured = false,
+            ),
+        )
+        assertFalse(
+            AlphaOobePolicy.shouldAutoLaunchFirstBoot(
+                userUnlocked = true,
+                userSetupComplete = true,
+                oobeCompleted = false,
+                alreadyConfigured = true,
+            ),
+        )
+
+        assertFalse(AlphaOobePolicy.isDeviceAlreadyConfigured(false, false, false, false))
+        assertTrue(AlphaOobePolicy.isDeviceAlreadyConfigured(true, false, false, false))
+        assertTrue(AlphaOobePolicy.isDeviceAlreadyConfigured(false, true, false, false))
+        assertTrue(AlphaOobePolicy.isDeviceAlreadyConfigured(false, false, true, false))
+        assertTrue(AlphaOobePolicy.isDeviceAlreadyConfigured(false, false, false, true))
+    }
+
+    @Test
+    fun firstBootReceiverSuppressesAndDisablesItselfForAlreadyConfiguredDevices() = runTest {
+        val prefs = FakeOobePreferences()
+        val system = FakeOobeSystemAdapter(userUnlocked = true, userSetupComplete = true)
+
+        val liveBridge = FakeCoreBridge(
+            signInJson = """{"signedIn":true,"userId":"u-1"}""",
+            localStatusJson = """{"models":[{"id":"gemma-4-e2b","installed":true}]}""",
+        )
+        val (signedIn, installedLocal) = AlphaFirstBootReceiver.checkLiveCoreConfigured(liveBridge)
+        assertTrue(signedIn)
+        assertTrue(installedLocal)
+        assertTrue(liveBridge.coreCalls.any { it.first == "AlphaLocalLlm" && it.second == "status" })
+
+        val shouldLaunchConfigured = AlphaFirstBootReceiver.evaluateAndApplyFirstBoot(
+            prefs = prefs,
+            systemAdapter = system,
+            hasByokKey = false,
+            liveSignedIn = signedIn,
+            liveInstalledLocalModel = installedLocal,
+            nowMs = 42_000L,
+        )
+        assertFalse(shouldLaunchConfigured)
+        assertTrue(prefs.completed)
+        assertTrue(prefs.configuredFlag)
+        assertEquals(1, system.receiverDisabledCount)
+
+        val freshPrefs = FakeOobePreferences()
+        val freshSystem = FakeOobeSystemAdapter(userUnlocked = true, userSetupComplete = true)
+        val shouldLaunchFresh = AlphaFirstBootReceiver.evaluateAndApplyFirstBoot(
+            prefs = freshPrefs,
+            systemAdapter = freshSystem,
+            hasByokKey = false,
+            liveSignedIn = false,
+            liveInstalledLocalModel = false,
+        )
+        assertTrue(shouldLaunchFresh)
+        assertFalse(freshPrefs.completed)
+        assertEquals(0, freshSystem.receiverDisabledCount)
+    }
+
+    @Test
+    fun wizardStateMachineWalksFiveStepsPersistsCompletionAndLaunchesHome() {
+        val prefs = FakeOobePreferences()
+        val system = FakeOobeSystemAdapter(micGranted = false, overlayGranted = false)
+        val controller = OobeController(
+            preferences = prefs,
+            systemAdapter = system,
+            clockMs = { 1_760_000_000_000L },
+        )
+        controller.start(AlphaThemeMode.InkDark)
+
+        assertEquals(OobeStep.WELCOME, controller.state.value.step)
+        assertEquals(1, controller.state.value.stepNumber)
+        assertEquals(5, controller.state.value.totalSteps)
+        assertEquals(AlphaThemeMode.InkDark, controller.state.value.selectedTheme)
+
+        controller.beginSetup()
+        assertEquals(OobeStep.SIGN_IN, controller.state.value.step)
+
+        controller.skipSignIn()
+        assertEquals(OobeStep.POWER_AI, controller.state.value.step)
+        assertTrue(controller.state.value.skippedSignIn)
+        assertEquals(OobeAiOption.BYOK, controller.state.value.selectedAiOption)
+
+        controller.selectAiOption(OobeAiOption.LOCAL_AI)
+        assertEquals(OobeAiOption.LOCAL_AI, controller.state.value.selectedAiOption)
+
+        controller.nextStep()
+        assertEquals(OobeStep.CONNECT_ESSENTIALS, controller.state.value.step)
+        assertTrue(controller.openOverlayPermissionSettings())
+        assertEquals(1, system.overlaySettingsOpenedCount)
+
+        system.micGranted = true
+        system.overlayGranted = true
+        controller.refreshPermissions()
+        assertTrue(controller.state.value.hasMicPermission)
+        assertTrue(controller.state.value.hasOverlayPermission)
+
+        controller.selectTheme(AlphaThemeMode.MaterialYou)
+        assertEquals(AlphaThemeMode.MaterialYou, controller.state.value.selectedTheme)
+
+        controller.nextStep()
+        assertEquals(OobeStep.ALL_SET, controller.state.value.step)
+
+        controller.previousStep()
+        assertEquals(OobeStep.CONNECT_ESSENTIALS, controller.state.value.step)
+        controller.nextStep()
+        assertEquals(OobeStep.ALL_SET, controller.state.value.step)
+
+        assertTrue(controller.completeOnboarding())
+        assertTrue(prefs.completed)
+        assertEquals(1_760_000_000_000L, prefs.completedAtMs)
+        assertEquals("local", prefs.engine)
+        assertEquals(1, system.receiverDisabledCount)
+        assertEquals(1, system.homeLaunchedCount)
+    }
+
+    @Test
+    fun localModelSelectionPrefersGemma4E2bAndProviderMatchesStatusPath() {
+        val other = LocalAiModelItem(
+            id = "llama-3.2-1b",
+            displayName = "Llama 3.2 1B",
+            family = "llama",
+            role = "chat",
+            sizeBytes = 900_000_000L,
+            minRamMb = 4096L,
+            contextLength = 4096,
+            recommended = false,
+            description = "Small model",
+            installPhase = "not_installed",
+            installed = false,
+            active = false,
+            downloadedBytes = 0L,
+            percent = 0,
+            fit = LocalAiModelFit(fits = true, fitsRam = true, fitsDisk = true),
+        )
+        val gemma = other.copy(
+            id = "gemma-4-e2b-it-q4",
+            displayName = "Gemma 4 E2B",
+            family = "gemma",
+            recommended = true,
+        )
+        assertEquals(gemma.id, selectRecommendedLocalModel(listOf(other, gemma))?.id)
+        assertTrue(AlphaOobeStatusProvider.matchesStatusPath("/status"))
+        assertTrue(AlphaOobeStatusProvider.matchesStatusPath("status"))
+        assertFalse(AlphaOobeStatusProvider.matchesStatusPath("/secret"))
+        assertFalse(AlphaOobeStatusProvider.matchesStatusPath(null))
+    }
+}

@@ -12,7 +12,7 @@ import android.database.sqlite.SQLiteOpenHelper
  */
 object NotesDbSchema {
     const val DB_NAME = "alpha_notes.db"
-    const val DB_VERSION = 1
+    const val DB_VERSION = 2
 
     const val TABLE_NOTES = "notes"
     const val TABLE_META = "meta"
@@ -25,6 +25,7 @@ object NotesDbSchema {
     const val COL_TINT = "tint"
     const val COL_UPDATED_EPOCH_SEC = "updated_epoch_sec"
     const val COL_EDITED_LABEL = "edited_label"
+    const val COL_VOICE_CLIPS_JSON = "voice_clips_json"
 
     const val COL_META_KEY = "key"
     const val COL_META_VALUE = "value"
@@ -39,9 +40,13 @@ object NotesDbSchema {
             $COL_IS_PINNED INTEGER NOT NULL DEFAULT 0,
             $COL_TINT TEXT NOT NULL DEFAULT 'DEFAULT',
             $COL_UPDATED_EPOCH_SEC INTEGER NOT NULL,
-            $COL_EDITED_LABEL TEXT NOT NULL
+            $COL_EDITED_LABEL TEXT NOT NULL,
+            $COL_VOICE_CLIPS_JSON TEXT NOT NULL DEFAULT '[]'
         )
     """.trimIndent()
+
+    val ALTER_ADD_VOICE_CLIPS_SQL =
+        "ALTER TABLE $TABLE_NOTES ADD COLUMN $COL_VOICE_CLIPS_JSON TEXT NOT NULL DEFAULT '[]'"
 
     val CREATE_META_TABLE_SQL = """
         CREATE TABLE IF NOT EXISTS $TABLE_META (
@@ -49,8 +54,6 @@ object NotesDbSchema {
             $COL_META_VALUE TEXT NOT NULL
         )
     """.trimIndent()
-
-    private val checklistObjRegex = Regex("""\{(.*?)\}""", RegexOption.DOT_MATCHES_ALL)
 
     fun serializeChecklist(items: List<ChecklistItem>): String {
         if (items.isEmpty()) return "[]"
@@ -61,18 +64,133 @@ object NotesDbSchema {
 
     fun deserializeChecklist(json: String?): List<ChecklistItem> {
         if (json.isNullOrBlank() || json.trim() == "[]") return emptyList()
-        return checklistObjRegex.findAll(json).mapNotNull { match ->
-            val obj = match.value
+        return splitTopLevelObjects(json).mapNotNull { obj ->
             val id = BinderJsonCodec.extractStringField(obj, "id") ?: return@mapNotNull null
             val text = extractStringAllowEmpty(obj, "text") ?: ""
-            val checked = obj.contains("\"checked\":true")
+            val checked = extractBooleanField(obj, "checked")
             ChecklistItem(id = id, text = text, checked = checked)
-        }.toList()
+        }
+    }
+
+    fun serializeVoiceClips(clips: List<VoiceNoteClip>): String {
+        if (clips.isEmpty()) return "[]"
+        return clips.joinToString(prefix = "[", postfix = "]") { clip ->
+            """{"id":"${BinderJsonCodec.escape(clip.id)}","filePath":"${BinderJsonCodec.escape(clip.filePath)}","durationMs":${clip.durationMs},"createdEpochSec":${clip.createdEpochSec},"transcript":"${BinderJsonCodec.escape(clip.transcript)}"}"""
+        }
+    }
+
+    fun deserializeVoiceClips(json: String?): List<VoiceNoteClip> {
+        if (json.isNullOrBlank() || json.trim() == "[]") return emptyList()
+        return splitTopLevelObjects(json).mapNotNull { obj ->
+            val id = BinderJsonCodec.extractStringField(obj, "id") ?: return@mapNotNull null
+            val filePath = extractStringAllowEmpty(obj, "filePath") ?: return@mapNotNull null
+            val durationMs = extractLongField(obj, "durationMs") ?: 0L
+            val createdEpochSec = extractLongField(obj, "createdEpochSec") ?: 0L
+            val transcript = extractStringAllowEmpty(obj, "transcript") ?: ""
+            VoiceNoteClip(
+                id = id,
+                filePath = filePath,
+                durationMs = durationMs,
+                createdEpochSec = createdEpochSec,
+                transcript = transcript,
+            )
+        }
+    }
+
+    private fun extractLongField(obj: String, key: String): Long? {
+        val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*(-?\d+)""")
+        val match = pattern.find(obj) ?: return null
+        return match.groupValues[1].toLongOrNull()
     }
 
     fun parseTint(raw: String?): NoteTint {
         return NoteTint.entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
             ?: NoteTint.DEFAULT
+    }
+
+    private fun splitTopLevelObjects(json: String): List<String> {
+        val objects = mutableListOf<String>()
+        var inString = false
+        var escaped = false
+        var depth = 0
+        var start = -1
+        for (i in json.indices) {
+            val ch = json[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{' -> {
+                    if (depth == 0) start = i
+                    depth += 1
+                }
+                '}' -> {
+                    if (depth > 0) {
+                        depth -= 1
+                        if (depth == 0 && start >= 0) {
+                            objects += json.substring(start, i + 1)
+                            start = -1
+                        }
+                    }
+                }
+            }
+        }
+        return objects
+    }
+
+    private fun extractBooleanField(obj: String, key: String): Boolean {
+        var i = 0
+        while (i < obj.length) {
+            if (obj[i] == '"') {
+                val endQuote = findStringEnd(obj, i)
+                if (endQuote < 0) return false
+                val token = BinderJsonCodec.unescape(obj.substring(i + 1, endQuote))
+                var cursor = endQuote + 1
+                while (cursor < obj.length && obj[cursor].isWhitespace()) cursor += 1
+                if (cursor < obj.length && obj[cursor] == ':') {
+                    cursor += 1
+                    while (cursor < obj.length && obj[cursor].isWhitespace()) cursor += 1
+                    if (token == key) {
+                        return obj.startsWith("true", cursor)
+                    }
+                    if (cursor < obj.length && obj[cursor] == '"') {
+                        val valEnd = findStringEnd(obj, cursor)
+                        if (valEnd < 0) return false
+                        i = valEnd + 1
+                        continue
+                    }
+                }
+                i = endQuote + 1
+            } else {
+                i += 1
+            }
+        }
+        return false
+    }
+
+    private fun findStringEnd(raw: String, openQuoteIdx: Int): Int {
+        var i = openQuoteIdx + 1
+        var escaped = false
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '"') {
+                return i
+            }
+            i += 1
+        }
+        return -1
     }
 
     private fun extractStringAllowEmpty(json: String, key: String): String? {
@@ -122,6 +240,9 @@ class AlphaNotesDatabase(context: Context) : SQLiteOpenHelper(
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        if (oldVersion < 2) {
+            runCatching { db.execSQL(NotesDbSchema.ALTER_ADD_VOICE_CLIPS_SQL) }
+        }
     }
 }
 
@@ -143,6 +264,7 @@ class SqliteNotesPersistence(
                 NotesDbSchema.COL_TINT,
                 NotesDbSchema.COL_UPDATED_EPOCH_SEC,
                 NotesDbSchema.COL_EDITED_LABEL,
+                NotesDbSchema.COL_VOICE_CLIPS_JSON,
             ),
             null,
             null,
@@ -160,6 +282,7 @@ class SqliteNotesPersistence(
                     tint = NotesDbSchema.parseTint(cursor.getString(5)),
                     updatedEpochSec = cursor.getLong(6),
                     editedLabel = cursor.getString(7),
+                    voiceClips = NotesDbSchema.deserializeVoiceClips(cursor.getString(8)),
                 )
             }
         }
@@ -212,5 +335,6 @@ class SqliteNotesPersistence(
         put(NotesDbSchema.COL_TINT, note.tint.name)
         put(NotesDbSchema.COL_UPDATED_EPOCH_SEC, note.updatedEpochSec)
         put(NotesDbSchema.COL_EDITED_LABEL, note.editedLabel)
+        put(NotesDbSchema.COL_VOICE_CLIPS_JSON, NotesDbSchema.serializeVoiceClips(note.voiceClips))
     }
 }

@@ -3,15 +3,15 @@ import { CalendarDays, Ear, ListChecks, LockKeyhole, Mail, SlidersHorizontal } f
 import { ListGroup } from "../ListGroup.tsx";
 import { SettingsDeviceSwitch, type SettingsDeviceSwitchProps } from "./SettingsDeviceSwitch.tsx";
 import { SettingsNavRow } from "./SettingsNavRow.tsx";
-import { SettingsPage } from "./SettingsPage.tsx";
+import { SettingsPage, type SettingsPageProps } from "./SettingsPage.tsx";
 import { placed, type SettingsPageName, type SettingsPlaceProps } from "./vocabulary.ts";
 
 /** What Alpha may share with a chat turn or change: `Share` in spec/app/settings/preferences.md. */
-export type SettingsShare = "agent-location" | "browser-page" | "gmail-changes" | "calendar-edits" | "telegram-context" | "slack-context";
+export type SettingsShare = "agent-location" | "browser-page" | "gmail-changes" | "calendar-edits" | "telegram-context" | "slack-context" | "signal-context";
 
-const connectedShares: SettingsShare[] = ["gmail-changes", "calendar-edits", "telegram-context", "slack-context"];
+const connectedShares: SettingsShare[] = ["gmail-changes", "calendar-edits", "telegram-context", "slack-context", "signal-context"];
 
-export type SettingsPrivacyPageProps = SettingsPlaceProps & {
+export type SettingsPrivacyPageProps = SettingsPlaceProps & Pick<SettingsPageProps, "backLayer" | "backRef"> & {
   /** The phone can share its Android location. */
   onPhone?: boolean;
   /** Whether the Access setup walkthrough row is offered on this host. */
@@ -36,6 +36,8 @@ export type SettingsPrivacyPageProps = SettingsPlaceProps & {
   onBack?: () => void;
   /** Opens a page that hangs from this one. */
   onOpen?: (page: SettingsPageName) => void;
+  /** Binds the mounted Permissions row at its focused slot. */
+  permissionsRef?: (row: number) => SettingsPageProps["backRef"];
   /** Opens the access walkthrough, to set up Alpha's access. */
   onSetUpAccess?: () => void;
   /** Hands over to the voice area, which owns the listener; the row is offered only on an Alpha image, which has one. */
@@ -50,15 +52,18 @@ export type SettingsPrivacyPageProps = SettingsPlaceProps & {
  * Password manager, the apps with something of their own to set.
  * @model spec/app/settings/index.md
  */
-export function SettingsPrivacyPage({ onPhone = true, showAccessSetup = true, read, askFirst, saving, recovering, onAskFirstChange, shares = {}, onShareChange, onRecover, onBack, onOpen, onSetUpAccess, onListener, place, onPlace, children }: SettingsPrivacyPageProps) {
+export function SettingsPrivacyPage({ onPhone = true, showAccessSetup = true, read, askFirst, saving, recovering, onAskFirstChange, shares = {}, onShareChange, onRecover, onBack, backLayer, backRef, onOpen, permissionsRef, onSetUpAccess, onListener, place, onPlace, children }: SettingsPrivacyPageProps) {
   const at = (row: number) => placed({ place, onPlace }, row);
+  const permissionsRow = 0;
+  const permissionButton = permissionsRef?.(permissionsRow);
   const permissionSwitch = (share: SettingsShare) => (
     <SettingsDeviceSwitch key={share} setting={share} read={read} checked={read === "loaded" && shares[share] === true} saving={saving} onChange={onShareChange && ((on) => onShareChange(share, on))} />
   );
   return (
-    <SettingsPage title="Privacy" onBack={onBack} backLabel="Back to Settings">
+    <SettingsPage title="Privacy" onBack={onBack} backLabel="Back to Settings" backLayer={backLayer} backRef={backRef}>
       <ListGroup className="[&_label>span:first-child>span:first-child]:leading-plain">
-        <SettingsNavRow title="Permissions" icon={<SlidersHorizontal />} onOpen={onOpen && (() => onOpen("permissions"))} {...at(0)} />
+        <SettingsNavRow title="Permissions" icon={<SlidersHorizontal />} onOpen={onOpen && (() => onOpen("permissions"))}
+          ref={permissionButton} data-alpha-thin-control={permissionButton ? "settings-app-permissions" : undefined} {...at(permissionsRow)} />
         <SettingsDeviceSwitch setting="ask-first" read={read} checked={askFirst} saving={saving} recovering={recovering} onChange={onAskFirstChange} onRecover={onRecover} />
         {onPhone ? permissionSwitch("agent-location") : null}
         {permissionSwitch("browser-page")}

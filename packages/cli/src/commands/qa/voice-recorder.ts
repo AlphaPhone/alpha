@@ -1,4 +1,4 @@
-import { scheduler } from "node:timers/promises";
+import { sleepMs } from "../../lib/sleep.ts";
 import { count, record, text } from "./device-data.ts";
 import type { Page } from "./device-page.ts";
 
@@ -157,7 +157,7 @@ export async function startRecorder(page: Page, signal?: AbortSignal): Promise<V
         if (found !== undefined) return found;
         checked = records.length;
         if (performance.now() >= end || !page.open()) return undefined;
-        await scheduler.wait(POLL_MS, { signal });
+        await sleepMs(POLL_MS, { signal });
       }
     },
     close: async () => {

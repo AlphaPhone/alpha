@@ -1,15 +1,22 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AntiSlopGuard
+import ai.alphacompute.nativeapp.common.ipc.AssistantAgentReply
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
+import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -218,5 +225,108 @@ class AssistantStateTest {
         )
         assertFalse(AssistantAgentOpenHandler.apply(store, wrongHost))
         assertEquals(false to "RouteRefused", replies.last())
+    }
+
+    @Test
+    fun submitPromptResetsSendingOnTransportFailureAndRetryReusesUserTurn() = runTest {
+        var shouldFail = true
+        val flakyTransport = object : AlphaAgentTransport {
+            override val connectionState: StateFlow<AgentConnectionState> =
+                MutableStateFlow(AgentConnectionState(modelLabel = ""))
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun refreshRuntimeStatus() = Unit
+            override suspend fun sendAssistantPrompt(prompt: String, threadId: String?): AssistantAgentReply {
+                if (shouldFail) {
+                    throw IllegalStateException("Local model timed out")
+                }
+                return AssistantAgentReply(text = "Logs look clean.")
+            }
+            override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? = null
+            override suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis {
+                return NoteAgentAnalysis(summary = "ok", actionItems = emptyList())
+            }
+        }
+        val persistence = InMemoryAssistantPersistence()
+        val store = AssistantStore(flakyTransport, persistence)
+        assertEquals(AlphaBinderContract.DEFAULT_LOCAL_MODEL, store.currentModelLabel())
+
+        store.submitPrompt(explicitPrompt = "Summarize logs")
+        assertFalse(store.uiState.value.isSending)
+        assertEquals("Local model timed out", store.uiState.value.lastError)
+        assertEquals("Summarize logs", store.uiState.value.retryablePrompt)
+        assertEquals(1, store.uiState.value.activeThread!!.turns.size)
+        assertEquals(TurnAuthor.USER, store.uiState.value.activeThread!!.turns.single().author)
+
+        shouldFail = false
+        store.submitPrompt(explicitPrompt = store.uiState.value.retryablePrompt)
+        assertFalse(store.uiState.value.isSending)
+        assertNull(store.uiState.value.lastError)
+        assertNull(store.uiState.value.retryablePrompt)
+        val turns = store.uiState.value.activeThread!!.turns
+        assertEquals(2, turns.size)
+        assertEquals(TurnAuthor.USER, turns[0].author)
+        assertEquals("Summarize logs", turns[0].text)
+        assertEquals(TurnAuthor.ASSISTANT, turns[1].author)
+        assertEquals("Logs look clean.", turns[1].text)
+        assertEquals(2, persistence.loadThreads().single().turns.size)
+
+        shouldFail = true
+        store.submitPrompt(explicitPrompt = "Follow up")
+        assertEquals("Local model timed out", store.uiState.value.lastError)
+        store.startNewThread()
+        assertNull(store.uiState.value.lastError)
+        assertNull(store.uiState.value.retryablePrompt)
+    }
+
+    @Test
+    fun assistantActivityHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
+        assertTrue(AssistantActivity.shouldHandoffVoiceOnStop(true, false, false))
+        assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(false, false, false))
+        assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, true, false))
+        assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, false, true))
+    }
+
+    @Test
+    fun onboardingGateTriggersOnlyOnCleanUnconfiguredLaunch() {
+        assertTrue(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.MAIN",
+                hasDirectPayload = false,
+                hasExistingThreads = false,
+            ),
+        )
+        assertTrue(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "ai.alphacompute.native.assistant.OPEN",
+                hasDirectPayload = false,
+                hasExistingThreads = false,
+            ),
+        )
+        assertFalse(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.SEND",
+                hasDirectPayload = false,
+                hasExistingThreads = false,
+            ),
+        )
+        assertFalse(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.MAIN",
+                hasDirectPayload = true,
+                hasExistingThreads = false,
+            ),
+        )
+        assertFalse(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.MAIN",
+                hasDirectPayload = false,
+                hasExistingThreads = true,
+            ),
+        )
+        assertTrue(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 0, configured = 0))
+        assertFalse(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 1, configured = 0))
+        assertFalse(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 0, configured = 1))
+        assertFalse(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 1, configured = 1))
     }
 }

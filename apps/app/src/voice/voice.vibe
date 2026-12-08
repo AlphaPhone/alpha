@@ -941,6 +941,53 @@ effect function presentSpokenReviews(input: SpokenReviewsInput): boolean!! {
   return shown
 }
 
+effect function syncSpokenNavigation(input: {
+  readonly views: Views.Shape | undefined
+  readonly admittedScreen: boolean
+  readonly asked: number
+  readonly actions: ReadonlyArray<Extract<TurnResult, { kind: "Replied" }>["reply"]["actionResults"][number]>
+  readonly expectedRoute: number
+  readonly session: number
+  readonly turn: number
+  readonly atSource: boolean!!
+  readonly memory: VoiceMemory
+  readonly voice: Voice.Machine.Shape
+  readonly shell: Shell.Machine.Shape
+  readonly conversation: Conversation.Shape | undefined
+}): { readonly expectedRoute: number; readonly navigatedByTurn: boolean }!! {
+  const { views, admittedScreen, asked, actions, session, turn, atSource, memory, voice, shell, conversation } = input
+  let expectedRoute = input.expectedRoute
+  let navigatedByTurn = false
+  const page = admittedScreen && views !== undefined ? pageIn(actions, views.clientId) : undefined
+  const prepared = admittedScreen && views !== undefined ? preparedIn(actions, views.clientId) : undefined
+  const directions = admittedScreen ? mapsDirectionsIn(actions) : undefined
+  const held = page !== undefined ? { asked, page } : prepared !== undefined ? { asked, handoff: prepared }
+    : directions !== undefined ? { asked, directions } : undefined
+  if (views !== undefined && held !== undefined) {
+    const sameSource = effect { return (try atSource) && (try shell.get()).route === expectedRoute }
+    try views.spoken(held, sameSource, (place, inside) => effect {
+      const opened = try openRouteForVoice(placeOf(place === "Home" ? undefined : place), expectedRoute, session, turn, atSource, memory, voice, shell, inside ? "Inside" : "Show")
+      if (opened) {
+        navigatedByTurn = true
+        expectedRoute = (try shell.get()).route
+      }
+      return opened
+    })
+  }
+  if (navigatedByTurn && conversation !== undefined && Voice.canSentence(try voice.get(), session, turn)) {
+    const targetView = (try shell.get()).trail.at(-1)
+    const matchesShell = (live: { readonly context: Screen }) => targetView === undefined
+      ? live.context.showing.tag === "Home"
+      : live.context.showing.tag === "App" && live.context.showing.view === targetView
+    if (!matchesShell(try conversation.get())) {
+      const synced = Stream.filter(conversation.changes, matchesShell)
+      const ended = Stream.filter(voice.changes, (live) => !Voice.canSentence(live, session, turn))
+      try Effect.raceFirst(Stream.runHead(synced), Stream.runHead(ended))
+    }
+  }
+  return { expectedRoute, navigatedByTurn }
+}
+
 effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTurnOutput>): (VoiceCompletion | undefined)!!(Agent | VoiceWords | Voice.Machine | Shell.Machine) {
   const { session, turn, lease, spoken } = post
   const { runtime } = try Agent
@@ -1143,46 +1190,46 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   }
   const followed = undecidedPriorSms.length === 1 ? undecidedPriorSms[0] : undefined
   let smsShown = false
+  let expectedRoute = sourceRoute
   if (smsText !== undefined && smsReview !== undefined && chat !== undefined && streamed && result?.kind === "Replied"
     && result.reply.userMessageId !== undefined && result.reply.failureKind === undefined && (try smsCurrent)) {
     const message = result.reply.userMessageId
     const actions = result.reply.actionResults
     const source = { ...smsText, current: smsCardCurrent, session, turn }
-    const again = followed === undefined ? undefined : try smsReview.spokenSms(smsText.opened, message, actions, source, followed)
-    const card = again ?? try smsReview.spokenSms(smsText.opened, message, actions, source)
-    if (card !== undefined && (try smsCurrent) && (try shell.get()).assistant === "Bar"
+    const again = followed === undefined ? [] : try smsReview.spokenSms(smsText.opened, message, actions, source, followed)
+    const cards = again.length > 0 ? again : try smsReview.spokenSms(smsText.opened, message, actions, source)
+    if (cards.length > 0 && (try smsCurrent) && (try shell.get()).assistant === "Bar"
       && (try contained(shell.send({ type: "raise", detent: "Sheet" }, (state) => state.route === smsRoute
-        && state.assistant === "Bar" && Effect.runSync(lease.current)), "showing the text review from Talk"))) smsRoute += 1
+        && state.assistant === "Bar" && Effect.runSync(lease.current)), "showing the text review from Talk"))) {
+      smsRoute += 1
+      expectedRoute = smsRoute
+    }
     const where = try shell.get()
-    if (card !== undefined && (where.assistant === "Sheet" || where.assistant === "Full")
+    if (cards.length > 0 && (where.assistant === "Sheet" || where.assistant === "Full")
       && (try smsCurrent) && Voice.canSentence(try voice.get(), session, turn)) {
       const currentMedia = chat.snapshot().media
-      if (!currentMedia.some((one) => one.id === card.id && one.digest === card.digest)) {
-        chat.change({ media: [...currentMedia, card] })
-      }
+      const fresh = cards.filter((card) => !currentMedia.some((one) => one.id === card.id && one.digest === card.digest))
+      if (fresh.length > 0) chat.change({ media: [...currentMedia, ...fresh] })
       smsShown = true
     }
   }
   const hasNonMediaReview = try syncNonMediaVoiceReviews(chat, lease.conversation, record.id, result)
   const finalText = filesReport ?? readReport ?? decisionResult.note ?? (result?.kind === "Replied" ? result.reply.text : "")
+  let navigatedByTurn = false
   if (!filesRan && !smsShown && !hasNonMediaReview && !decisionResult.handled && result?.kind === "Replied" && result.reply.failureKind === undefined) {
-    const actions = result.reply.actionResults
-    const page = admittedScreen && views !== undefined ? pageIn(actions, views.clientId) : undefined
-    const prepared = admittedScreen && views !== undefined ? preparedIn(actions, views.clientId) : undefined
-    const directions = admittedScreen ? mapsDirectionsIn(actions) : undefined
-    const held = page !== undefined ? { asked, page } : prepared !== undefined ? { asked, handoff: prepared }
-      : directions !== undefined ? { asked, directions } : undefined
-    if (views !== undefined && held !== undefined) {
-      const sameSource = effect { return (try atSource) && (try shell.get()).route === sourceRoute }
-      try views.spoken(held, sameSource, (place, inside) =>
-        openRouteForVoice(placeOf(place === "Home" ? undefined : place), sourceRoute, session, turn, atSource, memory, voice, shell, inside ? "Inside" : "Show"))
-    }
+    const nav = try syncSpokenNavigation({
+      views, admittedScreen, asked, actions: result.reply.actionResults, expectedRoute, session, turn, atSource, memory, voice, shell, conversation,
+    })
+    expectedRoute = nav.expectedRoute
+    navigatedByTurn = nav.navigatedByTurn
   }
   if (!Voice.canSentence(try voice.get(), session, turn)) return undefined
   // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view": a turn that asked Files directly from Files shows a page open's card alone; from another screen it still omits Files review cards while keeping other cards.
+  const reviewScreen = navigatedByTurn && conversation !== undefined ? try conversation.get() : screen
+  const reviewAtSource = navigatedByTurn ? stillTalking : atSource
   const presented = try presentSpokenReviews({
-    chat, chats, chatPage, conversation, screen, shell, review, enrolled, target, voicemail, streamed, result,
-    recordId: record.id, lease, session, turn, sourceRoute, atSource, visit, usedDirect: output.usedDirect, hasFiles: files !== undefined, observation, hasNonMediaReview,
+    chat, chats, chatPage, conversation, screen: reviewScreen, shell, review, enrolled, target, voicemail, streamed, result,
+    recordId: record.id, lease, session, turn, sourceRoute: expectedRoute, atSource: reviewAtSource, visit, usedDirect: output.usedDirect, hasFiles: files !== undefined, observation, hasNonMediaReview,
   })
   const asks = smsShown || decisionResult.stillPending || presented
   memory.lastReply = finalText

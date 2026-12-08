@@ -164,7 +164,7 @@ export function pendingReviewsProvider(): AgentProvider {
       const lines = [
         "Pending review cards currently waiting in Ask Alpha:",
         ...items.map(formatItem),
-        "When the owner clearly confirms, declines, or picks a choice for one of these cards, call DECIDE_PENDING_REVIEW with that exact reviewId instead of creating a duplicate proposal. If they ask to edit or change the content, decline or propose the updated draft instead of approving the old one. Never voice-approve Wallet transfers.",
+        "When the owner clearly confirms, declines, or picks a choice for one of these cards, call DECIDE_PENDING_REVIEW with that exact reviewId instead of creating a duplicate proposal. When a card lists only one option, never ask which option they meant. If they ask to edit or change the content, decline or propose the updated draft instead of approving the old one. Never voice-approve Wallet transfers.",
       ];
       return Promise.resolve({
         text: lines.join("\n"),
@@ -243,9 +243,15 @@ export function decidePendingReviewAction(): AgentAction {
 
       const hasListedChoice = rawChoice !== undefined && Number.isInteger(rawChoice)
         && target.choices?.some((one) => one.index === rawChoice) === true;
+      const soleChoice = target.choices?.length === 1 ? target.choices[0] : undefined;
+      const resolvedChoice = hasListedChoice
+        ? rawChoice
+        : rawChoice === undefined && target.status === "awaiting_choice" && soleChoice !== undefined
+          ? soleChoice.index
+          : undefined;
 
       if (decision === "choose" || (decision === "approve" && target.status === "awaiting_choice")) {
-        if (!hasListedChoice) {
+        if (resolvedChoice === undefined) {
           return Promise.resolve(decision === "choose"
             ? {
                 success: false,
@@ -261,13 +267,13 @@ export function decidePendingReviewAction(): AgentAction {
         return Promise.resolve({
           success: true,
           text: decision === "choose"
-            ? `Selected option ${rawChoice} on ${target.title}.`
-            : `Selected option ${rawChoice} and approving ${target.title}.`,
+            ? `Selected option ${resolvedChoice} on ${target.title}.`
+            : `Selected option ${resolvedChoice} and approving ${target.title}.`,
           data: {
             reviewId: target.id,
             kind: target.kind,
             decision,
-            choiceIndex: rawChoice,
+            choiceIndex: resolvedChoice,
           },
         });
       }

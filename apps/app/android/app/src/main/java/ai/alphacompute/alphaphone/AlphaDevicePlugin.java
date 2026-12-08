@@ -30,6 +30,26 @@ public final class AlphaDevicePlugin extends Plugin {
   call.resolve(new JSObject().put("session", session == null ? org.json.JSONObject.NULL : session));
  }
 
+ @PluginMethod public void hasPendingScreenshot(PluginCall call) {
+  call.resolve(new JSObject().put("pending", PendingScreenshotHandoff.hasPending()));
+ }
+
+ @PluginMethod public void takePendingScreenshot(PluginCall call) {
+  android.app.Activity activity = getActivity();
+  if (activity == null) {
+   call.resolve(new JSObject().put("screenshot", org.json.JSONObject.NULL));
+   return;
+  }
+  activity.runOnUiThread(() -> {
+   if (!shareForeground(activity)) {
+    call.resolve(new JSObject().put("screenshot", org.json.JSONObject.NULL));
+    return;
+   }
+   PendingScreenshotHandoff.StagedScreenshot staged = PendingScreenshotHandoff.take();
+   call.resolve(new JSObject().put("screenshot", staged == null ? org.json.JSONObject.NULL : staged.toJson()));
+  });
+ }
+
  @PluginMethod public void textAsk(PluginCall call) {
   if (!(getActivity() instanceof MainActivity activity)) {
    call.resolve(new JSObject().put("ticket", 0));

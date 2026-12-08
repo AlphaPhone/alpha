@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { scheduler } from "node:timers/promises";
+import { sleepMs } from "../../lib/sleep.ts";
 import { promisify } from "node:util";
 import type { CommandResult } from "../../runner.ts";
 import { type Adb, focusedWindow, shellWord } from "../qa/device-adb.ts";
@@ -100,7 +100,7 @@ export async function framesOf(video: string): Promise<readonly Frame[]> {
 async function measure(adb: Adb, gesture: Gesture, size: { width: number; height: number }, dir: string, index: number): Promise<Settled> {
   const remote = `/data/local/tmp/alpha-pan-${String(index)}.mp4`;
   await adb.shell(`rm -f ${remote}; (screenrecord --time-limit 7 --bit-rate 12000000 ${remote} &) ; sleep 1; ${inputFor(gesture, size.width, size.height)}; sleep 7`);
-  await scheduler.wait(500);
+  await sleepMs(500);
   const local = path.join(dir, `${String(index)}-${gesture}.mp4`);
   await adb.host(["pull", remote, local]);
   await adb.shell(`rm -f ${remote}`);
@@ -115,7 +115,7 @@ async function measure(adb: Adb, gesture: Gesture, size: { width: number; height
 export async function pan(adb: Adb, chosen: readonly Gesture[], launch: string | undefined, label: string | undefined): Promise<CommandResult> {
   if (launch !== undefined) {
     await adb.shell(`monkey -p ${shellWord(launch)} -c android.intent.category.LAUNCHER 1`);
-    await scheduler.wait(6000);
+    await sleepMs(6000);
   }
   const window = await focusedWindow(adb);
   const size = await screenSize(adb);
@@ -123,7 +123,7 @@ export async function pan(adb: Adb, chosen: readonly Gesture[], launch: string |
   const results: Settled[] = [];
   for (const [index, gesture] of chosen.entries()) {
     results.push(await measure(adb, gesture, size, dir, index));
-    await scheduler.wait(1500);
+    await sleepMs(1500);
   }
   const waits = results.map((one) => one.afterLiftMs).filter((ms): ms is number => ms !== null);
   const name = label ?? launch ?? window;

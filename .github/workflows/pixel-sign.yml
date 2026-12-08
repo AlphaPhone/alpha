@@ -23,6 +23,10 @@ on:
       os_ci_attempt:
         required: false
         type: string
+      native_ui:
+        required: false
+        type: boolean
+        default: false
     outputs:
       attempt:
         value: ${{ jobs.sign.outputs.attempt }}
@@ -76,19 +80,31 @@ jobs:
         with:
           name: pixel-delivery-${{ inputs.attempt }}
           path: ${{ runner.temp }}/delivery
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: inputs.native_ui
+        with:
+          name: pixel-suite-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/suite
       - name: Verify the build used the admitted image and launcher
         env:
           GH_TOKEN: ${{ github.token }}
           OS_CI_RUN: ${{ inputs.os_ci_run }}
           OS_CI_ATTEMPT: ${{ inputs.os_ci_attempt }}
+          PIXEL_NATIVE_UI: ${{ inputs.native_ui }}
         run: |
           set -euo pipefail
           selection=$(python3 scripts/ci/app_update_producer.py launcher-pixel-signing-source "$RUNNER_TEMP/delivery/private-storage-receipt.json" "$PIXEL_PURPOSE" "$OS_CI_RUN" "$OS_CI_ATTEMPT")
           jq -e '.source == env.PIXEL_SOURCE' <<< "$selection"
-          jq -en --slurpfile build "$RUNNER_TEMP/build/build-receipt.json" --slurpfile delivery "$RUNNER_TEMP/delivery/private-storage-receipt.json" \
-            '$build[0].commit == env.PIXEL_SOURCE and ($build[0].purpose // "release") == env.PIXEL_PURPOSE and $build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
+          if [[ "${PIXEL_NATIVE_UI:-false}" == true ]]; then
+            jq -en --slurpfile build "$RUNNER_TEMP/build/build-receipt.json" --slurpfile suite "$RUNNER_TEMP/suite/suite-receipt.json" \
+              '$suite[0].schema == "alpha-pixel-suite/v1" and ($suite[0].headlessCoreSha256 | test("^[a-f0-9]{64}$")) and $build[0].commit == env.PIXEL_SOURCE and ($build[0].purpose // "release") == env.PIXEL_PURPOSE and $build[0].nativeUi == true and $build[0].launcherSha256 == $suite[0].headlessCoreSha256'
+            echo "LAUNCHER_SHA=$(jq -er .headlessCoreSha256 "$RUNNER_TEMP/suite/suite-receipt.json")" >> "$GITHUB_ENV"
+          else
+            jq -en --slurpfile build "$RUNNER_TEMP/build/build-receipt.json" --slurpfile delivery "$RUNNER_TEMP/delivery/private-storage-receipt.json" \
+              '$build[0].commit == env.PIXEL_SOURCE and ($build[0].purpose // "release") == env.PIXEL_PURPOSE and $build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
+            echo "LAUNCHER_SHA=$(jq -er .sha256 "$RUNNER_TEMP/delivery/private-storage-receipt.json")" >> "$GITHUB_ENV"
+          fi
           echo "BUILD_SHA=$(sha256sum "$RUNNER_TEMP/build/build-receipt.json" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
-          echo "LAUNCHER_SHA=$(jq -er .sha256 "$RUNNER_TEMP/delivery/private-storage-receipt.json")" >> "$GITHUB_ENV"
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:
           project_id: alpha-aosp-lab-20261024

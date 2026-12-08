@@ -5,6 +5,7 @@ import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
+import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaScheduledMessagesReader;
 import ai.alphacompute.ipc.ScheduledMessagesWire;
@@ -298,6 +299,7 @@ public final class AlphaAgentService extends AgentService {
     RuntimeUpdatePause.beforeStart();
     AlphaLegacyAgentArchive.prepareLaunch(this, launchAccount(), variables);
     configureLocalLlm(this, variables);
+    AlphaSignalBridge.injectEnvironment(this, variables);
     String speechName = ensureSpeechHost(this);
     if (speechName != null) {
       variables.put(SPEECH_SOCKET, speechName);
@@ -310,6 +312,7 @@ public final class AlphaAgentService extends AgentService {
     AlphaControlRuntimeBridge.attach(appContext);
     Map<String, String> variables = new LinkedHashMap<>();
     configureLocalLlm(appContext, variables);
+    AlphaSignalBridge.injectEnvironment(appContext, variables);
     variables.put(AI_MODE_ENV, "local");
     variables.put(LLM_MODE_ENV, "local");
     String speechName = ensureSpeechHost(appContext);
@@ -492,7 +495,7 @@ public final class AlphaAgentService extends AgentService {
           LOCAL_LLM_MODE_PATH,
           false,
           body,
-          Map.of("content-type", "application/json"),
+          Map.of(),
           new AgentChannel.Listener() {
             @Override public void head(String callId, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String callId, long index, byte[] bytes) {}
@@ -544,6 +547,7 @@ public final class AlphaAgentService extends AgentService {
   private static void teardownLocalRuntime(Context context) {
     Context appContext = context.getApplicationContext();
     AlphaLinuxLoopbackBridge.stopIfRunning();
+    AlphaSignalBridge.stopIfRunning();
     AlphaControlRuntimeBridge.detach();
     AlphaLocalAgentRunner.shared(appContext).stop();
     SpeechHost stopped;

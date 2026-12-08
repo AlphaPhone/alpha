@@ -20,22 +20,21 @@ import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
+import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
+import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.theme.AlphaOverlayTheme
 import ai.alphacompute.os.overlay.voice.OverlayVoiceController
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Pure native Android 16 system assistant translucent bottom sheet activity.
  * Handles `android.intent.action.ASSIST`, `ai.alphacompute.alphaphone.TEXT_ASK`,
  * [AlphaQuickSettingsTileService] launches, and direct launcher invocation ("Ask Alpha").
- *
- * Wired with:
- * - [OverlayReceiptStore] for durable cross-launch tool receipt persistence
- * - [AlphaOverlayAgentClient] for live `IAlphaAgentBroker` Binder IPC & foreground context
- * - [OverlayVoiceController] for guarded Android `SpeechRecognizer` voice input
  */
 class AlphaAssistSheetActivity : ComponentActivity() {
 
@@ -45,6 +44,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private lateinit var voiceController: OverlayVoiceController
     private var connectionObserverJob: Job? = null
     private var activeChatJob: Job? = null
+    private var screenshotDecodeJob: Job? = null
     private var pendingInitialPrompt: String? = null
 
     private val audioPermissionLauncher = registerForActivityResult(
@@ -53,7 +53,6 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         if (granted) {
             voiceController.startIfPermitted()
         } else {
-            // Fall back cleanly to quiet orb state with zero error clutter near the composer.
             voiceController.toggle()
         }
     }
@@ -70,7 +69,13 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         voiceController = OverlayVoiceController(
             context = this,
             onStateChanged = { voiceState ->
-                sheetState = AssistSheetReducer.setVoiceListening(sheetState, voiceState.isActive)
+                var updated = AssistSheetReducer.setVoicePhase(
+                    sheetState,
+                    voiceState.toUiPhase(),
+                    voiceState.partialTranscript,
+                )
+                updated = AssistSheetReducer.setVoiceLevel(updated, voiceState.voiceLevel)
+                sheetState = updated
             },
             onPartialTranscript = { partial ->
                 sheetState = AssistSheetReducer.updateComposer(sheetState, partial)
@@ -80,7 +85,6 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             },
         )
 
-        // Hydrate persisted tool receipts across launches if available.
         receiptStore.loadTurns()?.let { persisted ->
             sheetState = AssistSheetReducer.withLoadedTurns(sheetState, persisted)
         }
@@ -100,6 +104,35 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     onToggleVoice = {
                         handleVoiceToggle()
                     },
+                    onPauseVoice = {
+                        voiceController.pause()
+                    },
+                    onResumeVoice = {
+                        if (voiceController.isSystemSpeechAvailable() && !voiceController.hasRecordAudioPermission()) {
+                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            voiceController.resume()
+                        }
+                    },
+                    onStopVoice = {
+                        voiceController.stop()
+                        sheetState = AssistSheetReducer.stopVoice(sheetState)
+                    },
+                    onInterruptSpeaking = {
+                        handleInterruptSpeakingAndListen()
+                    },
+                    onToggleSpeakerMuted = {
+                        sheetState = AssistSheetReducer.toggleSpeakerMuted(sheetState)
+                    },
+                    onStopSending = {
+                        cancelInFlightTurn()
+                    },
+                    onApproveInline = {
+                        sheetState = AssistSheetReducer.resolvePendingApproval(sheetState)
+                    },
+                    onDeclineInline = {
+                        sheetState = AssistSheetReducer.resolvePendingApproval(sheetState)
+                    },
                     onCycleContext = {
                         sheetState = AssistSheetReducer.cycleContext(sheetState)
                     },
@@ -110,6 +143,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         )
                     },
                     onDismiss = { finish() },
+                    onRemoveScreenshot = { attachmentId ->
+                        sheetState = AssistSheetReducer.removeScreenshot(sheetState, attachmentId)
+                    },
                 )
             }
         }
@@ -143,6 +179,23 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     override fun onStop() {
         connectionObserverJob?.cancel()
         connectionObserverJob = null
+        cancelInFlightTurn("Request cancelled when Ask Alpha closed.")
+        screenshotDecodeJob?.cancel()
+        screenshotDecodeJob = null
+        val shouldHandoffVoice = shouldHandoffVoiceOnStop(
+            isVoiceListening = sheetState.isVoiceListening || sheetState.voicePhase == OverlayVoiceUiPhase.LISTENING,
+            isFinishing = isFinishing,
+            isChangingConfigurations = isChangingConfigurations,
+        )
+        voiceController.stop()
+        if (shouldHandoffVoice) {
+            handoffVoiceToPersistentOverlay()
+        }
+        agentClient.unbind()
+        super.onStop()
+    }
+
+    private fun cancelInFlightTurn(reason: String = "Stopped.") {
         if (activeChatJob?.isActive == true) {
             activeChatJob?.cancel()
             val pendingTurn = sheetState.turns.lastOrNull { it.isPending }
@@ -150,16 +203,19 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 sheetState = AssistSheetReducer.failSubmission(
                     sheetState,
                     pendingTurn.id,
-                    "Request cancelled when Ask Alpha closed.",
+                    reason,
                 )
             } else if (sheetState.isSending) {
-                sheetState = sheetState.copy(isSending = false)
+                sheetState = sheetState.copy(isSending = false, voicePhase = OverlayVoiceUiPhase.IDLE)
             }
         }
         activeChatJob = null
-        voiceController.stop()
-        agentClient.unbind()
-        super.onStop()
+    }
+
+    private fun handoffVoiceToPersistentOverlay() {
+        runCatching {
+            startForegroundService(buildVoiceHandoffIntent("alpha-overlay"))
+        }
     }
 
     override fun onDestroy() {
@@ -183,6 +239,21 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
     }
 
+    private fun handleInterruptSpeakingAndListen() {
+        val outcome = resolveBargeInOutcome(
+            state = sheetState,
+            speechAvailable = voiceController.isSystemSpeechAvailable(),
+            hasAudioPermission = voiceController.hasRecordAudioPermission(),
+        )
+        sheetState = outcome.nextState
+        when (outcome.action) {
+            BargeInVoiceAction.REQUEST_AUDIO_PERMISSION ->
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            BargeInVoiceAction.START_LISTENING ->
+                voiceController.startIfPermitted()
+        }
+    }
+
     private fun handleVoiceToggle() {
         if (sheetState.isVoiceListening) {
             voiceController.stop()
@@ -196,19 +267,31 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     private fun submitAndPersist(prompt: String) {
-        val attachments = sheetState.sharedAttachments
+        val images = sheetState.attachedScreenshots.map { it.toWireImage() }
+        val attachments = sheetState.sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val activeContext = sheetState.activeContext
         val started = AssistSheetReducer.beginSubmission(sheetState, prompt) ?: return
         val (pendingState, turnId) = started
+        val resolvedPrompt = pendingState.turns.lastOrNull { it.id == turnId }?.userPrompt ?: prompt.trim()
         sheetState = pendingState
         activeChatJob?.cancel()
         activeChatJob = lifecycleScope.launch {
-            val outcome = agentClient.sendChat(
-                prompt = prompt.trim(),
-                activeContext = activeContext,
-                sharedAttachments = attachments,
-                nextSnapId = sheetState.nextSnapId,
-            )
+            val outcome = if (images.isNotEmpty()) {
+                agentClient.sendChat(
+                    prompt = resolvedPrompt,
+                    activeContext = activeContext,
+                    sharedAttachments = attachments,
+                    images = images,
+                    nextSnapId = sheetState.nextSnapId,
+                )
+            } else {
+                agentClient.sendChat(
+                    prompt = resolvedPrompt,
+                    activeContext = activeContext,
+                    sharedAttachments = attachments,
+                    nextSnapId = sheetState.nextSnapId,
+                )
+            }
             val settled = when (outcome) {
                 is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success ->
                     AssistSheetReducer.completeSubmission(sheetState, turnId, outcome.reply)
@@ -228,12 +311,49 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private fun applyIncomingIntent(intent: Intent?) {
         if (intent == null) return
 
+        val streamUris = extractStreamUris(intent)
+        val sourcePackage = intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
+            ?: intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_LEGACY_SOURCE_PACKAGE)
+            ?: intent.getStringExtra(EXTRA_ASSIST_PACKAGE)
+        val screenshotIntent = ScreenshotAttachmentCodec.parseIncomingIntent(
+            action = intent.action,
+            mimeType = intent.type,
+            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            streamUris = streamUris,
+            sourcePackage = sourcePackage,
+        )
+        if (screenshotIntent != null && (screenshotIntent.isScreenshotAction || screenshotIntent.imageUris.isNotEmpty())) {
+            if (!screenshotIntent.blockedSelfCapture && screenshotIntent.imageUris.isNotEmpty()) {
+                if (screenshotIntent.draftText.isNotEmpty()) {
+                    sheetState = AssistSheetReducer.updateComposer(sheetState, screenshotIntent.draftText)
+                }
+                decodeAndAttachScreenshots(
+                    rawUris = screenshotIntent.imageUris,
+                    suggestedDisplayName = screenshotIntent.suggestedDisplayName,
+                )
+            } else if (screenshotIntent.draftText.isNotEmpty()) {
+                sheetState = AssistSheetReducer.updateComposer(sheetState, screenshotIntent.draftText)
+            }
+            val explicitPkg = intent.getStringExtra(EXTRA_ASSIST_PACKAGE)
+                ?: sourcePackage?.takeIf { !ScreenshotAttachmentCodec.isSelfScreenshotSource(it) }
+            val resolvedLabel = explicitPkg?.let { agentClient.resolveInstalledAppLabel(it) }
+            AlphaOverlayBrokerProtocol.extractAssistContext(
+                webUri = intent.getStringExtra(EXTRA_ASSIST_WEB_URI),
+                packageName = explicitPkg,
+                appLabel = resolvedLabel,
+            )?.let { extracted ->
+                sheetState = AssistSheetReducer.withForegroundContext(sheetState, extracted)
+            }
+            return
+        }
+
         val sharedPayload = AlphaOverlayBrokerProtocol.extractSharedPrompt(
             action = intent.action,
             mimeType = intent.type,
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
             text = intent.getStringExtra(Intent.EXTRA_TEXT),
-            streamUris = extractStreamUris(intent),
+            streamUris = streamUris,
         )
         if (sharedPayload != null) {
             sheetState = AssistSheetReducer.applySharedPayload(sheetState, sharedPayload)
@@ -254,26 +374,63 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             sheetState = AssistSheetReducer.withForegroundContext(sheetState, extracted)
         }
 
-        val initialQuery = intent.getStringExtra(EXTRA_INITIAL_PROMPT)?.trim()
+        val launchRequest = parseLaunchRequest(
+            promptExtra = intent.getStringExtra(EXTRA_INITIAL_PROMPT),
+            legacyPromptExtra = intent.getStringExtra(EXTRA_LEGACY_PROMPT),
+            legacyQueryExtra = intent.getStringExtra(EXTRA_LEGACY_INITIAL_QUERY),
+            startVoiceExtra = intent.getBooleanExtra(EXTRA_START_VOICE, false),
+            legacyStartVoiceExtra = intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false),
+        )
+        val initialQuery = launchRequest.initialPrompt
         if (!initialQuery.isNullOrEmpty()) {
             if (agentClient.connected.value) {
                 submitAndPersist(initialQuery)
             } else {
                 pendingInitialPrompt = initialQuery
             }
+        } else if (launchRequest.startVoice && !sheetState.isVoiceListening) {
+            handleVoiceToggle()
+        }
+    }
+
+    private fun decodeAndAttachScreenshots(
+        rawUris: List<String>,
+        suggestedDisplayName: String? = null,
+    ) {
+        if (rawUris.isEmpty()) return
+        screenshotDecodeJob?.cancel()
+        val parsedUris = rawUris
+            .take(ScreenshotAttachmentCodec.MAX_ATTACHMENTS)
+            .mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+        if (parsedUris.isEmpty()) return
+        screenshotDecodeJob = lifecycleScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                parsedUris.mapIndexedNotNull { index, uri ->
+                    ScreenshotAttachmentCodec.decodeFromContentUri(
+                        context = applicationContext,
+                        uri = uri,
+                        fallbackIndex = index + 1,
+                        suggestedDisplayName = suggestedDisplayName,
+                    )
+                }
+            }
+            if (decoded.isNotEmpty()) {
+                sheetState = AssistSheetReducer.attachScreenshots(sheetState, decoded)
+            }
         }
     }
 
     @Suppress("DEPRECATION")
     private fun extractStreamUris(intent: Intent): List<String> {
-        return when (intent.action) {
-            Intent.ACTION_SEND -> {
+        val collected = LinkedHashSet<String>()
+        when (intent.action) {
+            Intent.ACTION_SEND, ScreenshotAttachmentCodec.ACTION_ADD_SCREENSHOT_TO_CHAT -> {
                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
                 }
-                listOfNotNull(uri?.toString())
+                if (uri != null) collected += uri.toString()
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -281,17 +438,95 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 } else {
                     intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
                 }
-                uris?.map { it.toString() }.orEmpty()
+                uris?.forEach { collected += it.toString() }
             }
-            else -> emptyList()
         }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (index in 0 until clip.itemCount) {
+                clip.getItemAt(index)?.uri?.let { collected += it.toString() }
+            }
+        }
+        val dataUri = intent.data
+        if (dataUri != null && "content".equals(dataUri.scheme, ignoreCase = true)) {
+            collected += dataUri.toString()
+        }
+        return collected.toList()
     }
 
+    data class AssistLaunchRequest(
+        val initialPrompt: String?,
+        val startVoice: Boolean,
+    )
+
+    enum class BargeInVoiceAction {
+        START_LISTENING,
+        REQUEST_AUDIO_PERMISSION,
+    }
+
+    data class BargeInOutcome(
+        val nextState: AssistSheetState,
+        val action: BargeInVoiceAction,
+    )
+
     companion object {
+        internal fun resolveBargeInOutcome(
+            state: AssistSheetState,
+            speechAvailable: Boolean,
+            hasAudioPermission: Boolean,
+        ): BargeInOutcome {
+            if (speechAvailable && !hasAudioPermission) {
+                return BargeInOutcome(
+                    nextState = AssistSheetReducer.stopVoice(state),
+                    action = BargeInVoiceAction.REQUEST_AUDIO_PERMISSION,
+                )
+            }
+            return BargeInOutcome(
+                nextState = AssistSheetReducer.interruptSpeakingAndListen(state),
+                action = BargeInVoiceAction.START_LISTENING,
+            )
+        }
+
+        const val ACTION_ASK_ALPHA: String = "ai.alphacompute.os.overlay.ASK_ALPHA"
+        const val ACTION_HANDOFF_VOICE: String = "ai.alphacompute.alphaphone.action.HANDOFF_VOICE"
+        const val EXTRA_HANDOFF_SOURCE: String = "handoff_source"
+        const val CORE_PACKAGE: String = "ai.alphacompute.alphaphone"
+        const val CORE_OVERLAY_SERVICE: String = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
+
+        internal fun shouldHandoffVoiceOnStop(
+            isVoiceListening: Boolean,
+            isFinishing: Boolean,
+            isChangingConfigurations: Boolean,
+        ): Boolean = isVoiceListening && !isFinishing && !isChangingConfigurations
+
+        internal fun buildVoiceHandoffIntent(source: String): Intent =
+            Intent(ACTION_HANDOFF_VOICE)
+                .setClassName(CORE_PACKAGE, CORE_OVERLAY_SERVICE)
+                .putExtra(EXTRA_HANDOFF_SOURCE, source)
+
         const val ACTION_TEXT_ASK: String = "ai.alphacompute.alphaphone.TEXT_ASK"
         const val EXTRA_INITIAL_PROMPT: String = "prompt"
+        const val EXTRA_LEGACY_PROMPT: String = "alpha.prompt"
+        const val EXTRA_LEGACY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"
         const val EXTRA_LAUNCH_SOURCE: String = "launch_source"
+        const val EXTRA_START_VOICE: String = "start_voice"
+        const val EXTRA_LEGACY_START_VOICE: String = "alpha.overlay.startVoice"
         const val EXTRA_ASSIST_WEB_URI: String = "assist_web_uri"
         const val EXTRA_ASSIST_PACKAGE: String = "assist_package"
+
+        fun parseLaunchRequest(
+            promptExtra: String?,
+            legacyPromptExtra: String?,
+            legacyQueryExtra: String?,
+            startVoiceExtra: Boolean,
+            legacyStartVoiceExtra: Boolean,
+        ): AssistLaunchRequest {
+            val resolvedPrompt = listOf(promptExtra, legacyPromptExtra, legacyQueryExtra)
+                .firstNotNullOfOrNull { it?.trim()?.takeIf { text -> text.isNotEmpty() } }
+            return AssistLaunchRequest(
+                initialPrompt = resolvedPrompt,
+                startVoice = resolvedPrompt == null && (startVoiceExtra || legacyStartVoiceExtra),
+            )
+        }
     }
 }

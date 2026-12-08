@@ -2,6 +2,7 @@ package ai.alphacompute.themebridge;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -92,14 +93,22 @@ public final class AlphaThemeCatalog {
         return NAV_MODES;
     }
 
-    /** Looks up a theme pack by ID, or returns {@code null} if unknown. */
+    /** Looks up a theme pack by ID (trimmed, case-insensitive), or returns {@code null} if unknown. */
     public static ThemePackSpec findPack(String id) {
-        return id == null ? null : PACK_BY_ID.get(id);
+        if (id == null) {
+            return null;
+        }
+        String normalized = id.trim().toLowerCase(Locale.ROOT);
+        return normalized.isEmpty() ? null : PACK_BY_ID.get(normalized);
     }
 
-    /** Looks up a navigation policy mode by ID, or returns {@code null} if unknown. */
+    /** Looks up a navigation policy mode by ID (trimmed, case-insensitive), or returns {@code null} if unknown. */
     public static NavModeSpec findNavMode(String id) {
-        return id == null ? null : NAV_BY_ID.get(id);
+        if (id == null) {
+            return null;
+        }
+        String normalized = id.trim().toLowerCase(Locale.ROOT);
+        return normalized.isEmpty() ? null : NAV_BY_ID.get(normalized);
     }
 
     private static ThemePackSpec pack(

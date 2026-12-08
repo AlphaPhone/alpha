@@ -5,7 +5,7 @@ import type { BarcodeFormat, Effect as Out, Event, PassKind } from "../../gen/ap
 import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import { InboxBrowserLinks, native, plugin, registered, systemOf } from "../platform/index.vibe"
 import { type Job, type Shelf, affirmed, answer, createShelf, reacting, receipted, run, started, together } from "../runtime/index.vibe"
-import { type PassField, type PassRecord, decodePassRecords, parsePkpass, summaryOf, validateBankLinkUrl } from "./pkpass.ts"
+import { type PassField, type PassRecord, decodePassRecords, parsePkpass, passTextLimits, summaryOf, validateBankLinkUrl } from "./pkpass.ts"
 
 const STORE_KEY = "wallet-passes:v1"
 
@@ -213,9 +213,9 @@ export effect function saveManualPass(input: ManualPassInput): PassActionResult!
     ...EMPTY_PASS_DEFAULTS,
     id: makePassId("pass"),
     kind: input.kind,
-    title: title.slice(0, 120),
-    subtitle: input.subtitle.trim().slice(0, 140),
-    organizationName: input.organizationName.trim().slice(0, 100),
+    title: title.slice(0, passTextLimits.title),
+    subtitle: input.subtitle.trim().slice(0, passTextLimits.subtitle),
+    organizationName: input.organizationName.trim().slice(0, passTextLimits.organizationName),
     barcodeFormat,
     barcodeValue: barcodeValue.slice(0, 2048),
     altText: barcodeValue.slice(0, 120),

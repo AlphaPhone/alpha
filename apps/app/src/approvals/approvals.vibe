@@ -179,15 +179,17 @@ effect function requestClaim(id: number): (Event | undefined)!!(ApprovalDesk | A
 
 effect function runProposal(id: number): Event!!ApprovalDesk {
   const item = (try ApprovalDesk).detail(id)
-  if (item?.execute === undefined) return { type: "performed", id, result: "Done" }
-  const result = tryPromise(() => item.execute!()) catch (): Result => "Lost"
+  const execute = item?.execute
+  if (execute === undefined) return { type: "performed", id, result: "Done" }
+  const result = tryPromise(() => execute()) catch (): Result => "Lost"
   return { type: "performed", id, result }
 }
 
 effect function readBackProposal(id: number): Event!!ApprovalDesk {
   const item = (try ApprovalDesk).detail(id)
-  if (item?.readBack === undefined) return { type: "performed", id, result: "Lost" }
-  const result = tryPromise(() => item.readBack!()) catch (): Result => "Lost"
+  const readBack = item?.readBack
+  if (readBack === undefined) return { type: "performed", id, result: "Lost" }
+  const result = tryPromise(() => readBack()) catch (): Result => "Lost"
   return { type: "performed", id, result }
 }
 

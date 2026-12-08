@@ -12,6 +12,7 @@ import type { Operation, Step } from "../../gen/app__workflows__steps.effect.vib
 import { type Job, answer, applying, createShelf, following, reacting, run, together } from "../runtime/index.vibe"
 import { WorkflowsApi, localTimeZone } from "./api.vibe"
 import { Rows, refresh } from "./list.vibe"
+import { weekdayNames } from "./when.ts"
 
 interface Draft {
   readonly owner: number
@@ -20,7 +21,7 @@ interface Draft {
   readonly steps: readonly PhoneStep[]
   readonly catalog?: PhoneWorkflowCatalog
   readonly prompt: string
-  readonly generated?: PhoneWorkflowSpec
+  readonly generated?: { readonly ticket: number; readonly spec: PhoneWorkflowSpec }
   readonly zone: string
   readonly held: number
   readonly device?: WorkflowPhone
@@ -49,6 +50,7 @@ export service DraftWords {
   view(): Draft!!
   set(draft: Draft): void!!
   snapshot(this: void): Draft
+  replace(this: void, held: Draft, next: Draft): boolean
   subscribe(this: void, listener: () => void): () => void
 }
 
@@ -58,6 +60,11 @@ const words = Layer.sync(DraftWords, () => {
     view: () => sync(() => shelf.get()),
     set: (draft: Draft) => sync(() => { shelf.set(draft) }),
     snapshot: shelf.snapshot,
+    replace: (held, next) => {
+      if (shelf.snapshot() !== held) return false
+      shelf.set(next)
+      return true
+    },
     subscribe: shelf.subscribe,
   }
 })
@@ -124,6 +131,107 @@ function specification(state: Build.Builder, draft: Draft): PhoneWorkflowSpec {
     ? { installationId: draft.device.installationId, enrollmentId: draft.device.enrollmentId } : undefined
   return { version: 1, name: draft.name.trim(), description: draft.description, trigger, steps: draft.steps,
     ...(device === undefined ? {} : { device }) }
+}
+
+export interface WorkflowSaveReview {
+  readonly draft: Draft
+  readonly base: number
+  readonly edits: number
+  readonly review: number
+  readonly attempt: number
+  readonly saved: number
+  readonly detail: string
+}
+
+function reviewedText(steps: readonly PhoneStep[]): string | undefined {
+  const positions = new Map(steps.map((step, index) => [step.id, index + 1]))
+  const lines: string[] = []
+  for (const [index, step] of steps.entries()) {
+    if (step.operation === "supplied_text") lines.push(`${index + 1}. Supplied text ${JSON.stringify(step.text)}`)
+    else if (step.operation === "compose_draft") {
+      const from = positions.get(step.source)
+      if (from === undefined || from > index) return undefined
+      lines.push(`${index + 1}. Compose text from step ${from}, prefix ${JSON.stringify(step.prefix ?? "")}, suffix ${JSON.stringify(step.suffix ?? "")}`)
+    } else return undefined
+  }
+  return lines.join("\n")
+}
+
+export function generatedDraftReview(state: Build.Builder, source: Generate.Generate, draft: Draft) {
+  const generated = draft.generated
+  if (generated === undefined || generated.ticket !== source.generation.ticket || source.ending !== "Drafted"
+    || state.owner <= 0 || state.owner !== draft.owner || state.workflow !== 0 || state.version !== 0
+    || state.when.preset !== "Manual" || generated.spec.trigger.kind !== "manual" || state.draft.sync !== "Kept"
+    || state.review.showing || draft.name.trim() === "" || draft.steps.length === 0 || !Generate.canUseGenerated(source, state.draft.edits)
+    || !Build.canUseGenerated(state, source.drafted, source.baseline)) return undefined
+  const before = reviewedText(draft.steps)
+  const after = reviewedText(generated.spec.steps)
+  if (before === undefined || after === undefined) return undefined
+  const words = (description: string, steps: string) => `Description ${JSON.stringify(description)}.\n${steps || "No steps."}`
+  const detail = `Replace the local workflow draft ${JSON.stringify(draft.name)}. Its name and manual trigger stay the same.\n\nCurrent draft\n${words(draft.description, before)}\n\nGenerated replacement\n${words(generated.spec.description, after)}`
+  if (detail.length > 512 || /[^\P{Cc}\n]|[\p{Bidi_Control}\u2028\u2029]/u.test(detail)) return undefined
+  return { draft, generated, owner: state.owner, offer: state.offer.ticket, base: state.draft.base,
+    edits: state.draft.edits, saved: state.saved, source, detail }
+}
+
+type GeneratedDraftReview = NonNullable<ReturnType<typeof generatedDraftReview>>
+
+export effect function adoptReviewedDraft(held: GeneratedDraftReview, mounted: () => boolean, approved: () => Promise<boolean>):
+  ("applied" | "refused" | "uncertain")!!(Build.Machine | Generate.Machine | DraftWords) {
+  if (!(tryPromise(approved) catch () => false)) return "refused"
+  const build = try Build.Machine
+  const generate = try Generate.Machine
+  const words = try DraftWords
+  const replacement = { ...held.draft, description: held.generated.spec.description, steps: held.generated.spec.steps, generated: undefined }
+  const sameSource = (source: Generate.Generate) => source.describing && source.ending === "Drafted"
+    && source.generation.ticket === held.generated.ticket && source.baseline === held.edits
+  uninterruptible {
+    const accepted = build.send({ type: "useGenerated", steps: held.source.drafted, baseline: held.edits }, (state) =>
+      mounted() && state.owner === held.owner && state.offer.ticket === held.offer && state.draft.base === held.base
+        && state.draft.edits === held.edits && state.saved === held.saved && state.when.preset === "Manual"
+        && state.draft.sync === "Kept" && !state.review.showing && words.replace(held.draft, replacement)) catch () => undefined
+    if (accepted === undefined) return "refused"
+    const closed = generate.send({ type: "useGenerated", edits: held.edits }, sameSource) catch () => undefined
+    return closed === undefined ? "uncertain" : "applied"
+  }
+}
+
+export function textWorkflowSaveReview(state: Build.Builder, draft: Draft): WorkflowSaveReview | undefined {
+  if (state.owner <= 0 || draft.owner !== state.owner || state.workflow !== 0 || state.version !== 0
+    || state.save.offered || !Build.canConfirmSave(state, false)
+    || state.shown !== state.draft.edits || draft.catalog === undefined || draft.steps.length === 0
+    || draft.steps.some(({ operation }) => operation !== "supplied_text" && operation !== "compose_draft")) return undefined
+  const name = draft.name.trim()
+  const { trigger } = specification(state, draft)
+  const timing = trigger.kind === "manual" ? "It starts turned off and runs only when you start it."
+    : `It starts turned off. Its schedule is ${trigger.days.map((day) => weekdayNames[day]).join(", ")} at ${trigger.localTime} in ${trigger.timeZone}.`
+  const detail = `Save “${name}” in Workflows on your current Alpha agent. ${timing}`
+  if (name === "" || detail.length > 512 || /[\p{Cc}\u2028\u2029]/u.test(detail)) return undefined
+  return { draft, base: state.draft.base, edits: state.draft.edits, review: state.review.revision,
+    attempt: state.save.attempt.id, saved: state.saved, detail }
+}
+
+/** Files the same builder event as the owner and waits for the accepted attempt's typed answer. */
+export effect function saveReviewedWorkflow(held: WorkflowSaveReview, mounted: () => boolean,
+  approved: () => Promise<boolean>): ("applied" | "refused" | "uncertain")!!(DraftWords | Build.Machine) {
+  if (!(tryPromise(approved) catch () => false)) return "refused"
+  const builder = try Build.Machine
+  const words = try DraftWords
+  const current = (state: Build.Builder) => mounted() && words.snapshot() === held.draft
+    && state.draft.base === held.base && state.draft.edits === held.edits && state.review.revision === held.review
+    && state.save.attempt.id === held.attempt && state.saved === held.saved
+    && textWorkflowSaveReview(state, held.draft)?.detail === held.detail
+  const accepted = builder.send({ type: "confirmSave", unfinished: false }, current) catch () => undefined
+  const filed = accepted?.out.find((item) => item.tag === "SaveWorkflow")
+  if (filed === undefined) return "refused"
+  const ticket = filed.id
+  const answers = Stream.filter(builder.changes, (state) => state.owner !== held.draft.owner || state.save.attempt.id > ticket
+    || (state.save.attempt.id === ticket && !state.save.live))
+  const ended = timeout(Stream.runHead(answers), "5 seconds") catch () => Option.none()
+  const status = Option.getOrUndefined(ended)
+  if (status === undefined || status.owner !== held.draft.owner || status.save.attempt.id !== ticket) return "uncertain"
+  if (status.save.attempt.outcome === "Refused") return "refused"
+  return status.save.attempt.outcome === "Confirmed" && status.saved === held.saved + 1 && !status.open ? "applied" : "uncertain"
 }
 
 const draftKey = (scope: string) => `alpha/workflows/draft/${encodeURIComponent(scope)}`
@@ -307,7 +415,8 @@ effect function save(id: number, revision: number): Build.Event!!Needs {
   const words = try box.view()
   const catalog = words.catalog
   const scope = ownerAt() catch () => ""
-  if (catalog === undefined || state.shown !== revision || words.owner !== state.owner || !(try (try Rows).sameOwner(scope, state.owner))) return refused
+  if (catalog === undefined || !state.save.live || state.save.attempt.id !== id || state.shown !== revision
+    || words.owner !== state.owner || !(try (try Rows).sameOwner(scope, state.owner))) return refused
   if (words.steps.some(phoneStepUsesDevice)) {
     const actual = try (try MediaReview).workflowDevice()
     if (actual === undefined || actual.installationId !== words.device?.installationId || actual.enrollmentId !== words.device?.enrollmentId) return refused
@@ -523,7 +632,7 @@ export effect function discardDraft(): void!!(DraftWords | Build.Machine) {
   try ignore(machine.send({ type: "discard" }))
 }
 
-effect function generated(ticket: number): Generate.Event!!Needs {
+effect function generated(ticket: number): Generate.Event!!(Needs | Generate.Machine) {
   const failed: Generate.Event = { type: "draftGenerated", ticket, ok: false, steps: [], active: false, scheduled: false,
     revised: false, speaks: false, reminders: false, runDay: false }
   const state = try (try Build.Machine).get()
@@ -536,8 +645,9 @@ effect function generated(ticket: number): Generate.Event!!Needs {
   const generated = (workflow.generatePhone(draft.prompt, catalog, available(catalog)) catch () => undefined)
   if (generated === undefined || (ownerAt() catch () => "") !== scope) return failed
   const current = try box.view()
-  if (current.owner !== draft.owner || current.prompt !== draft.prompt) return failed
-  try box.set({ ...current, generated })
+  const generation = try (try Generate.Machine).get()
+  if (current.owner !== draft.owner || current.prompt !== draft.prompt || !Generate.canDraftGenerated(generation, ticket)) return failed
+  try box.set({ ...current, generated: { ticket, spec: generated } })
   return { ...failed, ok: true, steps: shapes(generated.steps), scheduled: generated.trigger.kind !== "manual",
     speaks: state.catalog.speaks, reminders: state.catalog.reminders, runDay: state.catalog.runDay }
 }
@@ -562,11 +672,11 @@ export effect function adoptGeneratedDraft(): void!!(Generate.Machine | Build.Ma
   const box = try DraftWords
   const draft = try box.view()
   const generated = draft.generated
-  if (generated === undefined || !Generate.canUseGenerated(source, writing.draft.edits) ||
+  if (generated === undefined || generated.ticket !== source.generation.ticket || !Generate.canUseGenerated(source, writing.draft.edits) ||
     !Build.canUseGenerated(writing, source.drafted, source.baseline)) return
-  try box.set({ ...draft, description: generated.description, steps: generated.steps })
+  try box.set({ ...draft, description: generated.spec.description, steps: generated.spec.steps })
   try ignore(build.send({ type: "useGenerated", steps: source.drafted, baseline: source.baseline }))
-  if (draft.name === "") try renameDraft(generated.name)
+  if (draft.name === "") try renameDraft(generated.spec.name)
   try ignore(generate.send({ type: "useGenerated", edits: writing.draft.edits }))
 }
 

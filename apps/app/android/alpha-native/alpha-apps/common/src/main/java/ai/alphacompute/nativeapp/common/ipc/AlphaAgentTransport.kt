@@ -29,10 +29,16 @@ object AlphaBinderContract {
     const val ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER"
     const val AGENT_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaAgentBroker"
     const val REQUEST_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaRequestCallback"
+    const val ACTION_ASK_ALPHA = "ai.alphacompute.os.overlay.ASK_ALPHA"
     const val ACTION_TEXT_ASK = "ai.alphacompute.alphaphone.TEXT_ASK"
+    const val ACTION_ADD_SCREENSHOT_TO_CHAT = "ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT"
+    const val EXTRA_SCREENSHOT_SOURCE_PACKAGE = "ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE"
+    const val EXTRA_PROMPT = "prompt"
+    const val EXTRA_START_VOICE = "start_voice"
     const val ACTION_SETTINGS = "ai.alphacompute.action.SETTINGS"
     const val DEFAULT_LOCAL_MODEL = "Gemma 4 E2B"
 
+    const val PATH_CONVERSATIONS = "/api/conversations"
     const val PATH_CHAT = "/api/chat"
     const val PATH_CONTROL_STATE = "/api/alpha/control/state"
     const val PATH_NOTIFICATIONS_STATUS = "/api/alpha/notifications/status"
@@ -40,7 +46,10 @@ object AlphaBinderContract {
     const val PATH_PHONE_LOOKUP = "/api/views/phone/lookup"
 
     const val INLINE_BODY_LIMIT_BYTES = 65_536
+    const val MAX_PFD_BODY_BYTES = 16 * 1024 * 1024
+    const val MAX_METADATA_BYTES = 64 * 1024
     const val DEFAULT_REQUEST_TIMEOUT_MS = 6_000L
+    const val CHAT_REQUEST_TIMEOUT_MS = 30_000L
 
     // Matches IAlphaAgentBroker.aidl method declaration order.
     const val TRANSACTION_GET_STATUS_JSON = IBinder.FIRST_CALL_TRANSACTION + 0
@@ -83,6 +92,13 @@ data class ToolCallReceipt(
     val verified: Boolean = true,
 )
 
+data class ChatImageAttachment(
+    val dataUrl: String,
+    val base64Data: String,
+    val mimeType: String,
+    val name: String,
+)
+
 data class AssistantAgentReply(
     val text: String,
     val receipts: List<ToolCallReceipt> = emptyList(),
@@ -106,7 +122,7 @@ data class BrokerRequestFrame(
     val method: String,
     val path: String,
     val bodyJson: String? = null,
-    val headersJson: String = """{"content-type":"application/json"}""",
+    val headersJson: String = "{}",
 ) {
     fun inlineBodyBytes(): ByteArray = bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
 }
@@ -148,7 +164,81 @@ object BinderJsonCodec {
         return sb.toString()
     }
 
-    fun buildChatRequestBody(prompt: String, threadId: String? = null): String {
+    fun buildConversationCreateBody(title: String = "Ask Alpha"): String {
+        val safeTitle = title.trim().ifEmpty { "Ask Alpha" }
+        return """{"title":"${escape(safeTitle)}"}"""
+    }
+
+    fun buildConversationMessageBody(
+        prompt: String,
+        threadId: String? = null,
+        attachments: List<String> = emptyList(),
+        images: List<ChatImageAttachment> = emptyList(),
+    ): String {
+        val safeRefs = attachments
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("data:", ignoreCase = true) }
+            .distinct()
+        val baseMetadata = buildString {
+            append("""{"source":"native-assistant"""")
+            if (!threadId.isNullOrBlank()) {
+                append(""","threadId":"""")
+                append(escape(threadId))
+                append('"')
+            }
+            append('}')
+        }
+        val metadataWithRefs = if (safeRefs.isNotEmpty()) {
+            val candidate = buildString {
+                append(baseMetadata.dropLast(1))
+                append(""","attachments":[""")
+                safeRefs.forEachIndexed { index, item ->
+                    if (index > 0) append(',')
+                    append('"').append(escape(item)).append('"')
+                }
+                append("]}")
+            }
+            if (candidate.toByteArray(StandardCharsets.UTF_8).size <= AlphaBinderContract.MAX_METADATA_BYTES) {
+                candidate
+            } else {
+                baseMetadata
+            }
+        } else {
+            baseMetadata
+        }
+        return buildString {
+            append("""{"text":"""")
+            append(escape(prompt))
+            append('"')
+            if (images.isNotEmpty()) {
+                append(""","images":[""")
+                images.forEachIndexed { index, img ->
+                    if (index > 0) append(',')
+                    append("""{"data":"""").append(escape(img.base64Data))
+                    append("""","mimeType":"""").append(escape(img.mimeType))
+                    append("""","name":"""").append(escape(img.name))
+                    append(""""}""")
+                }
+                append(']')
+            }
+            append(""","metadata":""")
+            append(metadataWithRefs)
+            append('}')
+        }
+    }
+
+    fun extractConversationId(json: String?): String? {
+        if (json.isNullOrBlank()) return null
+        return extractStringField(json, "id")
+    }
+
+    fun buildChatRequestBody(
+        prompt: String,
+        threadId: String? = null,
+        attachments: List<String> = emptyList(),
+        images: List<ChatImageAttachment> = emptyList(),
+    ): String {
+        val cleanAttachments = attachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         return buildString {
             append("""{"message":"""")
             append(escape(prompt))
@@ -157,6 +247,25 @@ object BinderJsonCodec {
                 append(""","threadId":"""")
                 append(escape(threadId))
                 append('"')
+            }
+            if (cleanAttachments.isNotEmpty()) {
+                append(""","attachments":[""")
+                cleanAttachments.forEachIndexed { index, item ->
+                    if (index > 0) append(',')
+                    append('"').append(escape(item)).append('"')
+                }
+                append(']')
+            }
+            if (images.isNotEmpty()) {
+                append(""","images":[""")
+                images.forEachIndexed { index, img ->
+                    if (index > 0) append(',')
+                    append("""{"data":"""").append(escape(img.base64Data))
+                    append("""","mimeType":"""").append(escape(img.mimeType))
+                    append("""","name":"""").append(escape(img.name))
+                    append(""""}""")
+                }
+                append(']')
             }
             append(""","source":"native-assistant"}""")
         }
@@ -186,8 +295,39 @@ object BinderJsonCodec {
 
     fun extractStringArrayField(json: String?, key: String): List<String> {
         if (json.isNullOrBlank()) return emptyList()
-        val arrayPattern = Regex(""""${Regex.escape(key)}"\s*:\s*\[(.*?)]""", RegexOption.DOT_MATCHES_ALL)
-        val inner = arrayPattern.find(json)?.groupValues?.getOrNull(1) ?: return emptyList()
+        val keyPattern = Regex(""""${Regex.escape(key)}"\s*:\s*\[""")
+        val match = keyPattern.find(json) ?: return emptyList()
+        val start = match.range.last + 1
+        var inString = false
+        var escaped = false
+        var depth = 1
+        var end = -1
+        for (i in start until json.length) {
+            val ch = json[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '[' -> depth += 1
+                ']' -> {
+                    depth -= 1
+                    if (depth == 0) {
+                        end = i
+                        break
+                    }
+                }
+            }
+        }
+        if (end < start) return emptyList()
+        val inner = json.substring(start, end)
         val itemPattern = Regex(""""((?:\\.|[^"\\])*)"""")
         return itemPattern.findAll(inner)
             .map { unescape(it.groupValues[1]).trim() }
@@ -267,6 +407,12 @@ interface AlphaAgentTransport {
 
     suspend fun refreshRuntimeStatus()
     suspend fun sendAssistantPrompt(prompt: String, threadId: String? = null): AssistantAgentReply
+    suspend fun sendAssistantPrompt(
+        prompt: String,
+        threadId: String? = null,
+        attachments: List<String>,
+        images: List<ChatImageAttachment> = emptyList(),
+    ): AssistantAgentReply = sendAssistantPrompt(prompt, threadId)
     suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight?
     suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis
 }
@@ -294,9 +440,18 @@ interface BinderBrokerProbe {
 class LocalFirstAgentBackend(
     private val modelLabel: String = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
 ) {
-    fun answerPrompt(rawPrompt: String): AssistantAgentReply {
+    fun answerPrompt(rawPrompt: String, attachmentCount: Int = 0): AssistantAgentReply {
         val trimmed = rawPrompt.trim()
         val lower = trimmed.lowercase()
+
+        if (attachmentCount > 0) {
+            val noun = if (attachmentCount == 1) "screenshot" else "$attachmentCount screenshots"
+            return AssistantAgentReply(
+                text = "Attached $noun locally for \"$trimmed\". Connect Alpha Core to run vision analysis on $modelLabel.",
+                receipts = emptyList(),
+                modelLabel = modelLabel,
+            )
+        }
 
         return when {
             lower.contains("calendar") || lower.contains("meeting") || lower.contains("sync") || lower.contains("schedule") -> {
@@ -459,6 +614,8 @@ class ResilientAlphaAgentTransport(
         ),
     )
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
+    @Volatile
+    private var cachedConversationId: String? = null
 
     override fun connect() {
         val bound = runCatching {
@@ -473,6 +630,7 @@ class ResilientAlphaAgentTransport(
                     )
                 },
                 onDisconnected = {
+                    cachedConversationId = null
                     _connectionState.value = AgentConnectionState(
                         mode = TransportMode.LOCAL_FALLBACK,
                         modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
@@ -492,6 +650,7 @@ class ResilientAlphaAgentTransport(
     }
 
     override fun disconnect() {
+        cachedConversationId = null
         runCatching { probe.unbind() }
         _connectionState.value = AgentConnectionState(
             mode = TransportMode.LOCAL_FALLBACK,
@@ -539,49 +698,174 @@ class ResilientAlphaAgentTransport(
     }
 
     override suspend fun sendAssistantPrompt(prompt: String, threadId: String?): AssistantAgentReply {
+        return sendAssistantPrompt(prompt, threadId, emptyList(), emptyList())
+    }
+
+    override suspend fun sendAssistantPrompt(
+        prompt: String,
+        threadId: String?,
+        attachments: List<String>,
+        images: List<ChatImageAttachment>,
+    ): AssistantAgentReply {
         if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {
+            trySendViaConversations(prompt, threadId, attachments, images)?.let { return it }
             val frame = BrokerRequestFrame(
                 callId = nextCallId("chat"),
                 method = "POST",
                 path = AlphaBinderContract.PATH_CHAT,
-                bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId),
+                bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId, attachments, images),
             )
-            val response = runCatching { probe.request(frame) }.getOrNull()
-            if (response?.isSuccess == true) {
-                val replyText = BinderJsonCodec.extractStringField(
-                    response.bodyJson,
-                    "reply",
-                    "text",
-                    "message",
-                    "content",
+            val response = runCatching {
+                probe.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
+            }.getOrNull()
+            parseLiveAssistantReply(frame.callId, response)?.let { return it }
+        }
+        return localBackend.answerPrompt(prompt, maxOf(attachments.size, images.size))
+    }
+
+    private suspend fun trySendViaConversations(
+        prompt: String,
+        threadId: String?,
+        attachments: List<String>,
+        images: List<ChatImageAttachment>,
+    ): AssistantAgentReply? {
+        val convId = resolveConversationId() ?: return null
+        val encodedId = java.net.URLEncoder.encode(convId, "UTF-8").replace("+", "%20")
+        val frame = BrokerRequestFrame(
+            callId = nextCallId("msg"),
+            method = "POST",
+            path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$encodedId/messages",
+            bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images),
+        )
+        val response = probe.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
+        if (response == null) {
+            throw IllegalStateException("Alpha Core did not respond before timing out.")
+        }
+        if (response.status == 404) {
+            cachedConversationId = null
+            val refreshed = resolveConversationId(forceRefresh = true)
+            if (refreshed != null && refreshed != convId) {
+                val retryEncoded = java.net.URLEncoder.encode(refreshed, "UTF-8").replace("+", "%20")
+                val retryFrame = BrokerRequestFrame(
+                    callId = nextCallId("msg"),
+                    method = "POST",
+                    path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$retryEncoded/messages",
+                    bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images),
                 )
-                if (!replyText.isNullOrBlank() && !AntiSlopGuard.containsCannedAck(replyText)) {
-                    val toolTitle = BinderJsonCodec.extractStringField(response.bodyJson, "toolTitle", "actionTitle")
-                    val toolSummary = BinderJsonCodec.extractStringField(response.bodyJson, "toolSummary", "actionSummary")
-                    val tier = BinderJsonCodec.extractStringField(response.bodyJson, "executionTier", "tier") ?: "Binder IPC"
-                    val receipts = if (!toolTitle.isNullOrBlank() && !toolSummary.isNullOrBlank()) {
-                        listOf(
-                            ToolCallReceipt(
-                                id = "rcpt-live-${frame.callId}",
-                                category = inferReceiptCategory(toolTitle),
-                                title = toolTitle,
-                                summary = toolSummary,
-                                executionTier = tier,
-                                verified = true,
-                            ),
-                        )
-                    } else {
-                        emptyList()
-                    }
-                    return AssistantAgentReply(
-                        text = replyText,
-                        receipts = receipts,
-                        modelLabel = _connectionState.value.modelLabel,
-                    )
+                val retryResp = probe.request(retryFrame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
+                    ?: throw IllegalStateException("Alpha Core did not respond before timing out.")
+                if (!isRouteUnsupported(retryResp)) {
+                    return requireLiveConversationReply(retryFrame.callId, retryResp)
                 }
             }
+            return null
         }
-        return localBackend.answerPrompt(prompt)
+        if (isRouteUnsupported(response)) {
+            cachedConversationId = null
+            return null
+        }
+        return requireLiveConversationReply(frame.callId, response)
+    }
+
+    private fun requireLiveConversationReply(
+        callId: String,
+        response: BrokerResponseFrame,
+    ): AssistantAgentReply {
+        if (response.errorCode != null) {
+            val detail = response.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Alpha Core could not complete the request (${response.errorCode})."
+            throw IllegalStateException(detail)
+        }
+        if (response.status !in 200..299) {
+            val errorDetail = BinderJsonCodec.extractStringField(response.bodyJson, "error", "message")
+            val detail = if (!errorDetail.isNullOrBlank()) {
+                "Alpha Core returned HTTP ${response.status} ($errorDetail)."
+            } else {
+                "Alpha Core returned HTTP ${response.status}."
+            }
+            throw IllegalStateException(detail)
+        }
+        return parseLiveAssistantReply(callId, response)
+            ?: throw IllegalStateException("Alpha Core returned an empty response.")
+    }
+
+    private suspend fun resolveConversationId(forceRefresh: Boolean = false): String? {
+        if (!forceRefresh) {
+            cachedConversationId?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        val listResp = runCatching {
+            probe.request(
+                BrokerRequestFrame(
+                    callId = nextCallId("conv-list"),
+                    method = "GET",
+                    path = AlphaBinderContract.PATH_CONVERSATIONS,
+                ),
+            )
+        }.getOrNull() ?: return null
+        if (!listResp.isSuccess) return null
+        BinderJsonCodec.extractConversationId(listResp.bodyJson)?.let { existing ->
+            cachedConversationId = existing
+            return existing
+        }
+        val createResp = runCatching {
+            probe.request(
+                BrokerRequestFrame(
+                    callId = nextCallId("conv-new"),
+                    method = "POST",
+                    path = AlphaBinderContract.PATH_CONVERSATIONS,
+                    bodyJson = BinderJsonCodec.buildConversationCreateBody(),
+                ),
+            )
+        }.getOrNull() ?: return null
+        if (!createResp.isSuccess) return null
+        val created = BinderJsonCodec.extractConversationId(createResp.bodyJson)
+        if (!created.isNullOrBlank()) {
+            cachedConversationId = created
+        }
+        return created
+    }
+
+    private fun isRouteUnsupported(response: BrokerResponseFrame): Boolean {
+        val code = response.errorCode.orEmpty().uppercase()
+        return response.status == 404 || response.status == 405 || code == "ROUTE_REFUSED" || code == "ROUTEREFUSED"
+    }
+
+    private fun parseLiveAssistantReply(
+        callId: String,
+        response: BrokerResponseFrame?,
+    ): AssistantAgentReply? {
+        if (response?.isSuccess != true) return null
+        val replyText = BinderJsonCodec.extractStringField(
+            response.bodyJson,
+            "fullText",
+            "reply",
+            "text",
+            "message",
+            "content",
+        )
+        if (replyText.isNullOrBlank() || AntiSlopGuard.containsCannedAck(replyText)) return null
+        val toolTitle = BinderJsonCodec.extractStringField(response.bodyJson, "toolTitle", "actionTitle")
+        val toolSummary = BinderJsonCodec.extractStringField(response.bodyJson, "toolSummary", "actionSummary")
+        val tier = BinderJsonCodec.extractStringField(response.bodyJson, "executionTier", "tier") ?: "Binder IPC"
+        val receipts = if (!toolTitle.isNullOrBlank() && !toolSummary.isNullOrBlank()) {
+            listOf(
+                ToolCallReceipt(
+                    id = "rcpt-live-$callId",
+                    category = inferReceiptCategory(toolTitle),
+                    title = toolTitle,
+                    summary = toolSummary,
+                    executionTier = tier,
+                    verified = true,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+        return AssistantAgentReply(
+            text = replyText,
+            receipts = receipts,
+            modelLabel = _connectionState.value.modelLabel,
+        )
     }
 
     override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? {
@@ -771,17 +1055,44 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         val dispatched = withContext(Dispatchers.IO) {
             val data = Parcel.obtain()
             val reply = Parcel.obtain()
+            var bodyPipeReadEnd: ParcelFileDescriptor? = null
             try {
                 val payload = frame.inlineBodyBytes()
-                if (payload.size > AlphaBinderContract.INLINE_BODY_LIMIT_BYTES) {
+                if (payload.size > AlphaBinderContract.MAX_PFD_BODY_BYTES) {
                     return@withContext false
                 }
+                val usePfd = payload.size > AlphaBinderContract.INLINE_BODY_LIMIT_BYTES
                 data.writeInterfaceToken(AlphaBinderContract.AGENT_BROKER_DESCRIPTOR)
                 data.writeString(frame.callId)
                 data.writeString(frame.method)
                 data.writeString(frame.path)
-                data.writeByteArray(payload)
-                data.writeInt(0) // null ParcelFileDescriptor bodyFd
+                if (usePfd) {
+                    val pipe = ParcelFileDescriptor.createPipe()
+                    bodyPipeReadEnd = pipe[0]
+                    val writeEnd = pipe[1]
+                    try {
+                        Thread(
+                            {
+                                runCatching {
+                                    ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { out ->
+                                        out.write(payload)
+                                        out.flush()
+                                    }
+                                }
+                            },
+                            "AlphaNativeBinderPfdWriter",
+                        ).apply { isDaemon = true }.start()
+                    } catch (t: Throwable) {
+                        runCatching { writeEnd.close() }
+                        throw t
+                    }
+                    data.writeByteArray(null)
+                    data.writeInt(1)
+                    bodyPipeReadEnd.writeToParcel(data, 0)
+                } else {
+                    data.writeByteArray(if (payload.isEmpty()) null else payload)
+                    data.writeInt(0)
+                }
                 data.writeString(frame.headersJson)
                 data.writeStrongBinder(callbackStub)
                 val ok = binder.transact(AlphaBinderContract.TRANSACTION_REQUEST, data, reply, 0)
@@ -791,7 +1102,12 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                 false
             } catch (_: SecurityException) {
                 false
+            } catch (_: RuntimeException) {
+                false
+            } catch (_: java.io.IOException) {
+                false
             } finally {
+                runCatching { bodyPipeReadEnd?.close() }
                 data.recycle()
                 reply.recycle()
             }
@@ -860,20 +1176,49 @@ object AlphaCrossAppIntents {
         context.packageManager.resolveActivity(intent, 0) != null
     }
 
-    fun launchAskAlpha(context: Context, initialPrompt: String? = null): Boolean {
-        val intent = Intent(AlphaBinderContract.ACTION_TEXT_ASK).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (!initialPrompt.isNullOrBlank()) {
-                putExtra("alpha.prompt", initialPrompt)
+    data class AskAlphaLaunchSpec(
+        val action: String,
+        val initialPrompt: String?,
+        val startVoice: Boolean,
+    )
+
+    fun buildAskAlphaLaunchSpecs(
+        initialPrompt: String? = null,
+        startVoice: Boolean = false,
+    ): List<AskAlphaLaunchSpec> {
+        val cleaned = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+        val voice = cleaned == null && startVoice
+        return listOf(
+            AskAlphaLaunchSpec(AlphaBinderContract.ACTION_ASK_ALPHA, cleaned, voice),
+            AskAlphaLaunchSpec(AlphaBinderContract.ACTION_TEXT_ASK, cleaned, voice),
+        )
+    }
+
+    fun launchAskAlpha(
+        context: Context,
+        initialPrompt: String? = null,
+        startVoice: Boolean = false,
+    ): Boolean {
+        for (spec in buildAskAlphaLaunchSpecs(initialPrompt, startVoice)) {
+            val intent = Intent(spec.action).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (spec.initialPrompt != null) {
+                    putExtra(AlphaBinderContract.EXTRA_PROMPT, spec.initialPrompt)
+                }
+                if (spec.startVoice) {
+                    putExtra(AlphaBinderContract.EXTRA_START_VOICE, true)
+                }
             }
+            val started = runCatching {
+                if (context.packageManager.resolveActivity(intent, 0) != null) {
+                    context.startActivity(intent)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            if (started) return true
         }
-        return runCatching {
-            if (context.packageManager.resolveActivity(intent, 0) != null) {
-                context.startActivity(intent)
-                true
-            } else {
-                false
-            }
-        }.getOrDefault(false)
+        return false
     }
 }

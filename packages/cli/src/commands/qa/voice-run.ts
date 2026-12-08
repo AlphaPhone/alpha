@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { scheduler } from "node:timers/promises";
+import { sleepMs } from "../../lib/sleep.ts";
 import { type Adb, ALPHA_PACKAGE, versionCode } from "./device-adb.ts";
 import type { Page } from "./device-page.ts";
 import { endTalk, startTalk, type Talker } from "./device-talk.ts";
@@ -70,7 +70,7 @@ const REPLY_WAIT_MS = 45_000;
 const DEFAULT_DELAY_MS = 60;
 const ESCAPE_TALK_MS = 20_000;
 
-const pause = (session: VoiceSession, ms: number) => scheduler.wait(ms, { signal: session.signal });
+const pause = (session: VoiceSession, ms: number) => sleepMs(ms, { signal: session.signal });
 const talker = (session: VoiceSession): Talker => ({ adb: session.adb, look: () => session.page.look("", []) });
 const signals = (session: VoiceSession): readonly Signal[] => signalsOf(session.recorder.records());
 

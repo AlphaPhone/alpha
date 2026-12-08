@@ -1,7 +1,7 @@
 # Contributing
 
 Every contributor, person or agent, reads [AGENTS.md](AGENTS.md) in full before any work, and the skill or file its ["Where the rest is"](AGENTS.md#where-the-rest-is) names for the work at hand.
-Starting a project from the template is [vibestack/README.md, "Set up a new project"](vibestack/README.md#set-up-a-new-project).
+Starting a project from the template is [vibestack/README.md, "Quickstart"](vibestack/README.md#quickstart).
 Everything is built on [the stack](AGENTS.md#the-stack): Node 26, pnpm, VibeLang on Effect for the shell, React for every interface.
 
 ## The monorepo

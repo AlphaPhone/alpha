@@ -7,15 +7,18 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.UserManager
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,7 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Transport seam for live `/api/chat` requests from Ask Alpha to Alpha Core. */
+/** Transport seam for live Ask Alpha chat requests (unified conversations + legacy chat) to Alpha Core. */
 interface OverlayChatTransport {
     suspend fun sendChat(
         prompt: String,
@@ -33,6 +36,21 @@ interface OverlayChatTransport {
         nextSnapId: Int = 1,
         timeoutMs: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS,
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome
+
+    suspend fun sendChat(
+        prompt: String,
+        activeContext: ActiveAppContext? = null,
+        sharedAttachments: List<String> = emptyList(),
+        images: List<AlphaOverlayBrokerProtocol.OverlayImageAttachment>,
+        nextSnapId: Int = 1,
+        timeoutMs: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS,
+    ): AlphaOverlayBrokerProtocol.BrokerChatOutcome = sendChat(
+        prompt = prompt,
+        activeContext = activeContext,
+        sharedAttachments = sharedAttachments,
+        nextSnapId = nextSnapId,
+        timeoutMs = timeoutMs,
+    )
 }
 
 /** Transport seam for live Phone Use HUD control state and notification digest reads. */
@@ -63,78 +81,136 @@ interface OverlayHudTransport {
  * transaction framing for `/api/chat`, `/api/alpha/control/{state,lease,stop}`,
  * and read-only `/api/notifications`.
  */
-class AlphaOverlayAgentClient(
-    context: Context,
+class AlphaOverlayAgentClient internal constructor(
+    private val appContext: Context?,
+    private val binderTransport: BinderTransport,
 ) : OverlayChatTransport, OverlayHudTransport {
-    private val appContext: Context = context.applicationContext
+    constructor(context: Context) : this(
+        appContext = context.applicationContext,
+        binderTransport = AndroidBinderTransport(context.applicationContext),
+    )
+
+    internal interface BinderTransport {
+        fun bindService(connection: ServiceConnection): Boolean
+        fun unbindService(connection: ServiceConnection)
+        fun sendRequest(
+            broker: IBinder,
+            frame: AlphaOverlayBrokerProtocol.BrokerRequestFrame,
+            onResponse: (BinderHttpResponse) -> Unit,
+        ): Boolean
+        fun sendAbort(broker: IBinder, callId: String)
+    }
+
+    private val bindLock = Any()
     private val bound = AtomicBoolean(false)
+    private val wantsBinding = AtomicBoolean(false)
     @Volatile
     private var remoteBroker: IBinder? = null
+    @Volatile
+    private var cachedConversationId: String? = null
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            remoteBroker = service
-            _connected.value = service != null
+            synchronized(bindLock) {
+                if (bound.get() && service != null) {
+                    remoteBroker = service
+                    _connected.value = true
+                } else {
+                    remoteBroker = null
+                    _connected.value = false
+                }
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            remoteBroker = null
-            _connected.value = false
+            synchronized(bindLock) {
+                remoteBroker = null
+                cachedConversationId = null
+                _connected.value = false
+            }
         }
 
         override fun onBindingDied(name: ComponentName?) {
-            remoteBroker = null
-            _connected.value = false
+            releaseDeadBinding()
         }
 
         override fun onNullBinding(name: ComponentName?) {
+            releaseDeadBinding()
+        }
+    }
+
+    private fun releaseDeadBinding() {
+        synchronized(bindLock) {
+            if (bound.compareAndSet(true, false)) {
+                try {
+                    binderTransport.unbindService(connection)
+                } catch (_: IllegalArgumentException) {
+                } catch (_: RuntimeException) {
+                }
+            }
             remoteBroker = null
+            cachedConversationId = null
             _connected.value = false
+        }
+    }
+
+    private fun recoverDeadBinding(deadBroker: IBinder) {
+        val shouldRebind: Boolean
+        synchronized(bindLock) {
+            if (remoteBroker !== deadBroker) return
+            if (bound.compareAndSet(true, false)) {
+                try {
+                    binderTransport.unbindService(connection)
+                } catch (_: IllegalArgumentException) {
+                } catch (_: RuntimeException) {
+                }
+            }
+            remoteBroker = null
+            cachedConversationId = null
+            _connected.value = false
+            shouldRebind = wantsBinding.get()
+        }
+        if (shouldRebind) {
+            bind()
         }
     }
 
     /** Attempts to bind to the resident `IAlphaAgentBroker` service; silent no-op if unavailable. */
     fun bind(): Boolean {
-        if (!bound.compareAndSet(false, true)) {
-            return _connected.value
-        }
-        val intent = Intent(AlphaOverlayBrokerProtocol.ACTION_AGENT_BROKER).apply {
-            setPackage(AlphaOverlayBrokerProtocol.CORE_PACKAGE)
-        }
-        return try {
-            val ok = appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-            if (!ok) {
-                bound.set(false)
-                _connected.value = false
+        synchronized(bindLock) {
+            wantsBinding.set(true)
+            if (!bound.compareAndSet(false, true)) {
+                return _connected.value
             }
-            ok
-        } catch (_: SecurityException) {
-            bound.set(false)
-            _connected.value = false
-            false
-        } catch (_: RuntimeException) {
-            bound.set(false)
-            _connected.value = false
-            false
+            return try {
+                val ok = binderTransport.bindService(connection)
+                if (!ok) {
+                    bound.set(false)
+                    remoteBroker = null
+                    _connected.value = false
+                }
+                ok
+            } catch (_: SecurityException) {
+                bound.set(false)
+                remoteBroker = null
+                _connected.value = false
+                false
+            } catch (_: RuntimeException) {
+                bound.set(false)
+                remoteBroker = null
+                _connected.value = false
+                false
+            }
         }
     }
 
     /** Unbinds cleanly when the overlay Activity stops. */
     fun unbind() {
-        if (bound.compareAndSet(true, false)) {
-            try {
-                appContext.unbindService(connection)
-            } catch (_: IllegalArgumentException) {
-                // Already unbound by system.
-            } catch (_: RuntimeException) {
-                // Best-effort cleanup.
-            }
-        }
-        remoteBroker = null
-        _connected.value = false
+        wantsBinding.set(false)
+        releaseDeadBinding()
     }
 
     /** Polls `GET /api/alpha/control/state` over Binder; returns null when broker is absent. */
@@ -222,11 +298,27 @@ class AlphaOverlayAgentClient(
         return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Accepted(snapshot)
     }
 
-    /** Dispatches a live `POST /api/chat` request over `IAlphaAgentBroker`; never fakes replies. */
+    /** Dispatches a live Ask Alpha turn over `IAlphaAgentBroker`, unified with Photos-to-Chat `/api/conversations/{id}/messages`. */
     override suspend fun sendChat(
         prompt: String,
         activeContext: ActiveAppContext?,
         sharedAttachments: List<String>,
+        nextSnapId: Int,
+        timeoutMs: Long,
+    ): AlphaOverlayBrokerProtocol.BrokerChatOutcome = sendChat(
+        prompt = prompt,
+        activeContext = activeContext,
+        sharedAttachments = sharedAttachments,
+        images = emptyList(),
+        nextSnapId = nextSnapId,
+        timeoutMs = timeoutMs,
+    )
+
+    override suspend fun sendChat(
+        prompt: String,
+        activeContext: ActiveAppContext?,
+        sharedAttachments: List<String>,
+        images: List<AlphaOverlayBrokerProtocol.OverlayImageAttachment>,
         nextSnapId: Int,
         timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
@@ -235,16 +327,117 @@ class AlphaOverlayAgentClient(
                 "Alpha Core is not connected. Open Alpha Phone to chat.",
             )
         }
+        val conversationOutcome = trySendViaConversations(
+            prompt = prompt,
+            activeContext = activeContext,
+            sharedAttachments = sharedAttachments,
+            images = images,
+            nextSnapId = nextSnapId,
+            timeoutMs = timeoutMs,
+        )
+        if (conversationOutcome != null) {
+            return conversationOutcome
+        }
         val frame = AlphaOverlayBrokerProtocol.buildChatRequest(
             callId = nextCallId("chat"),
             prompt = prompt,
             activeContext = activeContext,
             sharedAttachments = sharedAttachments,
+            images = images,
         )
         val response = executeRequest(frame, timeoutMs)
             ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
                 "Alpha Core did not respond before timing out.",
             )
+        return toBrokerChatOutcome(response, nextSnapId)
+    }
+
+    private suspend fun trySendViaConversations(
+        prompt: String,
+        activeContext: ActiveAppContext?,
+        sharedAttachments: List<String>,
+        images: List<AlphaOverlayBrokerProtocol.OverlayImageAttachment>,
+        nextSnapId: Int,
+        timeoutMs: Long,
+    ): AlphaOverlayBrokerProtocol.BrokerChatOutcome? {
+        val convId = resolveConversationId(minOf(timeoutMs, DEFAULT_TIMEOUT_MS)) ?: return null
+        val frame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
+            callId = nextCallId("msg"),
+            conversationId = convId,
+            prompt = prompt,
+            activeContext = activeContext,
+            images = images,
+            sharedAttachments = sharedAttachments,
+        )
+        var response = executeRequest(frame, timeoutMs)
+            ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
+                "Alpha Core did not respond before timing out.",
+            )
+        if (isLegacyRouteUnsupported(response)) {
+            cachedConversationId = null
+            if (response.status == 404) {
+                val refreshed = resolveConversationId(minOf(timeoutMs, DEFAULT_TIMEOUT_MS), forceRefresh = true)
+                if (refreshed != null && refreshed != convId) {
+                    val retryFrame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
+                        callId = nextCallId("msg"),
+                        conversationId = refreshed,
+                        prompt = prompt,
+                        activeContext = activeContext,
+                        images = images,
+                        sharedAttachments = sharedAttachments,
+                    )
+                    response = executeRequest(retryFrame, timeoutMs)
+                        ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
+                            "Alpha Core did not respond before timing out.",
+                        )
+                    if (!isLegacyRouteUnsupported(response)) {
+                        return toBrokerChatOutcome(response, nextSnapId)
+                    }
+                }
+            }
+            return null
+        }
+        return toBrokerChatOutcome(response, nextSnapId)
+    }
+
+    private suspend fun resolveConversationId(timeoutMs: Long, forceRefresh: Boolean = false): String? {
+        if (!forceRefresh) {
+            cachedConversationId?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        val listResp = executeRequest(
+            AlphaOverlayBrokerProtocol.buildConversationListRequest(nextCallId("conv-list")),
+            timeoutMs,
+        ) ?: return null
+        if (isLegacyRouteUnsupported(listResp) || listResp.errorCode != null || listResp.status !in 200..299) {
+            return null
+        }
+        AlphaOverlayBrokerProtocol.parseConversationId(listResp.bodyUtf8)?.let { existing ->
+            cachedConversationId = existing
+            return existing
+        }
+        val createResp = executeRequest(
+            AlphaOverlayBrokerProtocol.buildConversationCreateRequest(nextCallId("conv-new")),
+            timeoutMs,
+        ) ?: return null
+        if (createResp.errorCode != null || createResp.status !in 200..299) {
+            return null
+        }
+        val created = AlphaOverlayBrokerProtocol.parseConversationId(createResp.bodyUtf8)
+        if (!created.isNullOrBlank()) {
+            cachedConversationId = created
+        }
+        return created
+    }
+
+    private fun isLegacyRouteUnsupported(response: BinderHttpResponse): Boolean {
+        val code = response.errorCode.orEmpty().uppercase()
+        return response.status == 404 || response.status == 405 || code == "ROUTE_REFUSED" || code == "ROUTEREFUSED"
+    }
+
+    private fun toBrokerChatOutcome(
+        response: BinderHttpResponse,
+        nextSnapId: Int,
+    ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
         if (response.errorCode != null) {
             val detail = AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(
                 errorCode = response.errorCode,
@@ -319,152 +512,293 @@ class AlphaOverlayAgentClient(
 
     /** Resolves a human-readable app label from Android's real `PackageManager`. */
     fun resolveInstalledAppLabel(packageName: String): String? {
+        val ctx = appContext ?: return null
         if (packageName.isBlank()) return null
         return runCatching {
-            val pm = appContext.packageManager
+            val pm = ctx.packageManager
             val info = pm.getApplicationInfo(packageName, 0)
             pm.getApplicationLabel(info)?.toString()?.takeIf { it.isNotBlank() }
         }.getOrNull()
     }
 
     private fun isDeviceLocked(): Boolean = runCatching {
-        val km = appContext.getSystemService(KeyguardManager::class.java)
-        km?.isDeviceLocked == true
-    }.getOrDefault(false)
+        val km = appContext?.getSystemService(KeyguardManager::class.java)
+        resolveDeviceLocked(km?.isKeyguardLocked, km?.isDeviceLocked)
+    }.getOrDefault(true)
 
     private fun isUserUnlocked(): Boolean = runCatching {
-        val um = appContext.getSystemService(UserManager::class.java)
-        um?.isUserUnlocked != false
-    }.getOrDefault(true)
+        val um = appContext?.getSystemService(UserManager::class.java)
+        resolveUserUnlocked(um?.isUserUnlocked)
+    }.getOrDefault(false)
 
     private suspend fun executeRequest(
         frame: AlphaOverlayBrokerProtocol.BrokerRequestFrame,
         timeoutMs: Long,
     ): BinderHttpResponse? = withContext(Dispatchers.IO) {
         val broker = remoteBroker ?: return@withContext null
-        val deferred = CompletableDeferred<BinderHttpResponse?>()
-
-        val callback = object : Binder() {
-            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-                return when (code) {
-                    INTERFACE_TRANSACTION -> {
-                        reply?.writeString(AlphaOverlayBrokerProtocol.REQUEST_CALLBACK_DESCRIPTOR)
-                        true
-                    }
-                    AlphaOverlayBrokerProtocol.CALLBACK_ON_RESPONSE -> {
-                        data.enforceInterface(AlphaOverlayBrokerProtocol.REQUEST_CALLBACK_DESCRIPTOR)
-                        data.readString() // callId
-                        val status = data.readInt()
-                        val inlineBytes = data.createByteArray()
-                        val pfd = if (data.readInt() != 0) {
-                            ParcelFileDescriptor.CREATOR.createFromParcel(data)
-                        } else {
-                            null
-                        }
-                        val bodyBytes = readResponseBytes(inlineBytes, pfd)
-                        deferred.complete(
-                            BinderHttpResponse(
-                                status = status,
-                                bodyUtf8 = bodyBytes.toString(StandardCharsets.UTF_8),
-                            ),
-                        )
-                        true
-                    }
-                    AlphaOverlayBrokerProtocol.CALLBACK_ON_ERROR -> {
-                        data.enforceInterface(AlphaOverlayBrokerProtocol.REQUEST_CALLBACK_DESCRIPTOR)
-                        data.readString()
-                        val failCode = data.readString().orEmpty()
-                        val message = data.readString().orEmpty()
-                        deferred.complete(
-                            BinderHttpResponse(
-                                status = 500,
-                                bodyUtf8 = "",
-                                errorCode = failCode.ifBlank { "BROKER_ERROR" },
-                                errorMessage = message,
-                            ),
-                        )
-                        true
-                    }
-                    else -> super.onTransact(code, data, reply, flags)
-                }
-            }
+        if (!broker.isBinderAlive) {
+            recoverDeadBinding(broker)
+            return@withContext null
         }
-
-        val data = Parcel.obtain()
-        val reply = Parcel.obtain()
-        try {
-            data.writeInterfaceToken(AlphaOverlayBrokerProtocol.BROKER_DESCRIPTOR)
-            data.writeString(frame.callId)
-            data.writeString(frame.method)
-            data.writeString(frame.path)
-            data.writeByteArray(frame.inlineBody)
-            data.writeInt(0) // bodyFd = null (inline payload)
-            data.writeString(frame.headersJson)
-            data.writeStrongBinder(callback)
-
-            val transacted = broker.transact(
-                AlphaOverlayBrokerProtocol.TRANSACTION_REQUEST,
-                data,
-                reply,
-                0,
+        val payload = frame.inlineBody
+        if (payload != null && payload.size > AlphaOverlayBrokerProtocol.MAX_PFD_BODY_BYTES) {
+            return@withContext BinderHttpResponse(
+                status = 413,
+                bodyUtf8 = "",
+                errorCode = "TOO_LARGE",
+                errorMessage = "Request payload exceeded Binder transfer limit.",
             )
+        }
+        val deferred = CompletableDeferred<BinderHttpResponse?>()
+        try {
+            val transacted = binderTransport.sendRequest(broker, frame) { response ->
+                deferred.complete(response)
+            }
             if (!transacted) {
                 return@withContext null
             }
-            reply.readException()
+        } catch (_: DeadObjectException) {
+            recoverDeadBinding(broker)
+            return@withContext null
         } catch (_: RemoteException) {
             return@withContext null
         } catch (_: SecurityException) {
             return@withContext null
+        } catch (_: java.io.IOException) {
+            return@withContext null
         } catch (_: RuntimeException) {
             return@withContext null
-        } finally {
-            data.recycle()
-            reply.recycle()
         }
 
-        withTimeoutOrNull(timeoutMs) { deferred.await() }
+        val response = try {
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+        } catch (cancelled: CancellationException) {
+            if (!deferred.isCompleted) {
+                abortQuietly(broker, frame.callId)
+            }
+            throw cancelled
+        }
+        if (response == null && !deferred.isCompleted) {
+            abortQuietly(broker, frame.callId)
+        }
+        response
     }
 
-    private fun readResponseBytes(
-        inlineBytes: ByteArray?,
-        pfd: ParcelFileDescriptor?,
-    ): ByteArray {
-        if (pfd != null) {
-            return try {
-                ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buf = ByteArray(4096)
-                    var total = 0
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        total += read
-                        if (total > MAX_READ_BYTES) break
-                        out.write(buf, 0, read)
-                    }
-                    out.toByteArray()
-                }
-            } catch (_: Exception) {
-                inlineBytes ?: ByteArray(0)
-            }
+    private fun abortQuietly(broker: IBinder, callId: String) {
+        if (callId.isBlank() || !broker.isBinderAlive) return
+        try {
+            binderTransport.sendAbort(broker, callId)
+        } catch (_: DeadObjectException) {
+            recoverDeadBinding(broker)
+        } catch (_: RemoteException) {
+        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
         }
-        return inlineBytes ?: ByteArray(0)
     }
 
     private fun nextCallId(prefix: String): String =
         "overlay-$prefix-${UUID.randomUUID().toString().take(8)}"
 
-    private data class BinderHttpResponse(
+    internal data class BinderHttpResponse(
         val status: Int,
         val bodyUtf8: String,
         val errorCode: String? = null,
         val errorMessage: String? = null,
     )
 
+    internal sealed interface ResponsePayload {
+        data class Data(val bytes: ByteArray) : ResponsePayload
+        data object TooLarge : ResponsePayload
+    }
+
+    private class AndroidBinderTransport(
+        private val appContext: Context,
+    ) : BinderTransport {
+        override fun bindService(connection: ServiceConnection): Boolean {
+            val intent = Intent(AlphaOverlayBrokerProtocol.ACTION_AGENT_BROKER).apply {
+                setPackage(AlphaOverlayBrokerProtocol.CORE_PACKAGE)
+            }
+            return appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        }
+
+        override fun unbindService(connection: ServiceConnection) {
+            appContext.unbindService(connection)
+        }
+
+        override fun sendRequest(
+            broker: IBinder,
+            frame: AlphaOverlayBrokerProtocol.BrokerRequestFrame,
+            onResponse: (BinderHttpResponse) -> Unit,
+        ): Boolean {
+            val callback = object : Binder() {
+                override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                    return when (code) {
+                        INTERFACE_TRANSACTION -> {
+                            reply?.writeString(AlphaOverlayBrokerProtocol.REQUEST_CALLBACK_DESCRIPTOR)
+                            true
+                        }
+                        AlphaOverlayBrokerProtocol.CALLBACK_ON_RESPONSE -> {
+                            data.enforceInterface(AlphaOverlayBrokerProtocol.REQUEST_CALLBACK_DESCRIPTOR)
+                            data.readString()
+                            val status = data.readInt()
+                            val inlineBytes = data.createByteArray()
+                            val pfd = if (data.readInt() != 0) {
+                                ParcelFileDescriptor.CREATOR.createFromParcel(data)
+                            } else {
+                                null
+                            }
+                            onResponse(buildCallbackResponse(status, readResponsePayload(inlineBytes, pfd)))
+                            true
+                        }
+                        AlphaOverlayBrokerProtocol.CALLBACK_ON_ERROR -> {
+                            data.enforceInterface(AlphaOverlayBrokerProtocol.REQUEST_CALLBACK_DESCRIPTOR)
+                            data.readString()
+                            val failCode = data.readString().orEmpty()
+                            val message = data.readString().orEmpty()
+                            onResponse(
+                                BinderHttpResponse(
+                                    status = 500,
+                                    bodyUtf8 = "",
+                                    errorCode = failCode.ifBlank { "BROKER_ERROR" },
+                                    errorMessage = message,
+                                ),
+                            )
+                            true
+                        }
+                        else -> super.onTransact(code, data, reply, flags)
+                    }
+                }
+            }
+
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            var bodyPipeReadEnd: ParcelFileDescriptor? = null
+            try {
+                val payload = frame.inlineBody
+                data.writeInterfaceToken(AlphaOverlayBrokerProtocol.BROKER_DESCRIPTOR)
+                data.writeString(frame.callId)
+                data.writeString(frame.method)
+                data.writeString(frame.path)
+                if (payload != null && payload.size > AlphaOverlayBrokerProtocol.INLINE_BODY_LIMIT_BYTES) {
+                    val pipe = ParcelFileDescriptor.createPipe()
+                    bodyPipeReadEnd = pipe[0]
+                    val writeEnd = pipe[1]
+                    try {
+                        Thread(
+                            {
+                                runCatching {
+                                    ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { out ->
+                                        out.write(payload)
+                                        out.flush()
+                                    }
+                                }
+                            },
+                            "AlphaOverlayBinderPfdWriter",
+                        ).apply { isDaemon = true }.start()
+                    } catch (t: Throwable) {
+                        runCatching { writeEnd.close() }
+                        throw t
+                    }
+                    data.writeByteArray(null)
+                    data.writeInt(1)
+                    bodyPipeReadEnd.writeToParcel(data, 0)
+                } else {
+                    data.writeByteArray(payload)
+                    data.writeInt(0)
+                }
+                data.writeString(frame.headersJson)
+                data.writeStrongBinder(callback)
+
+                val transacted = broker.transact(
+                    AlphaOverlayBrokerProtocol.TRANSACTION_REQUEST,
+                    data,
+                    reply,
+                    0,
+                )
+                if (!transacted) return false
+                reply.readException()
+                return true
+            } finally {
+                runCatching { bodyPipeReadEnd?.close() }
+                data.recycle()
+                reply.recycle()
+            }
+        }
+
+        override fun sendAbort(broker: IBinder, callId: String) {
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(AlphaOverlayBrokerProtocol.BROKER_DESCRIPTOR)
+                data.writeString(callId)
+                broker.transact(AlphaOverlayBrokerProtocol.TRANSACTION_ABORT, data, reply, 0)
+                reply.readException()
+            } finally {
+                data.recycle()
+                reply.recycle()
+            }
+        }
+    }
+
     companion object {
         const val DEFAULT_TIMEOUT_MS: Long = AlphaOverlayBrokerProtocol.DEFAULT_TIMEOUT_MS
         const val CHAT_TIMEOUT_MS: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS
-        private const val MAX_READ_BYTES: Int = 512 * 1024
+        internal const val MAX_READ_BYTES: Int = 512 * 1024
+
+        internal fun readResponsePayload(
+            inlineBytes: ByteArray?,
+            pfd: ParcelFileDescriptor?,
+        ): ResponsePayload {
+            if (pfd != null) {
+                return try {
+                    ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                        readBoundedStream(input, MAX_READ_BYTES)
+                    }
+                } catch (_: Exception) {
+                    ResponsePayload.Data(inlineBytes ?: ByteArray(0))
+                }
+            }
+            return ResponsePayload.Data(inlineBytes ?: ByteArray(0))
+        }
+
+        internal fun readBoundedStream(
+            input: InputStream,
+            maxBytes: Int = MAX_READ_BYTES,
+        ): ResponsePayload {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) return ResponsePayload.TooLarge
+                out.write(buf, 0, read)
+            }
+            return ResponsePayload.Data(out.toByteArray())
+        }
+
+        internal fun buildCallbackResponse(
+            status: Int,
+            payload: ResponsePayload,
+        ): BinderHttpResponse = when (payload) {
+            is ResponsePayload.TooLarge -> BinderHttpResponse(
+                status = 413,
+                bodyUtf8 = "",
+                errorCode = "TOO_LARGE",
+                errorMessage = "Response payload exceeded Binder transfer limit.",
+            )
+            is ResponsePayload.Data -> BinderHttpResponse(
+                status = status,
+                bodyUtf8 = payload.bytes.toString(StandardCharsets.UTF_8),
+            )
+        }
+
+        internal fun resolveDeviceLocked(keyguardLocked: Boolean?, deviceLocked: Boolean?): Boolean {
+            if (keyguardLocked == null && deviceLocked == null) return true
+            return keyguardLocked == true || deviceLocked == true
+        }
+
+        internal fun resolveUserUnlocked(userUnlocked: Boolean?): Boolean = userUnlocked == true
     }
 }

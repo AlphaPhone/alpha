@@ -1,14 +1,21 @@
 package ai.alphacompute.nativeapp.notes
 
+import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AntiSlopGuard
+import ai.alphacompute.nativeapp.common.ipc.AssistantAgentReply
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
+import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -183,15 +190,15 @@ class NotesLogicTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun namedActionsWorkOnlyOnTheCurrentNotesListAndOnlyOnce() {
+    fun namedActionsWorkOnlyOnTheCurrentNotesListAndOnlyOnce() = runTest {
         val store = createStore(initialSeedNotes = fixtureNotes())
         val assistant = Any()
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
         val frames = NotesScreenFrames()
         fun frame() = frames.capture(store.uiState.value, emptySet())
         fun offer() = actions.offer(assistant, frame())
-        fun perform(caller: Any, id: String, input: ScreenInput) =
-            actions.perform(caller, frame(), id, input)
+        suspend fun perform(caller: Any, id: String, input: ScreenInput) =
+            requireNotNull(actions.perform(caller, frame(), id, input))
         fun ScreenActions.Offer.target(role: String) = targets.single { it.role == role }
         val list = requireNotNull(offer())
         assertEquals(list, offer())
@@ -235,7 +242,7 @@ class NotesLogicTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun editorControlsKeepTheCurrentVisibleNoteAndUseItsAutosave() {
+    fun editorControlsKeepTheCurrentVisibleNoteAndUseItsAutosave() = runTest {
         val persistence = InMemoryNotesPersistence()
         val store = createStore(persistence)
         val assistant = Any()
@@ -244,7 +251,7 @@ class NotesLogicTest {
         var placed: Set<NotesScreenControl> = setOf(NotesScreenControl.NEW_NOTE)
         fun frame() = frames.capture(store.uiState.value, placed)
         fun offer() = actions.offer(assistant, frame())
-        fun perform(action: String, input: ScreenInput) = actions.perform(assistant, frame(), action, input)
+        suspend fun perform(action: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, frame(), action, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
 
         val list = requireNotNull(offer())
@@ -348,7 +355,7 @@ class NotesLogicTest {
 
         store.appendAnalysisToNote("note-packing")
         assertNull(store.uiState.value.alphaAnalysis)
-        assertFalse(actions.perform(assistant, frame(), beforeAnalysis.targets.single().id, ScreenInput.Press))
+        assertEquals(false, actions.perform(assistant, frame(), beforeAnalysis.targets.single().id, ScreenInput.Press))
         val updated = store.uiState.value.notes.first { it.id == "note-packing" }
         assertTrue(updated.body.contains("3 flight items left"))
     }
@@ -431,5 +438,204 @@ class NotesLogicTest {
         )
         assertFalse(NotesAgentOpenHandler.apply(store, openMissing))
         assertEquals(false to "NotFound", replies.last())
+    }
+
+    @Test
+    fun shareFormatterFormatsTitleBodyAndChecklistMarkers() {
+        val note = NoteEntry(
+            id = "n-share",
+            title = "Trip Prep",
+            body = "Leave by 6 AM.",
+            checklist = listOf(
+                ChecklistItem("i1", "Passport", checked = true),
+                ChecklistItem("i2", "Charger", checked = false),
+                ChecklistItem("i3", "   ", checked = false),
+            ),
+            updatedEpochSec = 10L,
+            editedLabel = "Now",
+        )
+        assertEquals(
+            "Trip Prep\n\nLeave by 6 AM.\n\n[x] Passport\n[ ] Charger",
+            NotesShareFormatter.format(note),
+        )
+    }
+
+    @Test
+    fun deleteSupportsSingleStepUndoAndClearCompletedPersistsCleanly() {
+        val persistence = InMemoryNotesPersistence()
+        val store = createStore(persistence = persistence, initialSeedNotes = fixtureNotes())
+        val initialCount = store.uiState.value.notes.size
+
+        store.deleteNote("note-groceries")
+        assertEquals(initialCount - 1, store.uiState.value.notes.size)
+        assertNull(store.uiState.value.notes.firstOrNull { it.id == "note-groceries" })
+        assertEquals("note-groceries", store.uiState.value.recentlyDeletedNote?.id)
+        assertFalse(persistence.loadAll().any { it.id == "note-groceries" })
+
+        store.undoDelete()
+        assertEquals(initialCount, store.uiState.value.notes.size)
+        assertNull(store.uiState.value.recentlyDeletedNote)
+        assertTrue(persistence.loadAll().any { it.id == "note-groceries" })
+
+        store.clearCompletedChecklistItems("note-groceries")
+        val cleaned = store.uiState.value.notes.first { it.id == "note-groceries" }
+        assertTrue(cleaned.checkedItems.isEmpty())
+        assertEquals(4, cleaned.uncheckedItems.size)
+        val persisted = persistence.loadAll().first { it.id == "note-groceries" }
+        assertTrue(persisted.checkedItems.isEmpty())
+        assertEquals(4, persisted.uncheckedItems.size)
+    }
+
+    @Test
+    fun closingBlankChecklistNoteDiscardsEmptyNoteAndAskAlphaFailureResetsLoading() = runTest {
+        val persistence = InMemoryNotesPersistence()
+        val throwingTransport = object : AlphaAgentTransport {
+            override val connectionState: StateFlow<AgentConnectionState> =
+                MutableStateFlow(AgentConnectionState())
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun refreshRuntimeStatus() = Unit
+            override suspend fun sendAssistantPrompt(prompt: String, threadId: String?): AssistantAgentReply {
+                throw IllegalStateException("unavailable")
+            }
+            override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? = null
+            override suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis {
+                throw IllegalStateException("broker failure")
+            }
+        }
+        val store = NotesStore(throwingTransport, persistence, initialSeedNotes = fixtureNotes())
+
+        val blankChecklistId = store.createNote()
+        store.addToChecklist(blankChecklistId)
+        assertEquals(1, store.uiState.value.editingNote!!.checklist.size)
+        store.closeEditor()
+        assertNull(store.uiState.value.notes.firstOrNull { it.id == blankChecklistId })
+        assertFalse(persistence.loadAll().any { it.id == blankChecklistId })
+
+        store.openNote("note-packing")
+        store.askAlphaAboutNote("note-packing")
+        assertFalse(store.uiState.value.isAskingAlpha)
+        assertNull(store.uiState.value.alphaAnalysis)
+    }
+
+    @Test
+    fun notesIntentParserHandlesCreateNoteRoleIntentStylusExtraAndShareText() {
+        val bareCreateNote = requireNotNull(
+            NotesIntentParser.parse(
+                action = NotesIntentParser.ACTION_CREATE_NOTE,
+                mimeType = null,
+                subjectExtra = null,
+                textExtra = null,
+                createTitleExtra = null,
+                createBodyExtra = null,
+                useStylusMode = true,
+            ),
+        )
+        assertEquals("", bareCreateNote.title)
+        assertEquals("", bareCreateNote.body)
+        assertTrue(bareCreateNote.openInEditor)
+        assertTrue(bareCreateNote.useStylusMode)
+
+        val prefilledCreateNote = requireNotNull(
+            NotesIntentParser.parse(
+                action = NotesIntentParser.ACTION_CREATE_NOTE,
+                mimeType = "text/plain",
+                subjectExtra = "Quick Idea",
+                textExtra = "Sketch widget layout",
+                createTitleExtra = null,
+                createBodyExtra = null,
+                useStylusMode = false,
+            ),
+        )
+        assertEquals("Quick Idea", prefilledCreateNote.title)
+        assertEquals("Sketch widget layout", prefilledCreateNote.body)
+        assertTrue(prefilledCreateNote.openInEditor)
+        assertFalse(prefilledCreateNote.useStylusMode)
+
+        val store = createStore()
+        val createdId = store.createNote(
+            initialTitle = prefilledCreateNote.title,
+            initialBody = prefilledCreateNote.body,
+            openInEditor = prefilledCreateNote.openInEditor,
+        )
+        assertEquals(createdId, store.uiState.value.editingNoteId)
+        assertEquals("Quick Idea", store.uiState.value.editingNote?.title)
+        assertEquals("Sketch widget layout", store.uiState.value.editingNote?.body)
+
+        val plainShare = requireNotNull(
+            NotesIntentParser.parse(
+                action = NotesIntentParser.ACTION_SEND,
+                mimeType = "text/plain",
+                subjectExtra = "Excerpt",
+                textExtra = "Body line",
+                createTitleExtra = null,
+                createBodyExtra = null,
+            ),
+        )
+        assertEquals("Excerpt", plainShare.title)
+        assertEquals("Body line", plainShare.body)
+        assertTrue(plainShare.openInEditor)
+
+        val backgroundCreate = requireNotNull(
+            NotesIntentParser.parse(
+                action = "android.intent.action.MAIN",
+                mimeType = null,
+                subjectExtra = null,
+                textExtra = null,
+                createTitleExtra = "Saved",
+                createBodyExtra = "Quietly",
+            ),
+        )
+        assertEquals("Saved", backgroundCreate.title)
+        assertEquals("Quietly", backgroundCreate.body)
+        assertFalse(backgroundCreate.openInEditor)
+
+        assertNull(
+            NotesIntentParser.parse(
+                action = "android.intent.action.MAIN",
+                mimeType = null,
+                subjectExtra = null,
+                textExtra = null,
+                createTitleExtra = null,
+                createBodyExtra = null,
+            ),
+        )
+
+        val parameterizedShare = requireNotNull(
+            NotesIntentParser.parse(
+                action = NotesIntentParser.ACTION_SEND,
+                mimeType = "TEXT/PLAIN; charset=utf-8",
+                subjectExtra = "Charset Note",
+                textExtra = "Shared from browser",
+                createTitleExtra = null,
+                createBodyExtra = null,
+            ),
+        )
+        assertEquals("Charset Note", parameterizedShare.title)
+        assertEquals("Shared from browser", parameterizedShare.body)
+        assertTrue(parameterizedShare.openInEditor)
+
+        assertNull(
+            NotesIntentParser.parse(
+                action = NotesIntentParser.ACTION_SEND,
+                mimeType = "image/png",
+                subjectExtra = "Image",
+                textExtra = "Ignored",
+                createTitleExtra = null,
+                createBodyExtra = null,
+            ),
+        )
+    }
+
+    @Test
+    fun checklistSerializerRoundTripsBracesEscapedQuotesAndLiteralCheckedText() {
+        val items = listOf(
+            ChecklistItem(id = "c1", text = "Fix {api} JSON {\"checked\":true}", checked = false),
+            ChecklistItem(id = "c2", text = "Ship [v2] release with } brace", checked = true),
+            ChecklistItem(id = "c3", text = "", checked = true),
+        )
+        val encoded = NotesDbSchema.serializeChecklist(items)
+        val decoded = NotesDbSchema.deserializeChecklist(encoded)
+        assertEquals(items, decoded)
     }
 }

@@ -6,7 +6,7 @@ import { Machine as Notes } from "../../gen/app__notes.effect.vibe"
 import { Machine as Editor } from "../../gen/app__notes__editor.effect.vibe"
 import { Attempts, type SentBy } from "../runtime/index.vibe"
 import { type Job, answer, reacting, run, started, together, untimed } from "../runtime/index.vibe"
-import { NoteContent, audioIdOf, numberOf } from "./content.vibe"
+import { NoteContent, audioIdOf, numberOf, readLoaded } from "./content.vibe"
 import { ownerAt } from "../platform/index.vibe"
 import { NoteStore } from "../platform/index.vibe"
 import { NoteDevice } from "../platform/index.vibe"
@@ -40,6 +40,12 @@ effect function listed(owner: number, ticket: number): Trash.Event!!(Agent | Not
     recording: audioIdOf(note) === "" ? 0 : numberOf("recording", audioIdOf(note)),
   })).filter((entry) => Number.isSafeInteger(entry.at) && entry.at > 0)
   return { type: "listed", ticket, ok: true, entries }
+}
+
+/** Waits for the read that opened Recently deleted, or for that visit to leave. */
+export effect function trashReadLoaded(request: Extract<Trash.Effect, { readonly tag: "Lists" }>): boolean!!(Trash.Machine) {
+  const machine = try Trash.Machine
+  return try readLoaded(machine, (state) => state.showing && state.owner === request.owner && state.read.ticket === request.ticket)
 }
 
 effect function action(fx: Extract<Trash.Effect, { readonly tag: "Does" }>): Trash.Event!!(Agent | NoteStore | NoteContent) {
