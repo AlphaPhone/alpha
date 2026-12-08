@@ -163,8 +163,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         registerThemeObserver();
         followWindowInsets();
         registerBackDispatcher();
-        captureAgentIntent(getIntent());
-        captureViewIntent(getIntent());
+        if (savedInstanceState == null) {
+            captureAgentIntent(getIntent());
+            captureViewIntent(getIntent());
+        }
         logLaunchDiagnostics(getIntent());
     }
 
@@ -752,9 +754,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     private void captureAgentIntent(Intent intent) {
         if (intent == null || !AlphaIpcContract.ACTION_AGENT_OPEN.equals(intent.getAction())) return;
-        AlphaAgentOpenActivity.VerifiedOpen handoff = AlphaAgentOpenActivity.consumeHandoff(
-            intent.getStringExtra(AlphaAgentOpenActivity.EXTRA_INTERNAL_HANDOFF)
-        );
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        String handoffToken = intent.getStringExtra(AlphaAgentOpenActivity.EXTRA_INTERNAL_HANDOFF);
+        intent.removeExtra(AlphaAgentOpenActivity.EXTRA_INTERNAL_HANDOFF);
+        AlphaAgentOpenActivity.VerifiedOpen handoff = AlphaAgentOpenActivity.consumeHandoff(handoffToken);
         String uriString;
         String claimId;
         int ticket;

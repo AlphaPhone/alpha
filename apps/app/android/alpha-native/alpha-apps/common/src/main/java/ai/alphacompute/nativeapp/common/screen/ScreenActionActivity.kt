@@ -12,7 +12,9 @@ import android.os.CancellationSignal
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Consumer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -57,18 +59,31 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         cancellationSignal: CancellationSignal,
         resultListener: Consumer<Bundle>,
     ) {
-        lifecycleScope.launch {
+        val delivered = AtomicBoolean(false)
+        fun reply(status: String) {
+            if (delivered.compareAndSet(false, true)) {
+                resultListener.accept(Bundle().apply { putString("status", status) })
+            }
+        }
+        val job = lifecycleScope.launch {
             val caller = screenActionCaller(cancellationSignal)
             val state = if (caller == null) null else currentScreen()?.takeIf { it === rendered }
             val input = if (state == null) null else readScreenInput(arguments)
-            val applied = if (caller == null || state == null || input == null || cancellationSignal.isCanceled) false
-                else withTimeoutOrNull(3_000) { screenActions.perform(caller, state, actionId, input) }
-            val status = when {
-                applied == false -> "refused"
-                applied == true && screenActionCaller(cancellationSignal) === caller -> "applied"
-                else -> "unconfirmed"
+            val status = resolveDirectActionStatus(
+                canExecute = caller != null && state != null && input != null && !cancellationSignal.isCanceled,
+                stillAuthorized = { screenActionCaller(cancellationSignal) === caller },
+                execute = { screenActions.perform(caller!!, state!!, actionId, input!!) },
+            )
+            reply(status)
+        }
+        cancellationSignal.setOnCancelListener {
+            job.cancel()
+            reply("unconfirmed")
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                reply(if (cause is CancellationException) "unconfirmed" else "refused")
             }
-            resultListener.accept(Bundle().apply { putString("status", status) })
         }
     }
 
@@ -110,5 +125,26 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     private companion object {
         const val ALPHA_ASSISTANT_PACKAGE = "ai.alphacompute.alphaphone"
+    }
+}
+
+internal suspend fun resolveDirectActionStatus(
+    canExecute: Boolean,
+    stillAuthorized: () -> Boolean,
+    timeoutMs: Long = 3_000L,
+    execute: suspend () -> Boolean?,
+): String {
+    if (!canExecute) return "refused"
+    val applied = try {
+        withTimeoutOrNull(timeoutMs) { execute() }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        return "refused"
+    }
+    return when {
+        applied == false -> "refused"
+        applied == true && stillAuthorized() -> "applied"
+        else -> "unconfirmed"
     }
 }
