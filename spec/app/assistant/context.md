@@ -1094,16 +1094,16 @@ pure def lawUnsupportedPeerRefusesStructuredContextAttachment(hasMail: bool, has
 
 ### A turn carries bounded Telegram or Slack context only while that app is in front, authenticated, non-sensitive, allowed by Settings' privacy share, and taken by the peer
 
-Telegram and Slack each hand over at most the last 15 messages
+Telegram, Slack and Signal each hand over at most the last 15 messages
 (`messagingContextMessages`), 6000 characters of them in all
 (`messagingContextChars`), and non-secret draft metadata, stripped of every
 code, password, QR token, OAuth secret and session token. When the screen
 is sensitive, the session is not authenticated, the matching privacy share
-(`TelegramContext` or `SlackContext`) is off or unread, or another app is in
+(`TelegramContext`, `SlackContext` or `SignalContext`) is off or unread, or another app is in
 front, nothing of the chat leaves the phone.
 
 ```quint
-type MessagingApp = NoMessaging | OnTelegram | OnSlack
+type MessagingApp = NoMessaging | OnTelegram | OnSlack | OnSignal
 
 pure val messagingContextMessages = 15
 pure val messagingContextChars = 6000

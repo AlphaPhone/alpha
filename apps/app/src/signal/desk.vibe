@@ -1,0 +1,46 @@
+// spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"; spec/app/signal/index.md, "The chats show only while the agent says the account is linked, and linking shows otherwise"; spec/app/signal/index.md, "Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link"
+import { signalOffered, signalShowsChats } from "../../gen/app__signal.effect.vibe"
+import { type Agent, agentRoute } from "../platform/index.vibe"
+import { type Shelf, createShelf } from "../runtime/index.vibe"
+
+export type SignalProbeState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "absent" }
+  | { readonly kind: "unreachable" }
+  | { readonly kind: "linking" }
+  | { readonly kind: "linked" }
+
+function parseSignalProbe(status: number, body: unknown): SignalProbeState {
+  if (!signalOffered(status)) return { kind: "absent" }
+  if (status < 200 || status >= 300) return { kind: "unreachable" }
+  try {
+    const raw: unknown = typeof body === "string" ? JSON.parse(body) : body
+    if (typeof raw !== "object" || raw === null) return { kind: "linking" }
+    const parsed = raw as { readonly stage?: unknown; readonly connected?: unknown }
+    const stage = typeof parsed.stage === "string" ? parsed.stage : parsed.connected === true ? "Authenticated" : "WaitingForQr"
+    return { kind: signalShowsChats(stage) ? "linked" : "linking" }
+  } catch {
+    return { kind: "linking" }
+  }
+}
+
+/** Resident status probe for Signal while the first-party Signal screen is open. */
+export service SignalProbe {
+  readonly shown: Shelf<SignalProbeState>
+}
+
+/** Layer that probes the resident agent for Signal availability in the area's own scope. */
+export const signalProbeLayer: Layer.Layer<SignalProbe, never, Agent> = Layer.effect(
+  SignalProbe,
+  effect {
+    const shown = createShelf<SignalProbeState>({ kind: "loading" })
+    try Effect.forkScoped(effect {
+      const next = try Effect.match(agentRoute("GET", "/api/signal/account/status"), {
+        onFailure: (): SignalProbeState => ({ kind: "unreachable" }),
+        onSuccess: (reply): SignalProbeState => parseSignalProbe(reply.status, reply.body),
+      })
+      shown.set(next)
+    })
+    return { shown }
+  },
+)

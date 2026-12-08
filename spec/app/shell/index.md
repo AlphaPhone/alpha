@@ -27,7 +27,7 @@ to its end or stopped early. The shell also holds which window Android last
 put in front: Home's own, or an app's task.
 
 ```quint
-type View = Phone | Messages | Inbox | Telegram | Slack | Calendar | Clock | Reminders | Browser | Camera | Photos | Maps | Notes | Contacts | Files | Workflows | Wallet | Settings
+type View = Phone | Messages | Inbox | Telegram | Slack | Signal | Calendar | Clock | Reminders | Browser | Camera | Photos | Maps | Notes | Contacts | Files | Workflows | Wallet | Settings
 type Detent = Bar | Typing | Sheet | Full
 type TextAsk = NoTextAsk | TextAskVisit({ ticket: int, prior: Detent, closing: bool })
 type Front = HomeFront | AppFront({ view: View })

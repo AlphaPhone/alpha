@@ -7,9 +7,9 @@ import { SettingsPage, type SettingsPageProps } from "./SettingsPage.tsx";
 import { placed, type SettingsPageName, type SettingsPlaceProps } from "./vocabulary.ts";
 
 /** What Alpha may share with a chat turn or change: `Share` in spec/app/settings/preferences.md. */
-export type SettingsShare = "agent-location" | "browser-page" | "gmail-changes" | "calendar-edits" | "telegram-context" | "slack-context";
+export type SettingsShare = "agent-location" | "browser-page" | "gmail-changes" | "calendar-edits" | "telegram-context" | "slack-context" | "signal-context";
 
-const connectedShares: SettingsShare[] = ["gmail-changes", "calendar-edits", "telegram-context", "slack-context"];
+const connectedShares: SettingsShare[] = ["gmail-changes", "calendar-edits", "telegram-context", "slack-context", "signal-context"];
 
 export type SettingsPrivacyPageProps = SettingsPlaceProps & Pick<SettingsPageProps, "backLayer" | "backRef"> & {
   /** The phone can share its Android location. */

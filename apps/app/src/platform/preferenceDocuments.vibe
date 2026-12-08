@@ -40,7 +40,7 @@ export function choicesDocument(own: string | undefined, previous: string | unde
     shares: [
       ...on(was.value.agentLocationEnabled, "AgentLocation"), ...on(was.value.agentBrowserPageEnabled, "BrowserPage"),
       ...on(was.value.agentGmailChanges, "GmailChanges"), ...on(was.value.agentCalendarEdits, "CalendarEdits"),
-      ...on(undefined, "TelegramContext"), ...on(undefined, "SlackContext"),
+      ...on(undefined, "TelegramContext"), ...on(undefined, "SlackContext"), ...on(undefined, "SignalContext"),
     ],
   }
 }

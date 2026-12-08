@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import * as Cards from "../gen/app__home__cards.ts";
+import {
+  signalBridgeAdmits,
+  signalChatBehind,
+  signalNoticeOpens,
+  signalOffered,
+  signalProposalDispatches,
+  signalSearchGoesOut,
+  signalSearchWait,
+  signalShowsChats,
+} from "../gen/app__signal.ts";
+import { fromAreas, others } from "../src/home/cards.vibe";
+import { boundedMessagingContext, createMessagingBridge } from "../src/messaging/bridge.vibe";
+import { choicesDocument, fresh } from "../src/platform/preferenceDocuments.vibe";
+import { viewOrder } from "../src/shell/order.ts";
+import { viewHasHeader, views } from "../src/shell/views.tsx";
+
+describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"; spec/app/signal/index.md, "Story: Protect the local Signal bridge and agent send proposals"; spec/app/signal/index.md, "Story: Open Signal from its notice")', () => {
+  it('enforces Signal shell registration, bridge context privacy, Home card ordering, loopback auth, approval gating, and notice rules (spec/app/signal/index.md, "The chats show only while the agent says the account is linked, and linking shows otherwise"; spec/app/signal/index.md, "Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link"; spec/app/signal/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"; spec/app/signal/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"; spec/app/signal/index.md, "The Android Signal bridge admits a request only from loopback with the matching per-launch bearer token"; spec/app/signal/index.md, "An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal"; spec/app/signal/index.md, "A Signal notice opens its chat while the account is linked and the list holds the chat; any other opens the chats, above which the agent\'s proposal waits")', () => {
+    expect(viewOrder).toContain("Signal");
+    expect(views.Signal.label).toBe("Signal");
+    expect(viewHasHeader("Signal")).toBe(true);
+    expect(fresh.shares).toContain("SignalContext");
+    expect(choicesDocument(undefined, JSON.stringify({ askBeforeAgentActions: false }))?.shares).toContain("SignalContext");
+
+    const bridge = createMessagingBridge();
+    bridge.publishHomeCard("Signal", {
+      connected: true,
+      unread: 2,
+      mentions: 1,
+      rows: [{ title: "Sam", detail: "Ping" }],
+      current: true,
+    });
+    const told = others(fromAreas.snapshot(), false, bridge.snapshot().cards.Telegram, bridge.snapshot().cards.Slack, bridge.snapshot().cards.Signal);
+    expect(Cards.row(Cards.initial, 0, told)).toEqual(["SignalCard"]);
+    expect(Cards.opens("SignalCard")).toBe("Signal");
+
+    expect(
+      boundedMessagingContext({
+        platform: "signal",
+        authenticated: false,
+        sensitive: true,
+        pane: "auth",
+        accountLabel: "Sam",
+        recentMessages: [{ id: "1", sender: "Sam", at: 1, text: "secret", isOwn: false }],
+      }),
+    ).toBeUndefined();
+    expect(
+      boundedMessagingContext({
+        platform: "signal",
+        authenticated: true,
+        sensitive: false,
+        pane: "conversation",
+        accountLabel: "Sam",
+        recentMessages: [{ id: "1", sender: "Sam", at: 1, text: "hello", isOwn: false }],
+      })?.platform,
+    ).toBe("signal");
+
+    expect(signalShowsChats("Authenticated")).toBe(true);
+    expect(signalShowsChats("WaitingForQr")).toBe(false);
+    expect(signalOffered(200)).toBe(true);
+    expect(signalOffered(404)).toBe(false);
+    expect(signalChatBehind(200, 100)).toBe(true);
+    expect(signalChatBehind(100, 100)).toBe(false);
+    expect(signalSearchWait("")).toBe(0);
+    expect(signalSearchWait("alice")).toBeGreaterThan(0);
+    expect(signalSearchGoesOut(3, 3)).toBe(true);
+    expect(signalSearchGoesOut(2, 3)).toBe(false);
+    expect(signalBridgeAdmits(true, true)).toBe(true);
+    expect(signalBridgeAdmits(false, true)).toBe(false);
+    expect(signalBridgeAdmits(true, false)).toBe(false);
+    expect(signalProposalDispatches(true, true)).toBe(true);
+    expect(signalProposalDispatches(true, false)).toBe(false);
+    expect(signalProposalDispatches(false, true)).toBe(false);
+    expect(signalNoticeOpens(true, true, true)).toBe("SignalOpensChat");
+    expect(signalNoticeOpens(true, true, false)).toBe("SignalOpensChats");
+    expect(signalNoticeOpens(false, true, true)).toBe("SignalOpensChats");
+  });
+});

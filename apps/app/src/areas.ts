@@ -47,6 +47,7 @@ export const allMounts: readonly Mount[] = [
   at("view:Messages", () => import("./messages/index.tsx")),
   at("view:Telegram", () => import("./telegram/index.tsx")),
   at("view:Slack", () => import("./slack/index.tsx")),
+  at("view:Signal", () => import("./signal/index.tsx")),
   at("view:Contacts", () => import("./contacts/index.tsx")),
   at("view:Clock", () => import("./clock/index.tsx")),
   at("view:Reminders", () => import("./reminders/index.tsx")),

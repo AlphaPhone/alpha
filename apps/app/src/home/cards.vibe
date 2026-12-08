@@ -133,10 +133,11 @@ export function others(
   image: boolean,
   telegram: Cards.Messaging = Cards.quietMessaging,
   slack: Cards.Messaging = Cards.quietMessaging,
+  signal: Cards.Messaging = Cards.quietMessaging,
 ): Cards.Others {
   return {
     image, reminders: [...given.reminders], hidden: [...given.hidden], mail: given.mail,
-    telegram, slack,
+    telegram, slack, signal,
     messages: [...given.messages], phone: [...given.phone], flows: given.flows, brief: given.brief?.outcome ?? "NoBrief",
     clock: given.clock,
   }
