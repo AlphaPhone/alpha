@@ -1,6 +1,7 @@
 """Admit the reviewed producer route and the immutable GitHub candidate archive."""
 import argparse
 from contextlib import contextmanager
+from functools import cache
 import hashlib
 import http.client
 from io import BytesIO
@@ -36,9 +37,11 @@ RELEASE_DELIVERY_ARTIFACT = r"release-delivery-([1-9]\d*)-([1-9]\d*)"
 RELEASE_LEDGER_ARTIFACT = "release-ledger"
 UPLOAD_ARTIFACT_REF = "330a01c490aca151604b8cf639adc76d48f6c5d4"
 PIXEL_BOARD = "apps/app/aosp/pixel10a.json"
-PIXEL_INPUTS = ("eliza.lock.json", "apps/app/aosp/pixel10a-release.json", "apps/app/aosp/pixel10a-ota-channel.json",
-                "apps/app/aosp/pixel10a-enrollment.json", "apps/app/aosp/pilot-system-update-enrollment.json",
-                "apps/app/aosp/signing")
+PIXEL_BRANDING = "apps/app/aosp/branding"
+PIXEL_PATCH_LIST = f"{PIXEL_BRANDING}/pixel-image-patches.json"
+PIXEL_INPUTS = (".nvmrc", "eliza.lock.json", "apps/app/scripts/pixel-source.ts", "apps/app/aosp/pixel10a-release.json",
+                "apps/app/aosp/pixel10a-ota-channel.json", "apps/app/aosp/pixel10a-enrollment.json",
+                "apps/app/aosp/pilot-system-update-enrollment.json", "apps/app/aosp/signing")
 SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 NUMBER = re.compile(r"[1-9][0-9]{0,15}")
@@ -703,19 +706,29 @@ def release_ancestor(older, newer):
     require(descends(older, newer), "Release is outside main history")
 
 
+@cache
 def pixel_inputs(commit):
-    def read(path):
-        result = subprocess.run(["gh", "api", f"repos/{REPOSITORY}/contents/{quote(path)}?ref={commit}"],
+    def read(path, raw=False):
+        headers = ["-H", "Accept: application/vnd.github.raw+json"] if raw else []
+        result = subprocess.run(["gh", "api", *headers, f"repos/{REPOSITORY}/contents/{quote(path)}?ref={commit}"],
                                 capture_output=True, timeout=60)
         if result.returncode != 0:
             require(b"HTTP 404" in result.stderr, f"Could not read {path} at {commit}")
             return None
-        found = json.loads(result.stdout)
+        found = decode(result.stdout)
+        if raw:
+            return found
         return sorted((e["name"], e["type"], e["sha"]) for e in found) if type(found) is list else found["sha"]
-    board = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw+json",
-                            f"repos/{REPOSITORY}/contents/{PIXEL_BOARD}?ref={commit}"],
-                           check=True, capture_output=True, timeout=60).stdout
-    return [decode(board)["releaseConfig"], *map(read, PIXEL_INPUTS)]
+
+    patches = read(PIXEL_PATCH_LIST, raw=True)
+    files = []
+    if patches is not None:
+        require(type(patches) is list and all(isinstance(p, str) and p.endswith(".patch") and
+                not Path(p).is_absolute() and ".." not in Path(p).parts for p in patches), "Invalid Pixel image patch inventory")
+        for patch in patches:
+            files.extend((f"{PIXEL_BRANDING}/{patch}", f"{PIXEL_BRANDING}/{Path(patch).parent}/manifest.json"))
+    return [read(PIXEL_BOARD, raw=True)["releaseConfig"], read("package.json", raw=True)["packageManager"],
+            read(PIXEL_PATCH_LIST), *map(read, (*PIXEL_INPUTS, *files))]
 
 
 def pixel_source(launcher, launcher_ci, controller):
