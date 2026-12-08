@@ -890,6 +890,11 @@ confirmed both actions. With the same Core and Clock from `1faa737179`,
 Ask Alpha opened **Add city**, filled **Search cities** with `Tokyo`,
 and pressed **Clear**. Core confirmed each step. Clearing restored the
 full catalog in the same picker.
+With signed Core and Clock from `ee21f86d65`, Ask Alpha opened **Add city**,
+filled **Search cities** with `Japan`, and pressed **Add city in result
+position 2**. Core confirmed each action. The same Clock activity returned
+to World Clock and showed Osaka once. The lab removed its Osaka pin through
+Clock's owner menu and verified that the original pinned order was restored.
 With signed Core from `d3fadf1b8a` and Photos from `a697832d0b`, Ask Alpha
 pressed **Play video** on a five-minute synthetic clip. The same video
 advanced and displayed **Pause video**. Core confirmed the action after
