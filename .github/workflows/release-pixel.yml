@@ -31,7 +31,7 @@ on:
         required: false
         type: string
       native_ui:
-        description: Opt-in normal-AOSP Alpha NEXT build (Launcher3 + Headless Core + 6 pure-native + 14 thin APKs)
+        description: Opt-in normal-AOSP Alpha NEXT build (Launcher3 + Headless Core + 21 pure-native APKs)
         required: false
         type: boolean
         default: false
@@ -258,7 +258,7 @@ jobs:
           test -s "$suite_dir/SHA256SUMS.txt"
           (cd "$suite_dir" && sha256sum -c SHA256SUMS.txt)
           test -s "$suite_dir/build-manifest.json"
-          jq -e '.includeHeadlessCore == true and .includeThinSuite == true' "$suite_dir/build-manifest.json"
+          jq -e '.includeHeadlessCore == true and ((.apkCount | type) == "number") and .apkCount >= 22' "$suite_dir/build-manifest.json"
           headless_apk="$suite_dir/alpha-core-headless-release.apk"
           test -s "$headless_apk"
           expected_signer=$(jq -er '.signerSha256' apps/app/aosp/signing/release-signer.json | tr '[:upper:]' '[:lower:]')
@@ -266,7 +266,7 @@ jobs:
           apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
           mapfile -t apks < <(cd "$suite_dir" && LC_ALL=C ls -1 *.apk)
-          (( ${#apks[@]} >= 21 )) || { echo "Expected Headless Core plus 6 pure-native and 14 thin suite APKs (>= 21), found ${#apks[@]}" >&2; exit 1; }
+          (( ${#apks[@]} >= 22 )) || { echo "Expected Headless Core plus 21 pure-native suite APKs (>= 22), found ${#apks[@]}" >&2; exit 1; }
           for name in "${apks[@]}"; do
             cert_output=$("$apksigner" verify --print-certs "$suite_dir/$name")
             signer_count=$(printf '%s\n' "$cert_output" | grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' || true)
