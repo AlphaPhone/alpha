@@ -133,6 +133,13 @@ returned to the same Photos activity. With the earlier Core from
 and returned to Photos when dismissed. That mixed-version test did not
 exercise the live Core handoff. The lab restored its original tiles.
 
+With signed Core and the split overlay from `e048743be6`, the expanded
+split sheet hid the ambient pill while its window was active. The sheet
+showed clean rounded corners and one **Talk** control. A tap where the
+ambient pill had intercepted it reached the native **Message Alpha**
+field. Its exact local draft stayed unsent, the microphone permission
+stayed denied, and dismissal returned to the same Photos activity.
+
 With signed Core from `6559db8f02`, the same tile opened the live elected
 Assistant over the Photos scan without replacing the foreground Photos
 activity. The scan came from a synthetic JPEG chosen in Android's picker.
@@ -593,6 +600,11 @@ resumed. With Files from `c77a8d2d22` and signed Core from `48d039997d`,
 same conversation. The owner reopened the same scanner and confirmed the
 saved draft and **Resume draft** were still there. The lab restored
 Files' original storage access.
+With signed Core and Maps from `48d039997d`, **Press Search** opened the
+signed-out Maps search view. **Fill Search Maps with Alpha synthetic
+query** put the literal query in the real mounted field. **Press Back**
+returned to the same Maps activity. All three actions returned **Done.**
+No search was submitted and no account was connected.
 With Core from `81289d1a81` and Calendar from `a63be0e143`, **Press
 Calendars** and **Press Close calendars** both returned **Done.** in the
 same conversation. The Calendar activity returned to the same Week and
