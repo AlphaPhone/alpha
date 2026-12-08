@@ -756,9 +756,14 @@ const builtLauncherProblems = (options: { readonly staged: string; readonly out:
     }
   };
   const name = `${productionImageFeature(launcher.packageName)}.xml`;
-  const declared = existsSync(join(staged, "brand/image-features/image-capabilities", name));
-  const installed = join(out, "product/etc/permissions", name);
-  const policyMatches = existsSync(installed) === declared && (!declared || readFileSync(installed, "utf8") === productionImageFeatureXml(launcher.packageName));
+  const features = join(staged, "brand/image-features");
+  const makefile = join(features, "product.mk");
+  const provisioned = existsSync(makefile) && readFileSync(makefile, "utf8").split("\n").includes(`PRODUCT_PACKAGES += ${IMAGE_PROVISIONING.module}`);
+  const declaration = join(features, "image-capabilities/AndroidManifest.xml");
+  const overlay = join(out, "product/overlay", `${IMAGE_PROVISIONING.module}.apk`);
+  const markers = [join(features, "image-capabilities", name), join(out, "product/etc/permissions", name)];
+  const policyMatches = [declaration, overlay].every((file) => existsSync(file) === provisioned)
+    && markers.every((file) => existsSync(file) === provisioned && (!provisioned || readFileSync(file, "utf8") === productionImageFeatureXml(launcher.packageName)));
   return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]),
     ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"])];
 });

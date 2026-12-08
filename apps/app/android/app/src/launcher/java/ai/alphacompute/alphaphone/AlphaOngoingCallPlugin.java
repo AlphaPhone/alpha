@@ -22,11 +22,18 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 @CapacitorPlugin(name = "AlphaOngoingCall")
 public final class AlphaOngoingCallPlugin extends Plugin {
-    private final Runnable changed = () -> notifyListeners("ongoingCall", snapshot());
+    private final Runnable changed = () -> {
+        if (AlphaImageCapability.verified(getContext())) notifyListeners("ongoingCall", snapshot());
+    };
 
     @Override public void load() {
         super.load();
-        AlphaInCallService.observe(changed);
+        refreshImageAdmission(AlphaImageCapability.verified(getContext()));
+    }
+
+    void refreshImageAdmission(boolean admitted) {
+        if (admitted) AlphaInCallService.observe(changed);
+        else AlphaInCallService.unobserve(changed);
     }
 
     @Override protected void handleOnDestroy() {
@@ -57,12 +64,15 @@ public final class AlphaOngoingCallPlugin extends Plugin {
         return out;
     }
 
-    @PluginMethod public void ongoingCall(PluginCall call) { call.resolve(snapshot()); }
+    @PluginMethod public void ongoingCall(PluginCall call) {
+        if (AlphaImageCapability.verified(getContext())) call.resolve(snapshot());
+        else call.reject(AlphaImageCapability.UNAVAILABLE, "unavailable");
+    }
 
     /** Opens the call screen on the call, as its notice does. */
     @PluginMethod public void showCall(PluginCall call) {
         String id = call.getString("id");
-        boolean known = id != null && AlphaInCallService.call(id) != null;
+        boolean known = AlphaImageCapability.verified(getContext()) && id != null && AlphaInCallService.call(id) != null;
         if (known) {
             getContext().startActivity(new Intent(getContext(), AlphaCallActivity.class).putExtra("callId", id)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
@@ -78,7 +88,7 @@ public final class AlphaOngoingCallPlugin extends Plugin {
      */
     @PluginMethod public void endCall(PluginCall call) {
         JSObject out = new JSObject();
-        out.put("ended", end(call.getString("id")));
+        out.put("ended", AlphaImageCapability.verified(getContext()) && end(call.getString("id")));
         call.resolve(out);
     }
 

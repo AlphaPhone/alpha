@@ -326,12 +326,13 @@ public class MainActivity extends BridgeActivity {
   registerPlugin(ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin.class);
   boolean image = AlphaImageCapability.verified(this);
   telephonyAdmitted = image;
-  if (image) {
+  boolean imageHost = AlphaImageCapabilities.IMAGE.canHost(this);
+  if (imageHost) {
    registerPlugin(AlphaTelephonyPlugin.class);
    registerPlugin(AlphaContactsPlugin.class);
-   if (AlphaSenseAdmission.available(this)) registerPlugin(ai.eliza.plugins.system.SensePlugin.class);
+   if (image && AlphaSenseAdmission.available(this)) registerPlugin(ai.eliza.plugins.system.SensePlugin.class);
   }
-  AlphaLauncher.register(this, image);
+  AlphaLauncher.register(this, imageHost);
   pageState = state;
   config = AlphaDevBuild.config(this);
   bridgeBuilder.setServerPath(AlphaDevBuild.page(this));
@@ -343,6 +344,7 @@ public class MainActivity extends BridgeActivity {
   WebView page = getBridge().getWebView();
   if (page == null) return;
   livePage = new WeakReference<>(this);
+  refreshImageAdmission(AlphaImageCapability.verified(this));
   WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
   page.setFilterTouchesWhenObscured(true);
   page.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -548,7 +550,7 @@ public class MainActivity extends BridgeActivity {
   if (AlphaViewTaskActivity.enabled(this)) borrowablePage();
   WebView page = findViewById(com.getcapacitor.android.R.id.webview);
   if (page != null) page.setFilterTouchesWhenObscured(true);
-  if (telephonyAdmitted) {
+  if (AlphaImageCapabilities.IMAGE.canHost(this)) {
    if (config == null) config = CapConfig.loadDefault(this);
    if (page != null && config.getServerUrl() == null) {
     AlphaMessagesComposerPort.install(this, page);
@@ -592,7 +594,11 @@ public class MainActivity extends BridgeActivity {
  void refreshImageAdmission(boolean admitted) {
   if (telephonyAdmitted == admitted) return;
   telephonyAdmitted = admitted;
-  recreate();
+  if (bridge == null || webViewEnded) return;
+  com.getcapacitor.PluginHandle messages = bridge.getPlugin("ElizaTelephony");
+  if (messages != null && messages.getInstance() instanceof AlphaTelephonyPlugin plugin) plugin.refreshImageAdmission(admitted);
+  AlphaLauncher.refreshImageAdmission(this, admitted);
+  bridge.triggerWindowJSEvent("alpha-image-provisioning");
  }
 
  @Override public void onConfigurationChanged(Configuration newConfig) {

@@ -13,8 +13,10 @@ final class AlphaImageCapabilities {
   host = new ImageCapability(true, debug, false, 0);
  }
 
+ boolean canHost(Context context) { return host.admitted(context); }
+
  boolean admitted(Context context) {
-  return host.admitted(context) && provisionedByImage(context);
+  return canHost(context) && provisionedByImage(context);
  }
 
  static boolean aospImage(Context context) {

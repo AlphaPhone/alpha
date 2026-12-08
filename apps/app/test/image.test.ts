@@ -450,10 +450,16 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     expect(await built()).toMatchObject(policyMismatch);
     mkdirSync(dirname(installedMarker), { recursive: true });
     copyFileSync(stagedMarker, installedMarker);
+    expect(await built()).toMatchObject(policyMismatch);
+    const provisionApk = "product/overlay/AlphaImageCapabilityOverlay.apk";
+    resourceApk(provisionApk, readFileSync(join(features, "image-capabilities/AndroidManifest.xml"), "utf8"), {});
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
     rmSync(stagedMarker);
     expect(await built()).toMatchObject(policyMismatch);
     rmSync(installedMarker);
+    expect(await built()).toMatchObject(policyMismatch);
+    rmSync(join(out, provisionApk));
+    rmSync(features, { recursive: true });
     resourceApk("product/overlay/PixelConfigOverlayCommon.apk", overlay("pixel", "android", 8), { config_defaultDialer: "com.google.android.dialer" });
     expect(await built()).toMatchObject({ ok: false, problems: [`the built product's string/config_defaultDialer is "com.google.android.dialer" from /product/overlay/PixelConfigOverlayCommon.apk, not Alpha`] });
   });
