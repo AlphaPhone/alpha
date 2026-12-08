@@ -72,7 +72,7 @@ final class AlphaPageBridge extends Bridge {
    String event = call.getString("eventName", "");
    boolean observe = "addListener".equals(method) && (
      ("AlphaOngoingCall".equals(plugin) && "ongoingCall".equals(event))
-      || ("ElizaTelephony".equals(plugin) && java.util.Set.of("messagesChanged", "voicemailChanged", "smsSendUpdated", "mmsSendUpdated").contains(event)));
+      || ("ElizaTelephony".equals(plugin) && java.util.Set.of("messagesChanged", "voicemailChanged", "smsSendUpdated", "mmsSendUpdated", "smsNotice", "smsDraft").contains(event)));
    if (!observe && !"removeListener".equals(method) && !"removeAllListeners".equals(method)) {
     call.reject(AlphaImageCapability.UNAVAILABLE, "unavailable");
     return;
