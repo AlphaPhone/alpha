@@ -116,6 +116,13 @@ interface HistoryProps extends Pick<Shown<Resident | HistoryWordsPort | Machine 
 
 type OpenRun = Extract<Event, { type: "openRun" }>;
 
+function finishedRunDrawn(pane: Element, revision: string, selected: WorkflowRun, received: WorkflowRun): boolean {
+  return received.id === selected.id && received.workflowId === selected.workflowId && received.versionId === selected.versionId
+    && statusOf(received) === "Done" && received.status !== "waiting-approval" && received.reconciliation === undefined
+    && pane.getAttribute("data-alpha-draft-revision") === revision
+    && pane.querySelector("[data-alpha-workflows-run-result]")?.getAttribute("data-alpha-workflows-run-result") === revision;
+}
+
 function useHistorySnapshot(runtime: HistoryProps["runtime"], owner: number, row: number) {
   const wordsPort = runtime.runSync(HistoryWordsPort);
   const snapshot = useSyncExternalStore(wordsPort.subscribe, wordsPort.snapshot, wordsPort.snapshot);
@@ -159,7 +166,7 @@ export function History({ runtime, row, owner }: HistoryProps) {
   const runs = useRuns(runtime).state;
   const approvals = useApprovals(runtime).state;
   const retryGuardRef = useRef<((latest: Sheet) => boolean) | undefined>(undefined);
-  const openGuards = useRef(new WeakMap<HTMLButtonElement, (latest: Sheet) => boolean>());
+  const openGuardsRef = useRef(new WeakMap<HTMLButtonElement, (latest: Sheet) => boolean>());
   const state = sheet.state;
   const openVisit = useMemo(() => ({ owner, row: row.number, all: history.all, runId: state?.runId, shown: state?.shown,
     historyTicket: state?.history.ticket, outputTicket: state?.output.ticket }),
@@ -234,8 +241,7 @@ export function History({ runtime, row, owner }: HistoryProps) {
   const visibleRuns = history.all.slice(0, state.shown);
   const historyMark = (ticket: number, count: number) => JSON.stringify([owner, row.number, ticket, count]);
   const visit = offersDone || offersRetry || describesHistory ? historyMark(state.history.ticket, visibleRuns.length) : undefined;
-  const bindOpen = (button: HTMLButtonElement | null, open: OpenRun, raw: WorkflowRun, position: number) => {
-    if (!button) return undefined;
+  const bindOpen = (button: HTMLButtonElement, open: OpenRun, raw: WorkflowRun, position: number) => {
     return thinScreenDestination(button, () => {
       const pane = button.closest("[data-alpha-thin-layer='workflows-run-history']");
       const list = button.closest("ul");
@@ -252,8 +258,7 @@ export function History({ runtime, row, owner }: HistoryProps) {
       const before = readSheet();
       if (!guard(before)) return undefined;
       const ticket = openRun(before, open.runId, open.status, open.version, open.newest).state.output.ticket;
-      const revision = `${open.runId}/${ticket}`;
-      openGuards.current.set(button, guard);
+      openGuardsRef.current.set(button, guard);
       return (arrived) => {
         const live = readSheet();
         const current = words.snapshot();
@@ -261,11 +266,8 @@ export function History({ runtime, row, owner }: HistoryProps) {
         return arrived === pane && !list.isConnected && sameHistory(live, current)
           && live.runId === open.runId && live.version === open.version && live.newest === open.newest
           && live.output.status === "Loaded" && live.output.ticket === ticket && loaded?.number === open.runId
-          && loaded.raw.id === raw.id && loaded.raw.workflowId === raw.workflowId && loaded.raw.versionId === raw.versionId
-          && statusOf(loaded.raw) === "Done" && loaded.raw.status !== "waiting-approval" && loaded.raw.reconciliation === undefined
           && !loaded.approvals.some((approval) => approval.status === "pending")
-          && arrived.getAttribute("data-alpha-draft-revision") === revision
-          && arrived.querySelector("[data-alpha-workflows-run-result]")?.getAttribute("data-alpha-workflows-run-result") === revision;
+          && finishedRunDrawn(arrived, `${open.runId}/${ticket}`, raw, loaded.raw);
       };
     }, openVisit, "read");
   };
@@ -362,10 +364,10 @@ export function History({ runtime, row, owner }: HistoryProps) {
             ? <button type="button" aria-label={`${detail} execution`}
               data-screen-label={finished ? `Open finished run in position ${position + 1}` : undefined}
               data-alpha-thin-control={finished ? "workflows-run-details" : undefined} data-alpha-thin-ready={finished ? visit : undefined}
-              ref={finished ? (button) => bindOpen(button, open, finished, position) : undefined}
+              ref={(button) => finished && button ? bindOpen(button, open, finished, position) : undefined}
               onClick={({ currentTarget }) => {
-                const guard = openGuards.current.get(currentTarget);
-                openGuards.current.delete(currentTarget);
+                const guard = openGuardsRef.current.get(currentTarget);
+                openGuardsRef.current.delete(currentTarget);
                 if (guard) void runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(open, guard)));
                 else send(open);
               }} className={cn(focusRing, "flex min-h-15 w-full items-center gap-3.5 text-left")}>{content}</button>

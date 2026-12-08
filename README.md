@@ -1130,6 +1130,22 @@ attachments** in the same conversation. The same SMS composer still held
 the unsent synthetic draft after closing the sheet. SMS read, SMS send
 and Contacts accesses were denied throughout.
 
+With signed Core from `40ade956fd` and native Messages from `163981e5e6`,
+Ask Alpha described a filtered list and pressed **Start chat**. It filled
+**Recipient** and **Phone number** in the mounted **New conversation**
+editor. Declining the **Message (optional)** review left the field empty.
+Approving it filled the exact synthetic draft. **Cancel** returned to the
+same filtered list. Descriptions withheld the field values, and SMS and
+Contacts access stayed denied.
+
+With those APKs, **Open conversation in position 1** opened an already
+read synthetic SMS. Ask Alpha described **Back**, **Text message** and
+**Attach**, keeping the sender and message private. Declining the reply
+review left the field empty, and approving it filled the exact unsent
+draft. Reviewed **Back** discarded the draft and restored the same list.
+The lab verified the SMS record and default SMS app were unchanged,
+restored the read grant, and kept send permission denied.
+
 With signed native Phone and Core from `a1735f723e`, Ask Alpha described
 the open **Contact details** sheet without sharing the contact's name or
 number. In the same conversation, **Press Close contact details** returned
