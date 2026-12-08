@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
 enum class TurnAuthor {
@@ -35,20 +36,27 @@ data class AssistantThread(
     val turns: List<AssistantTurn>,
 )
 
+data class AssistantVoiceInput(val mode: VoiceCaptureMode, val transcript: String = "")
+
 data class AssistantUiState(
     val threads: List<AssistantThread> = emptyList(),
     val activeThreadId: String = "",
     val composerText: String = "",
     val attachedScreenshots: List<AssistantScreenshotAttachment> = emptyList(),
     val isSending: Boolean = false,
-    val isVoiceSheetOpen: Boolean = false,
-    val voiceMode: VoiceCaptureMode = VoiceCaptureMode.IDLE,
-    val voiceTranscript: String = "",
+    val voiceVisit: Long = 0L,
+    val voiceInput: AssistantVoiceInput? = null,
     val isRuntimeSheetOpen: Boolean = false,
     val lastError: String? = null,
     val retryablePrompt: String? = null,
     val retryableAttachments: List<AssistantScreenshotAttachment> = emptyList(),
 ) {
+    val isVoiceSheetOpen: Boolean
+        get() = voiceInput != null
+
+    internal val canCloseEmptyVoiceInput: Boolean
+        get() = !isSending && voiceInput?.mode == VoiceCaptureMode.MANUAL_INPUT_ONLY && voiceInput.transcript.isEmpty()
+
     val activeThread: AssistantThread?
         get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
 
@@ -286,41 +294,57 @@ class AssistantStore(
         }
     }
 
-    fun openVoiceSheet(onAutoSubmitFinal: ((String) -> Unit)? = null) {
+    fun openVoiceSheet(onAutoSubmitFinal: ((Long, String) -> Unit)? = null) {
+        val visit = _uiState.getAndUpdate {
+            it.copy(voiceVisit = it.voiceVisit + 1L, voiceInput = AssistantVoiceInput(VoiceCaptureMode.PREPARING))
+        }.voiceVisit + 1L
         val mode = voiceBridge.beginCapture(
-            onPartial = { partial ->
-                _uiState.update { it.copy(voiceTranscript = partial) }
-            },
+            onPartial = { partial -> changeRecognizingInput(visit) { it.copy(transcript = partial) } },
             onFinal = { finalText ->
-                _uiState.update { it.copy(voiceTranscript = finalText, voiceMode = VoiceCaptureMode.IDLE) }
-                onAutoSubmitFinal?.invoke(finalText)
+                if (changeRecognizingInput(visit) { it.copy(mode = VoiceCaptureMode.IDLE, transcript = finalText) }) {
+                    onAutoSubmitFinal?.invoke(visit, finalText)
+                }
             },
-            onEnded = {
-                _uiState.update { it.copy(voiceMode = VoiceCaptureMode.MANUAL_FALLBACK) }
-            },
+            onEnded = { changeRecognizingInput(visit) { it.copy(mode = VoiceCaptureMode.MANUAL_FALLBACK) } },
         )
-        _uiState.update {
-            it.copy(
-                isVoiceSheetOpen = true,
-                voiceMode = mode,
-                voiceTranscript = "",
-            )
+        _uiState.update { state ->
+            val input = state.voiceInput
+            if (state.voiceVisit == visit && input?.mode == VoiceCaptureMode.PREPARING) {
+                state.copy(voiceInput = input.copy(mode = mode))
+            } else state
         }
     }
 
-    fun closeVoiceSheet() {
+    private fun changeRecognizingInput(visit: Long, change: (AssistantVoiceInput) -> AssistantVoiceInput): Boolean {
+        fun AssistantUiState.recognizingInput() = voiceInput?.takeIf {
+            voiceVisit == visit && (it.mode == VoiceCaptureMode.PREPARING || it.mode == VoiceCaptureMode.LISTENING_SPEECH_API)
+        }
+        val before = _uiState.getAndUpdate { state ->
+            state.recognizingInput()?.let { state.copy(voiceInput = change(it)) } ?: state
+        }
+        return before.recognizingInput() != null
+    }
+
+    fun closeVoiceSheet(visit: Long? = null, expectedEmptyVoice: AssistantUiState? = null): Boolean {
+        fun AssistantUiState.current() = (visit == null || voiceVisit == visit) &&
+            (expectedEmptyVoice == null || this === expectedEmptyVoice && canCloseEmptyVoiceInput)
+        val before = _uiState.getAndUpdate { state ->
+            if (state.current()) state.copy(voiceInput = null) else state
+        }
+        if (!before.current()) return false
         voiceBridge.endCapture()
-        _uiState.update {
-            it.copy(
-                isVoiceSheetOpen = false,
-                voiceMode = VoiceCaptureMode.IDLE,
-                voiceTranscript = "",
-            )
+        return true
+    }
+
+    fun updateVoiceTranscript(visit: Long, transcript: String) {
+        _uiState.update { state ->
+            if (state.voiceVisit == visit) state.copy(voiceInput = state.voiceInput?.copy(transcript = transcript)) else state
         }
     }
 
-    fun updateVoiceTranscript(transcript: String) {
-        _uiState.update { it.copy(voiceTranscript = transcript) }
+    suspend fun submitVoiceTranscript(visit: Long, transcript: String) {
+        val state = _uiState.value
+        if (state.voiceVisit == visit && state.isVoiceSheetOpen) submitPrompt(explicitPrompt = transcript)
     }
 
     fun setRuntimeSheetOpen(open: Boolean) {
@@ -347,7 +371,7 @@ class AssistantStore(
             AssistantScreenshotCodec.defaultPromptForAttachments(pendingScreenshots.size)
         }
 
-        voiceBridge.endCapture()
+        closeVoiceSheet()
         val existingThread = currentState.activeThread
         val currentThread = if (existingThread != null) {
             existingThread
@@ -381,9 +405,6 @@ class AssistantStore(
             _uiState.update { state ->
                 state.copy(
                     isSending = true,
-                    isVoiceSheetOpen = false,
-                    voiceMode = VoiceCaptureMode.IDLE,
-                    voiceTranscript = "",
                     lastError = null,
                     retryablePrompt = null,
                     retryableAttachments = emptyList(),
@@ -427,9 +448,6 @@ class AssistantStore(
                         state.attachedScreenshots
                     },
                     isSending = true,
-                    isVoiceSheetOpen = false,
-                    voiceMode = VoiceCaptureMode.IDLE,
-                    voiceTranscript = "",
                     lastError = null,
                     retryablePrompt = null,
                     retryableAttachments = emptyList(),
@@ -500,6 +518,7 @@ class AssistantStore(
     }
 
     fun release() {
+        _uiState.update { it.copy(voiceInput = null) }
         voiceBridge.release()
     }
 

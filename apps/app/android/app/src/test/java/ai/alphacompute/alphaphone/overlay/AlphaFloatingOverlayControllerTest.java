@@ -112,6 +112,27 @@ public final class AlphaFloatingOverlayControllerTest {
         return new DirectAction.Builder(layer + ":" + label).setExtras(extras).build();
     }
 
+    @Test public void keepsOnlyTheExactAssistantVoiceFallbackCloseLocal() {
+        var assistant = new ComponentName("ai.alphacompute.native.assistant", "ai.alphacompute.nativeapp.assistant.AssistantActivity");
+        var wrong = new ComponentName(assistant.getPackageName(), "ai.alphacompute.nativeapp.assistant.OtherActivity");
+        var fallback = "assistant-voice-fallback";
+        var command = AlphaNativeScreen.AssistantCommand.parse("Press Close voice input");
+        assertEquals(fallback, command.layer());
+        assertEquals("", AlphaNativeScreen.AssistantCommand.parse("Describe the screen").layer());
+        assertNull(AlphaNativeScreen.AssistantCommand.parse("Press Stop listening"));
+        assertNull(AlphaNativeScreen.AssistantCommand.parse("Press Send message"));
+        var close = nativeAction("assistant", fallback, "button", "Close voice input");
+        var offer = AlphaNativeScreen.Offer.parse(assistant, List.of(close), 1);
+        assertEquals(1, offer.actions().size());
+        assertTrue(offer.actions().containsKey(command.control()));
+        assertNull(AlphaNativeScreen.Offer.parse(wrong, List.of(close), 1));
+        for (String label : List.of("Stop listening", "Send message", "Send voice turn", "Runtime status")) {
+            assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", fallback, "button", label)), 1));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(
+            nativeAction("assistant", fallback, "field", "Message Alpha")), 1));
+    }
+
     @Test public void keepsAnExplicitAssistantDraftLocalWhenTheAppIsUnavailable() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();

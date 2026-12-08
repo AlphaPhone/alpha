@@ -9,6 +9,7 @@ internal enum class AssistantPanel(val layer: String) {
     CHAT("assistant-chat"),
     THREADS("assistant-threads"),
     RUNTIME("assistant-runtime"),
+    VOICE_FALLBACK("assistant-voice-fallback"),
 }
 
 internal sealed interface AssistantScreenControl {
@@ -30,6 +31,7 @@ internal enum class AssistantNavigationControl(
     CLOSE_THREADS("Close threads", AssistantPanel.THREADS, AssistantPanel.CHAT),
     OPEN_RUNTIME("Runtime status", AssistantPanel.CHAT, AssistantPanel.RUNTIME),
     CLOSE_RUNTIME("Close runtime status", AssistantPanel.RUNTIME, AssistantPanel.CHAT),
+    CLOSE_VOICE_INPUT("Close voice input", AssistantPanel.VOICE_FALLBACK, AssistantPanel.CHAT),
 }
 
 class AssistantNavigationFrame internal constructor(
@@ -47,7 +49,7 @@ internal class AssistantScreenNavigation(
     private val rendered = MutableStateFlow<AssistantNavigationFrame?>(null)
     private var drawnState: AssistantUiState? = null
     private var shownPanel: () -> AssistantPanel? = { null }
-    private var press: suspend (AssistantNavigationControl) -> Unit = {}
+    private var press: suspend (AssistantNavigationControl) -> Boolean = { false }
     var drawerWidth = 0
         private set
 
@@ -59,7 +61,7 @@ internal class AssistantScreenNavigation(
     fun committed(
         state: AssistantUiState,
         panel: () -> AssistantPanel?,
-        onPress: suspend (AssistantNavigationControl) -> Unit,
+        onPress: suspend (AssistantNavigationControl) -> Boolean,
     ) {
         drawnState = state
         shownPanel = panel
@@ -78,9 +80,12 @@ internal class AssistantScreenNavigation(
     }
 
     fun current(): AssistantNavigationFrame? {
-        val state = drawnState?.takeIf { it === currentState() && !it.isVoiceSheetOpen }
+        val state = drawnState?.takeIf { it === currentState() }
         val panel = if (state == null) null else shownPanel()?.takeUnless {
-            it != AssistantPanel.RUNTIME && placements.containsKey(AssistantNavigationControl.CLOSE_RUNTIME)
+            (state.isVoiceSheetOpen != (it == AssistantPanel.VOICE_FALLBACK)) ||
+                (it == AssistantPanel.VOICE_FALLBACK && !state.canCloseEmptyVoiceInput) ||
+                (it != AssistantPanel.VOICE_FALLBACK && placements.containsKey(AssistantNavigationControl.CLOSE_VOICE_INPUT)) ||
+                (it != AssistantPanel.RUNTIME && placements.containsKey(AssistantNavigationControl.CLOSE_RUNTIME))
         }
         val controls = placements.filter { (control, drawn) -> control.from == panel && drawn() }.keys
         val before = rendered.value
@@ -99,7 +104,7 @@ internal class AssistantScreenNavigation(
             when (control) {
                 is AssistantNavigationControl -> ScreenControl.Button(control.label) {
                     if (current() !== frame) return@Button false
-                    press(control)
+                    if (!press(control)) return@Button false
                     rendered.first { destination -> destination.matches(frame, control.to) }
                     if (current().matches(frame, control.to)) true else null
                 }
@@ -120,5 +125,6 @@ internal class AssistantScreenNavigation(
         target: AssistantPanel,
         draft: String = source.state.composerText,
     ): Boolean = this != null && panel == target && state.activeThreadId == source.state.activeThreadId &&
-        state.composerText == draft && state.attachedScreenshots == source.state.attachedScreenshots
+        state.composerText == draft && state.attachedScreenshots == source.state.attachedScreenshots &&
+        (source.panel != AssistantPanel.VOICE_FALLBACK || state.voiceVisit == source.state.voiceVisit)
 }

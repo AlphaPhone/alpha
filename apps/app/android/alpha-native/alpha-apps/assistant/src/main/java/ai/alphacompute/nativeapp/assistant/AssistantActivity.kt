@@ -87,8 +87,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     onOpenVoice = { handleVoiceFabTap() },
                     onCloseVoice = store::closeVoiceSheet,
                     onVoiceTranscriptChange = store::updateVoiceTranscript,
-                    onSubmitVoiceTranscript = { text ->
-                        lifecycleScope.launch { store.submitPrompt(explicitPrompt = text) }
+                    onSubmitVoiceTranscript = { visit, text ->
+                        lifecycleScope.launch { store.submitVoiceTranscript(visit, text) }
                     },
                     onRuntimeSheetOpenChange = { open ->
                         store.setRuntimeSheetOpen(open)
@@ -165,8 +165,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun openVoiceCaptureSheet() {
-        store.openVoiceSheet { finalSpoken ->
-            lifecycleScope.launch { store.submitPrompt(explicitPrompt = finalSpoken) }
+        store.openVoiceSheet { visit, finalSpoken ->
+            lifecycleScope.launch { store.submitVoiceTranscript(visit, finalSpoken) }
         }
     }
 

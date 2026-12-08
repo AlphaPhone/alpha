@@ -97,6 +97,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -132,38 +133,52 @@ internal fun AssistantScreen(
     onComposerChange: (String) -> Unit,
     onSendPrompt: () -> Unit,
     onOpenVoice: () -> Unit,
-    onCloseVoice: () -> Unit,
-    onVoiceTranscriptChange: (String) -> Unit,
-    onSubmitVoiceTranscript: (String) -> Unit,
+    onCloseVoice: (Long, AssistantUiState?) -> Boolean,
+    onVoiceTranscriptChange: (Long, String) -> Unit,
+    onSubmitVoiceTranscript: (Long, String) -> Unit,
     onRuntimeSheetOpenChange: (Boolean) -> Unit,
     onRemoveScreenshot: (String) -> Unit = {},
-    onRetryLastPrompt: (() -> Unit)? = null,
+    onRetryLastPrompt: () -> Unit,
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val runtimeSheetState = if (uiState.isRuntimeSheetOpen) rememberModalBottomSheetState(skipPartiallyExpanded = true) else null
+    val voice = uiState.voiceInput
+    val voiceSheetState = if (voice == null) null else key(uiState.voiceVisit) {
+        rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val activeTurns = uiState.activeThread?.turns.orEmpty()
     val effectiveModelLabel = connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
-    val navigate: suspend (AssistantNavigationControl) -> Unit = { control ->
+    val navigate: suspend (AssistantNavigationControl) -> Boolean = navigate@{ control ->
         when (control) {
             AssistantNavigationControl.OPEN_THREADS -> drawerState.open()
             AssistantNavigationControl.CLOSE_THREADS -> drawerState.close()
             AssistantNavigationControl.OPEN_RUNTIME -> onRuntimeSheetOpenChange(true)
             AssistantNavigationControl.CLOSE_RUNTIME -> onRuntimeSheetOpenChange(false)
+            AssistantNavigationControl.CLOSE_VOICE_INPUT ->
+                return@navigate onCloseVoice(uiState.voiceVisit, uiState)
         }
+        true
     }
     val drawerSettled = !drawerState.isAnimationRunning && drawerState.targetValue == drawerState.currentValue
     val drawerPosition = drawerState.currentOffset
     val runtimeExpanded = runtimeSheetState != null && runtimeSheetState.currentValue == SheetValue.Expanded &&
         runtimeSheetState.targetValue == SheetValue.Expanded
+    val voiceExpanded = voiceSheetState != null && voiceSheetState.currentValue == SheetValue.Expanded &&
+        voiceSheetState.targetValue == SheetValue.Expanded
     SideEffect {
         navigation.committed(uiState, {
+            val chatDrawn = drawerState.isClosed && navigation.drawerWidth > 0 &&
+                drawerPosition == -navigation.drawerWidth.toFloat()
             when {
                 !drawerSettled -> null
+                voiceSheetState != null -> AssistantPanel.VOICE_FALLBACK.takeIf {
+                    voiceExpanded && chatDrawn && runtimeSheetState == null && uiState.canCloseEmptyVoiceInput
+                }
                 runtimeSheetState != null -> AssistantPanel.RUNTIME.takeIf { runtimeExpanded }
                 drawerState.isOpen && drawerPosition == 0f -> AssistantPanel.THREADS
-                drawerState.isClosed && navigation.drawerWidth > 0 && drawerPosition == -navigation.drawerWidth.toFloat() -> AssistantPanel.CHAT
+                chatDrawn -> AssistantPanel.CHAT
                 else -> null
             }
         }) { control ->
@@ -454,15 +469,7 @@ internal fun AssistantScreen(
                                     )
                                     val retryPrompt = uiState.retryablePrompt
                                     if (!retryPrompt.isNullOrBlank()) {
-                                        TextButton(
-                                            onClick = {
-                                                if (onRetryLastPrompt != null) {
-                                                    onRetryLastPrompt()
-                                                } else {
-                                                    onSubmitVoiceTranscript(retryPrompt)
-                                                }
-                                            },
-                                        ) {
+                                        TextButton(onClick = onRetryLastPrompt) {
                                             Icon(
                                                 imageVector = Icons.Outlined.Refresh,
                                                 contentDescription = null,
@@ -481,19 +488,22 @@ internal fun AssistantScreen(
         }
     }
 
-    if (uiState.isVoiceSheetOpen) {
-        VoiceCaptureBottomSheet(
-            transcript = uiState.voiceTranscript,
-            voiceMode = uiState.voiceMode,
-            modelLabel = effectiveModelLabel,
-            onTranscriptChange = onVoiceTranscriptChange,
-            onSend = { text ->
-                if (text.isNotBlank()) {
-                    onSubmitVoiceTranscript(text)
-                }
-            },
-            onDismiss = onCloseVoice,
-        )
+    if (voice != null && voiceSheetState != null) {
+        key(uiState.voiceVisit) {
+            VoiceCaptureBottomSheet(
+                transcript = voice.transcript,
+                voiceMode = voice.mode,
+                sheetState = voiceSheetState,
+                navigation = navigation,
+                canCloseEmptyInput = uiState.canCloseEmptyVoiceInput,
+                modelLabel = effectiveModelLabel,
+                onTranscriptChange = { onVoiceTranscriptChange(uiState.voiceVisit, it) },
+                onSend = { text ->
+                    if (text.isNotBlank()) onSubmitVoiceTranscript(uiState.voiceVisit, text)
+                },
+                onDismiss = { onCloseVoice(uiState.voiceVisit, null) },
+            )
+        }
     }
 
     if (runtimeSheetState != null) {
@@ -821,12 +831,18 @@ private fun AssistantBottomComposer(
 private fun VoiceCaptureBottomSheet(
     transcript: String,
     voiceMode: VoiceCaptureMode,
+    sheetState: SheetState,
+    navigation: AssistantScreenNavigation,
+    canCloseEmptyInput: Boolean,
     modelLabel: String,
     onTranscriptChange: (String) -> Unit,
     onSend: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val close = AssistantNavigationControl.CLOSE_VOICE_INPUT
+    DisposableEffect(navigation) {
+        onDispose { navigation.removed(close) }
+    }
     val isListening = voiceMode == VoiceCaptureMode.LISTENING_SPEECH_API
     val transition = rememberInfiniteTransition(label = "voiceBars")
     val barA by transition.animateFloat(
@@ -937,11 +953,13 @@ private fun VoiceCaptureBottomSheet(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     ),
-                    modifier = Modifier.size(52.dp),
+                    modifier = Modifier.size(52.dp).then(
+                        if (canCloseEmptyInput) Modifier.assistantControl(navigation, close) else Modifier,
+                    ),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Stop,
-                        contentDescription = if (isListening) "Stop listening" else "Close voice input",
+                        contentDescription = if (isListening) "Stop listening" else close.label,
                     )
                 }
 

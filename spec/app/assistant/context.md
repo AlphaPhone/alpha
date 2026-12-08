@@ -920,6 +920,15 @@ explicit request can name its current public navigation controls locally.
 returns to the same conversation. **Press Runtime status** opens its
 actual status sheet and **Press Close runtime status** returns to the same
 conversation. Each receipt waits for the destination to be drawn.
+Only the voice input visit that started recognition can receive its
+callbacks or submit a final result.
+If Android refuses recognition before the Assistant process has made a
+capture attempt and the manual input is empty, Ask Alpha can describe and
+press **Close voice input**. Asking Android to destroy a recognizer supplies
+no retirement receipt for a previous capture.
+The receipt waits for that sheet to leave and the same conversation,
+composer and attachments to be drawn. Recognition and voice input with
+draft text stay with the owner.
 **Fill Message Alpha in the Assistant app with** and a literal fills the
 standalone Assistant's visible composer in the same conversation. The phone
 confirms after the mounted composer shows that value. The text remains an

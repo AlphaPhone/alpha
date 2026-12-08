@@ -30,24 +30,28 @@ import org.junit.Test
 
 class AssistantStateTest {
 
-    private class FakeVoiceBridge(
-        private val mode: VoiceCaptureMode,
-    ) : AssistantVoiceBridge {
+    private class FakeVoiceBridge : AssistantVoiceBridge {
+        private val captureHistory = VoiceCaptureHistory()
+        var recognitionAvailable = true
         var partialCallback: ((String) -> Unit)? = null
         var finalCallback: ((String) -> Unit)? = null
+        var endedCallback: (() -> Unit)? = null
         var endCalls = 0
 
-        override fun hasMicPermission(): Boolean = mode == VoiceCaptureMode.LISTENING_SPEECH_API
-        override fun isRecognizerAvailable(): Boolean = mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        override fun hasMicPermission(): Boolean = recognitionAvailable
+        override fun isRecognizerAvailable(): Boolean = recognitionAvailable
 
         override fun beginCapture(
             onPartial: (String) -> Unit,
             onFinal: (String) -> Unit,
             onEnded: () -> Unit,
         ): VoiceCaptureMode {
+            if (!recognitionAvailable) return captureHistory.preflightRefusal()
+            captureHistory.recordAttempt()
             partialCallback = onPartial
             finalCallback = onFinal
-            return mode
+            endedCallback = onEnded
+            return VoiceCaptureMode.LISTENING_SPEECH_API
         }
 
         override fun endCapture() {
@@ -89,12 +93,19 @@ class AssistantStateTest {
         val owner = Any()
         fun offer() = actions.offer(owner, navigation.current())
         suspend fun press(id: String) = actions.perform(owner, navigation.current(), id, ScreenInput.Press)
-        val navigate: suspend (AssistantNavigationControl) -> Unit = { control ->
+        val navigate: suspend (AssistantNavigationControl) -> Boolean = { control ->
             if (control == AssistantNavigationControl.OPEN_RUNTIME || control == AssistantNavigationControl.CLOSE_RUNTIME) {
                 store.setRuntimeSheetOpen(control == AssistantNavigationControl.OPEN_RUNTIME)
             }
-            panel = control.to
-            navigation.current()
+            val accepted = if (control == AssistantNavigationControl.CLOSE_VOICE_INPUT) {
+                val current = store.uiState.value
+                store.closeVoiceSheet(current.voiceVisit, current)
+            } else true
+            if (accepted) {
+                panel = control.to
+                navigation.current()
+            }
+            accepted
         }
         fun commit() = navigation.committed(store.uiState.value, { panel }, navigate)
         navigation.placed(AssistantNavigationControl.OPEN_THREADS) { true }
@@ -144,6 +155,49 @@ class AssistantStateTest {
         navigation.removed(AssistantComposerControl)
         assertTrue(requireNotNull(offer()).targets.none { it.role == "field" })
         assertEquals(literal, store.uiState.value.composerText)
+        assertTrue(store.uiState.value.activeThread?.turns.orEmpty().isEmpty())
+
+        val closeInput = AssistantNavigationControl.CLOSE_VOICE_INPUT
+        store.openVoiceSheet()
+        panel = AssistantPanel.VOICE_FALLBACK
+        commit()
+        assertNull(offer())
+        navigation.placed(closeInput) { true }
+        val fallback = requireNotNull(offer())
+        assertEquals("assistant-voice-fallback", fallback.layer)
+        assertEquals("Close voice input", fallback.targets.single().label)
+        val emptyInput = fallback.targets.single().id
+        store.updateVoiceTranscript(store.uiState.value.voiceVisit, "Retain unsent voice input")
+        commit()
+        assertNull(offer())
+        assertFalse(press(emptyInput) == true)
+        val typed = store.uiState.value
+        assertFalse(store.closeVoiceSheet(typed.voiceVisit, typed))
+        assertEquals("Retain unsent voice input", store.uiState.value.voiceInput?.transcript)
+        store.closeVoiceSheet()
+        panel = AssistantPanel.CHAT
+        commit()
+        navigation.removed(closeInput)
+
+        store.openVoiceSheet()
+        panel = AssistantPanel.VOICE_FALLBACK
+        commit()
+        navigation.placed(closeInput) { true }
+        val captured = store.uiState.value
+        store.updateComposer("Owner's updated chat draft")
+        assertFalse(store.closeVoiceSheet(captured.voiceVisit, captured))
+        assertEquals("Owner's updated chat draft", store.uiState.value.composerText)
+        store.updateComposer(literal)
+        commit()
+        val currentClose = requireNotNull(offer()).targets.single().id
+        assertFalse(press(emptyInput) == true)
+        val fallbackReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(currentClose) }
+        commit()
+        assertFalse(fallbackReceipt.isCompleted)
+        assertNull(offer())
+        navigation.removed(closeInput)
+        assertTrue(fallbackReceipt.await() == true)
+        assertEquals(threadId to literal, store.uiState.value.let { it.activeThreadId to it.composerText })
         assertTrue(store.uiState.value.activeThread?.turns.orEmpty().isEmpty())
     }
 
@@ -213,15 +267,15 @@ class AssistantStateTest {
                 )
             }
         }
-        val fakeVoice = FakeVoiceBridge(VoiceCaptureMode.LISTENING_SPEECH_API)
+        val fakeVoice = FakeVoiceBridge()
         val store = createStore(voiceBridge = fakeVoice, probe = liveProbe)
 
         var autoSubmitted: String? = null
-        store.openVoiceSheet { autoSubmitted = it }
-        assertEquals(VoiceCaptureMode.LISTENING_SPEECH_API, store.uiState.value.voiceMode)
+        store.openVoiceSheet { _, finalText -> autoSubmitted = finalText }
+        assertEquals(VoiceCaptureMode.LISTENING_SPEECH_API, store.uiState.value.voiceInput?.mode)
 
         fakeVoice.partialCallback?.invoke("Check my evening")
-        assertEquals("Check my evening", store.uiState.value.voiceTranscript)
+        assertEquals("Check my evening", store.uiState.value.voiceInput?.transcript)
 
         fakeVoice.finalCallback?.invoke("Check my evening calendar")
         assertEquals("Check my evening calendar", autoSubmitted)
@@ -231,6 +285,28 @@ class AssistantStateTest {
         val last = store.uiState.value.activeThread!!.turns.last()
         assertEquals("Calendar clear after 5 PM.", last.text)
         assertFalse(AntiSlopGuard.containsCannedAck(last.text))
+
+        store.openVoiceSheet { _, finalText -> autoSubmitted = finalText }
+        val retired = store.uiState.value.voiceVisit
+        val lateFinal = requireNotNull(fakeVoice.finalCallback)
+        fakeVoice.endedCallback?.invoke()
+        assertEquals(VoiceCaptureMode.MANUAL_FALLBACK, store.uiState.value.voiceInput?.mode)
+        assertFalse(store.uiState.value.canCloseEmptyVoiceInput)
+        store.closeVoiceSheet()
+
+        fakeVoice.recognitionAvailable = false
+        store.openVoiceSheet { _, finalText -> autoSubmitted = finalText }
+        val current = store.uiState.value
+        assertEquals(VoiceCaptureMode.MANUAL_FALLBACK, current.voiceInput?.mode)
+        assertFalse(store.closeVoiceSheet(current.voiceVisit, current))
+        lateFinal("Retired recognition result")
+        store.submitVoiceTranscript(retired, "Retired voice submission")
+        assertEquals("Check my evening calendar", autoSubmitted)
+        assertEquals(last, store.uiState.value.activeThread?.turns?.last())
+        assertTrue(store.uiState.value === current)
+
+        store.updateVoiceTranscript(current.voiceVisit, "Owner's unsent voice draft")
+        assertEquals("Owner's unsent voice draft", store.uiState.value.voiceInput?.transcript)
     }
 
     @Test

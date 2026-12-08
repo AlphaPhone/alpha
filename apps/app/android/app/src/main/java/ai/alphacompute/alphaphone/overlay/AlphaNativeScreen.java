@@ -90,7 +90,8 @@ final class AlphaNativeScreen {
             var fill = ASSISTANT_FILL_REQUEST.matcher(request);
             if (fill.matches()) return new AssistantFill(fill.group(1) == null ? "" : fill.group(1));
             String command = request.trim();
-            if ("What controls are on the Assistant app?".equalsIgnoreCase(command)
+            if ("Describe the screen".equalsIgnoreCase(command)
+                || "What controls are on the Assistant app?".equalsIgnoreCase(command)
                 || "What controls are on this screen?".equalsIgnoreCase(command)
                 || "What controls are on this screen".equalsIgnoreCase(command)) return AssistantNavigation.READ;
             for (AssistantNavigation navigation : AssistantNavigation.values()) {
@@ -112,7 +113,8 @@ final class AlphaNativeScreen {
         THREADS(ASSISTANT_CHAT, "Threads"),
         CLOSE_THREADS("assistant-threads", "Close threads"),
         RUNTIME(ASSISTANT_CHAT, "Runtime status"),
-        CLOSE_RUNTIME("assistant-runtime", "Close runtime status");
+        CLOSE_RUNTIME("assistant-runtime", "Close runtime status"),
+        CLOSE_VOICE_INPUT("assistant-voice-fallback", "Close voice input");
 
         private final String layer;
         private final Control control;
@@ -139,7 +141,8 @@ final class AlphaNativeScreen {
         new App(NATIVE_ASSISTANT, "Assistant", Map.of(
             ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(), ASSISTANT_DRAFT),
             AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control()),
-            AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()))),
+            AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()),
+            AssistantNavigation.CLOSE_VOICE_INPUT.layer(), Set.of(AssistantNavigation.CLOSE_VOICE_INPUT.control()))),
         new App(PHONE_USE_HUD, "Phone Use HUD", Map.of(
             HUD_COLLAPSED, Set.of(new Control("button", "Expand HUD sheet")),
             HUD_PHONE, Set.of(new Control("button", "Digest"), HUD_COLLAPSE),
