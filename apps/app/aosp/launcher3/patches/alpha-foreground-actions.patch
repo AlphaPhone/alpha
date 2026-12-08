@@ -15,10 +15,10 @@ index d6aa886..5b64e23 100644
          android:fullBackupOnly="true"
 diff --git a/quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java b/quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java
 new file mode 100644
-index 0000000..6ea132e
+index 0000000..efa71d5
 --- /dev/null
 +++ b/quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,279 @@
 +package com.android.launcher3.uioverrides;
 +
 +import static com.android.launcher3.LauncherState.ALL_APPS;
@@ -245,6 +245,7 @@ index 0000000..6ea132e
 +        private final CancellationSignal mSignal;
 +        private final Consumer<Bundle> mCallback;
 +        private final long mFocus = mFocusRevision;
++        private boolean mTransitionStarted;
 +        private boolean mFinished;
 +
 +        DrawerReceipt(VoiceInteractor assistant, CancellationSignal signal,
@@ -266,8 +267,14 @@ index 0000000..6ea132e
 +        }
 +
 +        @Override
++        public void onStateTransitionStart(LauncherState state) {
++            if (mTransitionStarted || state != ALL_APPS) finish("unconfirmed");
++            else mTransitionStarted = true;
++        }
++
++        @Override
 +        public void onStateTransitionComplete(LauncherState state) {
-+            if (state != ALL_APPS) {
++            if (!mTransitionStarted || state != ALL_APPS) {
 +                finish("unconfirmed");
 +                return;
 +            }

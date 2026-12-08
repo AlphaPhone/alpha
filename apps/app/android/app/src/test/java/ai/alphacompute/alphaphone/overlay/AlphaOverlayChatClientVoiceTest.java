@@ -259,7 +259,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         installed.applicationInfo.enabled = true;
         installed.applicationInfo.sourceDir = apk;
         installed.applicationInfo.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_INSTALLED;
-        installed.signingInfo = new SigningInfo(2, signers, Set.of(), List.of());
+        installed.signingInfo = new SigningInfo();
+        Shadows.shadowOf(installed.signingInfo).setSignatures(signers.toArray(Signature[]::new));
         var activity = new ActivityInfo();
         activity.packageName = installed.packageName;
         activity.name = component.getClassName();
