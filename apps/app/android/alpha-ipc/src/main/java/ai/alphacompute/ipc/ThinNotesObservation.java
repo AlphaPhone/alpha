@@ -62,6 +62,7 @@ public final class ThinNotesObservation {
     private static final String WALLET_RECEIVE = "wallet-receive";
     private static final String WALLET_TRANSFER_DRAFT = "wallet-transfer-draft";
     private static final Map<String, Integer> WALLET_PASS_TEXT_LIMITS = Map.of("Pass title", 120, "Issuer", 100, "Subtitle", 140);
+    private static final Set<String> WALLET_MANUAL_PASS_KINDS = Set.of("Boarding pass", "Event ticket", "Loyalty card", "Membership", "Transit pass");
     private static final List<String> WALLET_TABS = List.of("Crypto", "Passes & Cards");
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
@@ -1204,16 +1205,21 @@ public final class ThinNotesObservation {
     }
 
     private static Offer walletAddPass(long revision, JSONArray controls) {
-        if (controls.length() > WALLET_PASS_TEXT_LIMITS.size() + 1) return null;
+        if (controls.length() > WALLET_PASS_TEXT_LIMITS.size() + WALLET_MANUAL_PASS_KINDS.size()) return null;
         List<Control> allowed = new ArrayList<>(controls.length());
+        int kinds = 0;
         for (int index = 0; index < controls.length(); index++) {
             var entry = controls.optJSONObject(index);
-            var close = walletControl(entry, "button", "Close add pass");
-            var control = close != null ? close : entry != null && entry.opt("label") instanceof String label
-                && WALLET_PASS_TEXT_LIMITS.containsKey(label) ? walletControl(entry, "field", label) : null;
+            if (entry == null || !(entry.opt("label") instanceof String label)) return null;
+            boolean kind = WALLET_MANUAL_PASS_KINDS.contains(label);
+            var control = kind ? walletControl(entry, "toggle", label) : WALLET_PASS_TEXT_LIMITS.containsKey(label)
+                ? walletControl(entry, "field", label) : walletControl(entry, "button", "Close add pass");
             if (control == null || allowed.stream().anyMatch(prior -> prior.label().equals(control.label()) || prior.id().equals(control.id()))) return null;
+            if (kind && ++kinds >= WALLET_MANUAL_PASS_KINDS.size()) return null;
             allowed.add(control);
         }
+        if (allowed.stream().anyMatch(control -> "Close add pass".equals(control.label()))
+            && allowed.stream().anyMatch(control -> "Loyalty card".equals(control.label()))) return null;
         return new Offer(revision, WALLET_ADD_PASS, List.copyOf(allowed), "Add to Passes");
     }
 

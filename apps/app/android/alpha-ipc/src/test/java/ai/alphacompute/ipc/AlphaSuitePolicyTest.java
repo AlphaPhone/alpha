@@ -96,6 +96,17 @@ public final class AlphaSuitePolicyTest {
             new ThinNotesObservation.Control(id, "field", "Pass title", null, false),
             new ThinNotesObservation.Control(issuer, "field", "Issuer", null, false),
             new ThinNotesObservation.Control(subtitle, "field", "Subtitle", null, false)), manual.controls());
+        var kindId = "c54c40df-7eb4-4cfe-ad11-6095294b63c8";
+        var kind = "{\"role\":\"toggle\",\"label\":\"Event ticket\",\"id\":\"" + kindId + "\"}";
+        var kindDraft = draft.replace("]}", "," + kind + "]}");
+        assertEquals(new ThinNotesObservation.Control(kindId, "toggle", "Event ticket", null, false),
+            ThinNotesObservation.offer(wallet, kindDraft).controls().getLast());
+        assertNull(ThinNotesObservation.offer(wallet, kindDraft.replace("Event ticket", "Loyalty card")));
+        assertNull(ThinNotesObservation.offer(wallet, kindDraft.replace("Event ticket", "Bank link")));
+        assertNull(ThinNotesObservation.offer(wallet, kindDraft.replace("\"toggle\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(wallet, kindDraft.replace("\"Event ticket\"", "\"Event ticket\",\"value\":\"on\"")));
+        assertNull(ThinNotesObservation.offer(wallet, kindDraft.replace("wallet-add-pass", "wallet-pass-detail")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(wallet.app(), ThinNotesObservation.ACTION), kindDraft));
         for (var field : Map.of("Pass title", 120, "Issuer", 100, "Subtitle", 140).entrySet()) {
             assertTrue(ThinNotesObservation.acceptsInput(wallet, manual.layer(), "field", field.getKey(), "A".repeat(field.getValue())));
             assertFalse(ThinNotesObservation.acceptsInput(wallet, manual.layer(), "field", field.getKey(), "A".repeat(field.getValue() + 1)));
