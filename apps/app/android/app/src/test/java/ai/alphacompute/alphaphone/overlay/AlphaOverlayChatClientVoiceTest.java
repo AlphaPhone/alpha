@@ -440,6 +440,10 @@ public final class AlphaOverlayChatClientVoiceTest {
             "com.example.calendar", "Calendar", null, false, false, "Visible on screen: Today", 1);
         assertScreenReadReply("Describe the screen", hidden, true,
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+        assertScreenReadReply("Look at my screen", hidden, true,
+            "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+        assertScreenReadReply("What do you see?", hidden, true,
+            "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
         assertScreenReadReply("What controls are on this screen?", visible, false,
             "Turn on See screen to describe the active app screen.");
 

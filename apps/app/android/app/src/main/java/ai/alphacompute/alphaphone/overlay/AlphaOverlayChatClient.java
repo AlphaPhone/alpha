@@ -68,7 +68,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final Pattern EXPLICIT_SCREEN_READ = Pattern.compile(
         "(?i)(?:(?:Please |Can you )?Describe (?:the|this|my|the current) screen"
             + "|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on)"
-            + " (?:the|this|my|the current) screen)[?.!]?"
+            + " (?:the|this|my|the current) screen|Look at my screen|What do you see)[?.!]?"
     );
     private static final String SCREEN_UNAVAILABLE = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
     private static final Pattern AOSP_HOME_REQUEST = Pattern.compile("(?i:(?:press|tap|click) Apps list|fill Search apps with \\S.*)");
@@ -473,10 +473,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(unavailable, speakReply);
                 return;
             }
-            JSONObject payload = description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()
-                && (!readingScreen || hasScreenContent(description.metadata()))
-                ? new JSONObject().put("text", prompt).put("metadata", description.metadata())
-                : existingTurnPayload(prompt, screen, seeScreen, readingScreen);
+            JSONObject payload = null;
+            if (description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()
+                && (!readingScreen || hasScreenContent(description.metadata()))) {
+                payload = new JSONObject().put("text", prompt).put("metadata", description.metadata());
+            } else if (!readingScreen || !ownedScreen) {
+                payload = existingTurnPayload(prompt, screen, seeScreen, readingScreen);
+            }
             if (payload == null) {
                 finishLocal(SCREEN_UNAVAILABLE, speakReply);
                 return;
@@ -498,7 +501,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         JSONObject screen = metadata.optJSONObject("screen");
         if (screen == null) return false;
         JSONArray controls = screen.optJSONArray("controls");
-        return (controls != null && controls.length() > 0) || !screen.optString("text", "").isBlank();
+        return (controls != null && controls.length() > 0) || (screen.opt("text") instanceof String text && !text.isBlank());
     }
 
     static String unsupportedAospHomeReply(String prompt, boolean seeScreen) {
