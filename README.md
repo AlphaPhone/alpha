@@ -728,7 +728,8 @@ Android's Assistant gesture. Open the workspace menu, ask Ask Alpha to press
 **Apps list**, then ask it to fill **Search apps** in the drawer. The patch
 binds each action to the mounted control and reports success after the drawer
 or field updates. Offers contain the control label and omit the search text
-and installed app list. The stock search widget is a separate chat entry point.
+and installed app list. The Alpha search widget opens chat separately when
+added to the workspace.
 [Launcher3 qualification steps](docs/development.md#launcher3-foreground-action-qualification)
 [Pinned Launcher3 search widget](https://android.googlesource.com/platform/packages/apps/Launcher3/+/c612e6ece389f21c40f8cb9cd9a4b44239f00009/src/com/android/launcher3/qsb/)
 
