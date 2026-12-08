@@ -930,6 +930,12 @@ decoded the saved capture, with matching pixels from the original
 after orientation and preview rendering. **Back to Camera** returned to
 the same launcher activity and Camera view. The lab removed its capture
 and restored the Camera grant. Photos library access stayed denied.
+With signed Core, Camera and Photos from `22c00e4862`, Ask Alpha returned
+**Done.** for **Press Open last photo** at the Android 35 lab's 480 dpi
+display setting. The dedicated Photos viewer decoded the new Camera
+capture, and its stream matched the original file's SHA-256. The lab
+restored its original 420 dpi display and Camera permission, then removed
+the synthetic capture; Photos library access stayed denied.
 A signed Notes options request reached the resident's
 `reply_ready` frame about 4.5 seconds after the stream opened. Its `done`
 frame arrived 42 seconds later, then the mounted Notes screen rejected the
@@ -1107,12 +1113,13 @@ and fills.
 [Secure windows](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE) ·
 [Custom view accessibility](https://developer.android.com/guide/topics/ui/accessibility/views/custom-views)
 
-Camera and Photos share the last capture in the launcher. Their standalone
-APKs run under separate Android identities. An exact last-capture handoff
-there needs a temporary read grant for the captured item, a signed request
-bound to the Camera visit, and a receipt from the Photos viewer after the
-item decodes. General Photos library permission is unnecessary for a
-single-item URI grant.
+Camera and Photos share the last capture in the launcher. In the signed
+standalone APKs, Camera lends Photos one read-only descriptor for the
+capture on the current tile. The dedicated Photos activity serves that
+descriptor to its own local WebView and confirms after the exact capture
+decodes. The separate origin lets this viewer coexist with ordinary
+Photos and keeps its browser storage separate. Closing the viewer
+releases the descriptor. The handoff needs no Photos library permission.
 [Android secure file sharing](https://developer.android.com/training/secure-file-sharing)
 
 On the optional AOSP Launcher3 Home, the foreground-action prototype uses
