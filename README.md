@@ -237,6 +237,12 @@ The same Clock dialog showed 17. **Set alarm** restored the previous
 unsaved alarm label, and **Close Clock** returned to Add. Each action
 returned **Done.** The app stayed in Workflows throughout.
 
+With signed Core from `da28b9f844` and Workflows from `ae52122c0a`, Ask
+Alpha selected **Show alarms** and **Dismiss** in that same Clock draft.
+Both modes drew without draft fields. **Set alarm** restored the original
+unsent label, and **Close Clock** returned to Add. Each press returned
+**Done.** Workflows stayed in the foreground without opening Android Clock.
+
 On Android 13 and later, standalone activities publish their current
 controls through the elected Assistant's Direct Actions session. The apps
 verify each other's signer and bind each offer to the foreground activity,
