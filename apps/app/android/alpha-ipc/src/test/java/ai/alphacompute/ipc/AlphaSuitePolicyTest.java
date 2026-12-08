@@ -1391,29 +1391,30 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, retry.replace(",\"id\":\"" + handle + "\"", "")));
         assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), retry));
 
-        for (String kind : List.of("folder", "PDF")) {
-            String label = "Open " + kind + " in position 2";
-            String row = retry.replace("Retry", label);
-            var rowOffer = ThinNotesObservation.offer(files, row);
-            assertNotNull(rowOffer);
+        for (String label : List.of("Open folder in position 2", "Open PDF in position 2", "Go to folder in path position 2")) {
+            String position = retry.replace("Retry", label);
+            var positionOffer = ThinNotesObservation.offer(files, position);
+            assertNotNull(positionOffer);
             assertEquals(new ThinNotesObservation.Control(handle, "button", label, null, false, null),
-                rowOffer.controls().getFirst());
-            assertTrue(ThinNotesObservation.readsFilesLibraryRow(files, rowOffer.layer(), "button", label));
-            assertNotNull(ThinNotesObservation.offer(files, row.replace("position 2", "position 999999999")));
-            for (String malformed : List.of("0", "02", "1000000000", "Private folder")) {
-                assertNull(ThinNotesObservation.offer(files, row.replace("position 2", "position " + malformed)));
+                positionOffer.controls().getFirst());
+            assertTrue(ThinNotesObservation.readsFilesLibraryPosition(files, positionOffer.layer(), "button", label));
+            assertNotNull(ThinNotesObservation.offer(files, position.replace("position 2", "position 999999999")));
+            for (String malformed : List.of("0", "02", "-2", "1000000000", "Private folder", "2/private")) {
+                assertNull(ThinNotesObservation.offer(files, position.replace("position 2", "position " + malformed)));
             }
-            assertNull(ThinNotesObservation.offer(files, row.replace("files-library", "files-copy-to")));
-            assertNull(ThinNotesObservation.offer(files, row.replace("files-library", "files-preview")));
-            assertNull(ThinNotesObservation.offer(files, row.replace("\"button\"", "\"field\"")));
-            assertNull(ThinNotesObservation.offer(files, row.replace(",\"id\":\"" + handle + "\"", "")));
+            assertNull(ThinNotesObservation.offer(files, position.replace("files-library", "files-copy-to")));
+            assertNull(ThinNotesObservation.offer(files, position.replace("files-library", "files-preview")));
+            assertNull(ThinNotesObservation.offer(files, position.replace("\"button\"", "\"field\"")));
+            assertNull(ThinNotesObservation.offer(files, position.replace(",\"id\":\"" + handle + "\"", "")));
+            assertNull(ThinNotesObservation.offer(files, position.replace(handle, "private folder")));
             for (String extra : List.of("\"value\":\"private path\"", "\"consequence\":\"outward\"", "\"disabled\":true", "\"path\":\"private.pdf\"")) {
-                assertNull(ThinNotesObservation.offer(files, row.replace("\"id\":", extra + ",\"id\":")));
+                assertNull(ThinNotesObservation.offer(files, position.replace("\"id\":", extra + ",\"id\":")));
             }
-            assertNull(ThinNotesObservation.offer(notes, row.replace("\"view\":\"files\"", "\"view\":\"notes\"").replace("files-library", "notes-list")));
-            assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), row));
+            assertNull(ThinNotesObservation.offer(notes, position.replace("\"view\":\"files\"", "\"view\":\"notes\"").replace("files-library", "notes-list")));
+            assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), position));
         }
         assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "Open pdf in position 2")));
+        assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "go to folder in path position 2")));
 
         String browseStorage = refresh.replace("Refresh", "Browse storage");
         var browse = ThinNotesObservation.offer(files, browseStorage);

@@ -3516,14 +3516,44 @@ describe("Browser hit-test", () => {
       .toEqual(["Name A–Z", "Name Z–A", "Oldest first", "Largest first", "Smallest first"]);
     expect(JSON.stringify(gridOffer)).not.toMatch(/Unindexed download\.txt|Private download folder|lease\.pdf|beach\.jpg/u);
     await userEvent.keyboard("{Escape}");
-    const rootFolder = page.getByRole("navigation", { name: "Folder path", exact: true }).getByRole("button", { name: "Internal storage", exact: true });
+    const folderPath = page.getByRole("navigation", { name: "Folder path", exact: true });
+    const rootFolder = folderPath.getByRole("button", { name: "Internal storage", exact: true });
     await rootFolder.click();
     await currentList.getByRole("button", { name: "Documents", exact: true }).click();
     await expect.element(currentList.getByRole("button", { name: "notes.txt", exact: true })).toBeVisible();
     expect(thinBridge()?.perform(staleSort?.id ?? "")).toBe("refused");
     expect(thinBridge()?.perform(staleGrid?.id ?? "")).toBe("refused");
     expect(getComputedStyle(currentList.element()).display).toBe("block");
-    await rootFolder.click();
+    await currentList.getByRole("button", { name: "Old", exact: true }).click();
+    await expect.element(page.getByText("Empty folder", { exact: true })).toBeVisible();
+    const pathOffer = thinOffer();
+    const goToStorageRoot = "Go to folder in path position 1";
+    const pathLabels = (offer = thinOffer()) => offer?.controls.filter(({ label }) => label.startsWith("Go to folder in path position ")) ?? [];
+    expect(pathLabels(pathOffer)).toEqual([
+      { role: "button", label: goToStorageRoot, id: expect.any(String) as unknown },
+      { role: "button", label: "Go to folder in path position 2", id: expect.any(String) as unknown },
+    ]);
+    expect(JSON.stringify(pathOffer)).not.toMatch(/Internal storage|Documents|\bOld\b|notes\.txt/u);
+    const clippedCrumb = pathLabels(pathOffer)[0]?.id ?? "";
+    const path = folderPath.element();
+    const { maxWidth, paddingInline } = path.style;
+    const beforeCrumb = library.files.calls.length;
+    try {
+      path.style.maxWidth = "1px";
+      path.style.paddingInline = "0px";
+      expect(path.getBoundingClientRect().width).toBeLessThanOrEqual(1);
+      expect(thinBridge()?.perform(clippedCrumb)).toBe("refused");
+      expect(pathLabels()).toEqual([]);
+      expect(library.files.calls.slice(beforeCrumb).filter((call) => call === "storageList")).toEqual([]);
+    } finally {
+      path.style.maxWidth = maxWidth;
+      path.style.paddingInline = paddingInline;
+    }
+    const openedRoot = await pressBeforeRead(goToStorageRoot);
+    await expect.element(folderPath.getByText("Internal storage", { exact: true })).toHaveAttribute("aria-current", "location");
+    await expect.element(currentList.getByRole("button", { name: "Documents", exact: true })).toBeVisible();
+    expect([folderPath.element() === path, thinBridge()?.perform(openedRoot),
+      library.files.calls.slice(beforeCrumb).filter((call) => call === "storageList")]).toEqual([true, "refused", ["storageList"]]);
     await currentList.getByRole("button", { name: "Download", exact: true }).click();
     await expect.element(currentList.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
 

@@ -370,6 +370,13 @@ own listing to settle, or for the start page to be mounted again. The
 screen offer includes fixed control names and carries no volume names,
 paths, or listed file and folder names.
 
+In an ordinary loaded standalone folder, Go to folder in path position N
+presses a fully visible ancestor in the breadcrumb path. Positions count
+from the storage root, including ancestors outside the visible part of the
+path. The same mounted button must still represent that ancestor in the
+same visit. The press goes directly to the ancestor and confirms after its
+own listing is mounted and settled. The offer includes no breadcrumb names.
+
 In an ordinary loaded standalone Files listing, Ask Alpha can press Open
 folder in position N for a fully visible folder card. The position counts
 rows or tiles in the current sort order, including files. The press uses

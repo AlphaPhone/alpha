@@ -167,6 +167,9 @@ function FilterForm({ draft, read, search, close, bindClose }: {
 type FilesMachine = ReturnType<typeof useMachine>;
 type LibraryMove = Extract<FilesEvent, { type: "openCategory" | "openVolume" | "openTop" | "openCrumb" }>;
 type BindLibraryMove = (move: LibraryMove) => RefCallback<HTMLButtonElement>;
+type LibraryMoveSource = { readonly kind: "library"; readonly move: LibraryMove }
+  | { readonly kind: "folderPath"; readonly move: Extract<LibraryMove, { type: "openCrumb" }>; readonly path: HTMLElement; readonly handle: number }
+  | { readonly kind: "storageMenu"; readonly move: Extract<LibraryMove, { type: "openTop" }>; readonly trigger: () => HTMLButtonElement | null; readonly ticket: number };
 type TrashNavigation = { readonly kind: "open" } | { readonly kind: "return"; readonly ticket: number };
 const closeTrashEvent = { type: "closeTrash" } as const;
 const cancelSelectionEvent = { type: "cancelSelection" } as const;
@@ -244,35 +247,55 @@ function filesOptionsMenu(item: HTMLElement, library: HTMLElement, trigger: HTML
     && trigger.getAttribute("aria-controls") === menu.id ? menu : undefined;
 }
 
-function bindLibraryMove({ element, move, runtime, currentLibrary, sourceVisit, storageMenu }: {
+const breadcrumbPresses = new WeakMap<HTMLButtonElement, () => void>();
+
+function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }: {
   element: HTMLElement;
-  move: LibraryMove;
+  from: LibraryMoveSource;
   runtime: FilesProps["runtime"];
   currentLibrary: () => HTMLDivElement | null;
   sourceVisit: string;
-  storageMenu?: { readonly trigger: () => HTMLButtonElement | null; readonly ticket: number };
 }) {
+  const { move } = from;
   return thinScreenDestination(element, () => {
     const source = currentLibrary();
     const before = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
-    if (!source || source.dataset.alphaFilesNavigation !== sourceVisit || libraryVisit(before) !== sourceVisit) return undefined;
+    if (source === null) return undefined;
+    const keepsSource = (live: FilesState) => currentLibrary() === source
+      && source.dataset.alphaFilesNavigation === sourceVisit && libraryVisit(live) === sourceVisit;
+    if (!keepsSource(before)) return undefined;
     const frame = source.parentElement;
-    const menu = storageMenu === undefined ? undefined : filesOptionsMenu(element, source, storageMenu.trigger());
-    if (storageMenu === undefined) {
+    const menu = from.kind === "storageMenu" ? filesOptionsMenu(element, source, from.trigger()) : undefined;
+    let accepted = false;
+    if (from.kind === "library") {
       if (!source.contains(element) || !takesLibraryMove(before, move)) return undefined;
-    } else {
-      if (move.type !== "openTop" || !frame || !menu
-        || !canBrowseStorage(before) || before.storage.ticket !== storageMenu.ticket) return undefined;
+    } else if (from.kind === "folderPath") {
+      const { depth } = from.move;
+      if (!(element instanceof HTMLButtonElement)) return undefined;
+      const current = (live: FilesState) => keepsSource(live) && from.path.parentElement === source
+        && element.parentElement === from.path && !element.disabled && !live.inCategory && !live.handed && !live.partial
+        && settledLibrary(live) && live.trail[depth - 1] === from.handle && enabled(live, move, "Owner")
+        && thinScreenRowAt(from.path, element, depth - 1);
+      if (!current(before)) return undefined;
+      breadcrumbPresses.set(element, () => {
+        void runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(move, From.owner, current)))
+          .then((result) => { accepted = Exit.isSuccess(result); });
+      });
+    } else if (!frame || !menu || !canBrowseStorage(before) || before.storage.ticket !== from.ticket) {
+      return undefined;
     }
     const destination = libraryVisit(step(before, move, "Owner").state);
     return (anchor) => {
       if (anchor !== currentLibrary() || anchor.getAttribute("data-alpha-files-navigation") !== destination) return false;
       const after = runtime.runSync(Effect.flatMap(Machine, (files) => files.get()));
-      return settledLibrary(after) && libraryVisit(after) === destination && (storageMenu === undefined
-        || (anchor.parentElement === frame && !source.isConnected && !menu?.isConnected && after.storage.ticket === storageMenu.ticket
-          && anchor.querySelector('[role="group"][aria-label="Categories"]') !== null));
+      if (!settledLibrary(after) || libraryVisit(after) !== destination) return false;
+      if (from.kind === "folderPath") return accepted && anchor === source && from.path.parentElement === anchor
+        && from.path.querySelector(":scope > [aria-current='location']") !== null;
+      return from.kind === "library" || (anchor.parentElement === frame && !source.isConnected && !menu?.isConnected
+        && after.storage.ticket === from.ticket && anchor.querySelector('[role="group"][aria-label="Categories"]') !== null);
     };
-  }, JSON.stringify([sourceVisit, move, storageMenu?.ticket]));
+  }, JSON.stringify([sourceVisit, from.kind, move, from.kind === "storageMenu" ? from.ticket : undefined]),
+  from.kind === "folderPath" ? "read" : undefined);
 }
 
 function bindTrashNavigation({ element, move, runtime, homeVisit }: {
@@ -1060,7 +1083,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const folderVisit = standalone && !atTop && !state.inCategory && !state.handed && !state.partial ? navigationVisit : undefined;
   const folderNavigation = useMemo(() => folderVisit === undefined ? undefined : { library: libraryRef, visit: folderVisit }, [folderVisit]);
   const navigationRef: BindLibraryMove | undefined = navigationVisit === undefined ? undefined : (move) => (element) => element === null ? undefined
-    : bindLibraryMove({ element, move, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
+    : bindLibraryMove({ element, from: { kind: "library", move }, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
   const parent = backThroughLibrary(state);
   const back = <AppBack alpha={alpha} thinDestination={parent !== undefined && navigationVisit !== undefined ? "files-library" : undefined}
     ref={parent === undefined ? undefined : navigationRef?.(parent)} />;
@@ -1099,8 +1122,8 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const showStorage = backLayer(state) !== "TopLayer" && owner(openTopEvent);
   const browseStorageVisit = showStorage && canBrowseStorage(state) ? navigationVisit : undefined;
   const browseStorageRef: RefCallback<HTMLDivElement> = (element) => element === null || browseStorageVisit === undefined ? undefined
-    : bindLibraryMove({ element, move: openTopEvent, runtime, currentLibrary: () => libraryRef.current, sourceVisit: browseStorageVisit,
-      storageMenu: { trigger: () => toolsRef.current, ticket: state.storage.ticket } });
+    : bindLibraryMove({ element, from: { kind: "storageMenu", move: openTopEvent, trigger: () => toolsRef.current, ticket: state.storage.ticket },
+      runtime, currentLibrary: () => libraryRef.current, sourceVisit: browseStorageVisit });
   const showTools = showFilter || refresh || makeFolder || owner(changeLayout) || canPick || canScan || showStorage;
   const [firstListed] = sorted;
   const canChoose = !groupedCategory && firstListed !== undefined && owner({ type: "toggle", target: firstListed.id });
@@ -1316,11 +1339,29 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
           {!selecting && showTools && <FilesToolsMenu atTop={atTop} toolsRef={toolsRef} state={state} grid={grid} sorted={sorted} listingRows={listingRows} canScan={canScan} canPick={canPick} makeFolder={makeFolder} canChoose={canChoose} showFilter={showFilter} refresh={refresh} showStorage={showStorage} changeLayout={changeLayout} layoutVisit={layoutVisit} sortVisit={sortVisit} chooseVisit={chooseVisit} refreshVisit={refreshVisit} browseStorageVisit={browseStorageVisit} owner={owner} tell={tell} sortTo={sortTo} scanOffered={scanSourceVisit !== undefined} bindScanEntry={bindScanEntry} onScan={openScanner} onPickFile={() => void recent.send(pickFile, From.owner)} onNewFolder={newFolder} onStartChoosing={() => setChoosingAt(here)} onOpenFilter={() => { setDraft((was) => ({ text: state.search.filter.text, kind: state.search.filter.anyKind ? undefined : state.search.filter.kind, from: was.from + 1, visit: filterVisit })); setFiltering(true); }} bindDisplayDestination={bindDisplayDestination} bindStartSelection={bindStartSelection} filterDestination={filterDestination} bindRefreshMenu={(element) => refreshVisit === undefined ? undefined : bindFilesRefresh({ element, kind: "menu", visit: refreshVisit, libraryRef, toolsRef, runtime })} browseStorageRef={browseStorageRef} />}
         </AppHeader>
         {!atTop && !state.inCategory && (
-          <nav aria-label="Folder path" className="flex shrink-0 items-center gap-0.5 overflow-x-auto px-4.5 pb-1.5 text-meta whitespace-nowrap text-muted-foreground">
+          <nav aria-label="Folder path" data-screen-scrollport={folderVisit === undefined ? undefined : ""}
+            className="flex shrink-0 items-center gap-0.5 overflow-x-auto px-4.5 pb-1.5 text-meta whitespace-nowrap text-muted-foreground">
             {state.trail.map((handle, at) => {
               const crumb = { type: "openCrumb", depth: at + 1 } as const;
+              const canReturn = owner(crumb);
+              const crumbVisit = canReturn && crumb.depth <= maxListedPosition ? folderVisit : undefined;
               return at < state.trail.length - 1
-                ? <Fragment key={handle}><button type="button" className={cn("min-h-11 rounded-sm px-1", focusRing)} disabled={!owner(crumb)} onClick={() => tell(crumb)}>{label(handle)}</button><span aria-hidden className="px-0.5">›</span></Fragment>
+                ? <Fragment key={handle}><button type="button" className={cn("min-h-11 rounded-sm px-1", focusRing)} disabled={!canReturn} onClick={(event) => {
+                    const button = event.currentTarget;
+                    const prepared = event.isTrusted ? undefined : breadcrumbPresses.get(button);
+                    breadcrumbPresses.delete(button);
+                    if (prepared === undefined) tell(crumb);
+                    else prepared();
+                  }}
+                    data-alpha-thin-row={folderVisit === undefined ? undefined : ""}
+                    data-alpha-thin-control={crumbVisit === undefined ? undefined : "files-library"}
+                    data-screen-label={crumbVisit === undefined ? undefined : `Go to folder in path position ${crumb.depth}`}
+                    ref={crumbVisit === undefined ? undefined : (element) => {
+                      const path = element?.parentElement;
+                      if (!element || !path) return undefined;
+                      return bindLibraryMove({ element, from: { kind: "folderPath", move: crumb, path, handle },
+                        runtime, currentLibrary: () => libraryRef.current, sourceVisit: crumbVisit });
+                    }}>{label(handle)}</button><span aria-hidden className="px-0.5">›</span></Fragment>
                 : <span key={handle} aria-current="location" className="text-foreground">{label(handle)}</span>;
             })}
           </nav>

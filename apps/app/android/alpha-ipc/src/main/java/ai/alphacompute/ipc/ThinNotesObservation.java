@@ -42,8 +42,9 @@ public final class ThinNotesObservation {
     private static final Pattern CLOCK_ROW_LABEL = Pattern.compile("(Pause timer|Resume timer|Edit alarm) in row ([1-9][0-9]?)");
     private static final String FILES_FOLDER_POSITION = "Open folder in position";
     private static final String FILES_PDF_POSITION = "Open PDF in position";
-    private static final Pattern FILES_LIBRARY_ROW_LABEL = Pattern.compile(
-        "(?:" + FILES_FOLDER_POSITION + "|" + FILES_PDF_POSITION + ") [1-9][0-9]{0,8}");
+    private static final String FILES_ANCESTOR_POSITION = "Go to folder in path position";
+    private static final Pattern FILES_LIBRARY_POSITION_LABEL = Pattern.compile(
+        "(?:" + FILES_FOLDER_POSITION + "|" + FILES_PDF_POSITION + "|" + FILES_ANCESTOR_POSITION + ") [1-9][0-9]{0,8}");
     private static final Pattern CLIP_TRIM_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
     private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
@@ -220,15 +221,16 @@ public final class ThinNotesObservation {
             && "button".equals(role) && "Parent folder".equals(label);
     }
 
-    public static boolean readsFilesLibraryRow(Profile profile, String layer, String role, String label) {
+    public static boolean readsFilesLibraryPosition(Profile profile, String layer, String role, String label) {
         return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "files-library".equals(layer) && "button".equals(role)
-            && label != null && FILES_LIBRARY_ROW_LABEL.matcher(label).matches();
+            && label != null && FILES_LIBRARY_POSITION_LABEL.matcher(label).matches();
     }
 
-    private static boolean hasFilesLibraryRowPrefix(String label) {
+    private static boolean hasFilesLibraryPositionPrefix(String label) {
         return label.regionMatches(true, 0, FILES_FOLDER_POSITION, 0, FILES_FOLDER_POSITION.length())
-            || label.regionMatches(true, 0, FILES_PDF_POSITION, 0, FILES_PDF_POSITION.length());
+            || label.regionMatches(true, 0, FILES_PDF_POSITION, 0, FILES_PDF_POSITION.length())
+            || label.regionMatches(true, 0, FILES_ANCESTOR_POSITION, 0, FILES_ANCESTOR_POSITION.length());
     }
 
     public static boolean handlesFilesScan(Profile profile, String layer, String role, String label) {
@@ -912,8 +914,8 @@ public final class ThinNotesObservation {
                     || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsCredits)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
-                    || (hasFilesLibraryRowPrefix(label)
-                        && (control.length() != 3 || id == null || disabled || consequence != null || !readsFilesLibraryRow(profile, layer, role, label)))
+                    || (hasFilesLibraryPositionPrefix(label)
+                        && (control.length() != 3 || id == null || disabled || consequence != null || !readsFilesLibraryPosition(profile, layer, role, label)))
                     || (files && "Select".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || ((fileDestinationTitle != null || files && "Parent folder".equals(label))
                         && (fileDestinationTitle == null || id == null || disabled || consequence != null
