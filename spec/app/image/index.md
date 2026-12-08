@@ -129,7 +129,9 @@ pure def lawAnAdmittedListenerImageIsAQualifiedPixel(s: Stage): bool =
 
 Every stage of either target writes them, a development stage too, so the
 owner's own build starts as the image they will ship. Home is a
-preferred-activity entry; the assistant, dialer, SMS and Autofill are
+preferred-activity entry, which Android's Home role does not read: the role
+falls to the launcher as the Home rule below says. The assistant, dialer,
+SMS and Autofill are
 Android's own defaults, the assistant held through Alpha's voice
 interaction service; notification and Do Not Disturb access are Android's
 defaults for them; and the power-save exemption, which also exempts the
@@ -179,6 +181,37 @@ pure def lawAnAdmittedImageHasAHomeApp(core: CoreShape, withLauncher3: bool): bo
 
 pure def lawAHeadlessCoreKeepsEveryAccessButHome(access: Access): bool =
   coreAccess(HeadlessCore).includes(access) iff (launcherAccess.includes(access) and access != HomeHeld)
+```
+
+### Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core
+
+Android queries the installed apps, including those inside APEX modules, for
+enabled activities and aliases that match
+MAIN, HOME and DEFAULT without data. Each component is one result, even when
+two filters on that component match. The package that handles the Settings
+intent is excluded. The highest-priority component must be unique and
+exported. Two distinct components at that priority leave Home undecided,
+even when they belong to the same app.
+
+On a fresh image the unique Home must be Provision's DefaultActivity, which
+also handles setup. When that component disables itself, the unique Home must
+be Alpha, or Launcher3 if the core is headless. A setup category on another
+component does not remove it. The check refuses a product whose relevant
+manifest settings or filter priorities it cannot resolve. The Pixel patch
+lowers Quickstep to -1. It remains available as an owner's choice.
+
+```quint
+type HomeOwner = ProvisionHome | CoreHome | StockLauncher3 | OtherHome
+type HomeCandidate = { owner: HomeOwner, priority: int, exported: bool }
+
+pure def homeFallsTo(candidates: List[HomeCandidate], owner: HomeOwner): bool =
+  candidates.some(c => c.owner == owner and c.exported
+    and candidates.select(d => d.priority >= c.priority).length() == 1)
+
+pure def homeAfterSetup(candidates: List[HomeCandidate]): List[HomeCandidate] =
+  candidates.select(c => c.owner != ProvisionHome)
+
+pure def expectedHome(core: CoreShape): HomeOwner = if (core == HeadlessCore) StockLauncher3 else CoreHome
 ```
 
 ## Story: Let a handed-over phone update its launcher on its own
