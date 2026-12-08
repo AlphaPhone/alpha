@@ -2178,7 +2178,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const { world, alpha, area } = await openPhoneTalk(false, { ...scene(), phone: true, signedIn: false }, ...only("home", "home/cards"));
     world.ask.metadata = [];
 
-    await fill("Message Alpha", "What is on my screen?");
+    await fill("Message Alpha", "Describe my screen and current location");
     await press("Send");
     await drawnUntil(alpha, area, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
     await drawnUntil(alpha, area, Locator, (s) => s.gpsAt >= 0);
