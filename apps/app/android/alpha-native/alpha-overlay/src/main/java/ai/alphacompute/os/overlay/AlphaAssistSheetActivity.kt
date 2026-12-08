@@ -169,7 +169,15 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         activeChatJob = null
         screenshotDecodeJob?.cancel()
         screenshotDecodeJob = null
+        val shouldHandoffVoice = shouldHandoffVoiceOnStop(
+            isVoiceListening = sheetState.isVoiceListening,
+            isFinishing = isFinishing,
+            isChangingConfigurations = isChangingConfigurations,
+        )
         voiceController.stop()
+        if (shouldHandoffVoice) {
+            handoffVoiceToPersistentOverlay()
+        }
         agentClient.unbind()
         super.onStop()
     }
@@ -178,6 +186,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
         if (!topResumed) ownerComposer.retire()
+    }
+
+    private fun handoffVoiceToPersistentOverlay() {
+        runCatching {
+            startForegroundService(buildVoiceHandoffIntent("alpha-overlay"))
+        }
     }
 
     override fun onDestroy() {
@@ -426,6 +440,21 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_ASK_ALPHA: String = "ai.alphacompute.os.overlay.ASK_ALPHA"
+        const val ACTION_HANDOFF_VOICE: String = "ai.alphacompute.alphaphone.action.HANDOFF_VOICE"
+        const val EXTRA_HANDOFF_SOURCE: String = "handoff_source"
+        const val CORE_PACKAGE: String = "ai.alphacompute.alphaphone"
+        const val CORE_OVERLAY_SERVICE: String = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
+
+        internal fun shouldHandoffVoiceOnStop(
+            isVoiceListening: Boolean,
+            isFinishing: Boolean,
+            isChangingConfigurations: Boolean,
+        ): Boolean = isVoiceListening && !isFinishing && !isChangingConfigurations
+
+        internal fun buildVoiceHandoffIntent(source: String): Intent =
+            Intent(ACTION_HANDOFF_VOICE)
+                .setClassName(CORE_PACKAGE, CORE_OVERLAY_SERVICE)
+                .putExtra(EXTRA_HANDOFF_SOURCE, source)
         const val ACTION_TEXT_ASK: String = "ai.alphacompute.alphaphone.TEXT_ASK"
         const val EXTRA_INITIAL_PROMPT: String = "prompt"
         const val EXTRA_LEGACY_PROMPT: String = "alpha.prompt"

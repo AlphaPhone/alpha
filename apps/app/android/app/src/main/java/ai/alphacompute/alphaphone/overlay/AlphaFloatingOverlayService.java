@@ -2,25 +2,55 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.Log;
 
 /**
- * Persistent foreground service keeping the native floating Ask Alpha overlay alive on Alpha NEXT
- * and serving as the {@code TYPE_APPLICATION_OVERLAY} fallback host when accessibility is disconnected.
+ * Persistent foreground service keeping the native floating Ask Alpha overlay and cross-app
+ * voice sessions alive on Alpha NEXT, promoting microphone and media-playback FGS types while active.
  */
 public final class AlphaFloatingOverlayService extends Service {
+    public static final String ACTION_HANDOFF_VOICE = "ai.alphacompute.alphaphone.action.HANDOFF_VOICE";
+    public static final String EXTRA_HANDOFF_SOURCE = "handoff_source";
+
     private static final String TAG = "AlphaFloatingOverlaySvc";
     private static final String CHANNEL_ID = "alpha-floating-overlay";
     private static final int NOTIFICATION_ID = 4109;
+
+    private static volatile AlphaFloatingOverlayService activeInstance;
+    private static volatile boolean voiceMicActive;
+    private static volatile boolean voicePlaybackActive;
+
+    private Handler mainHandler;
+    private int activeForegroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+
+    /** Resolves the Android 14+ foreground service type bitmask for the current voice state. */
+    static int resolveForegroundServiceTypes(
+        boolean hasRecordAudioPermission,
+        boolean micActive,
+        boolean playbackActive
+    ) {
+        int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+        if (micActive && hasRecordAudioPermission) {
+            types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        }
+        if (playbackActive) {
+            types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+        }
+        return types;
+    }
 
     /** Starts {@link AlphaFloatingOverlayService} in the foreground when running headless {@code core} flavor. */
     public static boolean start(Context context) {
@@ -36,19 +66,58 @@ public final class AlphaFloatingOverlayService extends Service {
         }
     }
 
+    /** Updates foreground service promotion for active voice capture or speech playback across app switches. */
+    public static void updateVoiceForegroundState(Context context, boolean micActive, boolean playbackActive) {
+        voiceMicActive = micActive;
+        voicePlaybackActive = playbackActive;
+        AlphaFloatingOverlayService service = activeInstance;
+        if (service != null) {
+            service.postPromoteForeground();
+            return;
+        }
+        if ((micActive || playbackActive) && context != null) {
+            start(context);
+        }
+    }
+
+    /** Returns the most recently applied foreground service type bitmask for diagnostics and tests. */
+    int currentForegroundTypes() {
+        return activeForegroundTypes;
+    }
+
     @Override public void onCreate() {
         super.onCreate();
+        mainHandler = new Handler(Looper.getMainLooper());
+        activeInstance = this;
         promoteForeground();
         AlphaFloatingOverlayController.shared(this).attachFallbackService(this);
     }
 
+    private void postPromoteForeground() {
+        Handler handler = mainHandler;
+        if (handler != null) {
+            handler.post(this::promoteForeground);
+        }
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        activeInstance = this;
         promoteForeground();
-        AlphaFloatingOverlayController.shared(this).attachFallbackService(this);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(this);
+        controller.attachFallbackService(this);
+        if (intent != null && ACTION_HANDOFF_VOICE.equals(intent.getAction())) {
+            String source = intent.getStringExtra(EXTRA_HANDOFF_SOURCE);
+            controller.continueVoiceFromHandoff(source == null || source.isBlank() ? "native-handoff" : source);
+        }
         return START_STICKY;
     }
 
     @Override public void onDestroy() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        voiceMicActive = false;
+        voicePlaybackActive = false;
         AlphaFloatingOverlayController.shared(this).detachFallbackService(this);
         super.onDestroy();
     }
@@ -65,20 +134,34 @@ public final class AlphaFloatingOverlayService extends Service {
                 "Ask Alpha",
                 NotificationManager.IMPORTANCE_MIN
             );
-            channel.setDescription("Keeps Ask Alpha floating across apps");
+            channel.setDescription("Keeps Ask Alpha floating and voice active across apps");
             channel.setShowBadge(false);
             manager.createNotificationChannel(channel);
         }
+        boolean hasRecordAudio = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        int types = resolveForegroundServiceTypes(hasRecordAudio, voiceMicActive, voicePlaybackActive);
+        String contentText = voiceMicActive
+            ? "Listening across apps"
+            : (voicePlaybackActive ? "Speaking across apps" : "Ready on screen");
         Notification notification = new Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.notification_icon)
             .setContentTitle("Ask Alpha")
-            .setContentText("Ready on screen")
+            .setContentText(contentText)
             .setOngoing(true)
             .build();
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            try {
+                startForeground(NOTIFICATION_ID, notification, types);
+                activeForegroundTypes = types;
+            } catch (SecurityException refused) {
+                int fallbackTypes = resolveForegroundServiceTypes(false, false, voicePlaybackActive);
+                startForeground(NOTIFICATION_ID, notification, fallbackTypes);
+                activeForegroundTypes = fallbackTypes;
+                Log.w(TAG, "Microphone FGS promotion unavailable: " + refused.getMessage());
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification);
+            activeForegroundTypes = types;
         }
     }
 }

@@ -103,6 +103,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         void onAssistantDone(String finalText, boolean spoken);
         void onAssistantError(String message);
         void onVoiceState(boolean listening, String statusText);
+        default void onVoicePlaybackState(boolean speaking) {}
         void onLeaseRequested(String packageName, String appLabel);
         void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps);
         default void onScreenReview(String title, String detail, Consumer<Boolean> choose) { choose.accept(false); }
@@ -152,6 +153,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicReference<AgentChannel.Call> activeCall = new AtomicReference<>();
     private final AtomicReference<AlphaCoreScreenTurn> activeCoreTurn = new AtomicReference<>();
     private final AtomicReference<String> latestSpeechRequest = new AtomicReference<>();
+    private final AtomicBoolean speaking = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Object speechLock = new Object();
     private final Handler voiceHandler = new Handler(Looper.getMainLooper());
@@ -160,7 +162,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private AlphaCoreSpeechHost speechHost;
     private volatile String conversationId = "";
     private volatile String conversationRoom = "";
-    private VoiceCapture voiceCapture;
+    private volatile VoiceCapture voiceCapture;
+    private volatile String foregroundAppMode = "standard";
 
     public AlphaOverlayChatClient(Context context, Listener listener) {
         this(context, listener, null);
@@ -242,6 +245,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             } catch (RuntimeException ignored) {
             }
         }
+    }
+
+    /** Toggles push-to-talk voice dictation through headless {@link AlphaCoreSpeechHost}. */
+    public void toggleVoiceInput() {
+        toggleVoiceInput(transcript -> {});
     }
 
     /** Toggles push-to-talk voice dictation through headless {@link AlphaCoreSpeechHost}. */
@@ -353,8 +361,33 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
+    /** Updates the classified foreground app mode included in overlay context metadata. */
+    public void setForegroundAppMode(String appMode) {
+        foregroundAppMode = appMode == null || appMode.isBlank() ? "standard" : appMode.trim();
+    }
+
+    /** Returns true while voice capture or spoken reply playback is active. */
+    public boolean isVoiceActivityActive() {
+        VoiceCapture capture = voiceCapture;
+        return (capture != null && capture.recording) || speaking.get();
+    }
+
+    /** Explicitly stops any active voice capture and spoken reply playback. */
+    public void stopActiveVoiceSession() {
+        retireVoiceCapture();
+        stopSpeech(latestSpeechRequest.getAndSet(null));
+    }
+
     /** Notifies the underlying speech host when the overlay sheet collapses. */
     public void onSheetCollapsed() {
+        onSheetCollapsed(false);
+    }
+
+    /** Notifies the speech host on sheet collapse, optionally preserving active voice across app switches. */
+    public void onSheetCollapsed(boolean preserveVoice) {
+        if (preserveVoice && isVoiceActivityActive()) {
+            return;
+        }
         retireVoiceCapture();
         synchronized (speechLock) {
             if (speechHost != null) speechHost.onOverlayHide();
@@ -363,7 +396,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
+        voiceCapture = null;
         onVoiceThread(() -> voiceCapture = null);
+        setSpeakingState(false);
         cancelActiveTurn();
         synchronized (speechLock) {
             if (speechHost != null) {
@@ -446,10 +481,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return true;
     }
 
-    private JSONObject existingTurnPayload(String prompt, ScreenSnapshot screen, boolean seeScreen) throws JSONException {
+    JSONObject existingTurnPayload(String prompt, ScreenSnapshot screen, boolean seeScreen) throws JSONException {
         JSONObject payload = new JSONObject().put("text", buildEnrichedPrompt(prompt, screen, seeScreen));
         if (seeScreen && screen != null && screen.canShare()) {
-            JSONObject meta = new JSONObject().put("packageName", screen.packageName).put("appLabel", screen.appLabel);
+            JSONObject meta = new JSONObject()
+                .put("packageName", screen.packageName)
+                .put("appLabel", screen.appLabel)
+                .put("appMode", foregroundAppMode);
             if (screen.webUri != null) meta.put("webUri", screen.webUri);
             payload.put("metadata", new JSONObject().put("overlayContext", meta));
         }
@@ -758,20 +796,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return false;
     }
 
-    private boolean isLocalVoiceMode() {
-        String voicePref = AlphaPreferencesProvider.readForCore(appContext, KEY_VOICE_MODE);
-        if (voicePref != null) {
-            String trimmed = voicePref.trim().toLowerCase(Locale.ROOT);
-            if ("local".equals(trimmed)) return true;
-            if ("cloud".equals(trimmed)) return false;
-        }
-        String aiPref = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_AI_MODE);
-        if (aiPref != null && "local".equals(aiPref.trim().toLowerCase(Locale.ROOT))) {
-            return true;
-        }
-        return AlphaAgentService.isLocalAiMode(appContext);
-    }
-
     private AlphaCoreSpeechHost ensureSpeechHost() {
         synchronized (speechLock) {
             if (speechHost == null) {
@@ -890,7 +914,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (!text.isEmpty()) capture.deliver.accept(text);
     }
 
+    private void setSpeakingState(boolean active) {
+        if (speaking.getAndSet(active) != active) {
+            listener.onVoicePlaybackState(active);
+        }
+    }
+
     private void stopSpeech(String speech) {
+        setSpeakingState(false);
         if (speech == null) return;
         SpeechDispatch dispatcher = existingSpeechDispatch();
         if (dispatcher == null) return;
@@ -903,10 +934,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     void speakText(String text) {
-        if (!isLocalVoiceMode()) return;
+        if (closed.get() || text == null || text.isBlank()) return;
         SpeechDispatch dispatcher = speechDispatch();
         String requestId = "overlay-tts-" + UUID.randomUUID();
         stopSpeech(latestSpeechRequest.getAndSet(requestId));
+        setSpeakingState(true);
         JSONObject opts = new JSONObject();
         try {
             opts.put("requestId", requestId);
@@ -921,16 +953,32 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             opts,
             result -> {
                 String playbackId = result == null ? "" : result.optString("playbackId", "");
-                if (playbackId.isEmpty() || !requestId.equals(latestSpeechRequest.get())) return;
+                if (playbackId.isEmpty() || !requestId.equals(latestSpeechRequest.get())) {
+                    if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
+                    return;
+                }
                 JSONObject playOpts = new JSONObject();
                 try {
                     playOpts.put("playbackId", playbackId);
                     playOpts.put("replace", true);
                 } catch (JSONException ignored) {
                 }
-                dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "play", "overlay-play-" + requestId, playOpts, r -> {}, (c, m) -> {});
+                dispatcher.dispatch(
+                    VOICE_CAPTURE_PLUGIN,
+                    "play",
+                    "overlay-play-" + requestId,
+                    playOpts,
+                    r -> {
+                        if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
+                    },
+                    (c, m) -> {
+                        if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
+                    }
+                );
             },
-            (code, message) -> {}
+            (code, message) -> {
+                if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
+            }
         );
     }
 
