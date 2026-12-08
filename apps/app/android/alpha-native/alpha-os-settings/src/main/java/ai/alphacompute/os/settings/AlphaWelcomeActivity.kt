@@ -1,0 +1,1640 @@
+package ai.alphacompute.os.settings
+
+import ai.alphacompute.nativeipc.LocalAiJsonParser
+import ai.alphacompute.nativeipc.LocalAiMode
+import ai.alphacompute.nativeipc.LocalAiModelItem
+import ai.alphacompute.nativeipc.LocalAiState
+import ai.alphacompute.nativeui.components.StatusPill
+import ai.alphacompute.nativeui.components.StatusTone
+import ai.alphacompute.nativeui.theme.AlphaNativeTheme
+import ai.alphacompute.nativeui.theme.AlphaThemeMode
+import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.byok.ProviderKeysUiState
+import ai.alphacompute.os.settings.oobe.AlphaOobeContract
+import ai.alphacompute.os.settings.oobe.OobeAiOption
+import ai.alphacompute.os.settings.oobe.OobeStep
+import ai.alphacompute.os.settings.oobe.OobeUiState
+import ai.alphacompute.os.settings.screens.ByokLlmKeyEditorContent
+import ai.alphacompute.os.settings.screens.ByokVoiceKeyEditorContent
+import android.Manifest
+import android.content.Intent
+import android.graphics.Color
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Mail
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Redeem
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+private val OledBlack = ComposeColor(0xFF000000)
+private val ObsidianSurface = ComposeColor(0xFF0B0B0B)
+private val ObsidianCard = ComposeColor(0xFF141414)
+private val HairlineBorder = ComposeColor(0xFF262626)
+private val AlphaAccent = ComposeColor(0xFF8A93FF)
+private val AlphaCobalt = ComposeColor(0xFF0000FF)
+private val MutedText = ComposeColor(0xFF8F8F8F)
+
+class AlphaWelcomeActivity : ComponentActivity() {
+    private val viewModel: AlphaOsSettingsViewModel by viewModels()
+    private var autoLaunched by mutableStateOf(false)
+
+    private val micPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        viewModel.refreshOobePermissions()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
+        autoLaunched = intent?.getBooleanExtra(AlphaOobeContract.EXTRA_AUTO_LAUNCH, false) == true
+        if (savedInstanceState == null) {
+            viewModel.resetOobeToWelcomePreview()
+            viewModel.refreshAccountBilling()
+            viewModel.refreshLocalAiStatus()
+        }
+
+        setContent {
+            val osState by viewModel.uiState.collectAsStateWithLifecycle()
+            val accountState by viewModel.accountState.collectAsStateWithLifecycle()
+            val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
+            val oobeState by viewModel.oobeState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(
+                autoLaunched,
+                accountState.loaded,
+                accountState.isSignedIn,
+                osState.localAi.loaded,
+                osState.localAi.installedCount,
+                providerKeysState.hasSavedLlmKey,
+            ) {
+                val alreadyConfigured = accountState.isSignedIn ||
+                    osState.localAi.installedCount > 0 ||
+                    providerKeysState.hasSavedLlmKey
+                if (autoLaunched && alreadyConfigured && oobeState.step == OobeStep.WELCOME) {
+                    viewModel.markAlreadyConfiguredAndSuppressFirstBoot()
+                    finish()
+                }
+            }
+
+            BackHandler(enabled = oobeState.step != OobeStep.WELCOME) {
+                viewModel.previousOobeStep()
+            }
+
+            AlphaNativeTheme(
+                themeMode = AlphaThemeMode.InkDark,
+                systemDarkTheme = true,
+            ) {
+                AlphaWelcomeWizardScreen(
+                    oobeState = oobeState,
+                    accountState = accountState,
+                    providerKeysState = providerKeysState,
+                    localAiState = osState.localAi,
+                    onBeginSetup = viewModel::beginOobeSetup,
+                    onNextStep = viewModel::nextOobeStep,
+                    onPreviousStep = viewModel::previousOobeStep,
+                    onGoToStep = viewModel::goToOobeStep,
+                    onSkipSignIn = viewModel::skipOobeSignIn,
+                    onStartGoogleSignIn = viewModel::startGoogleSignIn,
+                    onSendEmailCode = viewModel::sendEmailSignInCode,
+                    onVerifyEmailCode = viewModel::verifyEmailSignInCode,
+                    onCloseEmailForm = viewModel::closeEmailSignInForm,
+                    onSelectAiOption = { option ->
+                        viewModel.selectOobeAiOption(option)
+                        when (option) {
+                            OobeAiOption.ALPHA_CLOUD -> viewModel.selectAiEngine(LocalAiMode.CLOUD)
+                            OobeAiOption.BYOK -> viewModel.selectAiEngine(LocalAiMode.OWN_KEY)
+                            OobeAiOption.LOCAL_AI -> viewModel.selectAiEngine(LocalAiMode.LOCAL)
+                        }
+                    },
+                    onChoosePlan = viewModel::chooseBillingPlan,
+                    onRedeemCode = viewModel::redeemSubscriptionCode,
+                    onApplyReferralCode = viewModel::applyReferralCode,
+                    onSelectLlmProvider = viewModel::selectByokLlmProvider,
+                    onUpdateLlmBaseUrl = viewModel::updateByokLlmBaseUrl,
+                    onUpdateLlmModel = viewModel::updateByokLlmModel,
+                    onUpdateLlmApiKey = viewModel::updateByokLlmApiKey,
+                    onTestLlmKey = viewModel::testByokLlmConnection,
+                    onSaveLlmKey = viewModel::saveByokLlmKey,
+                    onRemoveLlmKey = viewModel::removeByokLlmKey,
+                    onSelectVoiceProvider = viewModel::selectByokVoiceProvider,
+                    onUpdateVoiceModelId = viewModel::updateByokVoiceModelId,
+                    onUpdateVoiceVoiceId = viewModel::updateByokVoiceVoiceId,
+                    onUpdateVoiceApiKey = viewModel::updateByokVoiceApiKey,
+                    onTestVoiceKey = viewModel::testByokVoiceConnection,
+                    onSaveVoiceKey = viewModel::saveByokVoiceKey,
+                    onRemoveVoiceKey = viewModel::removeByokVoiceKey,
+                    onDownloadLocalModel = viewModel::downloadLocalAiModel,
+                    onDismissMeteredPrompt = viewModel::dismissMeteredDownloadPrompt,
+                    onCancelLocalDownload = viewModel::cancelLocalAiDownload,
+                    onActivateLocalModel = { modelId ->
+                        viewModel.setLocalAiMode(LocalAiMode.LOCAL, modelId)
+                        viewModel.activateLocalAiModel(modelId)
+                    },
+                    onRefreshLocalAi = viewModel::refreshLocalAiStatus,
+                    onConnectGoogle = viewModel::connectGoogleAccount,
+                    onRequestMicPermission = {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onRequestOverlayPermission = {
+                        viewModel.openOobeOverlaySettings()
+                    },
+                    onSelectTheme = { mode ->
+                        viewModel.selectOobeTheme(mode)
+                    },
+                    onFinishAndGoHome = {
+                        viewModel.completeOobeAndGoHome()
+                        finish()
+                    },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        autoLaunched = intent.getBooleanExtra(AlphaOobeContract.EXTRA_AUTO_LAUNCH, false)
+        if (!autoLaunched) {
+            viewModel.resetOobeToWelcomePreview()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshOobePermissions()
+        viewModel.refreshAccountBilling()
+    }
+}
+
+@Composable
+private fun AlphaWelcomeWizardScreen(
+    oobeState: OobeUiState,
+    accountState: AccountBillingUiState,
+    providerKeysState: ProviderKeysUiState,
+    localAiState: LocalAiState,
+    onBeginSetup: () -> Unit,
+    onNextStep: () -> Unit,
+    onPreviousStep: () -> Unit,
+    onGoToStep: (OobeStep) -> Unit,
+    onSkipSignIn: () -> Unit,
+    onStartGoogleSignIn: () -> Unit,
+    onSendEmailCode: (String) -> Unit,
+    onVerifyEmailCode: (String) -> Unit,
+    onCloseEmailForm: () -> Unit,
+    onSelectAiOption: (OobeAiOption) -> Unit,
+    onChoosePlan: (String) -> Unit,
+    onRedeemCode: (String) -> Unit,
+    onApplyReferralCode: (String) -> Unit,
+    onSelectLlmProvider: (String) -> Unit,
+    onUpdateLlmBaseUrl: (String) -> Unit,
+    onUpdateLlmModel: (String) -> Unit,
+    onUpdateLlmApiKey: (String) -> Unit,
+    onTestLlmKey: () -> Unit,
+    onSaveLlmKey: () -> Unit,
+    onRemoveLlmKey: () -> Unit,
+    onSelectVoiceProvider: (String) -> Unit,
+    onUpdateVoiceModelId: (String) -> Unit,
+    onUpdateVoiceVoiceId: (String) -> Unit,
+    onUpdateVoiceApiKey: (String) -> Unit,
+    onTestVoiceKey: () -> Unit,
+    onSaveVoiceKey: () -> Unit,
+    onRemoveVoiceKey: () -> Unit,
+    onDownloadLocalModel: (String, Boolean) -> Unit,
+    onDismissMeteredPrompt: () -> Unit,
+    onCancelLocalDownload: (String) -> Unit,
+    onActivateLocalModel: (String) -> Unit,
+    onRefreshLocalAi: () -> Unit,
+    onConnectGoogle: () -> Unit,
+    onRequestMicPermission: () -> Unit,
+    onRequestOverlayPermission: () -> Unit,
+    onSelectTheme: (AlphaThemeMode) -> Unit,
+    onFinishAndGoHome: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = OledBlack,
+        contentColor = ComposeColor.White,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            if (oobeState.step != OobeStep.WELCOME) {
+                WizardTopProgressBar(
+                    step = oobeState.step,
+                    stepNumber = oobeState.stepNumber,
+                    totalSteps = oobeState.totalSteps,
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                when (oobeState.step) {
+                    OobeStep.WELCOME -> WelcomeStepContent(
+                        onGetStarted = onBeginSetup,
+                    )
+                    OobeStep.SIGN_IN -> SignInStepContent(
+                        accountState = accountState,
+                        onStartGoogleSignIn = onStartGoogleSignIn,
+                        onSendEmailCode = onSendEmailCode,
+                        onVerifyEmailCode = onVerifyEmailCode,
+                        onCloseEmailForm = onCloseEmailForm,
+                        onContinueSignedIn = onNextStep,
+                        onSkipForNow = onSkipSignIn,
+                        onBack = onPreviousStep,
+                    )
+                    OobeStep.POWER_AI -> PowerYourAiStepContent(
+                        oobeState = oobeState,
+                        accountState = accountState,
+                        providerKeysState = providerKeysState,
+                        localAiState = localAiState,
+                        onSelectAiOption = onSelectAiOption,
+                        onGoToSignIn = { onGoToStep(OobeStep.SIGN_IN) },
+                        onChoosePlan = onChoosePlan,
+                        onRedeemCode = onRedeemCode,
+                        onApplyReferralCode = onApplyReferralCode,
+                        onSelectLlmProvider = onSelectLlmProvider,
+                        onUpdateLlmBaseUrl = onUpdateLlmBaseUrl,
+                        onUpdateLlmModel = onUpdateLlmModel,
+                        onUpdateLlmApiKey = onUpdateLlmApiKey,
+                        onTestLlmKey = onTestLlmKey,
+                        onSaveLlmKey = onSaveLlmKey,
+                        onRemoveLlmKey = onRemoveLlmKey,
+                        onSelectVoiceProvider = onSelectVoiceProvider,
+                        onUpdateVoiceModelId = onUpdateVoiceModelId,
+                        onUpdateVoiceVoiceId = onUpdateVoiceVoiceId,
+                        onUpdateVoiceApiKey = onUpdateVoiceApiKey,
+                        onTestVoiceKey = onTestVoiceKey,
+                        onSaveVoiceKey = onSaveVoiceKey,
+                        onRemoveVoiceKey = onRemoveVoiceKey,
+                        onDownloadLocalModel = onDownloadLocalModel,
+                        onDismissMeteredPrompt = onDismissMeteredPrompt,
+                        onCancelLocalDownload = onCancelLocalDownload,
+                        onActivateLocalModel = onActivateLocalModel,
+                        onRefreshLocalAi = onRefreshLocalAi,
+                        onBack = onPreviousStep,
+                        onContinue = onNextStep,
+                    )
+                    OobeStep.CONNECT_ESSENTIALS -> ConnectEssentialsStepContent(
+                        oobeState = oobeState,
+                        accountState = accountState,
+                        onConnectGoogle = onConnectGoogle,
+                        onRequestMicPermission = onRequestMicPermission,
+                        onRequestOverlayPermission = onRequestOverlayPermission,
+                        onSelectTheme = onSelectTheme,
+                        onBack = onPreviousStep,
+                        onContinue = onNextStep,
+                    )
+                    OobeStep.ALL_SET -> AllSetStepContent(
+                        oobeState = oobeState,
+                        accountState = accountState,
+                        providerKeysState = providerKeysState,
+                        localAiState = localAiState,
+                        onBack = onPreviousStep,
+                        onFinishAndGoHome = onFinishAndGoHome,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WizardTopProgressBar(
+    step: OobeStep,
+    stepNumber: Int,
+    totalSteps: Int,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "STEP $stepNumber OF $totalSteps",
+                style = MaterialTheme.typography.labelMedium,
+                color = AlphaAccent,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = step.title,
+                style = MaterialTheme.typography.labelMedium,
+                color = MutedText,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            OobeStep.entries.forEach { item ->
+                val active = item.index <= step.index
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (active) AlphaAccent else HairlineBorder),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WelcomeStepContent(
+    onGetStarted: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Spacer(modifier = Modifier.height(24.dp))
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(132.dp)
+                    .clip(CircleShape)
+                    .background(ObsidianSurface)
+                    .border(1.dp, HairlineBorder, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(id = ai.alphacompute.nativeui.R.drawable.ic_alpha_splash_starburst),
+                    contentDescription = "Alpha Compute Starburst",
+                    modifier = Modifier.size(112.dp),
+                )
+            }
+
+            Text(
+                text = "Welcome to Alpha",
+                style = MaterialTheme.typography.headlineLarge,
+                color = ComposeColor.White,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+
+            Text(
+                text = "Your private, agentic phone. Power Alpha with Alpha Cloud, your own API keys, or free on-device AI.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MutedText,
+                textAlign = TextAlign.Center,
+            )
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = "Pure native Alpha NEXT OS",
+                style = MaterialTheme.typography.labelMedium,
+                color = MutedText,
+            )
+            Button(
+                onClick = onGetStarted,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ComposeColor.White,
+                    contentColor = OledBlack,
+                ),
+            ) {
+                Text(
+                    text = "Get started",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignInStepContent(
+    accountState: AccountBillingUiState,
+    onStartGoogleSignIn: () -> Unit,
+    onSendEmailCode: (String) -> Unit,
+    onVerifyEmailCode: (String) -> Unit,
+    onCloseEmailForm: () -> Unit,
+    onContinueSignedIn: () -> Unit,
+    onSkipForNow: () -> Unit,
+    onBack: () -> Unit,
+) {
+    var emailInput by remember { mutableStateOf(accountState.emailSignIn.email) }
+    var otpCodeInput by remember { mutableStateOf("") }
+    val busy = accountState.busyAction != null || accountState.emailSignIn.busy
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Sign in to Alpha",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = ComposeColor.White,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Sign in to sync your Alpha Cloud plan, credits, Gmail, and Calendar, or skip to use your own API keys or on-device AI.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedText,
+                    )
+                }
+            }
+
+            if (!accountState.errorMessage.isNullOrBlank()) {
+                item {
+                    WizardNoticeCard(text = accountState.errorMessage.orEmpty(), isError = true)
+                }
+            } else if (!accountState.statusMessage.isNullOrBlank()) {
+                item {
+                    WizardNoticeCard(text = accountState.statusMessage.orEmpty(), isError = false)
+                }
+            }
+
+            if (accountState.isSignedIn) {
+                item {
+                    ObsidianCardContainer(selected = true) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = AlphaAccent,
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Signed in to Alpha Cloud",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ComposeColor.White,
+                                )
+                                Text(
+                                    text = accountState.profile?.primaryContact
+                                        ?: accountState.signIn.userId
+                                        ?: "Active Alpha account",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MutedText,
+                                )
+                            }
+                            StatusPill(label = "Active", tone = StatusTone.Ok)
+                        }
+                    }
+                }
+            } else {
+                item {
+                    ObsidianCardContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Button(
+                                onClick = onStartGoogleSignIn,
+                                enabled = !busy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ComposeColor.White,
+                                    contentColor = OledBlack,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Sign in with Google", fontWeight = FontWeight.SemiBold)
+                            }
+
+                            HorizontalDivider(color = HairlineBorder)
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mail,
+                                    contentDescription = null,
+                                    tint = AlphaAccent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Email verification code (OTP)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ComposeColor.White,
+                                )
+                            }
+
+                            if (!accountState.emailSignIn.awaitingCode) {
+                                OutlinedTextField(
+                                    value = emailInput,
+                                    onValueChange = { emailInput = it },
+                                    label = { Text("Email address") },
+                                    placeholder = { Text("you@example.com") },
+                                    singleLine = true,
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedButton(
+                                    onClick = { onSendEmailCode(emailInput) },
+                                    enabled = !busy && emailInput.isNotBlank(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    if (accountState.emailSignIn.busy) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Sending code...")
+                                    } else {
+                                        Text("Send verification code")
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "Enter the verification code sent to ${accountState.emailSignIn.email}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedText,
+                                )
+                                OutlinedTextField(
+                                    value = otpCodeInput,
+                                    onValueChange = { otpCodeInput = it },
+                                    label = { Text("6-digit verification code") },
+                                    singleLine = true,
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            otpCodeInput = ""
+                                            onCloseEmailForm()
+                                        },
+                                        enabled = !busy,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Change email")
+                                    }
+                                    Button(
+                                        onClick = { onVerifyEmailCode(otpCodeInput) },
+                                        enabled = !busy && otpCodeInput.isNotBlank(),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Verify code")
+                                    }
+                                }
+                            }
+
+                            if (!accountState.emailSignIn.feedback.isNullOrBlank()) {
+                                Text(
+                                    text = accountState.emailSignIn.feedback.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AlphaAccent,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        WizardBottomBar(
+            primaryLabel = if (accountState.isSignedIn) "Continue" else "Skip for now (use BYOK keys or Local AI)",
+            onPrimary = if (accountState.isSignedIn) onContinueSignedIn else onSkipForNow,
+            secondaryLabel = "Back",
+            onSecondary = onBack,
+            primaryIsQuiet = !accountState.isSignedIn,
+        )
+    }
+}
+
+@Composable
+private fun PowerYourAiStepContent(
+    oobeState: OobeUiState,
+    accountState: AccountBillingUiState,
+    providerKeysState: ProviderKeysUiState,
+    localAiState: LocalAiState,
+    onSelectAiOption: (OobeAiOption) -> Unit,
+    onGoToSignIn: () -> Unit,
+    onChoosePlan: (String) -> Unit,
+    onRedeemCode: (String) -> Unit,
+    onApplyReferralCode: (String) -> Unit,
+    onSelectLlmProvider: (String) -> Unit,
+    onUpdateLlmBaseUrl: (String) -> Unit,
+    onUpdateLlmModel: (String) -> Unit,
+    onUpdateLlmApiKey: (String) -> Unit,
+    onTestLlmKey: () -> Unit,
+    onSaveLlmKey: () -> Unit,
+    onRemoveLlmKey: () -> Unit,
+    onSelectVoiceProvider: (String) -> Unit,
+    onUpdateVoiceModelId: (String) -> Unit,
+    onUpdateVoiceVoiceId: (String) -> Unit,
+    onUpdateVoiceApiKey: (String) -> Unit,
+    onTestVoiceKey: () -> Unit,
+    onSaveVoiceKey: () -> Unit,
+    onRemoveVoiceKey: () -> Unit,
+    onDownloadLocalModel: (String, Boolean) -> Unit,
+    onDismissMeteredPrompt: () -> Unit,
+    onCancelLocalDownload: (String) -> Unit,
+    onActivateLocalModel: (String) -> Unit,
+    onRefreshLocalAi: () -> Unit,
+    onBack: () -> Unit,
+    onContinue: () -> Unit,
+) {
+    var promoCodeInput by remember { mutableStateOf("") }
+    var referralInput by remember { mutableStateOf("") }
+    var showVoiceKeys by remember { mutableStateOf(false) }
+
+    val primaryLocalModel = remember(localAiState.models) {
+        selectRecommendedLocalModel(localAiState.models)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Power your AI",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = ComposeColor.White,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Choose how Alpha thinks. You can switch engines anytime in Alpha OS Settings.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedText,
+                    )
+                }
+            }
+
+            if (!providerKeysState.errorMessage.isNullOrBlank()) {
+                item {
+                    WizardNoticeCard(text = providerKeysState.errorMessage.orEmpty(), isError = true)
+                }
+            } else if (!providerKeysState.statusMessage.isNullOrBlank()) {
+                item {
+                    WizardNoticeCard(text = providerKeysState.statusMessage.orEmpty(), isError = false)
+                }
+            }
+
+            if (!accountState.errorMessage.isNullOrBlank()) {
+                item {
+                    WizardNoticeCard(text = accountState.errorMessage.orEmpty(), isError = true)
+                }
+            } else if (!accountState.statusMessage.isNullOrBlank()) {
+                item {
+                    WizardNoticeCard(text = accountState.statusMessage.orEmpty(), isError = false)
+                }
+            }
+
+            item {
+                AiEngineChoiceCard(
+                    icon = Icons.Rounded.Cloud,
+                    title = "Alpha Cloud Plan & Credits",
+                    subtitle = when {
+                        accountState.plan != null ->
+                            "${accountState.plan.planDisplayName} - ${accountState.plan.formattedBalance} balance"
+                        accountState.isSignedIn ->
+                            "Signed in - choose a plan, add credits, or redeem a code"
+                        else ->
+                            "Fastest frontier models & voice with zero API key setup"
+                    },
+                    badge = if (accountState.isSignedIn) "Signed in" else "Cloud",
+                    badgeTone = if (accountState.isSignedIn) StatusTone.Ok else StatusTone.Active,
+                    selected = oobeState.selectedAiOption == OobeAiOption.ALPHA_CLOUD,
+                    onClick = { onSelectAiOption(OobeAiOption.ALPHA_CLOUD) },
+                ) {
+                    if (!accountState.isSignedIn) {
+                        OutlinedButton(
+                            onClick = onGoToSignIn,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Sign in to use Alpha Cloud")
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            accountState.plan?.let { plan ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("Plan: ${plan.planDisplayName}", color = ComposeColor.White)
+                                    Text(
+                                        "Balance: ${plan.formattedBalance}",
+                                        color = AlphaAccent,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+
+                            if (accountState.offers.isNotEmpty()) {
+                                accountState.offers.take(3).forEach { offer ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = offer.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = ComposeColor.White,
+                                            )
+                                            Text(
+                                                text = "${offer.formattedPrice} - ${offer.allowanceUsd}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MutedText,
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { onChoosePlan(offer.key) },
+                                            enabled = accountState.busyAction == null,
+                                        ) {
+                                            Text("Buy Plan")
+                                        }
+                                    }
+                                }
+                            } else {
+                                Button(
+                                    onClick = { onChoosePlan("pro") },
+                                    enabled = accountState.busyAction == null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Buy Plan / Add Credits")
+                                }
+                            }
+
+                            HorizontalDivider(color = HairlineBorder)
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Redeem,
+                                    contentDescription = null,
+                                    tint = AlphaAccent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Redeem code or referral",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ComposeColor.White,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = promoCodeInput,
+                                    onValueChange = { promoCodeInput = it },
+                                    label = { Text("Gift / promo code") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        onRedeemCode(promoCodeInput)
+                                        promoCodeInput = ""
+                                    },
+                                    enabled = promoCodeInput.isNotBlank() && accountState.busyAction == null,
+                                ) {
+                                    Text("Redeem")
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = referralInput,
+                                    onValueChange = { referralInput = it },
+                                    label = { Text("Referral code") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        onApplyReferralCode(referralInput)
+                                        referralInput = ""
+                                    },
+                                    enabled = referralInput.isNotBlank() && accountState.busyAction == null,
+                                ) {
+                                    Text("Apply")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                AiEngineChoiceCard(
+                    icon = Icons.Rounded.Key,
+                    title = "Bring Your Own Keys (BYOK)",
+                    subtitle = providerKeysState.savedLlm?.let { saved ->
+                        "${saved.providerLabel} (${saved.model}) - ${saved.maskedKey}"
+                    } ?: "Use your own Cerebras, OpenAI, OpenRouter, Anthropic, or custom key",
+                    badge = if (providerKeysState.hasSavedLlmKey) "Saved" else "BYOK",
+                    badgeTone = if (providerKeysState.hasSavedLlmKey) StatusTone.Ok else StatusTone.Neutral,
+                    selected = oobeState.selectedAiOption == OobeAiOption.BYOK,
+                    onClick = { onSelectAiOption(OobeAiOption.BYOK) },
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ByokLlmKeyEditorContent(
+                            state = providerKeysState,
+                            onSelectLlmProvider = onSelectLlmProvider,
+                            onUpdateLlmBaseUrl = onUpdateLlmBaseUrl,
+                            onUpdateLlmModel = onUpdateLlmModel,
+                            onUpdateLlmApiKey = onUpdateLlmApiKey,
+                            onTestLlmKey = onTestLlmKey,
+                            onSaveLlmKey = onSaveLlmKey,
+                            onRemoveLlmKey = onRemoveLlmKey,
+                        )
+                        TextButton(
+                            onClick = { showVoiceKeys = !showVoiceKeys },
+                        ) {
+                            Text(
+                                if (showVoiceKeys) {
+                                    "Hide optional Voice API key"
+                                } else {
+                                    "Configure optional Voice API key (Cartesia / OpenAI)"
+                                },
+                            )
+                        }
+                        if (showVoiceKeys) {
+                            HorizontalDivider(color = HairlineBorder)
+                            ByokVoiceKeyEditorContent(
+                                state = providerKeysState,
+                                onSelectVoiceProvider = onSelectVoiceProvider,
+                                onUpdateVoiceModelId = onUpdateVoiceModelId,
+                                onUpdateVoiceVoiceId = onUpdateVoiceVoiceId,
+                                onUpdateVoiceApiKey = onUpdateVoiceApiKey,
+                                onTestVoiceKey = onTestVoiceKey,
+                                onSaveVoiceKey = onSaveVoiceKey,
+                                onRemoveVoiceKey = onRemoveVoiceKey,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                AiEngineChoiceCard(
+                    icon = Icons.Rounded.Memory,
+                    title = "On-Device Local AI (Free & Private)",
+                    subtitle = when {
+                        primaryLocalModel?.active == true ->
+                            "${primaryLocalModel.displayName} active with zero cloud calls"
+                        primaryLocalModel?.installed == true ->
+                            "${primaryLocalModel.displayName} installed and ready to activate"
+                        primaryLocalModel?.isDownloading == true ->
+                            "Downloading ${primaryLocalModel.displayName} (${primaryLocalModel.percent}%)"
+                        else ->
+                            "Run Gemma 4 E2B directly on your phone - private and offline"
+                    },
+                    badge = when {
+                        primaryLocalModel?.active == true -> "Active"
+                        primaryLocalModel?.installed == true -> "Installed"
+                        primaryLocalModel?.isDownloading == true -> "${primaryLocalModel.percent}%"
+                        else -> "Private"
+                    },
+                    badgeTone = when {
+                        primaryLocalModel?.active == true -> StatusTone.Ok
+                        primaryLocalModel?.installed == true || primaryLocalModel?.isDownloading == true -> StatusTone.Active
+                        else -> StatusTone.Neutral
+                    },
+                    selected = oobeState.selectedAiOption == OobeAiOption.LOCAL_AI,
+                    onClick = { onSelectAiOption(OobeAiOption.LOCAL_AI) },
+                ) {
+                    LocalAiOobeSetupBody(
+                        localAiState = localAiState,
+                        model = primaryLocalModel,
+                        onDownload = { id, allowMetered -> onDownloadLocalModel(id, allowMetered) },
+                        onDismissMeteredPrompt = onDismissMeteredPrompt,
+                        onCancelDownload = onCancelLocalDownload,
+                        onActivate = onActivateLocalModel,
+                        onRefresh = onRefreshLocalAi,
+                    )
+                }
+            }
+        }
+
+        WizardBottomBar(
+            primaryLabel = "Continue",
+            onPrimary = onContinue,
+            secondaryLabel = "Back",
+            onSecondary = onBack,
+        )
+    }
+}
+
+@Composable
+private fun LocalAiOobeSetupBody(
+    localAiState: LocalAiState,
+    model: LocalAiModelItem?,
+    onDownload: (String, Boolean) -> Unit,
+    onDismissMeteredPrompt: () -> Unit,
+    onCancelDownload: (String) -> Unit,
+    onActivate: (String) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!localAiState.meteredPromptModelId.isNullOrBlank()) {
+            val pendingId = localAiState.meteredPromptModelId.orEmpty()
+            Text(
+                text = "Cellular network detected. Download model over cellular data?",
+                style = MaterialTheme.typography.bodySmall,
+                color = AlphaAccent,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onDismissMeteredPrompt,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = { onDownload(pendingId, true) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Use cellular")
+                }
+            }
+        } else if (model == null) {
+            Text(
+                text = if (localAiState.brokerConnected) {
+                    "Checking curated Gemma 4 E2B availability from Alpha Core..."
+                } else {
+                    "Alpha Core will stage Gemma 4 E2B as soon as the resident runtime connects."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedText,
+            )
+            OutlinedButton(
+                onClick = onRefresh,
+                enabled = !localAiState.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Check Gemma 4 E2B status")
+            }
+        } else {
+            val sizeLabel = LocalAiJsonParser.formatBytes(model.sizeBytes)
+            Text(
+                text = "${model.displayName} ($sizeLabel) - ${model.description.ifBlank { "Verified GGUF model for private on-device chat." }}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedText,
+            )
+
+            if (model.isDownloading || model.isPartial) {
+                LinearProgressIndicator(
+                    progress = { model.percent.coerceIn(0, 100) / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "${LocalAiJsonParser.formatBytes(model.downloadedBytes)} / $sizeLabel (${model.percent}%)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedText,
+                )
+            }
+
+            when {
+                model.active -> {
+                    StatusPill(label = "Gemma 4 E2B ready", tone = StatusTone.Ok)
+                }
+                model.isDownloading -> {
+                    OutlinedButton(
+                        onClick = { onCancelDownload(model.id) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Cancel download")
+                    }
+                }
+                model.installed -> {
+                    Button(
+                        onClick = { onActivate(model.id) },
+                        enabled = !localAiState.busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Activate ${model.displayName}")
+                    }
+                }
+                else -> {
+                    Button(
+                        onClick = { onDownload(model.id, false) },
+                        enabled = !localAiState.busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (model.isPartial) "Resume ${model.displayName}" else "Download ${model.displayName}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ConnectEssentialsStepContent(
+    oobeState: OobeUiState,
+    accountState: AccountBillingUiState,
+    onConnectGoogle: () -> Unit,
+    onRequestMicPermission: () -> Unit,
+    onRequestOverlayPermission: () -> Unit,
+    onSelectTheme: (AlphaThemeMode) -> Unit,
+    onBack: () -> Unit,
+    onContinue: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Connect essentials",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = ComposeColor.White,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Optional setup for Gmail, Calendar, voice wake, floating Ask Alpha overlay, and your system theme.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedText,
+                    )
+                }
+            }
+
+            item {
+                ObsidianCardContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mail,
+                                contentDescription = null,
+                                tint = AlphaAccent,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Google (Gmail & Calendar)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ComposeColor.White,
+                                )
+                                Text(
+                                    text = if (accountState.googleAccounts.isNotEmpty()) {
+                                        "${accountState.googleAccounts.size} Google account(s) connected"
+                                    } else {
+                                        "Let Alpha read your inbox and manage calendar schedules"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedText,
+                                )
+                            }
+                            if (accountState.googleAccounts.isNotEmpty()) {
+                                StatusPill(label = "Linked", tone = StatusTone.Ok)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onConnectGoogle,
+                            enabled = accountState.busyAction == null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (accountState.googleAccounts.isNotEmpty()) {
+                                    "Connect another Google account"
+                                } else {
+                                    "Connect Google (Gmail & Calendar)"
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                ObsidianCardContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = null,
+                                tint = AlphaAccent,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Voice & Overlay permissions",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ComposeColor.White,
+                                )
+                                Text(
+                                    text = "Enable hands-free voice input and floating Ask Alpha overlay.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedText,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onRequestMicPermission,
+                                enabled = !oobeState.hasMicPermission,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (oobeState.hasMicPermission) "Mic granted" else "Grant mic")
+                            }
+                            OutlinedButton(
+                                onClick = onRequestOverlayPermission,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (oobeState.hasOverlayPermission) "Overlay on" else "Enable overlay")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                ObsidianCardContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Palette,
+                                contentDescription = null,
+                                tint = AlphaAccent,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "System theme",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ComposeColor.White,
+                                )
+                                Text(
+                                    text = "${oobeState.selectedTheme.displayName} selected",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedText,
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val orderedThemes = listOf(
+                                AlphaThemeMode.InkDark,
+                                AlphaThemeMode.MaterialYou,
+                                AlphaThemeMode.CrispLight,
+                                AlphaThemeMode.TokyoNight,
+                                AlphaThemeMode.Gruvbox,
+                                AlphaThemeMode.Catppuccin,
+                                AlphaThemeMode.Everforest,
+                            )
+                            orderedThemes.forEach { mode ->
+                                FilterChip(
+                                    selected = oobeState.selectedTheme == mode,
+                                    onClick = { onSelectTheme(mode) },
+                                    label = { Text(mode.displayName) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        WizardBottomBar(
+            primaryLabel = "Continue",
+            onPrimary = onContinue,
+            secondaryLabel = "Back",
+            onSecondary = onBack,
+        )
+    }
+}
+
+@Composable
+private fun AllSetStepContent(
+    oobeState: OobeUiState,
+    accountState: AccountBillingUiState,
+    providerKeysState: ProviderKeysUiState,
+    localAiState: LocalAiState,
+    onBack: () -> Unit,
+    onFinishAndGoHome: () -> Unit,
+) {
+    val engineSummary = when (oobeState.selectedAiOption) {
+        OobeAiOption.ALPHA_CLOUD -> accountState.plan?.planDisplayName ?: "Alpha Cloud"
+        OobeAiOption.BYOK -> providerKeysState.savedLlm?.let { "${it.providerLabel} (${it.model})" }
+            ?: "Bring Your Own Keys"
+        OobeAiOption.LOCAL_AI -> localAiState.activeModel?.displayName ?: "On-Device Local AI (Gemma 4 E2B)"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(96.dp)
+                    .clip(CircleShape)
+                    .background(ObsidianCard)
+                    .border(1.dp, AlphaAccent, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(id = ai.alphacompute.nativeui.R.drawable.ic_alpha_splash_starburst),
+                    contentDescription = "Alpha Compute Starburst",
+                    modifier = Modifier.size(76.dp),
+                )
+            }
+
+            Text(
+                text = "You're all set",
+                style = MaterialTheme.typography.headlineLarge,
+                color = ComposeColor.White,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+
+            Text(
+                text = "Alpha is ready on your home screen. Hold power or tap Ask Alpha anytime.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MutedText,
+                textAlign = TextAlign.Center,
+            )
+
+            ObsidianCardContainer(selected = true) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SummaryKeyValueRow("AI engine", engineSummary)
+                    HorizontalDivider(color = HairlineBorder)
+                    SummaryKeyValueRow(
+                        "Account",
+                        if (accountState.isSignedIn) {
+                            accountState.profile?.primaryContact ?: "Signed in"
+                        } else {
+                            "Private / No cloud sign-in"
+                        },
+                    )
+                    HorizontalDivider(color = HairlineBorder)
+                    SummaryKeyValueRow("Theme", oobeState.selectedTheme.displayName)
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Button(
+                onClick = onFinishAndGoHome,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ComposeColor.White,
+                    contentColor = OledBlack,
+                ),
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Finish & Go Home",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            TextButton(
+                onClick = onBack,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Back", color = MutedText)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiEngineChoiceCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    badge: String,
+    badgeTone: StatusTone,
+    selected: Boolean,
+    onClick: () -> Unit,
+    expandedContent: @Composable () -> Unit,
+) {
+    ObsidianCardContainer(
+        selected = selected,
+        onClick = onClick,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) AlphaCobalt.copy(alpha = 0.24f) else ObsidianSurface),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (selected) AlphaAccent else ComposeColor.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ComposeColor.White,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedText,
+                    )
+                }
+                StatusPill(label = badge, tone = badgeTone)
+            }
+            if (selected) {
+                HorizontalDivider(color = HairlineBorder)
+                expandedContent()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ObsidianCardContainer(
+    selected: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val borderColor = if (selected) AlphaAccent else HairlineBorder
+    val shape = RoundedCornerShape(20.dp)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        shape = shape,
+        color = ObsidianCard,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+    ) {
+        Box(modifier = Modifier.padding(18.dp)) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun WizardNoticeCard(
+    text: String,
+    isError: Boolean,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = ObsidianSurface,
+        border = BorderStroke(
+            1.dp,
+            if (isError) MaterialTheme.colorScheme.error else AlphaAccent,
+        ),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (isError) MaterialTheme.colorScheme.error else ComposeColor.White,
+            modifier = Modifier.padding(14.dp),
+        )
+    }
+}
+
+@Composable
+private fun SummaryKeyValueRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodyMedium, color = MutedText)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = ComposeColor.White,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun WizardBottomBar(
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+    secondaryLabel: String,
+    onSecondary: () -> Unit,
+    primaryIsQuiet: Boolean = false,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(OledBlack)
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (primaryIsQuiet) {
+            OutlinedButton(
+                onClick = onPrimary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(primaryLabel)
+            }
+        } else {
+            Button(
+                onClick = onPrimary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ComposeColor.White,
+                    contentColor = OledBlack,
+                ),
+            ) {
+                Text(
+                    text = primaryLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        TextButton(
+            onClick = onSecondary,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(secondaryLabel, color = MutedText)
+        }
+    }
+}
+
+internal fun selectRecommendedLocalModel(models: List<LocalAiModelItem>): LocalAiModelItem? {
+    if (models.isEmpty()) return null
+    return models.firstOrNull { it.id.contains("gemma-4-e2b", ignoreCase = true) }
+        ?: models.firstOrNull { it.recommended && it.isChatModel }
+        ?: models.firstOrNull { it.isChatModel }
+        ?: models.first()
+}

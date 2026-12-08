@@ -1,0 +1,861 @@
+package ai.alphacompute.os.settings.byok
+
+import ai.alphacompute.nativeipc.LocalAiMode
+import ai.alphacompute.os.settings.bridge.SettingsJson
+import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import java.net.URI
+import java.net.URL
+import java.util.Locale
+import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class LlmAuthHeaderStyle {
+    BEARER,
+    ANTHROPIC,
+}
+
+data class ByokLlmPreset(
+    val id: String,
+    val label: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String,
+    val suggestedModels: List<String>,
+    val keyPlaceholder: String,
+    val authStyle: LlmAuthHeaderStyle = LlmAuthHeaderStyle.BEARER,
+    val editableBaseUrl: Boolean = false,
+)
+
+data class ByokVoicePreset(
+    val id: String,
+    val label: String,
+    val defaultModelId: String,
+    val suggestedModels: List<String>,
+    val defaultVoiceId: String,
+    val suggestedVoices: List<String>,
+    val keyPlaceholder: String,
+)
+
+data class KeyVerificationResult(
+    val ok: Boolean,
+    val statusCode: Int = 0,
+    val message: String,
+)
+
+interface ProviderKeyVerifier {
+    suspend fun verifyLlmKey(
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+    ): KeyVerificationResult
+
+    suspend fun verifyVoiceKey(
+        providerId: String,
+        apiKey: String,
+    ): KeyVerificationResult
+}
+
+class HttpProviderKeyVerifier(
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val timeoutMs: Int = 8_000,
+) : ProviderKeyVerifier {
+    override suspend fun verifyLlmKey(
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+    ): KeyVerificationResult = withContext(ioDispatcher) {
+        val cleanBase = validateHttpsBaseUrl(baseUrl)
+            ?: return@withContext KeyVerificationResult(
+                ok = false,
+                message = "Enter a valid HTTPS provider URL (for example https://api.openai.com/v1).",
+            )
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            return@withContext KeyVerificationResult(ok = false, message = "Enter an API key first.")
+        }
+        val endpoint = "$cleanBase/models"
+        val preset = ByokPresets.findLlm(providerId)
+        val authStyle = preset?.authStyle ?: LlmAuthHeaderStyle.BEARER
+        performProbe(endpoint) { conn ->
+            conn.setRequestProperty("Accept", "application/json")
+            when (authStyle) {
+                LlmAuthHeaderStyle.ANTHROPIC -> {
+                    conn.setRequestProperty("x-api-key", trimmedKey)
+                    conn.setRequestProperty("anthropic-version", "2023-06-01")
+                }
+                LlmAuthHeaderStyle.BEARER -> {
+                    conn.setRequestProperty("Authorization", "Bearer $trimmedKey")
+                }
+            }
+        }
+    }
+
+    override suspend fun verifyVoiceKey(
+        providerId: String,
+        apiKey: String,
+    ): KeyVerificationResult = withContext(ioDispatcher) {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            return@withContext KeyVerificationResult(ok = false, message = "Enter a voice API key first.")
+        }
+        when (providerId.trim().lowercase(Locale.ROOT)) {
+            "cartesia" -> performProbe("https://api.cartesia.ai/voices") { conn ->
+                conn.setRequestProperty("Accept", "application/json")
+                conn.setRequestProperty("X-API-Key", trimmedKey)
+                conn.setRequestProperty("Cartesia-Version", "2025-04-16")
+            }
+            "openai" -> performProbe("https://api.openai.com/v1/models") { conn ->
+                conn.setRequestProperty("Accept", "application/json")
+                conn.setRequestProperty("Authorization", "Bearer $trimmedKey")
+            }
+            else -> KeyVerificationResult(
+                ok = false,
+                message = "Unsupported voice provider: $providerId.",
+            )
+        }
+    }
+
+    private fun performProbe(
+        endpoint: String,
+        configureHeaders: (HttpsURLConnection) -> Unit,
+    ): KeyVerificationResult {
+        var connection: HttpsURLConnection? = null
+        return try {
+            val url = URL(endpoint)
+            if (!"https".equals(url.protocol, ignoreCase = true)) {
+                return KeyVerificationResult(ok = false, message = "Only HTTPS endpoints are allowed.")
+            }
+            connection = (url.openConnection() as? HttpsURLConnection)
+                ?: return KeyVerificationResult(ok = false, message = "Unable to open HTTPS connection.")
+            connection.requestMethod = "GET"
+            connection.connectTimeout = timeoutMs
+            connection.readTimeout = timeoutMs
+            connection.instanceFollowRedirects = false
+            configureHeaders(connection)
+            val code = connection.responseCode
+            when {
+                code in 200..299 -> KeyVerificationResult(
+                    ok = true,
+                    statusCode = code,
+                    message = "Connection verified (HTTP $code).",
+                )
+                code == 401 || code == 403 -> KeyVerificationResult(
+                    ok = false,
+                    statusCode = code,
+                    message = "Provider rejected the API key (HTTP $code).",
+                )
+                code in 300..399 -> KeyVerificationResult(
+                    ok = false,
+                    statusCode = code,
+                    message = "Provider endpoint redirected (HTTP $code). Check the base URL.",
+                )
+                else -> KeyVerificationResult(
+                    ok = false,
+                    statusCode = code,
+                    message = "Provider verification failed (HTTP $code).",
+                )
+            }
+        } catch (error: Exception) {
+            KeyVerificationResult(
+                ok = false,
+                message = "Could not reach provider: ${error.javaClass.simpleName}.",
+            )
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    companion object {
+        fun validateHttpsBaseUrl(raw: String): String? {
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return null
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            if (!"https".equals(uri.scheme, ignoreCase = true)) return null
+            if (uri.host.isNullOrBlank()) return null
+            if (!uri.userInfo.isNullOrBlank()) return null
+            if (!uri.query.isNullOrBlank() || !uri.fragment.isNullOrBlank()) return null
+            return trimmed
+        }
+    }
+}
+
+object ByokPresets {
+    val LLM_PROVIDERS: List<ByokLlmPreset> = listOf(
+        ByokLlmPreset(
+            id = "cerebras",
+            label = "Cerebras",
+            defaultBaseUrl = "https://api.cerebras.ai/v1",
+            defaultModel = "qwen-3.8-27b",
+            suggestedModels = listOf("qwen-3.8-27b", "gemma-4-31b", "gpt-oss-120b"),
+            keyPlaceholder = "csk-...",
+            authStyle = LlmAuthHeaderStyle.BEARER,
+        ),
+        ByokLlmPreset(
+            id = "openai",
+            label = "OpenAI",
+            defaultBaseUrl = "https://api.openai.com/v1",
+            defaultModel = "gpt-4o-mini",
+            suggestedModels = listOf("gpt-4o-mini", "gpt-4o", "gpt-5-mini"),
+            keyPlaceholder = "sk-...",
+            authStyle = LlmAuthHeaderStyle.BEARER,
+        ),
+        ByokLlmPreset(
+            id = "openrouter",
+            label = "OpenRouter",
+            defaultBaseUrl = "https://openrouter.ai/api/v1",
+            defaultModel = "openai/gpt-4o-mini",
+            suggestedModels = listOf("openai/gpt-4o-mini", "anthropic/claude-sonnet-4.5"),
+            keyPlaceholder = "sk-or-...",
+            authStyle = LlmAuthHeaderStyle.BEARER,
+        ),
+        ByokLlmPreset(
+            id = "anthropic",
+            label = "Anthropic",
+            defaultBaseUrl = "https://api.anthropic.com/v1",
+            defaultModel = "claude-sonnet-4-5",
+            suggestedModels = listOf("claude-sonnet-4-5", "claude-haiku-4-5"),
+            keyPlaceholder = "sk-ant-...",
+            authStyle = LlmAuthHeaderStyle.ANTHROPIC,
+        ),
+        ByokLlmPreset(
+            id = "custom",
+            label = "Custom",
+            defaultBaseUrl = "",
+            defaultModel = "",
+            suggestedModels = emptyList(),
+            keyPlaceholder = "sk-...",
+            authStyle = LlmAuthHeaderStyle.BEARER,
+            editableBaseUrl = true,
+        ),
+    )
+
+    val VOICE_PROVIDERS: List<ByokVoicePreset> = listOf(
+        ByokVoicePreset(
+            id = "cartesia",
+            label = "Cartesia Sonic",
+            defaultModelId = "sonic-3.5",
+            suggestedModels = listOf("sonic-3.5", "sonic-3.6", "sonic-3"),
+            defaultVoiceId = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
+            suggestedVoices = listOf("db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"),
+            keyPlaceholder = "sk_car_...",
+        ),
+        ByokVoicePreset(
+            id = "openai",
+            label = "OpenAI TTS",
+            defaultModelId = "gpt-4o-mini-tts",
+            suggestedModels = listOf("gpt-4o-mini-tts", "tts-1"),
+            defaultVoiceId = "coral",
+            suggestedVoices = listOf("coral", "marin", "alloy", "nova"),
+            keyPlaceholder = "sk-...",
+        ),
+    )
+
+    fun findLlm(providerId: String): ByokLlmPreset? {
+        val needle = providerId.trim().lowercase(Locale.ROOT)
+        return LLM_PROVIDERS.firstOrNull { it.id == needle }
+    }
+
+    fun findVoice(providerId: String): ByokVoicePreset? {
+        val needle = providerId.trim().lowercase(Locale.ROOT)
+        return VOICE_PROVIDERS.firstOrNull { it.id == needle }
+    }
+}
+
+data class SavedLlmKeySummary(
+    val providerId: String,
+    val providerLabel: String,
+    val baseUrl: String,
+    val model: String,
+    val maskedKey: String,
+    val verifiedAtMs: Long?,
+)
+
+data class SavedVoiceKeySummary(
+    val providerId: String,
+    val providerLabel: String,
+    val modelId: String,
+    val voiceId: String,
+    val maskedKey: String,
+    val verifiedAtMs: Long?,
+)
+
+data class ProviderKeysUiState(
+    val loaded: Boolean = false,
+    val activeMode: LocalAiMode = LocalAiMode.CLOUD,
+    val llmProviderId: String = ByokPresets.LLM_PROVIDERS.first().id,
+    val llmBaseUrl: String = ByokPresets.LLM_PROVIDERS.first().defaultBaseUrl,
+    val llmModel: String = ByokPresets.LLM_PROVIDERS.first().defaultModel,
+    val llmApiKeyInput: String = "",
+    val savedLlm: SavedLlmKeySummary? = null,
+    val voiceProviderId: String = ByokPresets.VOICE_PROVIDERS.first().id,
+    val voiceModelId: String = ByokPresets.VOICE_PROVIDERS.first().defaultModelId,
+    val voiceVoiceId: String = ByokPresets.VOICE_PROVIDERS.first().defaultVoiceId,
+    val voiceApiKeyInput: String = "",
+    val savedVoice: SavedVoiceKeySummary? = null,
+    val busyAction: String? = null,
+    val llmVerifiedMessage: String? = null,
+    val voiceVerifiedMessage: String? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val coreBridgeSynced: Boolean = false,
+) {
+    val hasSavedLlmKey: Boolean
+        get() = savedLlm != null
+
+    val hasSavedVoiceKey: Boolean
+        get() = savedVoice != null
+
+    val hubStatusPill: String
+        get() = when (activeMode) {
+            LocalAiMode.OWN_KEY -> if (savedLlm != null) "BYOK" else "Setup"
+            LocalAiMode.LOCAL -> "Local"
+            LocalAiMode.CLOUD -> "Cloud"
+        }
+
+    val hubSummaryLine: String
+        get() = when {
+            activeMode == LocalAiMode.OWN_KEY && savedLlm != null ->
+                "${savedLlm.providerLabel} (${savedLlm.model}) - ${savedLlm.maskedKey}"
+            savedLlm != null ->
+                "${activeMode.title} active - ${savedLlm.providerLabel} key saved"
+            else ->
+                "${activeMode.title} - Bring your own LLM & voice API keys"
+        }
+
+    override fun toString(): String =
+        "ProviderKeysUiState(activeMode=$activeMode, llmProviderId=$llmProviderId, hasSavedLlmKey=$hasSavedLlmKey, hasSavedVoiceKey=$hasSavedVoiceKey)"
+}
+
+class ProviderKeysController(
+    private val keyStore: ByokKeyStore,
+    private val bridge: SettingsPlatformBridge,
+    private val verifier: ProviderKeyVerifier = HttpProviderKeyVerifier(),
+    private val onSelectLocalAiMode: (LocalAiMode) -> Unit = {},
+    private val onByokConfiguredChanged: (Boolean) -> Unit = {},
+    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val _state = MutableStateFlow(ProviderKeysUiState())
+    val state: StateFlow<ProviderKeysUiState> = _state.asStateFlow()
+
+    private var activeJob: Job? = null
+
+    fun start(initialMode: LocalAiMode = LocalAiMode.CLOUD) {
+        val loaded = runCatching { keyStore.load() }.getOrDefault(ByokStoredConfig())
+        val llmSummary = loaded.llm?.toSummary()
+        val voiceSummary = loaded.voice?.toSummary()
+        val defaultLlmPreset = loaded.llm?.let { ByokPresets.findLlm(it.providerId) }
+            ?: ByokPresets.LLM_PROVIDERS.first()
+        val defaultVoicePreset = loaded.voice?.let { ByokPresets.findVoice(it.providerId) }
+            ?: ByokPresets.VOICE_PROVIDERS.first()
+
+        _state.update { current ->
+            current.copy(
+                loaded = true,
+                activeMode = initialMode,
+                llmProviderId = loaded.llm?.providerId ?: defaultLlmPreset.id,
+                llmBaseUrl = loaded.llm?.baseUrl ?: defaultLlmPreset.defaultBaseUrl,
+                llmModel = loaded.llm?.model ?: defaultLlmPreset.defaultModel,
+                savedLlm = llmSummary,
+                voiceProviderId = loaded.voice?.providerId ?: defaultVoicePreset.id,
+                voiceModelId = loaded.voice?.modelId?.ifBlank { defaultVoicePreset.defaultModelId }
+                    ?: defaultVoicePreset.defaultModelId,
+                voiceVoiceId = loaded.voice?.voiceId?.ifBlank { defaultVoicePreset.defaultVoiceId }
+                    ?: defaultVoicePreset.defaultVoiceId,
+                savedVoice = voiceSummary,
+            )
+        }
+        onByokConfiguredChanged(loaded.hasLlmKey)
+    }
+
+    fun syncExternalMode(mode: LocalAiMode) {
+        _state.update { current ->
+            if (current.activeMode == mode) current else current.copy(activeMode = mode)
+        }
+    }
+
+    fun close() {
+        activeJob?.cancel()
+        scope.cancel()
+    }
+
+    fun selectAiEngine(mode: LocalAiMode) {
+        if (activeJob?.isActive == true) return
+        if (mode == LocalAiMode.OWN_KEY && _state.value.savedLlm == null) {
+            _state.update {
+                it.copy(
+                    activeMode = LocalAiMode.OWN_KEY,
+                    statusMessage = "Enter and save an LLM API key below to route requests through your own key.",
+                    errorMessage = null,
+                )
+            }
+            return
+        }
+        activeJob = scope.launch {
+            _state.update { it.copy(busyAction = "mode", errorMessage = null, statusMessage = null) }
+            val synced = pushModeToCore(mode)
+            onSelectLocalAiMode(mode)
+            _state.update {
+                it.copy(
+                    activeMode = mode,
+                    busyAction = null,
+                    coreBridgeSynced = synced,
+                    statusMessage = "AI engine set to ${mode.title}.",
+                )
+            }
+        }
+    }
+
+    fun selectLlmProvider(providerId: String) {
+        val preset = ByokPresets.findLlm(providerId) ?: return
+        _state.update { current ->
+            current.copy(
+                llmProviderId = preset.id,
+                llmBaseUrl = if (preset.editableBaseUrl && current.llmProviderId == preset.id) {
+                    current.llmBaseUrl
+                } else {
+                    preset.defaultBaseUrl
+                },
+                llmModel = if (preset.editableBaseUrl && current.llmProviderId == preset.id) {
+                    current.llmModel
+                } else {
+                    preset.defaultModel
+                },
+                llmVerifiedMessage = null,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun updateLlmBaseUrl(url: String) {
+        _state.update { it.copy(llmBaseUrl = url, llmVerifiedMessage = null, errorMessage = null) }
+    }
+
+    fun updateLlmModel(model: String) {
+        _state.update { it.copy(llmModel = model, llmVerifiedMessage = null, errorMessage = null) }
+    }
+
+    fun updateLlmApiKeyInput(key: String) {
+        _state.update { it.copy(llmApiKeyInput = key, llmVerifiedMessage = null, errorMessage = null) }
+    }
+
+    fun testLlmConnection() {
+        if (activeJob?.isActive == true) return
+        val current = _state.value
+        val keyToTest = resolveEffectiveLlmKey(current)
+        val validatedBase = HttpProviderKeyVerifier.validateHttpsBaseUrl(current.llmBaseUrl)
+        if (validatedBase == null) {
+            _state.update {
+                it.copy(errorMessage = "Enter a valid HTTPS base URL before testing.")
+            }
+            return
+        }
+        if (keyToTest.isBlank()) {
+            _state.update { it.copy(errorMessage = "Enter an LLM API key to verify.") }
+            return
+        }
+        activeJob = scope.launch {
+            _state.update {
+                it.copy(
+                    busyAction = "test-llm",
+                    llmVerifiedMessage = null,
+                    errorMessage = null,
+                    statusMessage = null,
+                )
+            }
+            val result = verifier.verifyLlmKey(
+                providerId = current.llmProviderId,
+                baseUrl = validatedBase,
+                model = current.llmModel.trim(),
+                apiKey = keyToTest,
+            )
+            if (result.ok) {
+                _state.update {
+                    it.copy(
+                        busyAction = null,
+                        llmVerifiedMessage = result.message,
+                        statusMessage = result.message,
+                        errorMessage = null,
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        busyAction = null,
+                        llmVerifiedMessage = null,
+                        errorMessage = result.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveLlmKey(verifyBeforeSave: Boolean = true) {
+        if (activeJob?.isActive == true) return
+        val current = _state.value
+        val validatedBase = HttpProviderKeyVerifier.validateHttpsBaseUrl(current.llmBaseUrl)
+        if (validatedBase == null) {
+            _state.update { it.copy(errorMessage = "Base URL must be a valid HTTPS URL.") }
+            return
+        }
+        val cleanModel = current.llmModel.trim()
+        if (cleanModel.isEmpty()) {
+            _state.update { it.copy(errorMessage = "Enter a model ID (for example gpt-4o-mini or qwen-3.8-27b).") }
+            return
+        }
+        val keyToSave = resolveEffectiveLlmKey(current)
+        if (keyToSave.isBlank()) {
+            _state.update { it.copy(errorMessage = "Enter your provider API key.") }
+            return
+        }
+
+        activeJob = scope.launch {
+            _state.update {
+                it.copy(
+                    busyAction = "save-llm",
+                    errorMessage = null,
+                    statusMessage = null,
+                )
+            }
+            var verifiedAt: Long? = null
+            if (verifyBeforeSave) {
+                val verification = verifier.verifyLlmKey(
+                    providerId = current.llmProviderId,
+                    baseUrl = validatedBase,
+                    model = cleanModel,
+                    apiKey = keyToSave,
+                )
+                if (!verification.ok) {
+                    _state.update {
+                        it.copy(
+                            busyAction = null,
+                            llmVerifiedMessage = null,
+                            errorMessage = verification.message,
+                        )
+                    }
+                    return@launch
+                }
+                verifiedAt = clockMs()
+            }
+
+            val now = clockMs()
+            val creds = ByokLlmCredentials(
+                providerId = current.llmProviderId,
+                baseUrl = validatedBase,
+                model = cleanModel,
+                apiKey = keyToSave,
+                verifiedAtMs = verifiedAt,
+                updatedAtMs = now,
+            )
+            val persisted = runCatching { keyStore.saveLlm(creds) }
+            if (persisted.isFailure) {
+                _state.update {
+                    it.copy(
+                        busyAction = null,
+                        errorMessage = persisted.exceptionOrNull()?.message
+                            ?: "Could not encrypt and save API key in Android Keystore.",
+                    )
+                }
+                return@launch
+            }
+
+            val directPayload = SettingsJson.obj(
+                "enabled" to "true",
+                "provider" to SettingsJson.quote(creds.providerId),
+                "baseUrl" to SettingsJson.quote(creds.baseUrl),
+                "model" to SettingsJson.quote(creds.model),
+                "apiKey" to SettingsJson.quote(creds.apiKey),
+            )
+            val directReply = bridge.corePluginCall("ElizaDirectLlm", "saveConfig", directPayload)
+            val modeSynced = pushModeToCore(LocalAiMode.OWN_KEY)
+            onSelectLocalAiMode(LocalAiMode.OWN_KEY)
+            onByokConfiguredChanged(true)
+
+            val summary = creds.toSummary()
+            val fullCoreSync = directReply.ok && modeSynced
+            val statusMsg = when {
+                fullCoreSync ->
+                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) and synced BYOK mode with Alpha Core."
+                modeSynced ->
+                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) in Android Keystore and selected BYOK mode; direct Core key forwarding is not yet registered on this build."
+                else ->
+                    "Saved ${summary.providerLabel} key (${summary.maskedKey}) in Android Keystore; start Alpha Core to sync BYOK routing."
+            }
+            _state.update {
+                it.copy(
+                    activeMode = LocalAiMode.OWN_KEY,
+                    llmBaseUrl = validatedBase,
+                    llmModel = cleanModel,
+                    llmApiKeyInput = "",
+                    savedLlm = summary,
+                    busyAction = null,
+                    coreBridgeSynced = fullCoreSync,
+                    llmVerifiedMessage = if (verifiedAt != null) "Verified and saved in Android Keystore." else null,
+                    statusMessage = statusMsg,
+                    errorMessage = null,
+                )
+            }
+        }
+    }
+
+    fun removeLlmKey() {
+        if (activeJob?.isActive == true) return
+        activeJob = scope.launch {
+            _state.update { it.copy(busyAction = "remove-llm", errorMessage = null, statusMessage = null) }
+            val result = runCatching { keyStore.clearLlm() }
+            if (result.isFailure) {
+                _state.update {
+                    it.copy(
+                        busyAction = null,
+                        errorMessage = "Could not remove stored LLM API key.",
+                    )
+                }
+                return@launch
+            }
+            bridge.corePluginCall("ElizaDirectLlm", "clearConfig", "{}")
+            val nextMode = if (_state.value.activeMode == LocalAiMode.OWN_KEY) {
+                pushModeToCore(LocalAiMode.CLOUD)
+                onSelectLocalAiMode(LocalAiMode.CLOUD)
+                LocalAiMode.CLOUD
+            } else {
+                _state.value.activeMode
+            }
+            onByokConfiguredChanged(false)
+            _state.update {
+                it.copy(
+                    activeMode = nextMode,
+                    savedLlm = null,
+                    llmApiKeyInput = "",
+                    llmVerifiedMessage = null,
+                    busyAction = null,
+                    coreBridgeSynced = false,
+                    statusMessage = "Removed stored LLM API key.",
+                    errorMessage = null,
+                )
+            }
+        }
+    }
+
+    fun selectVoiceProvider(providerId: String) {
+        val preset = ByokPresets.findVoice(providerId) ?: return
+        _state.update { current ->
+            current.copy(
+                voiceProviderId = preset.id,
+                voiceModelId = preset.defaultModelId,
+                voiceVoiceId = preset.defaultVoiceId,
+                voiceVerifiedMessage = null,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun updateVoiceModelId(modelId: String) {
+        _state.update { it.copy(voiceModelId = modelId, voiceVerifiedMessage = null, errorMessage = null) }
+    }
+
+    fun updateVoiceVoiceId(voiceId: String) {
+        _state.update { it.copy(voiceVoiceId = voiceId, voiceVerifiedMessage = null, errorMessage = null) }
+    }
+
+    fun updateVoiceApiKeyInput(key: String) {
+        _state.update { it.copy(voiceApiKeyInput = key, voiceVerifiedMessage = null, errorMessage = null) }
+    }
+
+    fun testVoiceConnection() {
+        if (activeJob?.isActive == true) return
+        val current = _state.value
+        val keyToTest = resolveEffectiveVoiceKey(current)
+        if (keyToTest.isBlank()) {
+            _state.update { it.copy(errorMessage = "Enter a voice API key to verify.") }
+            return
+        }
+        activeJob = scope.launch {
+            _state.update {
+                it.copy(
+                    busyAction = "test-voice",
+                    voiceVerifiedMessage = null,
+                    errorMessage = null,
+                    statusMessage = null,
+                )
+            }
+            val result = verifier.verifyVoiceKey(current.voiceProviderId, keyToTest)
+            if (result.ok) {
+                _state.update {
+                    it.copy(
+                        busyAction = null,
+                        voiceVerifiedMessage = result.message,
+                        statusMessage = result.message,
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        busyAction = null,
+                        voiceVerifiedMessage = null,
+                        errorMessage = result.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveVoiceKey(verifyBeforeSave: Boolean = true) {
+        if (activeJob?.isActive == true) return
+        val current = _state.value
+        val keyToSave = resolveEffectiveVoiceKey(current)
+        if (keyToSave.isBlank()) {
+            _state.update { it.copy(errorMessage = "Enter your voice API key.") }
+            return
+        }
+        val preset = ByokPresets.findVoice(current.voiceProviderId)
+        val cleanModel = current.voiceModelId.trim().ifBlank { preset?.defaultModelId.orEmpty() }
+        val cleanVoice = current.voiceVoiceId.trim().ifBlank { preset?.defaultVoiceId.orEmpty() }
+
+        activeJob = scope.launch {
+            _state.update { it.copy(busyAction = "save-voice", errorMessage = null, statusMessage = null) }
+            var verifiedAt: Long? = null
+            if (verifyBeforeSave) {
+                val verification = verifier.verifyVoiceKey(current.voiceProviderId, keyToSave)
+                if (!verification.ok) {
+                    _state.update {
+                        it.copy(
+                            busyAction = null,
+                            voiceVerifiedMessage = null,
+                            errorMessage = verification.message,
+                        )
+                    }
+                    return@launch
+                }
+                verifiedAt = clockMs()
+            }
+            val creds = ByokVoiceCredentials(
+                providerId = current.voiceProviderId,
+                modelId = cleanModel,
+                voiceId = cleanVoice,
+                apiKey = keyToSave,
+                verifiedAtMs = verifiedAt,
+                updatedAtMs = clockMs(),
+            )
+            val persisted = runCatching { keyStore.saveVoice(creds) }
+            if (persisted.isFailure) {
+                _state.update {
+                    it.copy(
+                        busyAction = null,
+                        errorMessage = "Could not encrypt and save voice API key.",
+                    )
+                }
+                return@launch
+            }
+            val payload = SettingsJson.obj(
+                "enabled" to "true",
+                "provider" to SettingsJson.quote(creds.providerId),
+                "modelId" to SettingsJson.quote(creds.modelId),
+                "voiceId" to SettingsJson.quote(creds.voiceId),
+                "apiKey" to SettingsJson.quote(creds.apiKey),
+            )
+            val voiceReply = bridge.corePluginCall("ElizaDirectVoice", "saveVoiceConfig", payload)
+            val summary = creds.toSummary()
+            val voiceStatus = if (voiceReply.ok) {
+                "Saved ${summary.providerLabel} voice key (${summary.maskedKey}) and synced with Alpha Core."
+            } else {
+                "Saved ${summary.providerLabel} voice key (${summary.maskedKey}) in Android Keystore; direct Core voice forwarding is not yet registered on this build."
+            }
+            _state.update {
+                it.copy(
+                    voiceModelId = cleanModel,
+                    voiceVoiceId = cleanVoice,
+                    voiceApiKeyInput = "",
+                    savedVoice = summary,
+                    busyAction = null,
+                    voiceVerifiedMessage = if (verifiedAt != null) "Voice key verified and saved." else null,
+                    statusMessage = voiceStatus,
+                )
+            }
+        }
+    }
+
+    fun removeVoiceKey() {
+        if (activeJob?.isActive == true) return
+        activeJob = scope.launch {
+            _state.update { it.copy(busyAction = "remove-voice", errorMessage = null, statusMessage = null) }
+            val result = runCatching { keyStore.clearVoice() }
+            if (result.isFailure) {
+                _state.update { it.copy(busyAction = null, errorMessage = "Could not remove stored voice API key.") }
+                return@launch
+            }
+            val clearPayload = SettingsJson.obj(
+                "enabled" to "false",
+                "clearKey" to "true",
+                "preferredProvider" to SettingsJson.quote("auto"),
+            )
+            bridge.corePluginCall("ElizaDirectVoice", "saveVoiceConfig", clearPayload)
+            _state.update {
+                it.copy(
+                    savedVoice = null,
+                    voiceApiKeyInput = "",
+                    voiceVerifiedMessage = null,
+                    busyAction = null,
+                    statusMessage = "Removed stored voice API key.",
+                )
+            }
+        }
+    }
+
+    private suspend fun pushModeToCore(mode: LocalAiMode): Boolean {
+        val reply = bridge.corePluginCall(
+            pluginName = "AlphaLocalLlm",
+            method = "setMode",
+            argsJson = SettingsJson.obj("mode" to SettingsJson.quote(mode.id)),
+        )
+        return reply.ok
+    }
+
+    private fun resolveEffectiveLlmKey(state: ProviderKeysUiState): String {
+        val typed = state.llmApiKeyInput.trim()
+        if (typed.isNotEmpty()) return typed
+        return runCatching { keyStore.load().llm?.apiKey.orEmpty() }.getOrDefault("")
+    }
+
+    private fun resolveEffectiveVoiceKey(state: ProviderKeysUiState): String {
+        val typed = state.voiceApiKeyInput.trim()
+        if (typed.isNotEmpty()) return typed
+        return runCatching { keyStore.load().voice?.apiKey.orEmpty() }.getOrDefault("")
+    }
+
+    private fun ByokLlmCredentials.toSummary(): SavedLlmKeySummary {
+        val label = ByokPresets.findLlm(providerId)?.label ?: providerId
+        return SavedLlmKeySummary(
+            providerId = providerId,
+            providerLabel = label,
+            baseUrl = baseUrl,
+            model = model,
+            maskedKey = maskedKey,
+            verifiedAtMs = verifiedAtMs,
+        )
+    }
+
+    private fun ByokVoiceCredentials.toSummary(): SavedVoiceKeySummary {
+        val label = ByokPresets.findVoice(providerId)?.label ?: providerId
+        return SavedVoiceKeySummary(
+            providerId = providerId,
+            providerLabel = label,
+            modelId = modelId,
+            voiceId = voiceId,
+            maskedKey = maskedKey,
+            verifiedAtMs = verifiedAtMs,
+        )
+    }
+}

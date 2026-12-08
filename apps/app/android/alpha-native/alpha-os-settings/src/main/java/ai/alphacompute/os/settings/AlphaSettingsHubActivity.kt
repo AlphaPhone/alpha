@@ -12,6 +12,7 @@ import ai.alphacompute.os.settings.screens.LocalAiScreen
 import ai.alphacompute.os.settings.screens.NotificationsScreen
 import ai.alphacompute.os.settings.screens.PasswordVaultScreen
 import ai.alphacompute.os.settings.screens.PhoneUseScreen
+import ai.alphacompute.os.settings.screens.ProviderKeysScreen
 import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
 import ai.alphacompute.os.settings.screens.SystemUpdatesScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
@@ -149,6 +150,7 @@ private fun AlphaSettingsNavApp(
     val accountState by viewModel.accountState.collectAsStateWithLifecycle()
     val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
+    val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
     val linuxClipboardFeedback by viewModel.linuxClipboardFeedback.collectAsStateWithLifecycle()
 
     DisposableEffect(navController) {
@@ -192,6 +194,7 @@ private fun AlphaSettingsNavApp(
                 accountState = accountState,
                 updatesState = updatesState,
                 vaultState = vaultState,
+                providerKeysState = providerKeysState,
                 onNavigate = { navigate(it) },
                 onSectionPlaced = { section, coordinates ->
                     visit.placed(section) { coordinates.isAttached && !coordinates.boundsInRoot().isEmpty }
@@ -200,6 +203,7 @@ private fun AlphaSettingsNavApp(
                 onOpenLinuxTerminal = {
                     navController.navigate(AlphaSettingsRoute.LINUX_TERMINAL) { launchSingleTop = true }
                 },
+                onOpenWelcomeSetup = viewModel::openWelcomeSetup,
             )
             SideEffect {
                 if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
@@ -286,6 +290,35 @@ private fun AlphaSettingsNavApp(
                     onOpenSecurityLockSettings = viewModel::openSecurityLockSettings,
                     onOpenProtonPass = viewModel::openProtonPass,
                     onInstallProtonPass = viewModel::installProtonPass,
+                )
+            }
+        }
+
+        composable(AlphaSettingsRoute.PROVIDER_KEYS) { entry ->
+            SettingsDetail(SettingsHubSection.PROVIDER_KEYS, entry, navController, onRouteRendered) { back ->
+                ProviderKeysScreen(
+                    state = providerKeysState,
+                    accountState = accountState,
+                    localAiState = state.localAi,
+                    onBack = back,
+                    onSelectEngine = viewModel::selectAiEngine,
+                    onSelectLlmProvider = viewModel::selectByokLlmProvider,
+                    onUpdateLlmBaseUrl = viewModel::updateByokLlmBaseUrl,
+                    onUpdateLlmModel = viewModel::updateByokLlmModel,
+                    onUpdateLlmApiKey = viewModel::updateByokLlmApiKey,
+                    onTestLlmKey = viewModel::testByokLlmConnection,
+                    onSaveLlmKey = viewModel::saveByokLlmKey,
+                    onRemoveLlmKey = viewModel::removeByokLlmKey,
+                    onSelectVoiceProvider = viewModel::selectByokVoiceProvider,
+                    onUpdateVoiceModelId = viewModel::updateByokVoiceModelId,
+                    onUpdateVoiceVoiceId = viewModel::updateByokVoiceVoiceId,
+                    onUpdateVoiceApiKey = viewModel::updateByokVoiceApiKey,
+                    onTestVoiceKey = viewModel::testByokVoiceConnection,
+                    onSaveVoiceKey = viewModel::saveByokVoiceKey,
+                    onRemoveVoiceKey = viewModel::removeByokVoiceKey,
+                    onOpenLocalAi = {
+                        navController.navigate(AlphaSettingsRoute.LOCAL_AI) { launchSingleTop = true }
+                    },
                 )
             }
         }
