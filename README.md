@@ -218,6 +218,12 @@ Android 35, Ask Alpha opened the same Clock alarms draft and pressed
 press returned **Done.** The mounted controls showed Tuesday alone selected.
 **Close Clock** confirmed the return to the same Add page without a handoff.
 
+With signed Core from `f10e6bff05` and Workflows from `cfd32a4f9f`,
+Ask Alpha repeated the weekday changes and filled a synthetic alarm label.
+Asked what controls were visible, it reported Monday off, Tuesday on and
+the other five days off. It named the alarm fields without repeating the
+draft values. **Close Clock** returned to Add without a Clock handoff.
+
 On Android 13 and later, standalone activities publish their current
 controls through the elected Assistant's Direct Actions session. The apps
 verify each other's signer and bind each offer to the foreground activity,
@@ -429,6 +435,9 @@ one-lens Camera and Core from `661459830f`, the mounted viewfinder kept
 **Take photo** enabled and offered no lens switch. **Flash on** and
 **Flash off** each returned **Done.** and drew the confirmed selection on
 the same viewfinder. The lab restored its camera and microphone permissions.
+With Core from `f10e6bff05` on that same one-lens device, **Press Switch
+to front camera** returned “That control isn’t available to Ask Alpha on
+this screen.” The same shutter stayed enabled with no lens switch shown.
 
 In standalone Calendar, Ask Alpha opened the month chooser, moved from
 December 2026 to January 2027 and back, then closed the chooser on the
