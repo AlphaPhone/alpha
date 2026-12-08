@@ -201,6 +201,83 @@ object SlackTextFormatter {
         val base = name.substringBefore("::skin-tone-")
         return reactionGlyphs[base] ?: ":$base:"
     }
+
+    fun workspaceMonogram(teamName: String): String {
+        val words = teamName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return "SL"
+        if (words.size == 1) {
+            return words.first().take(2).uppercase(Locale.ROOT)
+        }
+        return "${words[0].first().uppercaseChar()}${words[1].first().uppercaseChar()}"
+    }
+}
+
+data class SlackChannelGroups(
+    val channels: List<SlackConversation>,
+    val directMessages: List<SlackConversation>,
+) {
+    val totalCount: Int
+        get() = channels.size + directMessages.size
+
+    val channelsUnread: Int
+        get() = channels.sumOf { it.unread }
+
+    val directMessagesUnread: Int
+        get() = directMessages.sumOf { it.unread }
+}
+
+data class SlackThreadPresentation(
+    val parent: SlackMessage?,
+    val replies: List<SlackMessage>,
+) {
+    val replyCount: Int
+        get() = replies.size
+}
+
+object SlackChannelGrouping {
+    fun partition(
+        conversations: List<SlackConversation>,
+        section: SlackSection,
+        searchQuery: String = "",
+    ): SlackChannelGroups {
+        val needle = searchQuery.trim().lowercase(Locale.ROOT)
+        val filtered = if (needle.isEmpty()) {
+            conversations
+        } else {
+            conversations.filter { conv ->
+                conv.displayTitle.lowercase(Locale.ROOT).contains(needle) ||
+                    conv.name.lowercase(Locale.ROOT).contains(needle) ||
+                    conv.title.lowercase(Locale.ROOT).contains(needle) ||
+                    conv.topic?.lowercase(Locale.ROOT)?.contains(needle) == true
+            }
+        }
+        val channels = when (section) {
+            SlackSection.DIRECT -> emptyList()
+            else -> filtered.filter { it.isChannel }
+        }
+        val directMessages = when (section) {
+            SlackSection.CHANNELS -> emptyList()
+            else -> filtered.filterNot { it.isChannel }
+        }
+        return SlackChannelGroups(
+            channels = channels,
+            directMessages = directMessages,
+        )
+    }
+
+    fun buildThreadPresentation(
+        activeThreadTs: String?,
+        channelMessages: List<SlackMessage>,
+        threadReplies: List<SlackMessage>,
+    ): SlackThreadPresentation {
+        if (activeThreadTs.isNullOrBlank()) {
+            return SlackThreadPresentation(parent = null, replies = emptyList())
+        }
+        val parent = threadReplies.firstOrNull { it.ts == activeThreadTs }
+            ?: channelMessages.firstOrNull { it.ts == activeThreadTs }
+        val replies = threadReplies.filterNot { it.ts == activeThreadTs }
+        return SlackThreadPresentation(parent = parent, replies = replies)
+    }
 }
 
 sealed interface ParsedSlackIntent {

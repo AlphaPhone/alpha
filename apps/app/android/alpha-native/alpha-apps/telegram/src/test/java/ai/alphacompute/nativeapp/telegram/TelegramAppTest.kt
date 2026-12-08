@@ -397,4 +397,54 @@ class TelegramAppTest {
         assertTrue(store.uiState.value.chats.isEmpty())
         assertFalse(store.uiState.value.isSignedIn)
     }
+
+    @Test
+    fun receiptResolverReplyLookupAndUnreadCountsWorkCorrectly() {
+        val incoming = TelegramMessage(id = 20L, chat = "user:2", dateSec = 1700000200L, text = "Dinner at 7?", out = false)
+        val outgoingOlder = TelegramMessage(id = 19L, chat = "user:2", dateSec = 1700000100L, text = "Hey!", out = true)
+        val outgoingLatest = TelegramMessage(id = 21L, chat = "user:2", dateSec = 1700000250L, text = "On my way", out = true, replyTo = 20L)
+        val explicitRead = TelegramMessage(id = 22L, chat = "user:2", dateSec = 1700000300L, text = "Arrived", out = true, read = true)
+        val messages = listOf(outgoingOlder, incoming, outgoingLatest, explicitRead)
+
+        assertEquals(TelegramReceiptState.NONE, TelegramReceiptResolver.resolveForMessage(incoming, null, messages))
+        assertEquals(TelegramReceiptState.READ, TelegramReceiptResolver.resolveForMessage(outgoingOlder, null, messages))
+        assertEquals(TelegramReceiptState.SENT, TelegramReceiptResolver.resolveForMessage(outgoingLatest, null, messages))
+        assertEquals(TelegramReceiptState.READ, TelegramReceiptResolver.resolveForMessage(explicitRead, null, messages))
+
+        val readWatermarkChat = TelegramChat(
+            chat = "user:2",
+            title = "Alex Rivera",
+            unread = 2,
+            pinned = true,
+            lastMessage = outgoingLatest,
+            readOutboxMaxId = 21L,
+        )
+        assertEquals(TelegramReceiptState.READ, TelegramReceiptResolver.resolveForMessage(outgoingLatest, readWatermarkChat, messages))
+        assertEquals(TelegramReceiptState.READ, TelegramReceiptResolver.resolveForChatList(readWatermarkChat))
+
+        val unreadWatermarkChat = readWatermarkChat.copy(readOutboxMaxId = 18L)
+        assertEquals(TelegramReceiptState.SENT, TelegramReceiptResolver.resolveForChatList(unreadWatermarkChat))
+
+        val replyTarget = TelegramReceiptResolver.findReplyTarget(messages, outgoingLatest.replyTo)
+        assertEquals(20L, replyTarget?.id)
+        assertNull(TelegramReceiptResolver.findReplyTarget(messages, 999L))
+
+        val chats = listOf(
+            readWatermarkChat,
+            TelegramChat(chat = "channel:9", title = "Alpha News", kind = "BroadcastChannel", unread = 0),
+            TelegramChat(chat = "group:4", title = "Design", kind = "Supergroup", unread = 5),
+        )
+        assertEquals(2, TelegramReceiptResolver.unreadChatCount(chats))
+        assertTrue(chats[2].isGroupChat)
+        assertFalse(chats[0].isGroupChat)
+
+        val parsedChatJson = requireNotNull(
+            JsonParser.parseObjectOrNull(
+                """{"chat":"user:2","title":"Alex","readOutboxMaxId":25,"lastMessage":{"id":25,"chat":"user:2","date":1700000250,"text":"Hi","out":true,"read":true}}""",
+            ),
+        )
+        val parsedChat = requireNotNull(TelegramApiClient.parseChat(parsedChatJson))
+        assertEquals(25L, parsedChat.readOutboxMaxId)
+        assertEquals(true, parsedChat.lastMessage?.read)
+    }
 }

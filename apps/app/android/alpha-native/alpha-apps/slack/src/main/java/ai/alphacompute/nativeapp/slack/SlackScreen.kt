@@ -1,20 +1,26 @@
 package ai.alphacompute.nativeapp.slack
 
-import ai.alphacompute.nativeapp.chatkit.ChatComposerBar
+import ai.alphacompute.nativeapp.chatkit.AlphaInkTokens
+import ai.alphacompute.nativeapp.chatkit.ChatClipboardHelper
 import ai.alphacompute.nativeapp.chatkit.ChatListRow
-import ai.alphacompute.nativeapp.chatkit.ChatMessageBubble
 import ai.alphacompute.nativeapp.chatkit.ChatTimeFormatter
+import ai.alphacompute.nativeapp.chatkit.CountBadgePill
 import ai.alphacompute.nativeapp.chatkit.EmptyCenterMessage
 import ai.alphacompute.nativeapp.chatkit.HairlineCard
 import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
-import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +28,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,24 +40,35 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AddComment
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tag
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,11 +85,24 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+private val SlackAccentSurface = Color(0xFF141B4D)
+private val SlackMutedRowInk = Color(0xFFB8B8C0)
 
 @Composable
 internal fun SlackScreen(
@@ -79,6 +111,9 @@ internal fun SlackScreen(
     onConnectWorkspace: () -> Unit,
     onCancelConnect: () -> Unit,
     onSelectWorkspace: (String) -> Unit,
+    onWorkspaceSwitcherChange: (Boolean) -> Unit,
+    onToggleChannelsCollapsed: () -> Unit,
+    onToggleDirectMessagesCollapsed: () -> Unit,
     onSectionChange: (SlackSection) -> Unit,
     onSearchChange: (String) -> Unit,
     onRunSearch: () -> Unit,
@@ -103,7 +138,7 @@ internal fun SlackScreen(
     when {
         uiState.unreachable && uiState.accounts.isEmpty() -> {
             Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = AlphaInkTokens.CanvasBlack,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
             ) { innerPadding ->
                 Box(
@@ -152,6 +187,9 @@ internal fun SlackScreen(
             SlackChannelsListScreen(
                 uiState = uiState,
                 onSelectWorkspace = onSelectWorkspace,
+                onWorkspaceSwitcherChange = onWorkspaceSwitcherChange,
+                onToggleChannelsCollapsed = onToggleChannelsCollapsed,
+                onToggleDirectMessagesCollapsed = onToggleDirectMessagesCollapsed,
                 onConnectAnother = onConnectWorkspace,
                 onSectionChange = onSectionChange,
                 onSearchChange = onSearchChange,
@@ -170,8 +208,8 @@ internal fun SlackScreen(
     if (uiState.newDmDialogOpen) {
         AlertDialog(
             onDismissRequest = { onNewDmDialogChange(false) },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            title = { Text("New direct message") },
+            containerColor = AlphaInkTokens.SurfaceObsidian,
+            title = { Text("New direct message", color = AlphaInkTokens.InkPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -185,7 +223,7 @@ internal fun SlackScreen(
                         Text(
                             text = "Type a name or handle to find workspace members.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = AlphaInkTokens.InkMuted,
                         )
                     } else {
                         Column {
@@ -212,8 +250,8 @@ internal fun SlackScreen(
         val team = uiState.activeAccount?.teamName ?: "workspace"
         AlertDialog(
             onDismissRequest = { onSignOutConfirmChange(false) },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            title = { Text("Disconnect $team?") },
+            containerColor = AlphaInkTokens.SurfaceObsidian,
+            title = { Text("Disconnect $team?", color = AlphaInkTokens.InkPrimary) },
             text = { Text("Sign out of $team on this device and revoke its local resident token.") },
             confirmButton = {
                 Button(
@@ -245,21 +283,26 @@ private fun SlackOnboardingScreen(
     onDismissBanner: () -> Unit,
 ) {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = AlphaInkTokens.CanvasBlack,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = AlphaInkTokens.CanvasBlack),
                 title = {
                     Text(
                         text = "Slack",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
+                        color = AlphaInkTokens.InkPrimary,
                     )
                 },
                 actions = {
                     IconButton(onClick = onRetry) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = SLACK_REFRESH_LABEL)
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = SLACK_REFRESH_LABEL,
+                            tint = AlphaInkTokens.InkPrimary,
+                        )
                     }
                 },
             )
@@ -281,7 +324,10 @@ private fun SlackOnboardingScreen(
                     modifier = Modifier.padding(horizontal = 0.dp),
                 )
             }
-            HairlineCard(modifier = Modifier.fillMaxWidth()) {
+            HairlineCard(
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = AlphaInkTokens.SurfaceObsidian,
+            ) {
                 Column(
                     modifier = Modifier.padding(22.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -289,12 +335,13 @@ private fun SlackOnboardingScreen(
                     Icon(
                         imageVector = Icons.Outlined.Tag,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = AlphaInkTokens.AccentLight,
                         modifier = Modifier.size(30.dp),
                     )
                     Text(
                         text = "Connect Slack",
                         style = MaterialTheme.typography.titleLarge,
+                        color = AlphaInkTokens.InkPrimary,
                     )
                     Text(
                         text = if (uiState.signInState == "unconfigured") {
@@ -303,7 +350,7 @@ private fun SlackOnboardingScreen(
                             "Authorize your Slack workspace in the system browser. Tokens remain inside the resident agent on device."
                         },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = AlphaInkTokens.InkMuted,
                     )
                     if (uiState.isOAuthInProgress) {
                         Row(
@@ -313,17 +360,17 @@ private fun SlackOnboardingScreen(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = AlphaInkTokens.AccentLight,
                             )
                             Text(
                                 text = "Waiting for Slack browser return...",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = AlphaInkTokens.AccentLight,
                             )
                         }
                         OutlinedButton(
                             onClick = onCancelConnect,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            border = BorderStroke(1.dp, AlphaInkTokens.HairlineBorder),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text("Cancel")
@@ -332,6 +379,10 @@ private fun SlackOnboardingScreen(
                         Button(
                             onClick = onConnectWorkspace,
                             enabled = uiState.signInState != "unconfigured" && !uiState.loadingAccounts,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AlphaInkTokens.AccentElectric,
+                                contentColor = AlphaInkTokens.InkPrimary,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text("Connect workspace")
@@ -348,6 +399,9 @@ private fun SlackOnboardingScreen(
 private fun SlackChannelsListScreen(
     uiState: SlackUiState,
     onSelectWorkspace: (String) -> Unit,
+    onWorkspaceSwitcherChange: (Boolean) -> Unit,
+    onToggleChannelsCollapsed: () -> Unit,
+    onToggleDirectMessagesCollapsed: () -> Unit,
     onConnectAnother: () -> Unit,
     onSectionChange: (SlackSection) -> Unit,
     onSearchChange: (String) -> Unit,
@@ -361,66 +415,101 @@ private fun SlackChannelsListScreen(
     onDismissBanner: () -> Unit,
 ) {
     val activeAccount = uiState.activeAccount
+    val groups = remember(uiState.conversations, uiState.section, uiState.searchQuery) {
+        SlackChannelGrouping.partition(uiState.conversations, uiState.section, uiState.searchQuery)
+    }
+    val showWorkspaceRail = uiState.workspaceSwitcherOpen || uiState.accounts.size > 1
+
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = AlphaInkTokens.CanvasBlack,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(AlphaInkTokens.CanvasBlack)
                     .statusBarsPadding(),
             ) {
                 TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = AlphaInkTokens.CanvasBlack),
                     title = {
-                        Column {
-                            Text(
-                                text = activeAccount?.teamName ?: "Slack",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onWorkspaceSwitcherChange(!uiState.workspaceSwitcherOpen) }
+                                .padding(vertical = 4.dp, horizontal = 2.dp),
+                        ) {
+                            SlackSquareAvatar(
+                                monogram = SlackTextFormatter.workspaceMonogram(activeAccount?.teamName ?: "Slack"),
+                                size = 34.dp,
+                                cornerRadius = 9.dp,
+                                highlighted = true,
                             )
-                            if (activeAccount != null && activeAccount.userName.isNotBlank()) {
-                                Text(
-                                    text = "@${activeAccount.userName}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = activeAccount?.teamName ?: "Slack",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AlphaInkTokens.InkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        imageVector = if (uiState.workspaceSwitcherOpen) {
+                                            Icons.Rounded.KeyboardArrowUp
+                                        } else {
+                                            Icons.Rounded.KeyboardArrowDown
+                                        },
+                                        contentDescription = "Switch workspace",
+                                        tint = AlphaInkTokens.InkMuted,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                if (activeAccount != null && activeAccount.userName.isNotBlank()) {
+                                    Text(
+                                        text = "@${activeAccount.userName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AlphaInkTokens.InkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     },
                     actions = {
                         IconButton(onClick = onRefresh) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = SLACK_REFRESH_LABEL)
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                contentDescription = SLACK_REFRESH_LABEL,
+                                tint = AlphaInkTokens.InkPrimary,
+                            )
                         }
                         IconButton(onClick = onSignOutClick) {
-                            Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = "Sign out workspace")
+                            Icon(
+                                Icons.AutoMirrored.Outlined.Logout,
+                                contentDescription = "Sign out workspace",
+                                tint = AlphaInkTokens.InkMuted,
+                            )
                         }
                     },
                 )
-                if (uiState.accounts.size > 1) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(uiState.accounts, key = { it.accountId }) { account ->
-                            FilterChip(
-                                selected = account.accountId == activeAccount?.accountId,
-                                onClick = { onSelectWorkspace(account.accountId) },
-                                label = { Text(account.teamName) },
-                            )
-                        }
-                        item(key = "add-ws") {
-                            OutlinedButton(
-                                onClick = onConnectAnother,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            ) {
-                                Text("+ Workspace")
-                            }
-                        }
-                    }
+
+                if (showWorkspaceRail) {
+                    SlackWorkspaceRail(
+                        accounts = uiState.accounts,
+                        activeAccountId = activeAccount?.accountId,
+                        onSelectWorkspace = onSelectWorkspace,
+                        onConnectAnother = onConnectAnother,
+                    )
                 }
+
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                     MaterialPillSearchBar(
                         query = uiState.searchQuery,
@@ -431,30 +520,43 @@ private fun SlackChannelsListScreen(
                         placeholder = SLACK_SEARCH_LABEL,
                     )
                 }
+
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(SlackSection.entries) { section ->
-                        FilterChip(
-                            selected = uiState.section == section,
-                            onClick = { onSectionChange(section) },
-                            label = { Text(section.label) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        val selected = uiState.section == section
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) SlackAccentSurface else AlphaInkTokens.SurfaceObsidian,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (selected) AlphaInkTokens.AccentLight else AlphaInkTokens.HairlineBorder,
                             ),
-                        )
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSectionChange(section) },
+                        ) {
+                            Text(
+                                text = section.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) AlphaInkTokens.AccentLight else AlphaInkTokens.InkMuted,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
-                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(thickness = 1.dp, color = AlphaInkTokens.HairlineBorder)
             }
         },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = onNewDmClick,
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+                containerColor = AlphaInkTokens.AccentElectric,
+                contentColor = AlphaInkTokens.InkPrimary,
+                shape = CircleShape,
                 modifier = Modifier.navigationBarsPadding(),
             ) {
                 Icon(Icons.Outlined.AddComment, contentDescription = SLACK_NEW_DM_LABEL)
@@ -464,6 +566,7 @@ private fun SlackChannelsListScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .background(AlphaInkTokens.CanvasBlack)
                 .padding(innerPadding),
             contentPadding = PaddingValues(bottom = 96.dp),
         ) {
@@ -502,7 +605,7 @@ private fun SlackChannelsListScreen(
                     Text(
                         text = "Matching messages (${uiState.searchMatches.size})",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = AlphaInkTokens.InkMuted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
@@ -517,17 +620,7 @@ private fun SlackChannelsListScreen(
                 }
             }
 
-            val visible = if (uiState.searchQuery.isBlank()) {
-                uiState.conversations
-            } else {
-                val needle = uiState.searchQuery.trim().lowercase()
-                uiState.conversations.filter {
-                    it.displayTitle.lowercase().contains(needle) ||
-                        it.topic?.lowercase()?.contains(needle) == true
-                }
-            }
-
-            if (visible.isEmpty() && !uiState.loadingConversations) {
+            if (groups.totalCount == 0 && !uiState.loadingConversations) {
                 item(key = "slack-empty") {
                     EmptyCenterMessage(
                         title = if (uiState.searchQuery.isBlank()) "No conversations" else "No matching channels",
@@ -537,21 +630,398 @@ private fun SlackChannelsListScreen(
                 }
             }
 
-            items(visible, key = { it.id }) { conv ->
-                val preview = conv.topic?.takeIf { it.isNotBlank() }
-                    ?: if (conv.isChannel) "Channel" else "Direct message"
-                ChatListRow(
-                    title = conv.displayTitle,
-                    avatarName = conv.name.ifBlank { conv.title },
-                    preview = preview,
-                    timeLabel = ChatTimeFormatter.formatListTimestamp(SlackTextFormatter.tsToEpochMs(conv.latestTs)),
-                    unreadCount = conv.unread,
-                    mentionCount = conv.mentions,
-                    isMuted = conv.muted,
-                    onClick = { onOpenConversation(conv.id) },
+            val showChannelsSection = uiState.section != SlackSection.DIRECT &&
+                (groups.channels.isNotEmpty() || uiState.section == SlackSection.ALL)
+            val showDirectSection = uiState.section != SlackSection.CHANNELS &&
+                (groups.directMessages.isNotEmpty() || uiState.section == SlackSection.ALL)
+
+            if (showChannelsSection) {
+                item(key = "slack-section-channels") {
+                    SlackSidebarSectionHeader(
+                        title = "Channels",
+                        count = groups.channels.size,
+                        unreadCount = groups.channelsUnread,
+                        collapsed = uiState.channelsCollapsed,
+                        onToggle = onToggleChannelsCollapsed,
+                    )
+                }
+                if (!uiState.channelsCollapsed) {
+                    if (groups.channels.isEmpty() && !uiState.loadingConversations) {
+                        item(key = "slack-channels-none") {
+                            Text(
+                                text = "No channels in this workspace view.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AlphaInkTokens.InkMuted,
+                                modifier = Modifier.padding(start = 42.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+                            )
+                        }
+                    } else {
+                        items(groups.channels, key = { "ch-${it.id}" }) { conv ->
+                            SlackChannelRow(
+                                conversation = conv,
+                                onClick = { onOpenConversation(conv.id) },
+                            )
+                        }
+                    }
+                }
+                item(key = "slack-section-channels-div") {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(top = 6.dp),
+                        thickness = 1.dp,
+                        color = AlphaInkTokens.HairlineBorder,
+                    )
+                }
+            }
+
+            if (showDirectSection) {
+                item(key = "slack-section-dms") {
+                    SlackSidebarSectionHeader(
+                        title = "Direct Messages",
+                        count = groups.directMessages.size,
+                        unreadCount = groups.directMessagesUnread,
+                        collapsed = uiState.directMessagesCollapsed,
+                        onToggle = onToggleDirectMessagesCollapsed,
+                        trailingAction = {
+                            IconButton(
+                                onClick = onNewDmClick,
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Start direct message",
+                                    tint = AlphaInkTokens.InkMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        },
+                    )
+                }
+                if (!uiState.directMessagesCollapsed) {
+                    if (groups.directMessages.isEmpty() && !uiState.loadingConversations) {
+                        item(key = "slack-dms-none") {
+                            Text(
+                                text = "No direct messages yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AlphaInkTokens.InkMuted,
+                                modifier = Modifier.padding(start = 42.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+                            )
+                        }
+                    } else {
+                        items(groups.directMessages, key = { "dm-${it.id}" }) { conv ->
+                            SlackDirectMessageRow(
+                                conversation = conv,
+                                onClick = { onOpenConversation(conv.id) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlackWorkspaceRail(
+    accounts: List<SlackAccount>,
+    activeAccountId: String?,
+    onSelectWorkspace: (String) -> Unit,
+    onConnectAnother: () -> Unit,
+) {
+    Surface(
+        color = AlphaInkTokens.SurfaceObsidian,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column {
+            HorizontalDivider(thickness = 1.dp, color = AlphaInkTokens.HairlineBorder)
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(accounts, key = { it.accountId }) { account ->
+                    val selected = account.accountId == activeAccountId
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) SlackAccentSurface else AlphaInkTokens.SurfaceElevated,
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) AlphaInkTokens.AccentLight else AlphaInkTokens.HairlineBorder,
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectWorkspace(account.accountId) },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        ) {
+                            SlackSquareAvatar(
+                                monogram = SlackTextFormatter.workspaceMonogram(account.teamName),
+                                size = 26.dp,
+                                cornerRadius = 7.dp,
+                                highlighted = selected,
+                            )
+                            Text(
+                                text = account.teamName,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) AlphaInkTokens.InkPrimary else SlackMutedRowInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                item(key = "add-workspace-rail") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = AlphaInkTokens.SurfaceElevated,
+                        border = BorderStroke(1.dp, AlphaInkTokens.HairlineBorder),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onConnectAnother),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Add workspace",
+                                tint = AlphaInkTokens.AccentLight,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Workspace",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AlphaInkTokens.AccentLight,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = AlphaInkTokens.HairlineBorder)
+        }
+    }
+}
+
+@Composable
+private fun SlackSidebarSectionHeader(
+    title: String,
+    count: Int,
+    unreadCount: Int,
+    collapsed: Boolean,
+    onToggle: () -> Unit,
+    trailingAction: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (collapsed) Icons.Rounded.KeyboardArrowRight else Icons.Rounded.KeyboardArrowDown,
+            contentDescription = if (collapsed) "Expand $title" else "Collapse $title",
+            tint = AlphaInkTokens.InkMuted,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = if (collapsed && unreadCount > 0) AlphaInkTokens.InkPrimary else AlphaInkTokens.InkMuted,
+            modifier = Modifier.weight(1f),
+        )
+        if (collapsed && unreadCount > 0) {
+            CountBadgePill(text = unreadCount.toString())
+            Spacer(modifier = Modifier.width(6.dp))
+        } else if (count > 0) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = AlphaInkTokens.InkMuted,
+                modifier = Modifier.padding(end = 6.dp),
+            )
+        }
+        if (trailingAction != null) {
+            trailingAction()
+        }
+    }
+}
+
+@Composable
+private fun SlackChannelRow(
+    conversation: SlackConversation,
+    onClick: () -> Unit,
+) {
+    val isUnread = conversation.unread > 0
+    val cleanName = conversation.name.ifBlank { conversation.title }.trimStart('#')
+    val titleColor = when {
+        isUnread -> AlphaInkTokens.InkPrimary
+        conversation.muted -> AlphaInkTokens.InkMuted
+        else -> SlackMutedRowInk
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(start = 18.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (conversation.isPrivateChannel) Icons.Rounded.Lock else Icons.Outlined.Tag,
+            contentDescription = if (conversation.isPrivateChannel) "Private channel" else "Channel",
+            tint = if (isUnread) AlphaInkTokens.InkPrimary else AlphaInkTokens.InkMuted,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = cleanName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Normal,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (conversation.muted) {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsOff,
+                        contentDescription = "Muted",
+                        tint = AlphaInkTokens.InkMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+            if (!conversation.topic.isNullOrBlank()) {
+                Text(
+                    text = conversation.topic,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AlphaInkTokens.InkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+        if (conversation.mentions > 0) {
+            Spacer(modifier = Modifier.width(6.dp))
+            CountBadgePill(text = "@${conversation.mentions}")
+        }
+        if (isUnread) {
+            Spacer(modifier = Modifier.width(6.dp))
+            CountBadgePill(text = conversation.unread.toString())
+        }
+    }
+}
+
+@Composable
+private fun SlackDirectMessageRow(
+    conversation: SlackConversation,
+    onClick: () -> Unit,
+) {
+    val isUnread = conversation.unread > 0
+    val timeLabel = ChatTimeFormatter.formatListTimestamp(SlackTextFormatter.tsToEpochMs(conversation.latestTs))
+    val titleColor = when {
+        isUnread -> AlphaInkTokens.InkPrimary
+        conversation.muted -> AlphaInkTokens.InkMuted
+        else -> SlackMutedRowInk
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SlackSquareAvatar(
+            monogram = SlackTextFormatter.workspaceMonogram(conversation.displayTitle),
+            size = 30.dp,
+            cornerRadius = 8.dp,
+            highlighted = isUnread,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = conversation.displayTitle,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Normal,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (conversation.muted) {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsOff,
+                        contentDescription = "Muted",
+                        tint = AlphaInkTokens.InkMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+        }
+        if (timeLabel.isNotBlank() && !isUnread && conversation.mentions == 0) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = timeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = AlphaInkTokens.InkMuted,
+            )
+        }
+        if (conversation.mentions > 0) {
+            Spacer(modifier = Modifier.width(6.dp))
+            CountBadgePill(text = "@${conversation.mentions}")
+        }
+        if (isUnread) {
+            Spacer(modifier = Modifier.width(6.dp))
+            CountBadgePill(text = conversation.unread.toString())
+        }
+    }
+}
+
+@Composable
+private fun SlackSquareAvatar(
+    monogram: String,
+    size: Dp,
+    cornerRadius: Dp,
+    highlighted: Boolean = false,
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(shape)
+            .background(if (highlighted) SlackAccentSurface else AlphaInkTokens.SurfaceElevated)
+            .border(
+                width = 1.dp,
+                color = if (highlighted) AlphaInkTokens.AccentLight else AlphaInkTokens.HairlineBorder,
+                shape = shape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = monogram,
+            style = MaterialTheme.typography.labelMedium,
+            fontSize = if (size <= 28.dp) 10.sp else 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (highlighted) AlphaInkTokens.AccentLight else AlphaInkTokens.InkPrimary,
+            maxLines = 1,
+        )
     }
 }
 
@@ -570,30 +1040,40 @@ private fun SlackConversationScreen(
     onDismissBanner: () -> Unit,
 ) {
     val isThread = uiState.activeThreadTs != null
-    val displayMessages = if (isThread) uiState.threadReplies else uiState.messages
+    val threadPresentation = remember(uiState.activeThreadTs, uiState.messages, uiState.threadReplies) {
+        SlackChannelGrouping.buildThreadPresentation(
+            activeThreadTs = uiState.activeThreadTs,
+            channelMessages = uiState.messages,
+            threadReplies = uiState.threadReplies,
+        )
+    }
+    val feedMessages = if (isThread) threadPresentation.replies else uiState.messages
     val listState = rememberLazyListState()
-    LaunchedEffect(displayMessages.size) {
-        if (displayMessages.isNotEmpty()) {
-            listState.animateScrollToItem(displayMessages.lastIndex)
+    LaunchedEffect(feedMessages.size, isThread) {
+        if (feedMessages.isNotEmpty()) {
+            val targetIndex = (feedMessages.lastIndex + if (isThread && threadPresentation.parent != null) 2 else 0)
+            listState.animateScrollToItem(targetIndex.coerceAtLeast(0))
         }
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = AlphaInkTokens.CanvasBlack,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(AlphaInkTokens.CanvasBlack)
                     .statusBarsPadding(),
             ) {
                 TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = AlphaInkTokens.CanvasBlack),
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = if (isThread) SLACK_BACK_CHANNEL_LABEL else SLACK_BACK_LABEL,
+                                tint = AlphaInkTokens.InkPrimary,
                             )
                         }
                     },
@@ -602,23 +1082,63 @@ private fun SlackConversationScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            ContactMonogramAvatar(name = conversation.name.ifBlank { conversation.title }, size = 34.dp)
+                            if (isThread) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(SlackAccentSurface)
+                                        .border(1.dp, AlphaInkTokens.AccentLight, RoundedCornerShape(8.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Forum,
+                                        contentDescription = null,
+                                        tint = AlphaInkTokens.AccentLight,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            } else if (conversation.isChannel) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(AlphaInkTokens.SurfaceElevated)
+                                        .border(1.dp, AlphaInkTokens.HairlineBorder, RoundedCornerShape(8.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (conversation.isPrivateChannel) Icons.Rounded.Lock else Icons.Outlined.Tag,
+                                        contentDescription = null,
+                                        tint = AlphaInkTokens.InkPrimary,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            } else {
+                                SlackSquareAvatar(
+                                    monogram = SlackTextFormatter.workspaceMonogram(conversation.displayTitle),
+                                    size = 32.dp,
+                                    cornerRadius = 8.dp,
+                                )
+                            }
                             Column {
                                 Text(
-                                    text = if (isThread) "Thread in ${conversation.displayTitle}" else conversation.displayTitle,
+                                    text = if (isThread) "Thread" else conversation.displayTitle,
                                     style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AlphaInkTokens.InkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 val subtitle = if (isThread) {
-                                    "${displayMessages.size} replies"
+                                    "${conversation.displayTitle} | ${threadPresentation.replyCount} ${if (threadPresentation.replyCount == 1) "reply" else "replies"}"
                                 } else {
                                     conversation.topic ?: uiState.activeAccount?.teamName ?: "Slack"
                                 }
                                 Text(
                                     text = subtitle,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = AlphaInkTokens.InkMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -629,26 +1149,34 @@ private fun SlackConversationScreen(
                         if (!isThread) {
                             IconButton(onClick = onToggleMute) {
                                 Icon(
-                                    imageVector = if (conversation.muted) Icons.Outlined.NotificationsOff else Icons.Outlined.NotificationsActive,
+                                    imageVector = if (conversation.muted) {
+                                        Icons.Outlined.NotificationsOff
+                                    } else {
+                                        Icons.Outlined.NotificationsActive
+                                    },
                                     contentDescription = if (conversation.muted) "Unmute channel" else "Mute channel",
+                                    tint = if (conversation.muted) AlphaInkTokens.InkMuted else AlphaInkTokens.InkPrimary,
                                 )
                             }
                         }
                     },
                 )
-                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(thickness = 1.dp, color = AlphaInkTokens.HairlineBorder)
             }
         },
         bottomBar = {
-            ChatComposerBar(
+            SlackComposerBar(
                 value = uiState.composerText,
-                placeholder = if (isThread) "Reply in thread" else "Message ${conversation.displayTitle}",
+                placeholder = if (isThread) {
+                    "Reply in thread"
+                } else {
+                    "Message ${conversation.displayTitle}"
+                },
                 onValueChange = onComposerChange,
                 onSend = onSendMessage,
                 onRequestAiDraft = onRequestAiDraft,
                 isDraftLoading = uiState.draftingReply,
                 isSending = uiState.sendingMessage,
-                aiDraftLabel = SLACK_AI_DRAFT_LABEL,
             )
         },
     ) { innerPadding ->
@@ -656,8 +1184,9 @@ private fun SlackConversationScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .background(AlphaInkTokens.CanvasBlack)
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
         ) {
             if (!uiState.errorBanner.isNullOrBlank()) {
                 item(key = "slk-conv-err") {
@@ -677,7 +1206,7 @@ private fun SlackConversationScreen(
                     )
                 }
             }
-            if (uiState.loadingMessages && displayMessages.isEmpty()) {
+            if (uiState.loadingMessages && feedMessages.isEmpty() && threadPresentation.parent == null) {
                 item(key = "slk-loading") {
                     Box(
                         modifier = Modifier
@@ -685,90 +1214,445 @@ private fun SlackConversationScreen(
                             .padding(vertical = 32.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        CircularProgressIndicator(color = AlphaInkTokens.AccentLight)
                     }
                 }
             }
-            itemsIndexed(displayMessages, key = { _, msg -> msg.ts }) { index, msg ->
-                val prev = displayMessages.getOrNull(index - 1)
-                val next = displayMessages.getOrNull(index + 1)
+
+            if (isThread && threadPresentation.parent != null) {
+                item(key = "thread-parent-${threadPresentation.parent.ts}") {
+                    Surface(
+                        color = AlphaInkTokens.SurfaceObsidian,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        SlackMessageRow(
+                            message = threadPresentation.parent,
+                            directory = uiState.directory,
+                            groupedWithPrev = false,
+                            isThread = true,
+                            onOpenThread = null,
+                            onToggleReaction = onToggleReaction,
+                        )
+                    }
+                }
+                item(key = "thread-divider") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val replyLabel = when (threadPresentation.replyCount) {
+                            0 -> "Start a thread"
+                            1 -> "1 reply"
+                            else -> "${threadPresentation.replyCount} replies"
+                        }
+                        Text(
+                            text = replyLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AlphaInkTokens.InkMuted,
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.weight(1f),
+                            thickness = 1.dp,
+                            color = AlphaInkTokens.HairlineBorder,
+                        )
+                    }
+                }
+            }
+
+            itemsIndexed(feedMessages, key = { _, msg -> msg.ts }) { index, msg ->
+                val prev = feedMessages.getOrNull(index - 1)
                 val dateLabel = ChatTimeFormatter.formatDateGroup(msg.epochMs)
                 val prevDate = prev?.let { ChatTimeFormatter.formatDateGroup(it.epochMs) }
-                val showDate = prev == null || prevDate != dateLabel
+                val showDate = !isThread && (prev == null || prevDate != dateLabel)
                 val groupedPrev = prev != null && !showDate && prev.own == msg.own && prev.user == msg.user
-                val groupedNext = next != null && next.own == msg.own && next.user == msg.user &&
-                    ChatTimeFormatter.formatDateGroup(next.epochMs) == dateLabel
 
                 if (showDate) {
+                    SlackDateDivider(label = dateLabel)
+                }
+
+                SlackMessageRow(
+                    message = msg,
+                    directory = uiState.directory,
+                    groupedWithPrev = groupedPrev,
+                    isThread = isThread,
+                    onOpenThread = if (!isThread) ({ onOpenThread(msg.ts) }) else null,
+                    onToggleReaction = onToggleReaction,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlackDateDivider(label: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = 1.dp,
+            color = AlphaInkTokens.HairlineBorder,
+        )
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = AlphaInkTokens.SurfaceObsidian,
+            border = BorderStroke(1.dp, AlphaInkTokens.HairlineBorder),
+            modifier = Modifier.padding(horizontal = 10.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = AlphaInkTokens.InkMuted,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+            )
+        }
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = 1.dp,
+            color = AlphaInkTokens.HairlineBorder,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SlackMessageRow(
+    message: SlackMessage,
+    directory: Map<String, SlackUser>,
+    groupedWithPrev: Boolean,
+    isThread: Boolean,
+    onOpenThread: (() -> Unit)?,
+    onToggleReaction: (ts: String, name: String, currentlyMine: Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val senderName = directory[message.user]?.displayName
+        ?: message.userName.ifBlank { "Member" }
+    val formattedText = SlackTextFormatter.formatMessageText(message.text, directory)
+    val timeLabel = ChatTimeFormatter.formatBubbleTime(message.epochMs)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {},
+                onLongClick = {
+                    ChatClipboardHelper.copyText(context, "Slack message", formattedText)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                },
+            )
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = if (groupedWithPrev) 2.dp else 10.dp,
+                bottom = 4.dp,
+            ),
+        verticalAlignment = Alignment.Top,
+    ) {
+        if (groupedWithPrev) {
+            Spacer(modifier = Modifier.width(36.dp))
+        } else {
+            SlackSquareAvatar(
+                monogram = SlackTextFormatter.workspaceMonogram(senderName),
+                size = 36.dp,
+                cornerRadius = 8.dp,
+                highlighted = message.own,
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (!groupedWithPrev) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = senderName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AlphaInkTokens.InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (message.own) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = SlackAccentSurface,
+                        ) {
+                            Text(
+                                text = "you",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = AlphaInkTokens.AccentLight,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    if (timeLabel.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = timeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AlphaInkTokens.InkMuted,
+                        )
+                    }
+                    if (message.edited) {
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "(edited)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AlphaInkTokens.InkMuted,
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (!isThread && onOpenThread != null) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Reply,
+                            contentDescription = "Reply in thread",
+                            tint = AlphaInkTokens.InkMuted,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onOpenThread)
+                                .padding(2.dp),
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = formattedText,
+                style = MaterialTheme.typography.bodyLarge,
+                color = AlphaInkTokens.InkPrimary,
+                lineHeight = 21.sp,
+            )
+
+            if (message.reactions.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    message.reactions.forEach { reaction ->
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (reaction.mine) SlackAccentSurface else AlphaInkTokens.SurfaceElevated,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (reaction.mine) AlphaInkTokens.AccentLight else AlphaInkTokens.HairlineBorder,
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onToggleReaction(message.ts, reaction.name, reaction.mine) },
+                        ) {
+                            Text(
+                                text = "${SlackTextFormatter.reactionDisplay(reaction.name)} ${reaction.count}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (reaction.mine) AlphaInkTokens.AccentLight else AlphaInkTokens.InkPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!isThread && message.replyCount > 0 && onOpenThread != null) {
+                val lastReplyTime = message.latestReply
+                    ?.let { SlackTextFormatter.tsToEpochMs(it) }
+                    ?.takeIf { it > 0L }
+                    ?.let { ChatTimeFormatter.formatListTimestamp(it) }
+                    .orEmpty()
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = AlphaInkTokens.SurfaceObsidian,
+                    border = BorderStroke(1.dp, AlphaInkTokens.HairlineBorder),
+                    modifier = Modifier
+                        .padding(top = 3.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenThread),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Forum,
+                            contentDescription = null,
+                            tint = AlphaInkTokens.AccentLight,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = if (message.replyCount == 1) "1 reply" else "${message.replyCount} replies",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AlphaInkTokens.AccentLight,
+                        )
+                        if (lastReplyTime.isNotBlank()) {
+                            Text(
+                                text = "Last reply $lastReplyTime",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AlphaInkTokens.InkMuted,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Open thread",
+                            tint = AlphaInkTokens.InkMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlackComposerBar(
+    value: String,
+    placeholder: String,
+    onValueChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onRequestAiDraft: () -> Unit,
+    isDraftLoading: Boolean,
+    isSending: Boolean,
+) {
+    val sendEnabled = value.isNotBlank() && !isSending
+    Surface(
+        color = AlphaInkTokens.SurfaceObsidian,
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 1.dp, color = AlphaInkTokens.HairlineBorder)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = AlphaInkTokens.SurfaceElevated,
+                border = BorderStroke(1.dp, AlphaInkTokens.HairlineBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
+                            .heightIn(min = 42.dp)
+                            .padding(start = 14.dp, end = 14.dp, top = 11.dp, bottom = 6.dp),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
-                        Text(
-                            text = dateLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (value.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = AlphaInkTokens.InkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = value,
+                            onValueChange = onValueChange,
+                            maxLines = 5,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = AlphaInkTokens.InkPrimary,
+                            ),
+                            cursorBrush = SolidColor(AlphaInkTokens.AccentLight),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(
+                                onSend = { if (sendEnabled) onSend() },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                } else {
-                    Spacer(modifier = Modifier.height(if (groupedPrev) 3.dp else 10.dp))
-                }
-
-                val formattedText = SlackTextFormatter.formatMessageText(msg.text, uiState.directory)
-                val hasFooter = msg.reactions.isNotEmpty() || (!isThread && msg.replyCount > 0)
-                ChatMessageBubble(
-                    body = formattedText,
-                    fromMe = msg.own,
-                    senderName = if (!msg.own) uiState.directory[msg.user]?.displayName ?: msg.userName else null,
-                    timeLabel = ChatTimeFormatter.formatBubbleTime(msg.epochMs),
-                    metaSuffix = if (msg.edited) "Edited" else null,
-                    groupedWithPrev = groupedPrev,
-                    groupedWithNext = groupedNext,
-                    showMeta = !groupedNext,
-                    footerContent = if (hasFooter) {
-                        {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (msg.reactions.isNotEmpty()) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        msg.reactions.forEach { reaction ->
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = if (reaction.mine) {
-                                                    MaterialTheme.colorScheme.primaryContainer
-                                                } else {
-                                                    MaterialTheme.colorScheme.surfaceContainerLow
-                                                },
-                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                                modifier = Modifier.clickable {
-                                                    onToggleReaction(msg.ts, reaction.name, reaction.mine)
-                                                },
-                                            ) {
-                                                Text(
-                                                    text = "${SlackTextFormatter.reactionDisplay(reaction.name)} ${reaction.count}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                        }
-                                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = AlphaInkTokens.SurfaceObsidian,
+                            border = BorderStroke(1.dp, AlphaInkTokens.HairlineBorder),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !isDraftLoading && !isSending, onClick = onRequestAiDraft),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                if (isDraftLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = AlphaInkTokens.AccentLight,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AutoAwesome,
+                                        contentDescription = SLACK_AI_DRAFT_LABEL,
+                                        tint = AlphaInkTokens.AccentLight,
+                                        modifier = Modifier.size(15.dp),
+                                    )
                                 }
-                                if (!isThread && msg.replyCount > 0) {
-                                    Text(
-                                        text = if (msg.replyCount == 1) "1 reply" else "${msg.replyCount} replies",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (msg.own) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.clickable { onOpenThread(msg.ts) },
+                                Text(
+                                    text = "Draft",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AlphaInkTokens.AccentLight,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (sendEnabled) AlphaInkTokens.AccentElectric else AlphaInkTokens.SurfaceObsidian,
+                            border = if (sendEnabled) null else BorderStroke(1.dp, AlphaInkTokens.HairlineBorder),
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = sendEnabled, onClick = onSend),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (isSending) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = AlphaInkTokens.InkPrimary,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = "Send",
+                                        tint = if (sendEnabled) AlphaInkTokens.InkPrimary else AlphaInkTokens.InkMuted,
+                                        modifier = Modifier.size(17.dp),
                                     )
                                 }
                             }
                         }
-                    } else {
-                        null
-                    },
-                )
+                    }
+                }
             }
         }
     }
