@@ -381,7 +381,8 @@ function controlOf(element: Element, surface: VisibleSurface, asks = false): See
   const value = valueOf(element, role, surface);
   const consequence = consequenceOf(element, role, label);
   const near = inViewport(element);
-  if (!near && element.hasAttribute("data-screen-viewport-only")) return undefined;
+  if ((!near && element.hasAttribute("data-screen-viewport-only"))
+    || (element.hasAttribute("data-screen-fully-visible") && !screenFullyVisible(element))) return undefined;
   return {
     element, near,
     control: {
