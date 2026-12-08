@@ -44,6 +44,22 @@ Launcher3's `partner_default_layout.xml` to pin the native flagship activities.
 Without `--with-native-ui`, `pnpm aosp suite stage` continues to package all
 apps listed in [`android/suite/apps.json`](../../android/suite/apps.json).
 
+## Phone Use HUD and Android Assist
+
+The split Ask Alpha sheet opens the translucent Phone Use HUD inside its
+own task. Android can keep the root task behind that sheet visible and
+report one activity for each visible root. Core's owned-screen controls
+require a single visible activity and a focused, signed component. This
+leaves ordinary HUD launches without a verified screen-action path.
+[AOSP visible root tasks](https://android.googlesource.com/platform/frameworks/base/+/a38d32bb09756370c5c28d210a051415e85e0be2/services/core/java/com/android/server/wm/RootWindowContainer.java#1560)
+
+A device journey would need to capture the exact focused and uniquely
+visible HUD `ActivityId` from an owner invocation, then check the
+app-owned action from the mounted control. A launch in the same root task
+as an opaque host can satisfy the visibility rule. Confirming Close HUD
+would also need to tie the finished activity to the original action,
+because closing it retires the foreground target.
+
 ## Verification
 
 ```bash
