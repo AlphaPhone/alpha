@@ -1,0 +1,36 @@
+diff --git a/services/core/java/com/android/server/adb/AdbService.java b/services/core/java/com/android/server/adb/AdbService.java
+--- a/services/core/java/com/android/server/adb/AdbService.java
++++ b/services/core/java/com/android/server/adb/AdbService.java
+@@ -38,6 +38,7 @@
+ import android.os.RemoteCallbackList;
+ import android.os.RemoteException;
+ import android.os.SystemProperties;
++import android.os.UserManager;
+ import android.provider.Settings;
+ import android.service.adb.AdbServiceDumpProto;
+ import android.util.ArrayMap;
+@@ -257,8 +258,23 @@
+ 
+         // make sure the ADB_ENABLED setting value matches the current state
+         try {
++            boolean initializeDebuggingDefaults =
++                    Settings.Global.getString(mContentResolver, Settings.Global.ADB_ENABLED) == null
++                            && Settings.Global.getString(mContentResolver,
++                                    Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == null
++                            && !mContext.getSystemService(UserManager.class)
++                                    .hasUserRestriction(UserManager.DISALLOW_DEBUGGING_FEATURES);
+             Settings.Global.putInt(
+-                    mContentResolver, Settings.Global.ADB_ENABLED, shouldEnableAdbUsb ? 1 : 0);
++                    mContentResolver, Settings.Global.ADB_ENABLED,
++                    shouldEnableAdbUsb || initializeDebuggingDefaults ? 1 : 0);
++            if (initializeDebuggingDefaults
++                    && Settings.Global.getInt(mContentResolver, Settings.Global.ADB_ENABLED, 0)
++                            == 1) {
++                Settings.Global.putInt(
++                        mContentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1);
++                SystemProperties.set(USB_PERSISTENT_CONFIG_PROPERTY, UsbManager.USB_FUNCTION_ADB);
++                setAdbEnabled(true, AdbTransportType.USB);
++            }
+             Settings.Global.putInt(
+                     mContentResolver, Settings.Global.ADB_WIFI_ENABLED, mIsAdbWifiEnabled ? 1 : 0);
+         } catch (SecurityException e) {
