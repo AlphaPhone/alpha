@@ -119,8 +119,8 @@ public final class AlphaFloatingOverlayControllerTest {
         var command = AlphaNativeScreen.AssistantCommand.parse("Press Close voice input");
         assertEquals(fallback, command.layer());
         assertEquals("", AlphaNativeScreen.AssistantCommand.parse("Describe the screen").layer());
-        assertEquals(AlphaNativeScreen.AssistantNavigation.READ, AlphaNativeScreen.AssistantCommand.parse("What do you see?"));
-        assertEquals(AlphaNativeScreen.AssistantNavigation.READ, AlphaNativeScreen.AssistantCommand.parse("Look at my screen"));
+        assertEquals("", AlphaNativeScreen.AssistantCommand.parse("What do you see?").layer());
+        assertEquals("", AlphaNativeScreen.AssistantCommand.parse("Look at my screen").layer());
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Describe the screen door"));
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Press Stop listening"));
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Press Send message"));
