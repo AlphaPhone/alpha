@@ -9,7 +9,7 @@ import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/a
 import { deviceOwner, deviceTurnPort, turnNotes } from "@elizaos/agent-host";
 import { runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory } from "@elizaos/core";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
 import {
   AlphaAppsStore, AlphaControlCoordinator, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS,
@@ -1198,8 +1198,11 @@ describe("Bounded external app control in the Alpha product plugin", () => {
 
   // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
   // spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay"
+  // spec/app/control/overlay.md, "Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for"
   it("drives a Firefox control lease end-to-end and enforces stale-snapshot, protected-screen, budget, and kill-switch rules", async () => {
     const clock = 10_000;
+    const heldClock = vi.spyOn(Date, "now").mockReturnValue(clock);
+    onTestFinished(() => { heldClock.mockRestore(); });
     const coordinator = new AlphaControlCoordinator();
     const { plugin } = createAlphaAppsPlugin({ control: coordinator, controlWaitTimeoutMs: 0 });
     const routes = plugin.routes!;
@@ -1371,13 +1374,40 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(expiredCheck.killed).toBe(true);
 
     const requestAt = expiredCheck.leaseRequest!.requestedAt;
-    const request = { packageName: "org.mozilla.firefox", requestedAt: requestAt, maxOps: 2, durationMs: 60_000 };
+    const request = { packageName: "org.mozilla.firefox", requestedAt: requestAt, maxOps: 6, durationMs: 60_000 };
     const staleApproval = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt: requestAt - 1 } });
     expect(staleApproval).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
     const changedApp = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, packageName: "com.android.chrome" } });
     expect(changedApp).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
-    const approvedAgain = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: request });
-    expect(approvedAgain.status).toBe(200);
+
+    const scrollUp = await action.handler(runtime, emptyMessage("Scroll up instead"), emptyState, {
+      parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: request.packageName, direction: "up" } },
+    });
+    const replacement = coordinator.snapshot(clock).leaseRequest;
+    expect(scrollUp?.data).toMatchObject({ code: "LEASE_REQUIRED", leaseRequest: { packageName: request.packageName, requestedOp: "ui_scroll" } });
+    if (replacement === null) throw new Error("The resident did not retain the replacement lease request");
+    expect(replacement.requestedAt).toBeGreaterThan(requestAt);
+    expect(await callRoute(routes, "POST", "/api/alpha/control/lease", { body: request }))
+      .toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+
+    const stopAgain = await callRoute(routes, "POST", "/api/alpha/control/stop", { body: { reason: "owner_stop" } });
+    expect(stopAgain.body.leaseRequest).toBeNull();
+    const pressEnter = await action.handler(runtime, emptyMessage("Press Enter instead"), emptyState, {
+      parameters: { op: { type: "ui_key_event", snapshotId: clearSnap, expectedPackage: request.packageName, keyCode: "ENTER" } },
+    });
+    expect(pressEnter?.data).toMatchObject({ code: "LEASE_REQUIRED", leaseRequest: { packageName: request.packageName, requestedOp: "ui_key_event" } });
+    const current = coordinator.snapshot(clock).leaseRequest;
+    if (current === null) throw new Error("The resident did not retain the new lease request after Stop");
+    expect(current.requestedAt).toBeGreaterThan(replacement.requestedAt);
+    for (const requestedAt of [requestAt, replacement.requestedAt]) {
+      expect(await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt } }))
+        .toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+    }
+
+    const approvedAgain = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt: current.requestedAt } });
+    expect(approvedAgain).toMatchObject({ status: 200, body: { lease: {
+      packageName: request.packageName, status: "LeaseActive", maxOps: 6, expiresAtMs: clock + 60_000,
+    } } });
     const scrollAgain = await action.handler(runtime, emptyMessage("Scroll after approving again"), emptyState, {
       parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
     });

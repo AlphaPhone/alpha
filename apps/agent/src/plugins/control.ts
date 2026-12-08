@@ -842,6 +842,7 @@ export class AlphaControlCoordinator {
     displayId: 0,
   };
   private leaseRequest: ControlLeaseRequest | null = null;
+  private lastLeaseRequestAt = 0;
   private pending: PendingControlOp | null = null;
   private lastResult: ExecutionOutcome = "done";
   private lastOpId = 0;
@@ -1234,7 +1235,9 @@ export class AlphaControlCoordinator {
       return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
     }
     if (this.lease.status !== "LeaseActive" || this.lease.packageName !== targetPackage) {
-      this.leaseRequest = { packageName: targetPackage, requestedOp: op.type, requestedAt: nowMs };
+      const requestedAt = Math.max(nowMs, this.lastLeaseRequestAt + 1);
+      this.lastLeaseRequestAt = requestedAt;
+      this.leaseRequest = { packageName: targetPackage, requestedOp: op.type, requestedAt };
       return { ok: false, code: "LEASE_REQUIRED", status: 403 };
     }
     if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
