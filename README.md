@@ -904,6 +904,13 @@ and then held its position. The description kept the filename and folder
 private. The lab verified the original file hash, removed the fixture, and
 restored storage access.
 
+In the same signed Files build, **Move page 1 later** showed the owner the
+two positions and said it would save the draft. Declining preserved the
+page order and draft revision. Approving saved exactly one swap. The lab
+closed the scanner, reopened it, and resumed the reversed draft. Both
+synthetic pages decoded in the saved order. The isolated lab copy removed
+its synthetic draft and restored its storage access.
+
 With signed Core and Files from `64b2c03838`, Ask Alpha described and
 confirmed **Mute audio**, **Unmute audio**, **Mute video**, and **Unmute
 video** on synthetic WAV and WebM previews. A separate WebView readback
@@ -911,13 +918,6 @@ confirmed the mute flag changed on each same mounted player while its
 nonzero paused position held. The descriptions withheld file details.
 The lab checked both hashes, removed the fixtures, and restored storage
 access.
-
-In the same signed Files build, **Move page 1 later** showed the owner the
-two positions and said it would save the draft. Declining preserved the
-page order and draft revision. Approving saved exactly one swap. The lab
-closed the scanner, reopened it, and resumed the reversed draft. Both
-synthetic pages decoded in the saved order. The isolated lab copy removed
-its synthetic draft and restored its storage access.
 
 With signed Core and Maps from `48d039997d`, **Press Search** opened the
 signed-out Maps search view. **Fill Search Maps with Alpha synthetic
