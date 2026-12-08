@@ -119,6 +119,17 @@ jobs:
             test "$(unzip -Z1 "$receipts/$kind.zip")" = "$file"
             unzip -p "$receipts/$kind.zip" "$file" > "$receipts/$file"
           done
+          if jq -e '.nativeUi == true' "$receipts/build-receipt.json" >/dev/null; then
+            item=$(python3 scripts/ci/app_update_producer.py launcher-pixel-receipt-artifact "$receipts" suite "$PIXEL_ATTEMPT")
+            id=$(jq -er .id <<< "$item")
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$receipts/suite.zip"
+            echo "$(jq -er '.digest|ltrimstr("sha256:")' <<< "$item")  $receipts/suite.zip" | sha256sum -c -
+            test "$(unzip -Z1 "$receipts/suite.zip" | grep -Fxc 'suite-receipt.json')" -eq 1
+            unzip -p "$receipts/suite.zip" suite-receipt.json > "$receipts/suite-receipt.json"
+            rm -f "$receipts/suite.zip"
+            suite_source=$(jq -er 'select(.schema == "alpha-pixel-suite/v1" and (.headlessCoreSha256 | test("^[0-9a-f]{64}$"))) | .sourceSha | select(test("^[0-9a-f]{40}$"))' "$receipts/suite-receipt.json")
+            gh api "repos/$GITHUB_REPOSITORY/compare/$suite_source...$controller" | jq -e --arg s "$suite_source" '.merge_base_commit.sha == $s'
+          fi
           source=$(jq -ern --arg controller "$controller" --slurpfile built "$receipts/build-receipt.json" --slurpfile signed "$receipts/sign-receipt.json" '
             select(($signed[0].controllerCommit // $signed[0].commit) == $controller) |
             $built[0].commit | select(. == $signed[0].commit and test("^[0-9a-f]{40}$"))')
@@ -214,20 +225,22 @@ jobs:
         run: |
           set -euo pipefail
           receipts="$RUNNER_TEMP/pixel-bundle-receipts"
+          archive="$RUNNER_TEMP/pixel-publication-inputs"
+          mkdir -m 700 "$archive"
           install -m 600 "$OS_PUBLISH_WORK/alpha-os-update.json" "$receipts/alpha-os-update.json"
           for name in alpha-os-update.json pins.json private-storage-receipt.json build-receipt.json sign-receipt.json; do
             test -s "$receipts/$name"
+            install -m 600 "$receipts/$name" "$archive/$name"
           done
+          if [[ -f "$receipts/suite-receipt.json" ]]; then
+            test -s "$receipts/suite-receipt.json"
+            install -m 600 "$receipts/suite-receipt.json" "$archive/suite-receipt.json"
+          fi
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         if: inputs.pixel_run != ''
         with:
           name: pixel-publication-inputs-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/pixel-bundle-receipts/alpha-os-update.json
-            ${{ runner.temp }}/pixel-bundle-receipts/pins.json
-            ${{ runner.temp }}/pixel-bundle-receipts/private-storage-receipt.json
-            ${{ runner.temp }}/pixel-bundle-receipts/build-receipt.json
-            ${{ runner.temp }}/pixel-bundle-receipts/sign-receipt.json
+          path: ${{ runner.temp }}/pixel-publication-inputs
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@v5
