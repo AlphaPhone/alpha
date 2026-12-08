@@ -208,6 +208,9 @@ the shell's trail if Camera is directly behind Photos. Crop, edit and item
 info take Back first. An item opened from the grid returns to the grid.
 Back from a borrowed Camera capture releases the temporary read and leaves
 its dedicated Photos activity, returning to the same Camera task.
+The borrowed viewer reads only the exact granted file. Each video byte
+range reports its real length and ends at the requested byte or the end of
+that file. Closing the viewer retires the stream, including pending reads.
 Ask Alpha can press the borrowed viewer's visible **Back to Camera** button.
 Photos releases that capture by its current read ticket and sends a one-use
 return witness to the exact Camera activity that supplied it. The agent turn
