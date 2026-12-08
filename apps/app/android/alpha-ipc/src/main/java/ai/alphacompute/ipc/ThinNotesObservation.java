@@ -512,7 +512,7 @@ public final class ThinNotesObservation {
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
-            if (controls.length() == 0 && !fileActions && scannerTitle == null && !photoAlbum && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
+            if (controls.length() == 0 && !fileActions && scannerTitle == null && !photoAlbum && !photoScanReturn && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
                 && !digestList && !digestDraft && !appPermissions && !notesChecklist && !notesFolderRename && !notesActionsMenu && !notesActiveRecorder && notesBack == null) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";

@@ -3433,6 +3433,7 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(library);
         assertEquals("Photos", library.publicTitle());
         assertTrue(library.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(otherCarrier, returned));
         assertNull(ThinNotesObservation.offer(photos, scan.replace("photos-scan-text", "photos-scan-return")));
         String review = scan.replace("photos-scan-text", "photos-scan-searchable-review")
             .replace("Cancel scan", "Cancel searchable PDF").replace("\"button\",\"label\":\"Read text\"", "\"field\",\"label\":\"Page 1 line 1\"");
