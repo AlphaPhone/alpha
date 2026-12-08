@@ -1,0 +1,712 @@
+package ai.alphacompute.alphaphone.signal;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+import android.app.Application;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import javax.crypto.Cipher;
+import javax.crypto.Mac;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+/**
+ * Verifies loopback auth/host/origin hardening, Keystore AES-256-GCM store persistence and wipe,
+ * Signal protobuf/provisioning wire formatting, and full 7-endpoint HTTP/JSON lifecycle in
+ * {@link AlphaSignalBridge}.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35)
+public final class AlphaSignalBridgeTest {
+    private Application app;
+    private Path tempDir;
+    private SignalEncryptedStore store;
+    private FakeSignalBackend fakeBackend;
+    private AlphaSignalBridge bridge;
+
+    @Before
+    public void setUp() throws Exception {
+        app = RuntimeEnvironment.getApplication();
+        tempDir = Files.createTempDirectory("alpha-signal-bridge-test");
+        byte[] key32 = new byte[32];
+        for (int i = 0; i < 32; i++) {
+            key32[i] = (byte) (i + 11);
+        }
+        store = new SignalEncryptedStore(tempDir.resolve("store.enc"), SignalEncryptedStore.aesGcmCipher(key32));
+        fakeBackend = new FakeSignalBackend(store);
+        bridge = new AlphaSignalBridge(fakeBackend);
+    }
+
+    @After
+    public void tearDown() throws Exception {
+        if (bridge != null) {
+            bridge.stop();
+        }
+        AlphaSignalBridge.stopIfRunning();
+        if (tempDir != null) {
+            Files.walk(tempDir)
+                .sorted((a, b) -> b.compareTo(a))
+                .forEach(path -> {
+                    try {
+                        Files.deleteIfExists(path);
+                    } catch (IOException ignored) {
+                    }
+                });
+        }
+    }
+
+    @Test
+    public void bridgeIsDefaultOffBindsLoopbackEnforcesBearerAuthAndStopsCleanly() throws Exception {
+        assertFalse(bridge.isRunning());
+        assertEquals(0, bridge.port());
+        assertNull(bridge.baseUrl());
+        assertNull(bridge.bearerToken());
+
+        AlphaSignalBridge.Session session = bridge.startSession();
+        assertTrue(bridge.isRunning());
+        assertTrue(session.port() > 0);
+        assertEquals("http://127.0.0.1:" + session.port(), session.baseUrl());
+        assertEquals(64, session.bearerToken().length());
+
+        String host = "127.0.0.1:" + session.port();
+        String auth = "Bearer " + session.bearerToken();
+
+        RawReply missingAuth = sendRaw(session.port(), buildHttp("GET", "/status", host, null, null, null));
+        assertEquals(401, missingAuth.status);
+        assertEquals("UNAUTHORIZED", new JSONObject(missingAuth.body).getString("code"));
+
+        RawReply wrongAuth = sendRaw(session.port(), buildHttp("GET", "/status", host, "Bearer " + "f".repeat(64), null, null));
+        assertEquals(401, wrongAuth.status);
+        assertEquals("UNAUTHORIZED", new JSONObject(wrongAuth.body).getString("code"));
+
+        RawReply withOrigin = sendRaw(session.port(), buildHttp("GET", "/status", host, auth, "https://evil.example", null));
+        assertEquals(403, withOrigin.status);
+        assertEquals("ORIGIN_FORBIDDEN", new JSONObject(withOrigin.body).getString("code"));
+
+        RawReply badHost = sendRaw(session.port(), buildHttp("GET", "/status", "evil.example:" + session.port(), auth, null, null));
+        assertEquals(403, badHost.status);
+        assertEquals("INVALID_HOST", new JSONObject(badHost.body).getString("code"));
+
+        RawReply portlessHost = sendRaw(session.port(), buildHttp("GET", "/status", "127.0.0.1", auth, null, null));
+        assertEquals(403, portlessHost.status);
+        assertEquals("INVALID_HOST", new JSONObject(portlessHost.body).getString("code"));
+
+        String dupHost = "GET /status HTTP/1.1\r\nHost: " + host + "\r\nHost: localhost:" + session.port()
+            + "\r\nAuthorization: " + auth + "\r\n\r\n";
+        assertEquals(400, sendRaw(session.port(), dupHost).status);
+
+        String chunked = "POST /send HTTP/1.1\r\nHost: " + host + "\r\nAuthorization: " + auth
+            + "\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        assertEquals(400, sendRaw(session.port(), chunked).status);
+
+        String oversized = "POST /send HTTP/1.1\r\nHost: " + host + "\r\nAuthorization: " + auth
+            + "\r\nContent-Length: 70000\r\n\r\n";
+        RawReply tooLarge = sendRaw(session.port(), oversized);
+        assertEquals(413, tooLarge.status);
+        assertEquals("PAYLOAD_TOO_LARGE", new JSONObject(tooLarge.body).getString("code"));
+
+        assertEquals(405, sendRaw(session.port(), buildHttp("DELETE", "/status", host, auth, null, null)).status);
+        assertEquals(404, sendRaw(session.port(), buildHttp("GET", "/nope", host, auth, null, null)).status);
+
+        RawReply ok = sendRaw(session.port(), buildHttp("GET", "/status", "localhost:" + session.port(), auth, null, null));
+        assertEquals(200, ok.status);
+        assertTrue(new JSONObject(ok.body).getBoolean("ok"));
+
+        bridge.stop();
+        assertFalse(bridge.isRunning());
+        assertEquals(0, bridge.port());
+        assertNull(bridge.baseUrl());
+        assertNull(bridge.bearerToken());
+        assertTrue(fakeBackend.closed);
+    }
+
+    @Test
+    public void encryptedStorePersistsCiphertextReloadsStateAndWipesCleanly() throws Exception {
+        byte[] key32 = new byte[32];
+        Arrays.fill(key32, (byte) 0x5a);
+        Path storePath = tempDir.resolve("encrypted-reload.enc");
+        SignalEncryptedStore writer = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+
+        SignalEncryptedStore.AccountState acct = new SignalEncryptedStore.AccountState(
+            "11111111-2222-3333-4444-555555555555",
+            "66666666-7777-8888-9999-aaaaaaaaaaaa",
+            "+14155550199",
+            2,
+            "Alpha Phone",
+            "super-secret-signal-password",
+            "cHJvZmlsZWtleQ==",
+            12345,
+            54321,
+            "aWRlbnRpdHktcGFpcg==",
+            null,
+            1_733_600_000_000L
+        );
+        writer.saveAccount(acct);
+        writer.putRawSession("alice-aci.1", new byte[] { 1, 2, 3, 4, 5 });
+        writer.recordMessage(
+            "alice-aci",
+            "direct",
+            "Alice",
+            "+14155550100",
+            "alice-aci",
+            "m-1",
+            "alice-aci",
+            "Alice",
+            "inbound",
+            "Top secret launch itinerary",
+            1_733_600_001_000L,
+            false
+        );
+
+        assertTrue(Files.isRegularFile(storePath));
+        String rawDiskText = new String(Files.readAllBytes(storePath), StandardCharsets.ISO_8859_1);
+        assertFalse(rawDiskText.contains("super-secret-signal-password"));
+        assertFalse(rawDiskText.contains("Top secret launch itinerary"));
+        assertFalse(rawDiskText.contains("+14155550199"));
+
+        SignalEncryptedStore reader = new SignalEncryptedStore(storePath, SignalEncryptedStore.aesGcmCipher(key32));
+        SignalEncryptedStore.AccountState reloaded = reader.account();
+        assertNotNull(reloaded);
+        assertTrue(reloaded.isLinked());
+        assertEquals(acct.aci(), reloaded.aci());
+        assertEquals(acct.number(), reloaded.number());
+        assertEquals(acct.password(), reloaded.password());
+        assertEquals(2, reloaded.deviceId());
+        assertArrayEquals(new byte[] { 1, 2, 3, 4, 5 }, reader.getRawSession("alice-aci.1"));
+        assertEquals(1, reader.chatCount());
+        assertEquals(1, reader.totalUnreadCount());
+        List<SignalEncryptedStore.MessageRecord> msgs = reader.listMessages("alice-aci", 10, 0L);
+        assertEquals(1, msgs.size());
+        assertEquals("Top secret launch itinerary", msgs.get(0).text());
+
+        reader.wipe();
+        assertNull(reader.account());
+        assertEquals(0, reader.chatCount());
+        assertEquals(0, reader.totalUnreadCount());
+        assertFalse(Files.exists(storePath));
+
+        Path providerIvPath = tempDir.resolve("provider-iv.enc");
+        SignalEncryptedStore providerWriter = new SignalEncryptedStore(
+            providerIvPath,
+            SignalEncryptedStore.aesGcmCipherWithProviderIv(key32)
+        );
+        providerWriter.saveAccount(acct);
+        SignalEncryptedStore providerReader = new SignalEncryptedStore(
+            providerIvPath,
+            SignalEncryptedStore.aesGcmCipherWithProviderIv(key32)
+        );
+        assertNotNull(providerReader.account());
+        assertEquals(acct.password(), providerReader.account().password());
+
+        Path fallbackDir = tempDir.resolve("fallback-wipe");
+        Path fallbackStoreFile = fallbackDir.resolve("store.enc");
+        Path fallbackKeyFile = fallbackDir.resolve("store.key");
+        Files.createDirectories(fallbackDir);
+        Files.write(fallbackKeyFile, key32);
+        SignalEncryptedStore fallbackStore = new SignalEncryptedStore(
+            fallbackStoreFile,
+            fallbackKeyFile,
+            SignalEncryptedStore.aesGcmCipher(key32)
+        );
+        fallbackStore.saveAccount(acct);
+        assertTrue(Files.exists(fallbackStoreFile));
+        assertTrue(Files.exists(fallbackKeyFile));
+        fallbackStore.wipe();
+        assertFalse(Files.exists(fallbackStoreFile));
+        assertFalse(Files.exists(fallbackKeyFile));
+        fallbackStore.saveAccount(acct);
+        assertTrue(Files.exists(fallbackStoreFile));
+        assertTrue(Files.exists(fallbackKeyFile));
+    }
+
+    @Test
+    public void protoWireBuildsOfficialQrUriPadsAndRoundTripsProvisionAndChatEnvelopes() throws Exception {
+        byte[] pubKey = new byte[33];
+        pubKey[0] = 0x05;
+        for (int i = 1; i < 33; i++) {
+            pubKey[i] = (byte) (i * 3);
+        }
+        String uri = SignalProtoWire.buildProvisioningUri("uuid-1234+test", pubKey);
+        assertTrue(uri.startsWith("sgnl://linkdevice?uuid=uuid-1234%2Btest&pub_key="));
+        String expectedPubEnc = URLEncoder.encode(Base64.getEncoder().encodeToString(pubKey), StandardCharsets.UTF_8);
+        assertTrue(uri.endsWith("pub_key=" + expectedPubEnc));
+
+        try {
+            SignalProtoWire.buildProvisioningUri("uuid-1", new byte[12]);
+            fail("Expected IllegalArgumentException for short key");
+        } catch (IllegalArgumentException expected) {
+        }
+
+        byte[] original = "Hello Signal E2EE".getBytes(StandardCharsets.UTF_8);
+        byte[] padded = SignalProtoWire.padMessage(original);
+        assertEquals(159, padded.length);
+        assertArrayEquals(original, SignalProtoWire.unpadMessage(padded));
+
+        int[] boundaryLengths = new int[] { 0, 158, 159, 160, 319 };
+        int[] expectedSizes = new int[] { 159, 159, 319, 319, 479 };
+        for (int idx = 0; idx < boundaryLengths.length; idx++) {
+            byte[] payload = new byte[boundaryLengths[idx]];
+            Arrays.fill(payload, (byte) 0x41);
+            byte[] bucketed = SignalProtoWire.padMessage(payload);
+            assertEquals(expectedSizes[idx], bucketed.length);
+            assertEquals((byte) 0x80, bucketed[payload.length]);
+            assertArrayEquals(payload, SignalProtoWire.unpadMessage(bucketed));
+        }
+
+        SignalProtoWire.ProvisionMessage provMsg = new SignalProtoWire.ProvisionMessage(
+            pubKey,
+            new byte[] { 9, 8, 7, 6 },
+            null,
+            null,
+            "11111111-2222-3333-4444-555555555555",
+            "66666666-7777-8888-9999-aaaaaaaaaaaa",
+            "+14155550101",
+            "prov-code-99",
+            "Signal-Android",
+            new byte[] { 4, 4, 4, 4 },
+            true,
+            1
+        );
+        byte[] provPlain = SignalProtoWire.encodeProvisionMessage(provMsg);
+        byte[] derived64 = new byte[64];
+        for (int i = 0; i < 64; i++) {
+            derived64[i] = (byte) (i + 1);
+        }
+        byte[] iv = new byte[16];
+        Arrays.fill(iv, (byte) 0x22);
+        Cipher aes = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        aes.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(Arrays.copyOfRange(derived64, 0, 32), "AES"), new IvParameterSpec(iv));
+        byte[] cipherBytes = aes.doFinal(provPlain);
+        ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        frame.write(0x01);
+        frame.write(iv);
+        frame.write(cipherBytes);
+        Mac hmac = Mac.getInstance("HmacSHA256");
+        hmac.init(new SecretKeySpec(Arrays.copyOfRange(derived64, 32, 64), "HmacSHA256"));
+        byte[] mac = hmac.doFinal(frame.toByteArray());
+        frame.write(mac);
+        byte[] envBytes = SignalProtoWire.encodeProvisionEnvelope(pubKey, frame.toByteArray());
+
+        SignalProtoWire.ProvisionEnvelope decodedEnv = SignalProtoWire.decodeProvisionEnvelope(envBytes);
+        assertArrayEquals(pubKey, decodedEnv.publicKey());
+        byte[] decryptedPlain = SignalProtoWire.decryptProvisionBodyWithDerivedKey(decodedEnv.body(), derived64);
+        SignalProtoWire.ProvisionMessage decodedProv = SignalProtoWire.decodeProvisionMessage(decryptedPlain);
+        assertEquals("11111111-2222-3333-4444-555555555555", decodedProv.aci());
+        assertEquals("+14155550101", decodedProv.number());
+        assertEquals("prov-code-99", decodedProv.provisioningCode());
+        assertTrue(decodedProv.readReceipts());
+
+        byte[] tampered = Arrays.copyOf(decodedEnv.body(), decodedEnv.body().length);
+        tampered[tampered.length - 1] ^= 0x01;
+        try {
+            SignalProtoWire.decryptProvisionBodyWithDerivedKey(tampered, derived64);
+            fail("Expected GeneralSecurityException on tampered MAC");
+        } catch (GeneralSecurityException expected) {
+        }
+
+        byte[] textContent = SignalProtoWire.encodeTextDataContent("Meet at 5pm", 1_733_600_123_000L);
+        assertEquals((byte) 0x0a, textContent[0]);
+        assertEquals((byte) 0x0a, textContent[2]);
+        assertEquals((byte) 0x38, textContent[4 + "Meet at 5pm".length()]);
+        SignalProtoWire.DecodedContent parsedText = SignalProtoWire.decodeContent(textContent);
+        assertNotNull(parsedText.dataMessage());
+        assertEquals("Meet at 5pm", parsedText.dataMessage().body());
+        assertEquals(1_733_600_123_000L, parsedText.dataMessage().timestamp());
+
+        byte[] syncContent = SignalProtoWire.encodeSyncSentContent(
+            "peer-aci-1",
+            "+14155550122",
+            "On my way",
+            1_733_600_124_000L
+        );
+        SignalProtoWire.DecodedContent parsedSync = SignalProtoWire.decodeContent(syncContent);
+        assertNotNull(parsedSync.syncSentMessage());
+        assertEquals("peer-aci-1", parsedSync.syncSentMessage().destinationServiceId());
+        assertEquals("+14155550122", parsedSync.syncSentMessage().destinationE164());
+        assertEquals("On my way", parsedSync.syncSentMessage().message().body());
+
+        SignalProtoWire.Envelope wireEnv = new SignalProtoWire.Envelope(
+            SignalProtoWire.ENVELOPE_TYPE_CIPHERTEXT,
+            "sender-aci-1",
+            "+14155550133",
+            1,
+            1_733_600_125_000L,
+            textContent,
+            "guid-1",
+            1_733_600_125_500L,
+            "dest-aci-1"
+        );
+        SignalProtoWire.Envelope roundTripped = SignalProtoWire.decodeEnvelope(SignalProtoWire.encodeEnvelope(wireEnv));
+        assertEquals(SignalProtoWire.ENVELOPE_TYPE_CIPHERTEXT, roundTripped.type());
+        assertEquals("sender-aci-1", roundTripped.sourceServiceId());
+        assertEquals("+14155550133", roundTripped.sourceE164());
+        assertEquals("guid-1", roundTripped.serverGuid());
+        assertArrayEquals(textContent, roundTripped.content());
+    }
+
+    @Test
+    public void loopbackEndpointsServeFullSignalLifecycleAndInjectEnvironment() throws Exception {
+        AlphaSignalBridge.Session session = bridge.startSession();
+        String host = "127.0.0.1:" + session.port();
+        String auth = "Bearer " + session.bearerToken();
+
+        RawReply initialStatus = sendRaw(session.port(), buildHttp("GET", "/status", host, auth, null, null));
+        assertEquals(200, initialStatus.status);
+        JSONObject statusJson = new JSONObject(initialStatus.body);
+        assertEquals("disconnected", statusJson.getString("state"));
+        assertFalse(statusJson.getBoolean("connected"));
+
+        RawReply sendUnlinked = sendRaw(
+            session.port(),
+            buildHttp("POST", "/send", host, auth, null, new JSONObject().put("chatId", "alice-aci").put("text", "Hi").toString())
+        );
+        assertEquals(409, sendUnlinked.status);
+        assertEquals("NOT_LINKED", new JSONObject(sendUnlinked.body).getString("code"));
+
+        RawReply linkReply = sendRaw(
+            session.port(),
+            buildHttp("POST", "/link/start", host, auth, null, new JSONObject().put("deviceName", "Alpha Pixel 10a").toString())
+        );
+        assertEquals(200, linkReply.status);
+        JSONObject linkJson = new JSONObject(linkReply.body);
+        assertEquals("linking", linkJson.getString("state"));
+        assertTrue(linkJson.getString("provisioningUri").startsWith("sgnl://linkdevice?uuid="));
+        assertEquals("Alpha Pixel 10a", linkJson.getString("deviceName"));
+
+        fakeBackend.completeFakeLink("self-aci-1", "+14155550111");
+        store.recordMessage(
+            "group:team/alpha",
+            "group",
+            "Alpha Core",
+            null,
+            null,
+            "m-1",
+            "alice-aci",
+            "Alice",
+            "inbound",
+            "Deploy Signal bridge tonight",
+            1_733_600_010_000L,
+            false
+        );
+        store.recordMessage(
+            "group:team/alpha",
+            "group",
+            "Alpha Core",
+            null,
+            null,
+            "m-2",
+            "bob-aci",
+            "Bob",
+            "inbound",
+            "Checking E2EE store tests",
+            1_733_600_020_000L,
+            false
+        );
+
+        RawReply chatsReply = sendRaw(session.port(), buildHttp("GET", "/chats?limit=10", host, auth, null, null));
+        assertEquals(200, chatsReply.status);
+        JSONArray chats = new JSONObject(chatsReply.body).getJSONArray("chats");
+        assertEquals(1, chats.length());
+        assertEquals("group:team/alpha", chats.getJSONObject(0).getString("id"));
+        assertEquals(2, chats.getJSONObject(0).getInt("unreadCount"));
+
+        String encodedChatId = URLEncoder.encode("group:team/alpha", StandardCharsets.UTF_8);
+        RawReply historyReply = sendRaw(
+            session.port(),
+            buildHttp("GET", "/chats/" + encodedChatId + "/messages?limit=1&before=1733600015000", host, auth, null, null)
+        );
+        assertEquals(200, historyReply.status);
+        JSONObject historyJson = new JSONObject(historyReply.body);
+        assertEquals("group:team/alpha", historyJson.getString("chatId"));
+        assertEquals(1, historyJson.getJSONArray("messages").length());
+        assertEquals("Deploy Signal bridge tonight", historyJson.getJSONArray("messages").getJSONObject(0).getString("text"));
+
+        store.recordMessage(
+            "+14155550199",
+            "direct",
+            "+14155550199",
+            "+14155550199",
+            null,
+            "m-plus",
+            "+14155550199",
+            "+14155550199",
+            "inbound",
+            "Literal plus path preserved",
+            1_733_600_030_000L,
+            false
+        );
+        RawReply plusHistory = sendRaw(
+            session.port(),
+            buildHttp("GET", "/chats/+14155550199/messages?limit=10", host, auth, null, null)
+        );
+        assertEquals(200, plusHistory.status);
+        JSONObject plusJson = new JSONObject(plusHistory.body);
+        assertEquals("+14155550199", plusJson.getString("chatId"));
+        assertEquals(1, plusJson.getJSONArray("messages").length());
+        assertEquals("Literal plus path preserved", plusJson.getJSONArray("messages").getJSONObject(0).getString("text"));
+        assertEquals("+14155550199", AlphaSignalBridge.decodePathSegment("+14155550199"));
+        assertEquals("group:a+b/c", AlphaSignalBridge.decodePathSegment("group%3Aa+b%2Fc"));
+
+        RawReply searchReply = sendRaw(session.port(), buildHttp("GET", "/search?q=Signal&limit=10", host, auth, null, null));
+        assertEquals(200, searchReply.status);
+        JSONArray results = new JSONObject(searchReply.body).getJSONArray("results");
+        assertEquals(1, results.length());
+        assertEquals("m-1", results.getJSONObject(0).getString("messageId"));
+
+        RawReply badSend = sendRaw(
+            session.port(),
+            buildHttp("POST", "/send", host, auth, null, new JSONObject().put("chatId", "alice-aci").put("text", "   ").toString())
+        );
+        assertEquals(400, badSend.status);
+        assertEquals("INVALID_ARGUMENT", new JSONObject(badSend.body).getString("code"));
+
+        RawReply sendOk = sendRaw(
+            session.port(),
+            buildHttp("POST", "/send", host, auth, null, new JSONObject().put("chatId", "alice-aci").put("text", "Shipped").toString())
+        );
+        assertEquals(200, sendOk.status);
+        JSONObject sendJson = new JSONObject(sendOk.body);
+        assertTrue(sendJson.getBoolean("sent"));
+        assertEquals("outbound", sendJson.getJSONObject("message").getString("direction"));
+        assertEquals("Shipped", sendJson.getJSONObject("message").getString("text"));
+
+        RawReply discReply = sendRaw(
+            session.port(),
+            buildHttp("POST", "/disconnect", host, auth, null, new JSONObject().put("wipe", true).toString())
+        );
+        assertEquals(200, discReply.status);
+        JSONObject discJson = new JSONObject(discReply.body);
+        assertEquals("disconnected", discJson.getString("state"));
+        assertTrue(discJson.getBoolean("wiped"));
+        assertEquals(0, store.chatCount());
+
+        Map<String, String> env = new LinkedHashMap<>();
+        assertTrue(AlphaSignalBridge.injectEnvironment(app, env));
+        String firstUrl = env.get(AlphaSignalBridge.ENV_BRIDGE_URL);
+        String firstToken = env.get(AlphaSignalBridge.ENV_BRIDGE_TOKEN);
+        assertTrue(firstUrl.startsWith("http://127.0.0.1:"));
+        assertEquals(64, firstToken.length());
+
+        AlphaSignalBridge.stopIfRunning();
+
+        Map<String, String> restartedEnv = new LinkedHashMap<>();
+        assertTrue(AlphaSignalBridge.injectEnvironment(app, restartedEnv));
+        String restartedUrl = restartedEnv.get(AlphaSignalBridge.ENV_BRIDGE_URL);
+        String restartedToken = restartedEnv.get(AlphaSignalBridge.ENV_BRIDGE_TOKEN);
+        assertTrue(restartedUrl.startsWith("http://127.0.0.1:"));
+        assertEquals(64, restartedToken.length());
+        assertFalse(firstToken.equals(restartedToken));
+        int restartedPort = Integer.parseInt(restartedUrl.substring("http://127.0.0.1:".length()));
+        RawReply restartedStatus = sendRaw(
+            restartedPort,
+            buildHttp("GET", "/status", "127.0.0.1:" + restartedPort, "Bearer " + restartedToken, null, null)
+        );
+        assertEquals(200, restartedStatus.status);
+        assertTrue(new JSONObject(restartedStatus.body).getBoolean("ok"));
+    }
+
+    private record RawReply(int status, String body) {}
+
+    private static String buildHttp(
+        String method,
+        String path,
+        String host,
+        String auth,
+        String origin,
+        String jsonBody
+    ) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(method).append(' ').append(path).append(" HTTP/1.1\r\n");
+        if (host != null) sb.append("Host: ").append(host).append("\r\n");
+        if (auth != null) sb.append("Authorization: ").append(auth).append("\r\n");
+        if (origin != null) sb.append("Origin: ").append(origin).append("\r\n");
+        if (jsonBody != null) {
+            byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+            sb.append("Content-Type: application/json\r\n");
+            sb.append("Content-Length: ").append(bytes.length).append("\r\n");
+        }
+        sb.append("\r\n");
+        if (jsonBody != null) sb.append(jsonBody);
+        return sb.toString();
+    }
+
+    private static RawReply sendRaw(int port, String rawRequest) throws IOException {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(5_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(rawRequest.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            InputStream in = socket.getInputStream();
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[4_096];
+            int n;
+            while ((n = in.read(chunk)) != -1) {
+                buf.write(chunk, 0, n);
+            }
+            String full = buf.toString(StandardCharsets.UTF_8);
+            int split = full.indexOf("\r\n\r\n");
+            String head = split >= 0 ? full.substring(0, split) : full;
+            String body = split >= 0 ? full.substring(split + 4) : "";
+            String firstLine = head.split("\r\n")[0];
+            int status = Integer.parseInt(firstLine.split(" ")[1]);
+            return new RawReply(status, body);
+        }
+    }
+
+    private static final class FakeSignalBackend implements SignalClientEngine.SignalBackend {
+        private final SignalEncryptedStore store;
+        private String state = "disconnected";
+        private String provisioningUri;
+        private String deviceName;
+        private boolean closed;
+
+        FakeSignalBackend(SignalEncryptedStore store) {
+            this.store = store;
+        }
+
+        void completeFakeLink(String aci, String number) {
+            store.saveAccount(new SignalEncryptedStore.AccountState(
+                aci,
+                null,
+                number,
+                2,
+                deviceName == null ? "Alpha Phone" : deviceName,
+                "linked-pass",
+                null,
+                1001,
+                1002,
+                "ZmFrZS1pZGVudGl0eQ==",
+                null,
+                1_733_600_000_000L
+            ));
+            state = "connected";
+            provisioningUri = null;
+        }
+
+        @Override public JSONObject status() throws JSONException {
+            SignalEncryptedStore.AccountState acct = store.account();
+            boolean linked = acct != null && acct.isLinked();
+            return new JSONObject()
+                .put("ok", true)
+                .put("state", state)
+                .put("connected", linked && "connected".equals(state))
+                .put("linking", "linking".equals(state))
+                .put("aci", linked ? acct.aci() : JSONObject.NULL)
+                .put("pni", JSONObject.NULL)
+                .put("number", linked ? acct.number() : JSONObject.NULL)
+                .put("deviceId", linked ? acct.deviceId() : JSONObject.NULL)
+                .put("deviceName", deviceName == null ? JSONObject.NULL : deviceName)
+                .put("provisioningUri", provisioningUri == null ? JSONObject.NULL : provisioningUri)
+                .put("chatCount", store.chatCount())
+                .put("unreadCount", store.totalUnreadCount())
+                .put("websocketConnected", linked)
+                .put("lastSyncAt", linked ? acct.lastSyncAt() : JSONObject.NULL)
+                .put("error", JSONObject.NULL);
+        }
+
+        @Override public JSONObject startLinking(String requestedName, int timeoutMs) throws JSONException {
+            byte[] pub = new byte[33];
+            pub[0] = 0x05;
+            String uuid = "fake-uuid-001";
+            deviceName = requestedName == null || requestedName.isBlank() ? "Alpha Phone" : requestedName;
+            provisioningUri = SignalProtoWire.buildProvisioningUri(uuid, pub);
+            state = "linking";
+            return new JSONObject()
+                .put("ok", true)
+                .put("state", "linking")
+                .put("provisioningUuid", uuid)
+                .put("provisioningUri", provisioningUri)
+                .put("deviceName", deviceName)
+                .put("expiresAt", 1_733_600_300_000L);
+        }
+
+        @Override public JSONObject listChats(int limit) throws JSONException {
+            JSONArray arr = new JSONArray();
+            for (SignalEncryptedStore.ChatRecord chat : store.listChats(limit)) {
+                arr.put(chat.toJson());
+            }
+            return new JSONObject().put("ok", true).put("chats", arr);
+        }
+
+        @Override public JSONObject listMessages(String chatId, int limit, long beforeMs) throws JSONException {
+            JSONArray arr = new JSONArray();
+            for (SignalEncryptedStore.MessageRecord msg : store.listMessages(chatId, limit, beforeMs)) {
+                arr.put(msg.toJson());
+            }
+            return new JSONObject().put("ok", true).put("chatId", chatId).put("messages", arr);
+        }
+
+        @Override public JSONObject searchMessages(String query, int limit) throws JSONException {
+            JSONArray arr = new JSONArray();
+            for (JSONObject hit : store.searchMessages(query, limit)) {
+                arr.put(hit);
+            }
+            return new JSONObject().put("ok", true).put("query", query).put("results", arr);
+        }
+
+        @Override public JSONObject sendMessage(String chatId, String text)
+            throws SignalClientEngine.BridgeException, JSONException {
+            SignalEncryptedStore.AccountState acct = store.account();
+            if (acct == null || !acct.isLinked()) {
+                throw new SignalClientEngine.BridgeException(409, "Conflict", "NOT_LINKED", "Not linked");
+            }
+            SignalEncryptedStore.MessageRecord saved = store.recordMessage(
+                chatId,
+                "direct",
+                chatId,
+                null,
+                chatId,
+                "out-1",
+                acct.aci(),
+                "You",
+                "outbound",
+                text,
+                1_733_600_050_000L,
+                true
+            );
+            return new JSONObject().put("ok", true).put("sent", true).put("message", saved.toJson());
+        }
+
+        @Override public JSONObject disconnect(boolean wipe) throws JSONException {
+            if (wipe) {
+                store.wipe();
+            }
+            state = "disconnected";
+            provisioningUri = null;
+            return new JSONObject().put("ok", true).put("state", "disconnected").put("wiped", wipe);
+        }
+
+        @Override public void close() {
+            closed = true;
+        }
+    }
+}

@@ -1,0 +1,644 @@
+package ai.alphacompute.alphaphone.signal;
+
+import android.content.Context;
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * Loopback-only HTTP/JSON bridge inside Alpha Headless Core exposing the native
+ * {@code libsignal 0.109.1} client runtime to the resident Node 26 agent process.
+ *
+ * <p>Binds strictly to {@code 127.0.0.1} on an ephemeral port, authenticates every request with
+ * a per-launch 256-bit random Bearer token verified in constant time, rejects {@code Origin}
+ * headers and non-loopback {@code Host} headers, and enforces strict header and body limits.
+ */
+public final class AlphaSignalBridge {
+    /** Environment variable holding {@code http://127.0.0.1:<port>} for the resident Node agent. */
+    public static final String ENV_BRIDGE_URL = "ALPHA_SIGNAL_BRIDGE_URL";
+    /** Environment variable holding the per-launch 256-bit hex Bearer token for the resident Node agent. */
+    public static final String ENV_BRIDGE_TOKEN = "ALPHA_SIGNAL_BRIDGE_TOKEN";
+
+    static final int MAX_HEADER_BYTES = 8_192;
+    static final int MAX_HEADERS = 32;
+    static final int MAX_BODY_BYTES = 65_536;
+    private static final int SOCKET_TIMEOUT_MS = 25_000;
+    private static final int MAX_TEXT_CHARS = 8_192;
+    private static final int MAX_DEVICE_NAME_CHARS = 64;
+    private static final int TOKEN_BYTE_LENGTH = 32;
+
+    /** Immutable snapshot of a started Signal loopback bridge session. */
+    public record Session(int port, String baseUrl, String bearerToken) {}
+
+    private record Reply(int status, String reason, JSONObject body) {
+        static Reply ok(JSONObject payload) {
+            return new Reply(200, "OK", payload);
+        }
+
+        static Reply fail(int status, String reason, String code, String message) {
+            try {
+                return new Reply(
+                    status,
+                    reason,
+                    new JSONObject()
+                        .put("ok", false)
+                        .put("code", code)
+                        .put("error", message == null ? code : message)
+                );
+            } catch (JSONException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+        }
+    }
+
+    private static final Object SINGLETON_LOCK = new Object();
+    private static AlphaSignalBridge sharedInstance;
+
+    private final SignalClientEngine.SignalBackend backend;
+    private final SecureRandom secureRandom;
+    private final Object lifecycleLock = new Object();
+    private volatile boolean active;
+    private volatile int listeningPort;
+    private volatile String activeToken;
+    private ServerSocket listenerSocket;
+    private ThreadPoolExecutor pool;
+
+    /** Returns the process-wide Signal bridge instance (initially stopped). */
+    public static AlphaSignalBridge shared(Context context) {
+        Objects.requireNonNull(context, "context");
+        synchronized (SINGLETON_LOCK) {
+            if (sharedInstance == null) {
+                sharedInstance = new AlphaSignalBridge(
+                    SignalClientEngine.createProduction(context.getApplicationContext()),
+                    new SecureRandom()
+                );
+            }
+            return sharedInstance;
+        }
+    }
+
+    /** Starts the shared Signal bridge if needed and writes its URL and Bearer token into {@code env}. */
+    public static boolean injectEnvironment(Context context, Map<String, String> env) {
+        if (context == null || env == null) return false;
+        try {
+            Session session = shared(context).startSession();
+            env.put(ENV_BRIDGE_URL, session.baseUrl());
+            env.put(ENV_BRIDGE_TOKEN, session.bearerToken());
+            return true;
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    /** Stops and clears the shared Signal bridge singleton so subsequent restarts mint a fresh runtime. */
+    public static void stopIfRunning() {
+        AlphaSignalBridge current;
+        synchronized (SINGLETON_LOCK) {
+            current = sharedInstance;
+            sharedInstance = null;
+        }
+        if (current != null) {
+            current.stop();
+        }
+    }
+
+    /** Creates an isolated bridge over {@code backend} (default stopped; used by production and Robolectric tests). */
+    public AlphaSignalBridge(SignalClientEngine.SignalBackend backend) {
+        this(backend, new SecureRandom());
+    }
+
+    AlphaSignalBridge(SignalClientEngine.SignalBackend backend, SecureRandom secureRandom) {
+        this.backend = Objects.requireNonNull(backend, "backend");
+        this.secureRandom = Objects.requireNonNull(secureRandom, "secureRandom");
+    }
+
+    /** Starts listening on {@code 127.0.0.1} (ephemeral port) and returns an atomic {@link Session} snapshot. */
+    public Session startSession() throws IOException {
+        synchronized (lifecycleLock) {
+            if (active && listenerSocket != null && !listenerSocket.isClosed()) {
+                return new Session(listeningPort, "http://127.0.0.1:" + listeningPort, activeToken);
+            }
+            InetAddress loopback = InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 });
+            ServerSocket server = new ServerSocket(0, 16, loopback);
+            String token = mintHexToken();
+            ThreadPoolExecutor workers = new ThreadPoolExecutor(
+                1,
+                8,
+                30L,
+                TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(16),
+                r -> {
+                    Thread t = new Thread(r, "AlphaSignalBridgeWorker");
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.AbortPolicy()
+            );
+            workers.allowCoreThreadTimeOut(true);
+            int bound = server.getLocalPort();
+            listenerSocket = server;
+            pool = workers;
+            listeningPort = bound;
+            activeToken = token;
+            active = true;
+            Thread acceptor = new Thread(() -> runAcceptLoop(server, workers, bound), "AlphaSignalBridgeAccept");
+            acceptor.setDaemon(true);
+            acceptor.start();
+            return new Session(bound, "http://127.0.0.1:" + bound, token);
+        }
+    }
+
+    /** Stops the loopback listener, revokes the active Bearer token, and closes active Signal connections. */
+    public void stop() {
+        ServerSocket toClose;
+        ThreadPoolExecutor workersToStop;
+        synchronized (lifecycleLock) {
+            active = false;
+            listeningPort = 0;
+            activeToken = null;
+            toClose = listenerSocket;
+            listenerSocket = null;
+            workersToStop = pool;
+            pool = null;
+        }
+        if (toClose != null) {
+            try {
+                toClose.close();
+            } catch (IOException ignored) {
+            }
+        }
+        if (workersToStop != null) {
+            workersToStop.shutdownNow();
+        }
+        backend.close();
+    }
+
+    /** True while the loopback socket is bound and serving requests. */
+    public boolean isRunning() {
+        return active;
+    }
+
+    /** Bound loopback port, or 0 while stopped. */
+    public int port() {
+        return listeningPort;
+    }
+
+    /** Bound loopback URL ({@code http://127.0.0.1:<port>}), or null while stopped. */
+    public String baseUrl() {
+        int p = listeningPort;
+        return active && p > 0 ? "http://127.0.0.1:" + p : null;
+    }
+
+    /** Active 256-bit hex Bearer token, or null while stopped. */
+    public String bearerToken() {
+        return activeToken;
+    }
+
+    private String mintHexToken() {
+        byte[] entropy = new byte[TOKEN_BYTE_LENGTH];
+        secureRandom.nextBytes(entropy);
+        char[] hexDigits = "0123456789abcdef".toCharArray();
+        char[] out = new char[entropy.length * 2];
+        for (int i = 0; i < entropy.length; i++) {
+            int b = entropy[i] & 0xff;
+            out[i * 2] = hexDigits[b >>> 4];
+            out[i * 2 + 1] = hexDigits[b & 0x0f];
+        }
+        return new String(out);
+    }
+
+    private void runAcceptLoop(ServerSocket server, ThreadPoolExecutor workers, int boundPort) {
+        while (active && !server.isClosed()) {
+            try {
+                Socket peer = server.accept();
+                if (peer.getInetAddress() == null || !peer.getInetAddress().isLoopbackAddress()) {
+                    closeSocketQuietly(peer);
+                    continue;
+                }
+                try {
+                    workers.execute(() -> handleConnection(peer, boundPort));
+                } catch (RejectedExecutionException saturated) {
+                    closeSocketQuietly(peer);
+                }
+            } catch (IOException closed) {
+                if (!active || server.isClosed()) break;
+            }
+        }
+    }
+
+    private void handleConnection(Socket peer, int boundPort) {
+        try (Socket socket = peer) {
+            socket.setSoTimeout(SOCKET_TIMEOUT_MS);
+            InputStream in = socket.getInputStream();
+            OutputStream out = socket.getOutputStream();
+            Reply reply = processHttpRequest(in, boundPort);
+            sendHttpReply(out, reply);
+            try {
+                socket.shutdownOutput();
+            } catch (IOException ignored) {
+            }
+            try {
+                int pending = in.available();
+                if (pending > 0) {
+                    in.read(new byte[Math.min(pending, 4_096)]);
+                }
+            } catch (IOException ignored) {
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private Reply processHttpRequest(InputStream in, int boundPort) throws IOException {
+        int[] headerBudget = new int[] { MAX_HEADER_BYTES };
+        String startLine = readCrLfLine(in, headerBudget);
+        if (startLine == null) {
+            return Reply.fail(431, "Request Header Fields Too Large", "HEADERS_TOO_LARGE", "HTTP headers exceed 8 KiB");
+        }
+        if (startLine.isEmpty()) {
+            return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Empty HTTP request");
+        }
+        String[] requestParts = startLine.split(" ");
+        if (requestParts.length != 3) {
+            return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Malformed request line");
+        }
+        String method = requestParts[0];
+        String target = requestParts[1];
+        String proto = requestParts[2];
+        if (!"HTTP/1.1".equals(proto) && !"HTTP/1.0".equals(proto)) {
+            return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Unsupported HTTP protocol");
+        }
+        if (!target.startsWith("/") || containsControlChar(target)) {
+            return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Malformed request target");
+        }
+
+        Map<String, String> headers = new LinkedHashMap<>();
+        boolean originPresent = false;
+        int seenHeaders = 0;
+        while (true) {
+            String line = readCrLfLine(in, headerBudget);
+            if (line == null) {
+                return Reply.fail(431, "Request Header Fields Too Large", "HEADERS_TOO_LARGE", "HTTP headers exceed 8 KiB");
+            }
+            if (line.isEmpty()) break;
+            seenHeaders += 1;
+            if (seenHeaders > MAX_HEADERS) {
+                return Reply.fail(431, "Request Header Fields Too Large", "HEADERS_TOO_LARGE", "Too many HTTP headers");
+            }
+            int sep = line.indexOf(':');
+            if (sep <= 0) {
+                return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Malformed header");
+            }
+            String key = line.substring(0, sep).trim().toLowerCase(Locale.ROOT);
+            String val = line.substring(sep + 1).trim();
+            if (key.isEmpty() || containsControlChar(key) || containsControlChar(val)) {
+                return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Invalid header characters");
+            }
+            if ("origin".equals(key)) {
+                originPresent = true;
+            }
+            if ("transfer-encoding".equals(key)) {
+                return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Transfer-Encoding is not supported");
+            }
+            if (headers.containsKey(key) && isUniqueHeader(key)) {
+                return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Duplicate header: " + key);
+            }
+            headers.put(key, val);
+        }
+
+        if (originPresent) {
+            return Reply.fail(403, "Forbidden", "ORIGIN_FORBIDDEN", "Origin header is not allowed");
+        }
+        if (!isLoopbackHost(headers.get("host"), boundPort)) {
+            return Reply.fail(403, "Forbidden", "INVALID_HOST", "Host must match 127.0.0.1 or localhost on the bound port");
+        }
+        if (!verifyBearerAuth(headers.get("authorization"))) {
+            return Reply.fail(401, "Unauthorized", "UNAUTHORIZED", "Valid Bearer token required");
+        }
+        if (!"GET".equals(method) && !"POST".equals(method)) {
+            return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Only GET and POST are supported");
+        }
+
+        int bodyLength = 0;
+        String cl = headers.get("content-length");
+        if (cl != null) {
+            long parsed = parseNonNegativeLength(cl);
+            if (parsed < 0L) {
+                return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Invalid Content-Length");
+            }
+            if (parsed > MAX_BODY_BYTES) {
+                return Reply.fail(413, "Payload Too Large", "PAYLOAD_TOO_LARGE", "Body exceeds 64 KiB limit");
+            }
+            bodyLength = (int) parsed;
+        }
+        if ("GET".equals(method) && bodyLength > 0) {
+            return Reply.fail(400, "Bad Request", "BAD_REQUEST", "GET must not include a request body");
+        }
+
+        byte[] payload = bodyLength > 0 ? readFixedBody(in, bodyLength) : new byte[0];
+        if (payload == null) {
+            return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Truncated request body");
+        }
+
+        int qMark = target.indexOf('?');
+        String rawPath = qMark >= 0 ? target.substring(0, qMark) : target;
+        String rawQuery = qMark >= 0 ? target.substring(qMark + 1) : "";
+        if (rawPath.contains("..")) {
+            return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Invalid request path");
+        }
+        Map<String, String> query = parseQueryParams(rawQuery);
+        return dispatch(method, rawPath, query, payload);
+    }
+
+    private Reply dispatch(String method, String path, Map<String, String> query, byte[] body) {
+        try {
+            if ("/status".equals(path)) {
+                return "GET".equals(method)
+                    ? Reply.ok(backend.status())
+                    : Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected GET");
+            }
+            if ("/link/start".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseOptionalJson(body);
+                String deviceName = req.optString("deviceName", "").trim();
+                if (deviceName.length() > MAX_DEVICE_NAME_CHARS || containsControlChar(deviceName)) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "deviceName must be <= 64 printable chars");
+                }
+                int timeoutMs = req.optInt("timeoutMs", 0);
+                return Reply.ok(backend.startLinking(deviceName, timeoutMs));
+            }
+            if ("/chats".equals(path)) {
+                if (!"GET".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected GET");
+                }
+                int limit = parseIntQuery(query.get("limit"), 50, 1, 200);
+                return Reply.ok(backend.listChats(limit));
+            }
+            if (path.startsWith("/chats/") && path.endsWith("/messages")) {
+                if (!"GET".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected GET");
+                }
+                String encodedChatId = path.substring("/chats/".length(), path.length() - "/messages".length());
+                if (encodedChatId.isEmpty() || encodedChatId.contains("/")) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing chatId in path");
+                }
+                String chatId = decodePathSegment(encodedChatId).trim();
+                if (chatId.isEmpty()) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId must not be blank");
+                }
+                int limit = parseIntQuery(query.get("limit"), 50, 1, 200);
+                long before = parseLongQuery(query.get("before"), 0L);
+                return Reply.ok(backend.listMessages(chatId, limit, before));
+            }
+            if ("/search".equals(path)) {
+                if (!"GET".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected GET");
+                }
+                String q = query.getOrDefault("q", "").trim();
+                if (q.isEmpty()) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Search query q is required");
+                }
+                int limit = parseIntQuery(query.get("limit"), 25, 1, 100);
+                return Reply.ok(backend.searchMessages(q, limit));
+            }
+            if ("/send".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseRequiredJson(body);
+                if (req == null) {
+                    return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
+                }
+                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("to", ""), req.optString("recipientAci", ""));
+                String text = firstNonBlank(req.optString("text", ""), req.optString("body", ""));
+                if (chatId.isEmpty() || containsControlChar(chatId)) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId is required");
+                }
+                if (text.isEmpty() || text.length() > MAX_TEXT_CHARS || text.indexOf('\0') >= 0) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "text must be 1..8192 non-null characters");
+                }
+                return Reply.ok(backend.sendMessage(chatId, text));
+            }
+            if ("/disconnect".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseOptionalJson(body);
+                boolean wipe = req.optBoolean("wipe", true);
+                return Reply.ok(backend.disconnect(wipe));
+            }
+            return Reply.fail(404, "Not Found", "NOT_FOUND", "Unknown endpoint: " + path);
+        } catch (SignalClientEngine.BridgeException bridgeError) {
+            return Reply.fail(bridgeError.statusCode, bridgeError.reasonPhrase, bridgeError.code, bridgeError.getMessage());
+        } catch (JSONException malformed) {
+            return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "Invalid JSON payload");
+        } catch (RuntimeException failed) {
+            return Reply.fail(500, "Internal Server Error", "INTERNAL_ERROR", "Signal bridge error");
+        }
+    }
+
+    private boolean verifyBearerAuth(String headerValue) {
+        String expected = activeToken;
+        if (expected == null || expected.isEmpty() || headerValue == null) return false;
+        if (!headerValue.startsWith("Bearer ")) return false;
+        String candidate = headerValue.substring(7);
+        if (candidate.isEmpty()) return false;
+        return MessageDigest.isEqual(
+            expected.getBytes(StandardCharsets.UTF_8),
+            candidate.getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    static boolean isLoopbackHost(String host, int boundPort) {
+        if (host == null || host.isEmpty() || boundPort <= 0) return false;
+        String normalized = host.toLowerCase(Locale.ROOT);
+        String suffix = ":" + boundPort;
+        return ("127.0.0.1" + suffix).equals(normalized) || ("localhost" + suffix).equals(normalized);
+    }
+
+    private static boolean isUniqueHeader(String lowerName) {
+        return "host".equals(lowerName) || "authorization".equals(lowerName) || "content-length".equals(lowerName);
+    }
+
+    private static boolean containsControlChar(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch < 0x20 || ch == 0x7f) return true;
+        }
+        return false;
+    }
+
+    private static long parseNonNegativeLength(String raw) {
+        if (raw == null || raw.isEmpty() || raw.length() > 10) return -1L;
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch < '0' || ch > '9') return -1L;
+        }
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException overflow) {
+            return MAX_BODY_BYTES + 1L;
+        }
+    }
+
+    private static String readCrLfLine(InputStream in, int[] budget) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(128);
+        int prev = -1;
+        while (true) {
+            int next = in.read();
+            if (next < 0) {
+                return out.size() == 0 ? "" : out.toString(StandardCharsets.UTF_8);
+            }
+            budget[0] -= 1;
+            if (budget[0] < 0) return null;
+            if (next == '\n') {
+                byte[] raw = out.toByteArray();
+                int len = (prev == '\r' && raw.length > 0) ? raw.length - 1 : raw.length;
+                return new String(raw, 0, len, StandardCharsets.UTF_8);
+            }
+            out.write(next);
+            prev = next;
+        }
+    }
+
+    private static byte[] readFixedBody(InputStream in, int length) throws IOException {
+        byte[] buf = new byte[length];
+        int offset = 0;
+        while (offset < length) {
+            int n = in.read(buf, offset, length - offset);
+            if (n < 0) return null;
+            offset += n;
+        }
+        return buf;
+    }
+
+    private static void sendHttpReply(OutputStream out, Reply reply) throws IOException {
+        byte[] jsonBytes = reply.body().toString().getBytes(StandardCharsets.UTF_8);
+        StringBuilder head = new StringBuilder(256);
+        head.append("HTTP/1.1 ").append(reply.status()).append(' ').append(reply.reason()).append("\r\n");
+        head.append("Content-Type: application/json; charset=utf-8\r\n");
+        head.append("Content-Length: ").append(jsonBytes.length).append("\r\n");
+        head.append("Cache-Control: no-store\r\n");
+        head.append("Connection: close\r\n");
+        if (reply.status() == 401) {
+            head.append("WWW-Authenticate: Bearer realm=\"alpha-signal-bridge\"\r\n");
+        }
+        head.append("\r\n");
+        out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
+        out.write(jsonBytes);
+        out.flush();
+    }
+
+    private static Map<String, String> parseQueryParams(String rawQuery) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isEmpty()) return out;
+        for (String pair : rawQuery.split("&")) {
+            if (pair.isEmpty()) continue;
+            int eq = pair.indexOf('=');
+            String key = decodeUtf8(eq >= 0 ? pair.substring(0, eq) : pair);
+            String val = eq >= 0 ? decodeUtf8(pair.substring(eq + 1)) : "";
+            if (!key.isEmpty()) {
+                out.put(key, val);
+            }
+        }
+        return out;
+    }
+
+    private static String decodeUtf8(String value) {
+        try {
+            return URLDecoder.decode(value, StandardCharsets.UTF_8.name());
+        } catch (Exception fallback) {
+            return value;
+        }
+    }
+
+    /** RFC 3986 percent-decoding for URI path segments that preserves literal {@code '+'} characters. */
+    static String decodePathSegment(String raw) {
+        if (raw == null || raw.indexOf('%') < 0) return raw == null ? "" : raw;
+        ByteArrayOutputStream out = new ByteArrayOutputStream(raw.length());
+        int i = 0;
+        while (i < raw.length()) {
+            char ch = raw.charAt(i);
+            if (ch == '%' && i + 2 < raw.length()) {
+                int hi = Character.digit(raw.charAt(i + 1), 16);
+                int lo = Character.digit(raw.charAt(i + 2), 16);
+                if (hi >= 0 && lo >= 0) {
+                    out.write((hi << 4) | lo);
+                    i += 3;
+                    continue;
+                }
+            }
+            byte[] utf8 = String.valueOf(ch).getBytes(StandardCharsets.UTF_8);
+            out.write(utf8, 0, utf8.length);
+            i += 1;
+        }
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private static int parseIntQuery(String raw, int fallback, int min, int max) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            int val = Integer.parseInt(raw.trim());
+            return Math.max(min, Math.min(val, max));
+        } catch (NumberFormatException invalid) {
+            return fallback;
+        }
+    }
+
+    private static long parseLongQuery(String raw, long fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            return Math.max(0L, Long.parseLong(raw.trim()));
+        } catch (NumberFormatException invalid) {
+            return fallback;
+        }
+    }
+
+    private static JSONObject parseOptionalJson(byte[] body) throws JSONException {
+        if (body == null || body.length == 0) return new JSONObject();
+        String trimmed = new String(body, StandardCharsets.UTF_8).trim();
+        return trimmed.isEmpty() ? new JSONObject() : new JSONObject(trimmed);
+    }
+
+    private static JSONObject parseRequiredJson(byte[] body) throws JSONException {
+        if (body == null || body.length == 0) return null;
+        String trimmed = new String(body, StandardCharsets.UTF_8).trim();
+        return trimmed.isEmpty() ? null : new JSONObject(trimmed);
+    }
+
+    private static String firstNonBlank(String... candidates) {
+        for (String candidate : candidates) {
+            if (candidate != null && !candidate.isBlank()) {
+                return candidate.trim();
+            }
+        }
+        return "";
+    }
+
+    private static void closeSocketQuietly(Socket socket) {
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+        }
+    }
+}

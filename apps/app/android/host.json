@@ -84,7 +84,8 @@
   ],
   "appScripts": [
     { "root": "consumer", "path": "android/app/browser.gradle" },
-    { "root": "consumer", "path": "android/app/hosted-digest.gradle" }
+    { "root": "consumer", "path": "android/app/hosted-digest.gradle" },
+    { "root": "consumer", "path": "android/app/signal.gradle" }
   ],
   "agent": {
     "host": { "root": "consumer", "path": "android/agent/host.json" },
