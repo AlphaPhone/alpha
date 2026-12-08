@@ -191,11 +191,11 @@ it.each(["Launcher", "standalone Files"] as const)('Plays and pauses local audio
     if (player === null) throw new Error("Files did not mount the recording");
     await expect.poll(() => player.readyState).toBeGreaterThanOrEqual(HTMLMediaElement.HAVE_METADATA);
     const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const dock = page.locator("main[data-alpha-launcher]").getByRole("region", { name: "Ask Alpha", exact: true });
     const press = async (label: "Play audio" | "Pause audio", operation: string) => {
       if (launcher !== undefined) {
         const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
         world.telephony.textReview = review;
-        const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
         const open = dock.getByRole("button", { name: "Open conversation", exact: true });
         if (open.query() !== null) await open.click();
         await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
@@ -227,10 +227,14 @@ it.each(["Launcher", "standalone Files"] as const)('Plays and pauses local audio
     expect(preview.element().querySelector("audio")).toBe(player);
     await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
     if (launcher !== undefined) {
-      await userEvent.keyboard("{Escape}");
-      await until(launcher.alpha, launcher.alpha.runtime, Shell, (state) => state.assistant === "Bar");
+      const minimize = dock.getByRole("button", { name: "Minimize chat", exact: true });
+      await minimize.click({ timeout: 4_000 });
+      await expect.element(minimize).not.toBeInTheDocument();
+      expect(preview.element().querySelector("audio")).toBe(player);
     }
     await preview.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.element(preview).not.toBeInTheDocument();
+    expect(player.isConnected).toBe(false);
     await row.click();
     await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
     if (bridge !== undefined && playId !== undefined && pauseId !== undefined) {
