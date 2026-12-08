@@ -35,6 +35,9 @@ include(
     ":alpha-apps:reminders",
     ":alpha-apps:inbox",
     ":alpha-apps:workflows",
+    ":alpha-apps:contacts",
+    ":alpha-apps:calendar",
+    ":alpha-apps:clock",
 )
 
 // Phase 1 pure Android OS bridges & Settings APK (auto-included once Control v2 + Phase 1
