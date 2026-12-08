@@ -146,6 +146,12 @@ pure def setSnooze(c: Clock, minutes: int): Clock = { ...c, snooze: minutes, rev
 
 So a repeating alarm is never sent as, or reduced to, a one-time alarm.
 
+In standalone Workflows, Ask Alpha can press any visible Repeat on day
+control in the current Set alarm draft after its history has loaded. The
+same draft must display the changed choice and keep every other day,
+time and label. This edits the unsent alarm. A new visit, another draft
+edit or a review retires the offered press.
+
 ```quint
 pure def canToggleDay(c: Clock, day: int): bool =
   editable(c) and c.kind == SetAlarm and c.repeats and 1 <= day and day <= 7

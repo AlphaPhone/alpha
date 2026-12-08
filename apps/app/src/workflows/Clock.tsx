@@ -5,9 +5,10 @@ import { ChevronLeft, Clock as ClockIcon, Share2 } from "lucide-react";
 import { type RefCallback, type RefObject, use, useMemo, useState, useSyncExternalStore } from "react";
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__clock.react.ts";
-import { type Clock, type Event, type Handoff, type Receipt, busy, canSetLabel, canSetTime, maxLabel, maxSnooze } from "../../gen/app__workflows__clock.ts";
+import { type Clock, type Event, type Handoff, type Receipt, busy, canSetLabel, canSetTime, canToggleDay, maxLabel, maxSnooze, toggleDay } from "../../gen/app__workflows__clock.ts";
 import { Machine } from "../../gen/app__workflows__clock.effect.vibe";
 import { bindScreenControlVisit, bindScreenFill, seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { AlarmLabel, reviewAlarm, setAlarmLabel } from "./clock.vibe";
@@ -26,6 +27,7 @@ const actions = [
   ["SetAlarm", "Set alarm"], ["ShowAlarms", "Show alarms"], ["Snooze", "Snooze"], ["Dismiss", "Dismiss"],
 ] as const satisfies readonly (readonly [Handoff, string])[];
 const week = [[2, "Mon"], [3, "Tue"], [4, "Wed"], [5, "Thu"], [6, "Fri"], [7, "Sat"], [1, "Sun"]] as const;
+type RepeatDay = typeof week[number][0];
 const picked = "aria-pressed:bg-foreground aria-pressed:text-background";
 const field = "h-auto rounded-lg border-0 p-3.5 text-sm leading-normal";
 const focus = (button: HTMLButtonElement | null) => { button?.focus(); };
@@ -65,20 +67,56 @@ function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thi
   const visit = useMemo(() => ({ ticket, handoff, outcome, revision, hour, minute, label }),
     [ticket, handoff, outcome, revision, hour, minute, label]);
   const canFill = thinClose !== undefined && state?.kind === "SetAlarm";
+  const canRepeat = canFill && state?.repeats === true;
+  const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const currentPanel = (control: HTMLElement) => {
+    const panel = control.closest(`[data-alpha-thin-layer='${workflowsClockLayer}'][data-state='open']`);
+    return panel && seeScreen(control.ownerDocument)?.root === panel
+      && control.ownerDocument.visibilityState === "visible" ? panel : undefined;
+  };
+  const sameDraft = (latest: Clock) => thinClose?.current() === true
+    && latest.open && latest.clock && latest.kind === "SetAlarm" && !latest.review.showing && !busy(latest)
+    && latest.history.status === "Loaded" && latest.history.ticket === ticket
+    && latest.handoff.id === handoff && latest.handoff.outcome === outcome;
+  const pressRepeat = (day: RepeatDay, current?: (latest: Clock) => boolean) =>
+    runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send({ type: "toggleDay", day }, current)));
+  const bindRepeat = (button: HTMLButtonElement | null, day: RepeatDay) => {
+    if (button === null || !canRepeat || revision === undefined) return;
+    return thinScreenConfirmation(button, `${ticket}/${revision}/${day}`, async (press, live) => {
+      const panel = currentPanel(button);
+      const group = button.closest("[data-alpha-clock-repeat]");
+      const localLabel = runtime.runSync(AlarmLabel);
+      const before = read();
+      const renders = (days: readonly number[]) => week.every(([number]) =>
+        group?.querySelector(`[data-alpha-repeat-day="${number}"]`)?.getAttribute("aria-pressed") === String(days.includes(number)));
+      const current = (latest: Clock) => live() && panel !== undefined && currentPanel(button) === panel
+        && group?.contains(button) === true && !button.disabled && sameDraft(latest) && canToggleDay(latest, day)
+        && latest.review.revision === revision && latest.hour === hour && latest.minute === minute
+        && localLabel.snapshot() === label && renders(latest.days);
+      if (!current(before)) return false;
+      const expected = toggleDay(before, day);
+      let dispatched: ReturnType<typeof pressRepeat> | undefined;
+      if (!press(() => { dispatched = pressRepeat(day, current); })
+        || dispatched === undefined || !Exit.isSuccess(await dispatched)) return false;
+      return () => {
+        const after = read();
+        return currentPanel(button) === panel && group?.contains(button) === true && sameDraft(after)
+          && after.review.revision === expected.review.revision && after.hour === before.hour && after.minute === before.minute
+          && after.label === before.label && localLabel.snapshot() === label && after.snooze === before.snooze
+          && after.days.length === expected.days.length && expected.days.every((entry) => after.days.includes(entry))
+          && renders(expected.days);
+      };
+    });
+  };
   const bind = (input: HTMLInputElement | null, field: DraftField) => {
     if (input === null || !canFill || revision === undefined) return;
-    const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
     const localLabel = runtime.runSync(AlarmLabel);
     const releaseVisit = bindScreenControlVisit(input, visit);
     const releaseFill = bindScreenFill(input, (value) => {
       const edit = field === "Alarm time" ? workflowTimeEdit(value) : undefined;
       const rendered = input.value;
-      const panel = input.closest(`[data-alpha-thin-layer='${workflowsClockLayer}'][data-state='open']`);
-      const sameVisit = (latest: Clock) => panel !== null && panel.contains(input) && thinClose.current()
-        && seeScreen(input.ownerDocument)?.root === panel && input.ownerDocument.visibilityState === "visible"
-        && latest.open && latest.clock && latest.kind === "SetAlarm" && !latest.review.showing && !busy(latest)
-        && latest.history.status === "Loaded" && latest.history.ticket === ticket
-        && latest.handoff.id === handoff && latest.handoff.outcome === outcome;
+      const panel = currentPanel(input);
+      const sameVisit = (latest: Clock) => panel !== undefined && currentPanel(input) === panel && sameDraft(latest);
       const current = (latest: Clock) => sameVisit(latest) && latest.review.revision === revision
         && !input.disabled && input.value === rendered && localLabel.snapshot() === label
         && (edit ? canSetTime(latest, edit.hour, edit.minute) : field === "Alarm label"
@@ -99,7 +137,7 @@ function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thi
     });
     return () => { releaseVisit(); releaseFill(); };
   };
-  return { canFill, bind };
+  return { canFill, bind, canRepeat, bindRepeat, pressRepeat };
 }
 
 /** Review a Clock handoff inside Workflows. Clock reports only whether it opened. */
@@ -110,7 +148,7 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
   const label = useSyncExternalStore(labelService.subscribe, labelService.snapshot, labelService.snapshot);
   const [snoozeInput, setSnoozeInput] = useState<string | null>(null);
   const state = machine.state;
-  const { canFill, bind } = useClockDraft({ runtime, thinClose }, state, label);
+  const { canFill, bind, canRepeat, bindRepeat, pressRepeat } = useClockDraft({ runtime, thinClose }, state, label);
   if (!state?.open) return null;
   const tell = (event: Event) => { if (machine.can(event)) void machine.send(event); };
   const time = `${String(state.hour).padStart(2, "0")}:${String(state.minute).padStart(2, "0")}`;
@@ -166,15 +204,19 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
                 ref={canFill ? (input) => bind(input, "Alarm label") : undefined}
                 onChange={(event) => void runtime.runPromiseExit(setAlarmLabel(event.currentTarget.value))} />
             </label>
-            {state.repeats && <fieldset className="mb-4.5" data-screen-withheld={ownerOnly}>
+            {state.repeats && <fieldset className="mb-4.5" data-alpha-clock-repeat=""
+              data-alpha-draft-revision={canRepeat ? state.review.revision : undefined}
+              data-screen-withheld={canRepeat ? undefined : ownerOnly}>
               <legend className="mb-2 px-0.5 text-sm leading-normal">Repeat</legend>
               <div className="flex flex-wrap gap-1.5">
                 {week.map(([day, name]) => {
                   const toggleDay = { type: "toggleDay", day } as const;
                   return <Button key={day} variant="secondary" aria-label={`Repeat on ${name}`}
+                    ref={canRepeat ? (button) => bindRepeat(button, day) : undefined} data-alpha-repeat-day={day}
+                    data-alpha-thin-control={canRepeat && machine.can(toggleDay) ? "" : undefined}
                     className={cn("h-11 min-w-11 px-2.5 leading-normal font-normal", picked)}
                     aria-pressed={state.days.includes(day)} disabled={!machine.can(toggleDay)}
-                    onClick={() => tell(toggleDay)}>{name}</Button>;
+                    onClick={() => { if (machine.can(toggleDay)) void pressRepeat(day); }}>{name}</Button>;
                 })}
               </div>
               <p className="mt-2 text-sm leading-normal text-muted-foreground">{repeating ? `Repeats ${repeating}` : "One time"}</p>

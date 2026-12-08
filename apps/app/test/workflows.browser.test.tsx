@@ -261,7 +261,7 @@ it('Ask Alpha drafts a Workflows Clock alarm (spec/app/workflows/clock.md, "Stor
 });
 
 it.each([{ account: "signed in", signedIn: true }, { account: "signed out", signedIn: false }])(
-  'Open and fill the current standalone Clock alarm draft while $account (spec/app/workflows/clock.md, "Story: Describe an alarm for Clock")', async ({ signedIn }) => {
+  'Edit the current standalone Clock alarm draft while $account (spec/app/workflows/clock.md, "Story: Describe an alarm for Clock")', async ({ signedIn }) => {
   onTestFinished(closeAll);
   await page.viewport(390, 844);
   const world = { ...scene(), phone: true, signedIn, residentAvailable: signedIn };
@@ -290,11 +290,11 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   await perform("Clock alarms");
   await until(alpha, workflow, Clock, (state) => state.history.status === "Loaded");
   await expect.element(label).toBeVisible();
-  expect(fields()).toMatchObject({ layer: "workflows-clock-alarms", controls: [
-    { role: "button", label: "Close Clock" },
-    { role: "field", label: "Alarm time" },
-    { role: "field", label: "Alarm label" },
-  ] });
+  expect(fields()).toMatchObject({ layer: "workflows-clock-alarms", controls: expect.arrayContaining([
+    { role: "button", label: "Close Clock", id: expect.any(String) },
+    { role: "field", label: "Alarm time", id: expect.any(String) },
+    { role: "field", label: "Alarm label", id: expect.any(String) },
+  ]) });
   expect(bridge?.perform(handle("Alarm time"), "24:00")).toBe("refused");
   const oldLabel = handle("Alarm label");
   await label.fill("Private owner words");
@@ -305,14 +305,36 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   await perform("Alarm label", "Private new words");
   await expect.element(time).toHaveValue("06:35");
   await expect.element(label).toHaveValue("Private new words");
-  expect(JSON.stringify(fields())).not.toMatch(/06:35|Private|Review|Confirm|Repeat/u);
-  const staleReview = handle("Alarm label");
+  expect(JSON.stringify(fields())).not.toMatch(/06:35|Private|Review|Confirm/u);
+  const draft = clock.element();
+  const repeat = (day: string) => clock.getByRole("button", { name: `Repeat on ${day}`, exact: true });
+  repeat("Mon").element().scrollIntoView({ block: "center" });
+  await expect.element(repeat("Mon")).toBeVisible();
+  const choices = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  expect(fields()?.controls.filter(({ role }) => role === "toggle").map(({ label }) => label))
+    .toEqual(choices.map((day) => `Repeat on ${day}`));
+  const selectedDays = () => choices.filter((day) => repeat(day).element().getAttribute("aria-pressed") === "true");
+  expect(selectedDays()).toEqual([]);
+  const staleMonday = handle("Repeat on Mon");
+  await repeat("Tue").click();
+  await expect.element(repeat("Tue")).toHaveAttribute("aria-pressed", "true");
+  expect(bridge?.perform(staleMonday)).toBe("refused");
+  await perform("Repeat on Mon");
+  expect(selectedDays()).toEqual(["Mon", "Tue"]);
+  await perform("Repeat on Tue");
+  expect(selectedDays()).toEqual(["Mon"]);
+  expect(clock.element()).toBe(draft);
+  await expect.element(time).toHaveValue("06:35");
+  await expect.element(label).toHaveValue("Private new words");
+  expect(world.clock.alarms).toEqual([]);
+  const staleReview = handle("Repeat on Mon");
   await clock.getByRole("button", { name: "Review Clock request", exact: true }).click();
   await expect.element(clock.getByRole("button", { name: "Confirm Clock request", exact: true })).toBeVisible();
   expect(fields()?.layer).not.toBe("workflows-clock-alarms");
-  expect(bridge?.perform(staleReview, "Covered")).toBe("refused");
+  expect(bridge?.perform(staleReview)).toBe("refused");
   await clock.getByRole("button", { name: "Cancel Clock review", exact: true }).click();
-  const staleVisit = handle("Alarm time");
+  const staleVisit = handle("Repeat on Mon");
+  clock.getByRole("button", { name: "Close Clock", exact: true }).element().scrollIntoView({ block: "center" });
   await perform("Close Clock");
   await expect.element(openClock).toBeVisible();
   expect(bridge?.perform(retiredOpener)).toBe("refused");
@@ -320,6 +342,8 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   await until(alpha, workflow, Clock, (state) => state.history.status === "Loaded");
   await expect.element(time).toHaveValue("06:35");
   await expect.element(label).toHaveValue("Private new words");
-  expect(bridge?.perform(staleVisit, "09:00")).toBe("refused");
+  expect(bridge?.perform(staleVisit)).toBe("refused");
+  expect(selectedDays()).toEqual(["Mon"]);
+  expect(world.clock.alarms).toEqual([]);
   expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
 });
