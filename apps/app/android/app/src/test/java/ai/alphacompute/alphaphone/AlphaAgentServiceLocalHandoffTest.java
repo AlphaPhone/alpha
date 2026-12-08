@@ -12,7 +12,6 @@ import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentService;
-import ai.eliza.voice.VoiceAssets;
 import android.app.Application;
 import android.app.Service;
 import android.content.Context;
@@ -24,7 +23,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.UserManager;
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -48,8 +46,6 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
 import org.robolectric.util.ReflectionHelpers;
 
 /**
@@ -90,6 +86,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void localHandoffStartCommandReturnsNotStickyAndPreservesLocalRuntimeOnDestroy() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         assertTrue(AlphaAgentService.shouldUseLocalRunner(app));
@@ -115,6 +112,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void explicitActionStopInLocalModeStopsLocalRunner() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
@@ -416,17 +414,6 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertTrue(runner.isActive());
     }
 
-    @Implements(value = VoiceAssets.class, isInAndroidSdk = false)
-    public static final class UnavailableVoiceBundle {
-        private static final AtomicBoolean requested = new AtomicBoolean();
-
-        @Implementation
-        protected static VoiceAssets.Bundle install(Context context) throws FileNotFoundException {
-            requested.set(true);
-            throw new FileNotFoundException(VoiceAssets.ASSET_ROOT);
-        }
-    }
-
     @Test
     public void evictLocalMemoryReportsNoResidentModelAndOnlyMemoryPressureTrimsIt() {
         AlphaLocalModelManager manager = AlphaLocalModelManager.shared(app);
@@ -443,6 +430,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void nonForegroundSecondaryUserRefusesResidentAgentAutostart() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         assertTrue(AlphaAgentService.isForegroundUser(app));
