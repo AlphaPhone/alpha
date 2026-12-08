@@ -87,7 +87,7 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
     val visible = frame.visible
     if (state.editor != null) {
         val note = state.editingNote ?: return null
-        if (state.alphaAnalysis != null || state.isAskingAlpha) return null
+        if (state.editor.analysis != NotesAnalysis.Idle) return null
         if (state.editor.menuOpen) {
             return ScreenSurface("notes", "notes-editor-options", listOf(
                 ScreenControl.Button(NotesScreenControl.CLOSE_OPTIONS.label) { changeOptions(frame, false) },

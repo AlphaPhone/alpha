@@ -97,10 +97,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onDeleteNote = store::deleteNote,
                     onUndoDelete = store::undoDelete,
                     onDismissUndoDelete = store::dismissUndoDelete,
-                    onAskAlpha = { noteId ->
-                        lifecycleScope.launch { store.askAlphaAboutNote(noteId) }
+                    onAskAlpha = { visit ->
+                        lifecycleScope.launch { store.askAlphaAboutNote(visit) }
                     },
-                    onDismissAlphaAnalysis = store::dismissAlphaAnalysis,
+                    onDismissAlphaAnalysis = { store.dismissAlphaAnalysis(it) },
                     onAppendAlphaAnalysis = store::appendAnalysisToNote,
                 )
                 SideEffect {

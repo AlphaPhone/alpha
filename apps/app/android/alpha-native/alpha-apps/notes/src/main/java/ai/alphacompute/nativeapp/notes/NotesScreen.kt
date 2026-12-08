@@ -132,12 +132,13 @@ internal fun NotesScreen(
     onDeleteNote: (String) -> Unit,
     onUndoDelete: () -> Unit = {},
     onDismissUndoDelete: () -> Unit = {},
-    onAskAlpha: (String) -> Unit,
-    onDismissAlphaAnalysis: () -> Unit,
-    onAppendAlphaAnalysis: (String) -> Unit,
+    onAskAlpha: (NotesEditorVisit) -> Unit,
+    onDismissAlphaAnalysis: (NotesAnalysis.Ready) -> Unit,
+    onAppendAlphaAnalysis: (NotesAnalysis.Ready) -> Unit,
 ) {
     val editingNote = uiState.editingNote
-    if (editingNote == null) {
+    val editor = uiState.editor
+    if (editingNote == null || editor == null) {
         NotesHomeScreen(
             uiState = uiState,
             onSearchChange = onSearchChange,
@@ -150,12 +151,13 @@ internal fun NotesScreen(
             onNewNotePlaced = { onControlPlaced(NotesScreenControl.NEW_NOTE, null, it) },
         )
     } else {
-        key(editingNote.id) {
+        key(editor.visit) {
+            val ready = editor.readyAnalysis
             NoteEditorScreen(
                 note = editingNote,
-                alphaAnalysis = uiState.alphaAnalysis,
-                isAskingAlpha = uiState.isAskingAlpha,
-                overflowExpanded = uiState.editor?.menuOpen == true,
+                alphaAnalysis = ready?.result,
+                isAskingAlpha = editor.analysis is NotesAnalysis.Pending,
+                overflowExpanded = editor.menuOpen,
                 onOverflowChange = onEditorMenuChange,
                 onControlPlaced = { control, coordinates -> onControlPlaced(control, editingNote.id, coordinates) },
                 onCoverChanged = onCoverChanged,
@@ -172,9 +174,9 @@ internal fun NotesScreen(
                 onClearCompletedChecklist = { onClearCompletedChecklist(editingNote.id) },
                 onAddToChecklist = { onAddToChecklist(editingNote.id) },
                 onDeleteNote = { onDeleteNote(editingNote.id) },
-                onAskAlpha = { onAskAlpha(editingNote.id) },
-                onDismissAlphaAnalysis = onDismissAlphaAnalysis,
-                onAppendAlphaAnalysis = { onAppendAlphaAnalysis(editingNote.id) },
+                onAskAlpha = { onAskAlpha(editor.visit) },
+                onDismissAlphaAnalysis = { ready?.let(onDismissAlphaAnalysis) },
+                onAppendAlphaAnalysis = { ready?.let(onAppendAlphaAnalysis) },
             )
         }
     }

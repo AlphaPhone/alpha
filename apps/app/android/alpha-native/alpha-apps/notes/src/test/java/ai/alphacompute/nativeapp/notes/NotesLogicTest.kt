@@ -17,6 +17,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
@@ -406,7 +407,8 @@ class NotesLogicTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    fun askAlphaOverflowUsesLiveBinderWhenConnectedAndAppendsCleanly() = runTest {
+    fun noteAnalysisReturnsToTheSameEditorVisitAndAppendsOnce() = runTest {
+        val replies = Channel<CompletableDeferred<String>>(Channel.UNLIMITED)
         val liveProbe = object : BinderBrokerProbe {
             override val isConnected: Boolean = true
             override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
@@ -415,33 +417,65 @@ class NotesLogicTest {
             }
             override fun unbind() = Unit
             override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                val reply = CompletableDeferred<String>()
+                replies.send(reply)
                 return BrokerResponseFrame(
                     callId = frame.callId,
                     status = 200,
-                    bodyJson = """{"summary":"3 flight items left to pack before departure.","actionItems":["Pack 65W USB-C GaN charger","Pack SIM ejector pin"]}""",
+                    bodyJson = reply.await(),
                 )
             }
         }
-        val store = createStore(probe = liveProbe, initialSeedNotes = fixtureNotes())
+        val persistence = InMemoryNotesPersistence()
+        val store = createStore(persistence, liveProbe, fixtureNotes())
+        val initial = persistence.loadAll().associate { it.id to it.body }
+        store.openNote("note-packing")
+        fun editor() = requireNotNull(store.uiState.value.editor)
+        val retiredVisit = editor().visit
+        val retired = async { store.askAlphaAboutNote(retiredVisit) }
+        val retiredReply = replies.receive()
+        store.openNote("note-coffee")
+        val coffeeVisit = editor().visit
+        val coffee = async { store.askAlphaAboutNote(coffeeVisit) }
+        val coffeeReply = replies.receive()
+        retiredReply.complete("""{"summary":"A delayed result from the packing list."}""")
+        retired.await()
+        assertTrue(editor().analysis is NotesAnalysis.Pending)
+        assertEquals(initial, persistence.loadAll().associate { it.id to it.body })
+        coffeeReply.complete("""{"summary":"Warm the cup before starting the pour-over."}""")
+        coffee.await()
+        val oldCoffee = requireNotNull(editor().readyAnalysis)
+        store.openNote("note-coffee")
+        store.appendAnalysisToNote(oldCoffee)
+        assertEquals(initial, persistence.loadAll().associate { it.id to it.body })
+        store.askAlphaAboutNote(coffeeVisit)
+        assertTrue(replies.tryReceive().isFailure)
+
         store.openNote("note-packing")
         val assistant = Any()
         val frames = NotesScreenFrames()
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
         fun frame() = frames.capture(store.uiState.value, setOf(NotesScreenControl.BACK))
         val beforeAnalysis = requireNotNull(actions.offer(assistant, frame()))
-        store.askAlphaAboutNote("note-packing")
-
-        val analysis = store.uiState.value.alphaAnalysis
-        assertNotNull(analysis)
-        assertFalse(AntiSlopGuard.containsCannedAck(analysis!!.summary))
-        assertEquals("3 flight items left to pack before departure.", analysis.summary)
+        val currentVisit = editor().visit
+        val current = async { store.askAlphaAboutNote(currentVisit) }
+        replies.receive().complete("""{"summary":"3 flight items left to pack before departure.","actionItems":["Pack 65W USB-C GaN charger","Pack SIM ejector pin"]}""")
+        current.await()
+        val ready = requireNotNull(editor().readyAnalysis)
+        assertFalse(AntiSlopGuard.containsCannedAck(ready.result.summary))
+        assertEquals("3 flight items left to pack before departure.", ready.result.summary)
         assertNull(actions.offer(assistant, frame()))
+        assertFalse(store.dismissAlphaAnalysis(oldCoffee))
+        store.appendAnalysisToNote(oldCoffee)
+        assertEquals(initial, persistence.loadAll().associate { it.id to it.body })
 
-        store.appendAnalysisToNote("note-packing")
-        assertNull(store.uiState.value.alphaAnalysis)
+        store.appendAnalysisToNote(ready)
+        store.appendAnalysisToNote(ready)
+        assertNull(editor().readyAnalysis)
         assertEquals(false, actions.perform(assistant, frame(), beforeAnalysis.targets.single().id, ScreenInput.Press))
-        val updated = store.uiState.value.notes.first { it.id == "note-packing" }
-        assertTrue(updated.body.contains("3 flight items left"))
+        val saved = persistence.loadAll().associate { it.id to it.body }
+        assertEquals("3 flight items left to pack before departure.\n• Pack 65W USB-C GaN charger\n• Pack SIM ejector pin", saved["note-packing"])
+        assertEquals(initial - "note-packing", saved - "note-packing")
     }
 
     @Test
@@ -597,9 +631,9 @@ class NotesLogicTest {
         assertFalse(persistence.loadAll().any { it.id == blankChecklistId })
 
         store.openNote("note-packing")
-        store.askAlphaAboutNote("note-packing")
-        assertFalse(store.uiState.value.isAskingAlpha)
-        assertNull(store.uiState.value.alphaAnalysis)
+        val visit = requireNotNull(store.uiState.value.editor).visit
+        store.askAlphaAboutNote(visit)
+        assertEquals(NotesAnalysis.Idle, store.uiState.value.editor?.analysis)
     }
 
     @Test

@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
 enum class NoteTint(val label: String) {
@@ -50,15 +51,33 @@ data class NotesPartitions(
     val others: List<NoteEntry>,
 )
 
-data class NotesEditor(val noteId: String, val menuOpen: Boolean = false)
+internal class NotesEditorVisit
+
+internal sealed interface NotesAnalysis {
+    data object Idle : NotesAnalysis
+    class Pending : NotesAnalysis
+    class Ready(val result: NoteAgentAnalysis) : NotesAnalysis
+}
+
+@ConsistentCopyVisibility
+data class NotesEditor internal constructor(
+    val noteId: String,
+    val menuOpen: Boolean = false,
+    internal val visit: NotesEditorVisit = NotesEditorVisit(),
+    internal val analysis: NotesAnalysis = NotesAnalysis.Idle,
+) {
+    internal val readyAnalysis: NotesAnalysis.Ready?
+        get() = analysis as? NotesAnalysis.Ready
+
+    internal fun clearReadyAnalysis() =
+        if (readyAnalysis == null) this else copy(analysis = NotesAnalysis.Idle)
+}
 
 data class NotesUiState(
     val notes: List<NoteEntry> = emptyList(),
     val searchQuery: String = "",
     val isGridMode: Boolean = true,
     val editor: NotesEditor? = null,
-    val alphaAnalysis: NoteAgentAnalysis? = null,
-    val isAskingAlpha: Boolean = false,
     val recentlyDeletedNote: NoteEntry? = null,
 ) {
     val editingNoteId: String?
@@ -230,7 +249,6 @@ class NotesStore(
         _uiState.update {
             it.copy(
                 editor = NotesEditor(noteId),
-                alphaAnalysis = null,
                 recentlyDeletedNote = null,
             )
         }
@@ -254,13 +272,12 @@ class NotesStore(
                     state.copy(
                         notes = state.notes.filterNot { it.id == currentId },
                         editor = null,
-                        alphaAnalysis = null,
                     )
                 }
                 return
             }
         }
-        _uiState.update { it.copy(editor = null, alphaAnalysis = null) }
+        _uiState.update { it.copy(editor = null) }
     }
 
     fun createNote(
@@ -281,8 +298,7 @@ class NotesStore(
         _uiState.update { state ->
             state.copy(
                 notes = listOf(fresh) + state.notes,
-                editor = if (openInEditor) NotesEditor(id) else state.editor,
-                alphaAnalysis = null,
+                editor = if (openInEditor) NotesEditor(id) else state.editor?.clearReadyAnalysis(),
                 recentlyDeletedNote = null,
             )
         }
@@ -401,8 +417,7 @@ class NotesStore(
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.filterNot { it.id == noteId },
-                editor = state.editor?.takeUnless { it.noteId == noteId },
-                alphaAnalysis = null,
+                editor = state.editor?.takeUnless { it.noteId == noteId }?.clearReadyAnalysis(),
                 recentlyDeletedNote = deleted ?: state.recentlyDeletedNote,
             )
         }
@@ -428,9 +443,15 @@ class NotesStore(
         _uiState.update { it.copy(recentlyDeletedNote = null) }
     }
 
-    suspend fun askAlphaAboutNote(noteId: String) {
-        val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return
-        _uiState.update { it.copy(isAskingAlpha = true) }
+    internal suspend fun askAlphaAboutNote(visit: NotesEditorVisit) {
+        val pending = NotesAnalysis.Pending()
+        val previous = _uiState.getAndUpdate { state ->
+            val editor = state.editor
+            if (editor?.visit === visit && state.editingNote != null) {
+                state.copy(editor = editor.copy(analysis = pending))
+            } else state
+        }
+        val note = previous.editingNote?.takeIf { previous.editor?.visit === visit } ?: return
         val result = try {
             transport.analyzeNote(
                 title = note.title,
@@ -438,21 +459,33 @@ class NotesStore(
                 uncheckedItems = note.uncheckedItems.map { it.text }.filter { it.isNotBlank() },
             )
         } catch (e: CancellationException) {
-            _uiState.update { it.copy(isAskingAlpha = false) }
+            finishAnalysis(pending, null)
             throw e
         } catch (_: Throwable) {
-            _uiState.update { it.copy(isAskingAlpha = false) }
-            return
+            null
         }
-        _uiState.update { it.copy(isAskingAlpha = false, alphaAnalysis = result) }
+        finishAnalysis(pending, result)
     }
 
-    fun dismissAlphaAnalysis() {
-        _uiState.update { it.copy(alphaAnalysis = null) }
+    private fun finishAnalysis(pending: NotesAnalysis.Pending, result: NoteAgentAnalysis?) {
+        val analysis = result?.let { NotesAnalysis.Ready(it) } ?: NotesAnalysis.Idle
+        _uiState.update { state ->
+            val editor = state.editor
+            if (editor?.analysis === pending) state.copy(editor = editor.copy(analysis = analysis)) else state
+        }
     }
 
-    fun appendAnalysisToNote(noteId: String) {
-        val analysis = _uiState.value.alphaAnalysis ?: return
+    private fun consumeAnalysis(ready: NotesAnalysis.Ready): NotesEditor? =
+        _uiState.getAndUpdate { state ->
+            val editor = state.editor
+            if (editor?.analysis === ready) state.copy(editor = editor.clearReadyAnalysis()) else state
+        }.editor?.takeIf { it.analysis === ready }
+
+    internal fun dismissAlphaAnalysis(ready: NotesAnalysis.Ready) = consumeAnalysis(ready) != null
+
+    internal fun appendAnalysisToNote(ready: NotesAnalysis.Ready) {
+        val editor = consumeAnalysis(ready) ?: return
+        val analysis = ready.result
         val block = buildString {
             append(analysis.summary)
             if (analysis.actionItems.isNotEmpty()) {
@@ -461,11 +494,10 @@ class NotesStore(
             }
         }.trim()
 
-        mutateNote(noteId) { note ->
+        mutateNote(editor.noteId) { note ->
             val combined = if (note.body.isBlank()) block else "${note.body.trimEnd()}\n\n$block"
             note.copy(body = combined, editedLabel = "Edited just now")
         }
-        dismissAlphaAnalysis()
     }
 
     private fun mutateNote(noteId: String, transform: (NoteEntry) -> NoteEntry) {
