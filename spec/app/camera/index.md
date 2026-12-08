@@ -483,7 +483,9 @@ The switch is named by the lens a press shows, "Switch to front camera" or
 it for the owner each know the lens in use without seeing the viewfinder.
 On Android it is offered only when the device list for this preview includes
 the other lens. If the other lens is missing or the list cannot be read, the
-current preview stays available for capture.
+current preview stays available for capture. When Core can still see that
+viewfinder, it answers a direct request for the unavailable switch without
+starting another action.
 
 ```quint
 pure def canFlip(s: Camera, alternate: bool, by: Actor): bool = by == Owner and alternate and ready(s) and free(s)
