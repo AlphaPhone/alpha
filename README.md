@@ -117,6 +117,11 @@ same sheet with the **Message Alpha** field focused. The lab temporarily
 enabled the Core accessibility service for the ambient pill and restored
 the original Android settings after the run.
 
+The same check passed with signed Core from `48d039997d`, after merging
+Alpha's voice-continuity work. All four corner samples still matched
+the surrounding Files permission page. The mark opened the sheet without
+focusing it, and Type focused the native Message Alpha field.
+
 On the same Android 35 lab, the verified split overlay APK from
 `5c2e79baae` drew its two rounded top corners over the same dimmed Photos
 background with no separate outline or shadow. It exposed one idle
@@ -179,6 +184,13 @@ matrix cases. A model matrix run needs a model or a queued inference
 fixture that generates the expected tool calls. The default scripted
 provider echoes an unconfigured request.
 [QA surface inventory](packages/cli/src/commands/qa/surface.json)
+
+With signed Workflows and Core from `48d039997d`, Ask Alpha opened **Add
+to Workflows** on Android 35. After the owner opened **Clock alarms**,
+Ask Alpha filled **Alarm time** with **06:35** and **Alarm label** with
+**Local synthetic reminder**. Android displayed both exact draft values.
+**Close Clock** returned to the same Add page without starting a handoff.
+This pairing did not qualify the Clock alarms opener as an agent action.
 
 On Android 13 and later, standalone activities publish their current
 controls through the elected Assistant's Direct Actions session. The apps
@@ -575,6 +587,12 @@ The owner canceled the review and closed the populated scanner. A later
 attempt to close a fresh empty scanner through Ask Alpha could not confirm
 the current foreground. Files' lab storage permission returned to its
 original mode.
+The empty scanner in that run showed a saved draft which had not been
+resumed. With Files from `c77a8d2d22` and signed Core from `48d039997d`,
+**Scan document** and **Close document** both returned **Done.** in the
+same conversation. The owner reopened the same scanner and confirmed the
+saved draft and **Resume draft** were still there. The lab restored
+Files' original storage access.
 With Core from `81289d1a81` and Calendar from `a63be0e143`, **Press
 Calendars** and **Press Close calendars** both returned **Done.** in the
 same conversation. The Calendar activity returned to the same Week and
