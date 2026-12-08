@@ -175,8 +175,13 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
         intent.getStringExtra(EXTRA_TAB)?.let { store.selectTabByName(it) }
         if (intent.action == Intent.ACTION_DIAL || intent.action == Intent.ACTION_VIEW) {
             val rawNumber = intent.data?.encodedSchemeSpecificPart ?: intent.data?.schemeSpecificPart
-            if (!rawNumber.isNullOrBlank()) {
-                store.prefillDialFromIntent(rawNumber)
+            val dialable = PhoneDialUriParser.extractDialableFromIntent(
+                action = intent.action,
+                scheme = intent.data?.scheme,
+                rawSchemeSpecificPart = rawNumber,
+            )
+            if (dialable.isNotEmpty()) {
+                store.prefillDialFromIntent(dialable)
             } else if (intent.action == Intent.ACTION_DIAL) {
                 store.selectTab(PhoneTab.KEYPAD)
             }

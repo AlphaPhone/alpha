@@ -295,8 +295,39 @@ object BinderJsonCodec {
 
     fun extractStringArrayField(json: String?, key: String): List<String> {
         if (json.isNullOrBlank()) return emptyList()
-        val arrayPattern = Regex(""""${Regex.escape(key)}"\s*:\s*\[(.*?)]""", RegexOption.DOT_MATCHES_ALL)
-        val inner = arrayPattern.find(json)?.groupValues?.getOrNull(1) ?: return emptyList()
+        val keyPattern = Regex(""""${Regex.escape(key)}"\s*:\s*\[""")
+        val match = keyPattern.find(json) ?: return emptyList()
+        val start = match.range.last + 1
+        var inString = false
+        var escaped = false
+        var depth = 1
+        var end = -1
+        for (i in start until json.length) {
+            val ch = json[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '[' -> depth += 1
+                ']' -> {
+                    depth -= 1
+                    if (depth == 0) {
+                        end = i
+                        break
+                    }
+                }
+            }
+        }
+        if (end < start) return emptyList()
+        val inner = json.substring(start, end)
         val itemPattern = Regex(""""((?:\\.|[^"\\])*)"""")
         return itemPattern.findAll(inner)
             .map { unescape(it.groupValues[1]).trim() }

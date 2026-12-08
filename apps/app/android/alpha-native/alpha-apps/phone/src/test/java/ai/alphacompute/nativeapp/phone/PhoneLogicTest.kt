@@ -534,4 +534,48 @@ class PhoneLogicTest {
         store.endCall()
         assertNull(store.uiState.value.activeCall)
     }
+
+    @Test
+    fun dialUriIntentExtractorRejectsNonTelViewSchemesAndPreservesTelNumbers() {
+        assertEquals(
+            "+14155550142",
+            PhoneDialUriParser.extractDialableFromIntent(
+                action = "android.intent.action.VIEW",
+                scheme = "TEL",
+                rawSchemeSpecificPart = "%2B1-415-555-0142;isub=9",
+            ),
+        )
+        assertEquals(
+            "",
+            PhoneDialUriParser.extractDialableFromIntent(
+                action = "android.intent.action.VIEW",
+                scheme = "content",
+                rawSchemeSpecificPart = "//com.android.contacts/contacts/42",
+            ),
+        )
+        assertEquals(
+            "",
+            PhoneDialUriParser.extractDialableFromIntent(
+                action = "android.intent.action.VIEW",
+                scheme = "https",
+                rawSchemeSpecificPart = "//example.com/1234567",
+            ),
+        )
+        assertEquals(
+            "4155550188",
+            PhoneDialUriParser.extractDialableFromIntent(
+                action = "android.intent.action.DIAL",
+                scheme = null,
+                rawSchemeSpecificPart = "415-555-0188",
+            ),
+        )
+        assertEquals(
+            "",
+            PhoneDialUriParser.extractDialableFromIntent(
+                action = "android.intent.action.DIAL",
+                scheme = "https",
+                rawSchemeSpecificPart = "//example.com/4155550188",
+            ),
+        )
+    }
 }

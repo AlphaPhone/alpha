@@ -600,5 +600,42 @@ class NotesLogicTest {
                 createBodyExtra = null,
             ),
         )
+
+        val parameterizedShare = requireNotNull(
+            NotesIntentParser.parse(
+                action = NotesIntentParser.ACTION_SEND,
+                mimeType = "TEXT/PLAIN; charset=utf-8",
+                subjectExtra = "Charset Note",
+                textExtra = "Shared from browser",
+                createTitleExtra = null,
+                createBodyExtra = null,
+            ),
+        )
+        assertEquals("Charset Note", parameterizedShare.title)
+        assertEquals("Shared from browser", parameterizedShare.body)
+        assertTrue(parameterizedShare.openInEditor)
+
+        assertNull(
+            NotesIntentParser.parse(
+                action = NotesIntentParser.ACTION_SEND,
+                mimeType = "image/png",
+                subjectExtra = "Image",
+                textExtra = "Ignored",
+                createTitleExtra = null,
+                createBodyExtra = null,
+            ),
+        )
+    }
+
+    @Test
+    fun checklistSerializerRoundTripsBracesEscapedQuotesAndLiteralCheckedText() {
+        val items = listOf(
+            ChecklistItem(id = "c1", text = "Fix {api} JSON {\"checked\":true}", checked = false),
+            ChecklistItem(id = "c2", text = "Ship [v2] release with } brace", checked = true),
+            ChecklistItem(id = "c3", text = "", checked = true),
+        )
+        val encoded = NotesDbSchema.serializeChecklist(items)
+        val decoded = NotesDbSchema.deserializeChecklist(encoded)
+        assertEquals(items, decoded)
     }
 }
