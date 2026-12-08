@@ -773,6 +773,13 @@ back to 15. **Cancel** returned to Alarms. Reopening showed the original
 saved revision and the alarm still disabled. The lab removed the synthetic
 alarm after the check.
 
+With signed Core and Clock from `49a294fb8f`, Ask Alpha increased the minute
+in a disabled alarm and showed review for **Cancel** and **Save**. Declining
+kept the draft open. Approving Cancel restored the original saved time and
+revision. Approving Save on the next edit saved one new revision at 07:16.
+Reopening showed the new time, the alarm stayed off, and Android held no
+pending alarm for it. The lab removed the synthetic alarm.
+
 With signed Core and Clock from `793424d0b4` on Android 35, the owner
 started a countdown in **Timers** and asked Alpha to **Press Pause**.
 Core returned **Done.** The same Clock activity showed **Resume** on
