@@ -91,8 +91,9 @@ internal class PhoneScreenMounts(private val canOpenContactDraft: (PhoneUiState,
                 it.headlineVisible && it.panel != null && it.mount.headlineStillVisible() &&
                     (it.panel != RecentPanel.CLOSED || it.panelDrawn && it.mount.panelStillDrawn(RecentPanel.CLOSED))
             } else emptyMap()
-            val contacts = if (allowsContactRows && placement.foreground != null) placement.contactRows.filterValues { it.stillVisible() }
-                else emptyMap()
+            val contacts = if (allowsContactRows && current.contactDetail == null && placement.foreground != null) {
+                placement.contactRows.filterValues { it.stillVisible() }
+            } else emptyMap()
             val anchors = placement.copy(
                 recentRows = rows, contactRows = contacts, contactDraftSource = source, contactDraft = placement.contactDraft?.visible(), search = search,
             )
