@@ -150,6 +150,10 @@ These apps draw one bar that addresses the person on screen or Alpha, so
 Ask Alpha's bar is not drawn over them; raised, Ask Alpha is drawn above
 the app again. On Home and every other app Ask Alpha's bar is always drawn.
 
+The signed standalone Phone, Messages and Contacts apps also keep their
+own bottom controls when Ask Alpha rests. Opening Ask Alpha raises it over
+the app, and an active voice session or action keeps its controls.
+
 ```quint
 pure def barApp(view: View): bool = view == Phone or view == Messages or view == Contacts
 

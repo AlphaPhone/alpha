@@ -1014,6 +1014,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"
     @Test
     public void floatingOverlayKeepsRestingPillVisibleWhenNativeOverlayInstalledAndPreservesVoiceMode() {
         assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
@@ -1065,6 +1066,62 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertFalse(controller.isSheetExpanded());
             assertTrue(controller.isRootVisible());
 
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            var comms = List.of("ai.alphacompute.native.phone", "ai.alphacompute.native.messages",
+                "ai.alphacompute.phone", "ai.alphacompute.messages", "ai.alphacompute.contacts");
+            for (String name : comms) {
+                var installed = new PackageInfo();
+                installed.packageName = name;
+                useOverlayFixtureSigner(installed, signer);
+                packages.installPackage(installed);
+                controller.onForegroundWindowChanged(name, "android.widget.EditText", false, false);
+                drainOverlayFrame();
+                assertFalse(controller.isRootVisible());
+                assertFalse(controller.isSensitiveHidden());
+                assertEquals(0, controller.currentWindowFlags());
+            }
+
+            controller.expandFromAssist("widget", "Check status", false);
+            drainOverlayFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+            controller.collapseToPill();
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+
+            controller.onVoicePlaybackState(true);
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
+            assertTrue(controller.isRootVisible());
+            controller.onVoicePlaybackState(false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+
+            controller.onControlState(true, comms.getFirst(), "Phone", 1, 2);
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.CONTROL_ACTIVE, controller.currentMode());
+            assertTrue(controller.isRootVisible());
+            controller.onControlState(false, "", "", 0, 0);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+
+            var lookalike = new PackageInfo();
+            lookalike.packageName = "ai.alphacompute.native.phone.preview";
+            useOverlayFixtureSigner(lookalike, signer);
+            packages.installPackage(lookalike);
+            controller.onForegroundWindowChanged(lookalike.packageName, "PhoneActivity", false, false);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+
+            String phone = comms.getFirst();
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(phone), new Signature("02"));
+            controller.onForegroundWindowChanged(phone, "PhoneActivity", false, false);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+
             controller.onVoiceState(true, "Listening...");
             drainOverlayFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
@@ -1099,6 +1156,13 @@ public final class AlphaOverlayChatClientVoiceTest {
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void useOverlayFixtureSigner(PackageInfo installed, Signature signature) {
+        installed.signatures = new Signature[] {signature};
+        installed.signingInfo = new SigningInfo();
+        Shadows.shadowOf(installed.signingInfo).setSignatures(installed.signatures);
     }
 
     @Test
