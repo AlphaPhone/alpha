@@ -70,6 +70,25 @@ export interface ScreenVisit {
 }
 
 const explicitScreenRead = /^(?:(?:Please |Can you )?Describe (?:the|this|my|the current) screen|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on) (?:the|this|my|the current) screen|Look at my screen|What do you see)[?.!]?$/iu
+const explicitPress = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)[.!?]*$/iu
+const explicitFill = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?fill (.+)$/isu
+
+function normalLabel(words: string): string {
+  return words.trim().replace(/\s+/gu, " ").toLowerCase()
+}
+
+function requestedControl(seen: SeenScreen, words: string): SeenControl | undefined {
+  if (seen.partial) return undefined
+  const press = explicitPress.exec(words.trim())?.[1]
+  const fill = press === undefined ? explicitFill.exec(words.trim())?.[1] : undefined
+  if (press === undefined && fill === undefined) return undefined
+  const requested = normalLabel(press ?? fill ?? "")
+  const names = (label: string) => press !== undefined ? requested === normalLabel(label) : requested.startsWith(`${normalLabel(label)} with `)
+  const [match, ambiguous] = seen.controls.filter(({ control, sharedLabel }) => (control.role === "field") === (fill !== undefined)
+    && (names(control.label) || sharedLabel !== undefined && names(sharedLabel)))
+  return match !== undefined && ambiguous === undefined && match.near && !match.control.disabled && !screenObserveOnly(match.element)
+    ? match : undefined
+}
 
 export type ScreenRead = { readonly kind: "unavailable" } | {
   readonly kind: "describe"
@@ -136,11 +155,10 @@ export function screenVisit(captured: CapturedScreen | undefined, words: string)
   const { description: screen, place } = captured
   const visit = { view: screen.view, revision: screen.revision, place }
   if (screen.view !== "home" || (screen.layer !== undefined && (place.kind !== "dom" || place.homeAddVisit === undefined))) return visit
-  const label = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)[.!?]*$/iu.exec(words.trim())?.[1]
+  const label = explicitPress.exec(words.trim())?.[1]
   if (label === undefined) return visit
-  const normal = (value: string) => value.trim().replace(/\s+/gu, " ").toLowerCase()
   const choice = chooseScreenControl(screen.controls, label, false)
-  return choice.kind === "one" && !choice.control.disabled && normal(choice.control.label) === normal(label)
+  return choice.kind === "one" && !choice.control.disabled && normalLabel(choice.control.label) === normalLabel(label)
     ? { ...visit, homeLabel: choice.control.label } : visit
 }
 
@@ -184,12 +202,13 @@ function homeAddVisitOf(root: Element): string | undefined {
 }
 
 /** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view. */
-export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean): CapturedScreen | undefined {
+export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean, ownerWords?: string): CapturedScreen | undefined {
   const page = frontDocument()
   if (page === undefined || !told || sensitive || (view !== "wallet" && screenWithheld(view))) return undefined
   const seen = seeScreen(page)
   if (seen === undefined || !describesScreen(told, sensitive, shownAs(view, seen.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
-  const description = describeScreen(seen, view, revision)
+  const requested = ownerWords === undefined ? undefined : requestedControl(seen, ownerWords)
+  const description = describeScreen(seen, view, revision, view === "home" && requested?.control.role === "field" ? undefined : requested)
   const { root, layer, tab, heading } = seen
   if (root === undefined) return { description, place: undefined }
   const open = layer === undefined ? undefined : layerVisit(root)
@@ -323,18 +342,25 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
     const owned = prepareOwnedScreenFill(target.element, operation.value)
     if (owned === null) return refused
     if (owned !== undefined) {
+      const noteEditor = Effect.try(() => view === "notes" && owned.retainedField
+        ? target.element.closest('[data-alpha-subview="notes-editor"][data-alpha-thin-layer="notes-checklist-draft"]') : null) catch () => null
+      const noteVisit = noteEditor === null ? undefined : layerVisit(noteEditor)
+      const noteRoute = noteVisit === undefined ? undefined : (try (try Shell).get()).route
       const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
       if (!dispatched) return undefined
       try sleep(Duration.millis(settleMillis))
       const after = try conversation.get()
-      if (after.context.revision !== visit.revision || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
+      const insideNoteEditor = Effect.try(() => noteEditor?.contains(target.element) === true) catch () => false
+      const sameNoteEditor = noteEditor !== null && noteRoute !== undefined && (try (try Shell).get()).route === noteRoute
+        && viewNamed(after.context.showing) === view && layerVisit(noteEditor) === noteVisit && insideNoteEditor
+      const sameVisit = noteRoute === undefined ? after.context.revision === visit.revision : sameNoteEditor
+      if (!sameVisit || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
       const place = visit.place
       const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review'],[data-alpha-thin-layer='photos-scan-searchable-review']") === place.root) catch () => false
-      if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview)) {
+      if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview || sameNoteEditor)) {
         const latest = seeScreen(target.element.ownerDocument)
         const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
-        if (latest?.root !== place.root || latest.layer !== place.layer || layerVisit(place.root) !== place.layerVisit
-          || !inside || isScreenTargetProtected(target.element)) return undefined
+        if (!sameScreenPlace(latest, place) || !inside || isScreenTargetProtected(target.element)) return undefined
       } else if (named(operation, visit)?.target.element !== target.element) return undefined
       const confirmed = Effect.try(() => owned.confirmed()) catch () => false
       return confirmed ? { kind: "applied" } as const : undefined

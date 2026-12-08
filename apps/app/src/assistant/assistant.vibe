@@ -365,6 +365,7 @@ function observed(
   useTranscript = false,
   chatHeight?: ChatHeight,
   nativeScreen?: NativeScreenOffer,
+  ownerWords?: string,
 ) {
   if (!told) return undefined
   const platform = showingPlatform(context.showing)
@@ -383,7 +384,7 @@ function observed(
   const carriesTranscript = Locator.sendsVoiceNoteTranscript(useTranscript, selectedObject?.kind === "canonical-note", sensitive, told)
   const carriesChatHeight = chatHeight !== undefined && Locator.sendsChatHeight(!sensitive, told)
   const screen = nativeScreen === undefined
-    ? screenShown(view, context.revision, sensitive, told)
+    ? screenShown(view, context.revision, sensitive, told, ownerWords)
     : nativeScreenShown(nativeScreen, view, context.revision, sensitive, told)
   const encoded = encodeTurnContext({
     observation: {
@@ -502,7 +503,7 @@ interface ScreenTold {
 
 // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"; spec/app/assistant/context.md, "A turn carries the page Browser hands it for the tab in front, beside the observation, only to a peer that declares it"; spec/app/assistant/context.md, "A turn reports the assistant overlay height from the shell detent and dock state, only when the screen is not sensitive and the peer takes optional fields"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
 /** What a turn sent now tells the agent of the screen, read as it is sent: a review from Messages uses the same selected SIM its observation names, the open Files document goes as the turn's attachment, the Browser page in front beside the observation, and the live assistant overlay height. */
-effect function screenTold(told: boolean, context: Conversation.Context, transcript?: NoteTranscript, email?: ReviewedEmail, attachedPage?: BrowserPageOffer): ScreenTold!!ScreenContext {
+effect function screenTold(told: boolean, context: Conversation.Context, transcript?: NoteTranscript, email?: ReviewedEmail, attachedPage?: BrowserPageOffer, ownerWords?: string): ScreenTold!!ScreenContext {
   const bridge = try MessagingBridge
   const prefState = try (try Prefs.Machine).get()
   const shellState = try (try Shell).get()
@@ -539,7 +540,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
     : undefined
   const explicitFront = seeSelection ? attachedFrontOf(attachedPage, now) : undefined
   const front = explicitFront ?? localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
-  const observation = observed(told, context, location, bridge, prefState, accountSelected ?? note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight, nativeScreen)
+  const observation = observed(told, context, location, bridge, prefState, accountSelected ?? note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight, nativeScreen, attachment?.mimeType === "text/plain" ? undefined : ownerWords)
   const turnContext = observation?.metadata
   const agenda = turnContext?.observation?.calendarDay === undefined || view !== "calendar" ? undefined : subjectNow().agenda
   const folders = seeSelection && turnContext !== undefined ? try notesFolders() : undefined
@@ -570,7 +571,7 @@ export const spokenScreen = started(effect {
   }
   const changes = Stream.mergeAll([Stream.as(chats.changes, undefined), Stream.as(conversation.changes, undefined), Stream.as(composer.changes, undefined), boardChanges(board)], { concurrency: "unbounded" })
   memory.chat = { context: chatContext, writer, free, changes, begin: (session, turn, current) => Effect.provideContext(spokenChat(session, turn, current), chatContext) }
-  memory.screen = (shown) => Effect.provideContext(screenTold(true, shown), context)
+  memory.screen = (shown, ownerWords) => Effect.provideContext(screenTold(true, shown, undefined, undefined, undefined, ownerWords), context)
   memory.screenAllowed = (shown) => Effect.provideContext(screenReadingAllowed(shown), context)
 }, "telling voice the screen")
 
@@ -1074,8 +1075,9 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       board.change({ attachmentNotice: "Could not verify the owner for these attachments. Try again." })
       return try endRefused(queue, ticket, true)
     }
+    const plainWords = request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
-    const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, transcript?.offered, mailReview.email, attachedPage?.offered)
+    const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined)
     const visit = screenVisit(captured, request === undefined ? text : "")
     const inboxDraft = screen?.screen?.view === "inbox" ? inboxDraftOnScreen() : undefined
     const selected = screen?.observation?.selectedObject
@@ -1098,8 +1100,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     try addFinalizer(() => Effect.map(history.get(), (selected) =>
       releasePage(selected.chosen === chats.chosen && selected.page.ticket === pageTicket)))
     // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
-    const plainCommand = request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
-      && Conversation.canFinishCommand(current, ticket)
+    const plainCommand = plainWords !== undefined && Conversation.canFinishCommand(current, ticket)
     const mode = plainCommand && !current.context.sensitive ? voiceModeCommand(text) : undefined
     const readableOpenFile = openFile !== undefined && openFile.mimeType === "text/plain" && !files.some((one) => one.id === openFile.id) ? openFile : undefined
     const filesShowing = context.showing.tag === "App" && context.showing.view === "Files"

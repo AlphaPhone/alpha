@@ -147,7 +147,7 @@ export interface VoiceMemory {
   fillTarget: { readonly field: Field; readonly filling: number; readonly apply: (words: string) => void!! } | undefined
   spokenNavigation: SpokenNavigation | undefined
   /** The observation and the open Files document a turn sent now from `shown` takes with it, read as Ask Alpha reads them. */
-  screen: ((shown: Screen) => {
+  screen: ((shown: Screen, ownerWords: string) => {
     readonly metadata: TurnContext | undefined
     readonly captured: CapturedScreen | undefined
     readonly sms: MessageSmsRequest | undefined
@@ -989,7 +989,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     && (showingAtSource?.tag === "App" ? showingAtSource.view === sourceView : showingAtSource?.tag === "Home" && sourceView === undefined)
   const mode = screen?.context.sensitive === false ? voiceModeCommand(spoken) : undefined
   if (mode !== undefined) return try spokenCommand(post, { kind: "mode", mode }, sourceRoute)
-  const observed = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context) : undefined
+  const observed = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context, spoken) : undefined
   const carriesDocument = sendsOpenDocument("Spoken", {
     filesShowing: showingAtSource?.tag === "App" && showingAtSource.view === "Files",
     readable: observed?.attachment?.mimeType === "text/plain", sensitive: screen?.context.sensitive ?? true,

@@ -522,6 +522,10 @@ both labeled “Name”) are told apart by their order on the screen: the
 first keeps its name and the next gets an unused number, such as “New
 note (2)”. A control already named “New note (2)” keeps that name. Each
 press or fill can therefore name one control.
+On a dense renderer screen, a direct typed or spoken press or fill keeps the
+one exact on-screen label the owner names within the turn's description limits.
+The remaining slots prefer controls in the viewport. A hidden, disabled or
+ambiguous control receives no preference.
 
 On a split Android install the Ask Alpha tile opens the elected Core
 assistant before any other activity opens. The signed OS overlay may ask
@@ -1119,7 +1123,9 @@ to the foreground view or layer that held it when the request was sent.
 Closing a layer ends that visit, even when a reopened layer uses the same
 title and control label. A redraw keeps a bound press available when the
 same mounted control still acts on the same state and draws the same
-destination. On Home the owner's
+destination. A Notes checklist fill confirms the result in the same mounted
+editor and field even if keeping that edit refreshes the screen observation.
+On Home the owner's
 typed or spoken request must explicitly ask to press, tap or click the
 control by its entire visible name. Home does not allow a screen fill.
 “Press Notes” uses the visible Notes control. “Open Notes” uses Alpha's

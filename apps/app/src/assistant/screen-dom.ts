@@ -6,6 +6,8 @@ export interface SeenControl {
   readonly control: ScreenControl;
   readonly element: HTMLElement;
   readonly near: boolean;
+  /** The accessible name before two controls with that name were numbered. */
+  readonly sharedLabel?: string;
 }
 
 /** What the view in front draws: the chosen tab, the layer in front of the view, its first heading, its labeled controls in screen order and its visible text, and whether reading stopped before the end of a very large page. */
@@ -575,7 +577,7 @@ function toldApart(controls: readonly SeenControl[]): SeenControl[] {
     } while (reserved.has(key(control, label)));
     reserved.add(key(control, label));
     next.set(name, number);
-    return { ...one, control: { ...control, label } };
+    return { ...one, sharedLabel: control.label, control: { ...control, label } };
   });
 }
 
@@ -583,11 +585,14 @@ function bytes(description: ScreenDescription): number {
   return new TextEncoder().encode(JSON.stringify(description)).byteLength;
 }
 
-/** The bounded description of `seen` a turn carries for `view` at `revision`: controls on the visible part of the screen first when there are too many, then text, cut until it fits. @throws {never} */
-export function describeScreen(seen: SeenScreen, view: string, revision: number): ScreenDescription {
-  const kept = seen.controls.length <= controlsMost ? seen.controls
-    : [...seen.controls.filter(({ near }) => near), ...seen.controls.filter(({ near }) => !near)].slice(0, controlsMost);
-  const ordered = seen.controls.filter((control) => kept.includes(control)).map(({ control }) => control);
+/** The bounded description of `seen`, retaining the control the owner named and preferring controls in the viewport when space is limited. @throws {never} */
+export function describeScreen(seen: SeenScreen, view: string, revision: number, requested?: SeenControl): ScreenDescription {
+  const visibilityOrder = [...seen.controls.filter(({ near }) => near), ...seen.controls.filter(({ near }) => !near)];
+  const priority = requested === undefined ? visibilityOrder : [requested, ...visibilityOrder.filter((one) => one !== requested)];
+  const inScreenOrder = (count: number) => {
+    const kept = new Set(priority.slice(0, count));
+    return seen.controls.filter((one) => kept.has(one)).map(({ control }) => control);
+  };
   const fitted = (controls: readonly ScreenControl[], text: string, truncated: boolean): ScreenDescription => ({
     view, revision,
     ...(seen.tab === undefined ? {} : { tab: seen.tab }),
@@ -595,12 +600,15 @@ export function describeScreen(seen: SeenScreen, view: string, revision: number)
     controls, text, truncated,
   });
   const whole = seen.text.toWellFormed();
-  let controls = ordered;
+  let controls = inScreenOrder(controlsMost);
   let text = whole.length <= textUnits ? whole : `${whole.slice(0, textUnits - 6).trimEnd()} [...]`;
   let description = fitted(controls, text, seen.partial === true || controls.length < seen.controls.length || text !== whole);
-  while (bytes(description) > screenBytes && (text.length > 200 || controls.length > 8)) {
+  while (bytes(description) > screenBytes && (text.length > 200 || controls.length > (requested === undefined ? 8 : 1))) {
     if (text.length > 200) text = `${text.slice(0, Math.floor(text.length / 2)).trimEnd()} [...]`;
-    else controls = controls.slice(0, Math.floor(controls.length * 3 / 4));
+    else {
+      const count = Math.floor(controls.length * 3 / 4);
+      controls = requested === undefined ? controls.slice(0, count) : inScreenOrder(count);
+    }
     description = fitted(controls, text, true);
   }
   return bytes(description) <= screenBytes ? description : fitted([], "", true);

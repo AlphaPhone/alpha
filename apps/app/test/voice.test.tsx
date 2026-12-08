@@ -42,11 +42,12 @@ import { cloudRoute } from "./fakes/maps.ts";
 import { publish } from "./fakes/platform.ts";
 import { rejection } from "./fakes/phone.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
-import { prepared } from "./fakes/notes.ts";
+import { note, prepared } from "./fakes/notes.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { agentRequest } from "./fakes/calendar.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import * as From from "../src/runtime/senders.auth.vibe";
+import { deviceReceipts, lastOwnerTurn, reviewProposal, submitTyped } from "./review-support.tsx";
 
 type VoiceRuntime = ManagedRuntime.ManagedRuntime<
   Voice.Machine | VoiceWords | VoiceBridge | Shell.Machine,
@@ -2355,6 +2356,84 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     }
     await drawnUntil(alpha, area, Voice.Machine, listening);
     expect(world.voice.played).toHaveLength(played);
+  });
+
+  it('keeps an exact typed field or spoken button in a crowded Notes checklist after the owner names it (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    world.ask.metadata = [];
+    const items = Array.from({ length: 60 }, (_, index) => ({ t: `Synthetic checklist item ${index + 1}`, done: false }));
+    world.notes.notes = [note("crowded-checklist", "Crowded checklist", "", world.now, { kind: "list", data: { items } })];
+    const value = "Revised synthetic item with a second clause";
+    const field = "Item (60)";
+    const toggle = "Check item 59";
+    const review = textReview(world.notes.owner, "crowded-fill", { type: "screen_fill", label: field, value });
+    world.telephony.textReview = review;
+    const { alpha, area } = await onComposer(world, { at: "view:Notes", load: () => import("../src/notes/index.tsx") });
+    await drawnUntil(alpha, area, Conversation, (state) => state.ready && state.observing);
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.warmed);
+    await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "openView", view: "Notes" }))));
+    await drawnUntil(alpha, area, Conversation, (state) => state.observing && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+    await drawn(() => vi.waitFor(() => expect(button("Open Crowded checklist")).toBeDefined()));
+    await press("Open Crowded checklist");
+    const row = (index: number) => document.querySelectorAll<HTMLInputElement>('input[aria-label="Item"]').item(index);
+    await drawn(() => vi.waitFor(() => expect(row(59)?.value).toBe(items[59]?.t)));
+    await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "raise", detent: "Sheet" }))));
+    await drawnUntil(alpha, area, Shell.Machine, (state) => state.assistant === "Sheet");
+    const sent = () => readTurnContext({ content: { metadata: world.ask.metadata?.at(-1) } }).screen;
+    const type = async (words: string, ticket: number) => {
+      await drawnUntil(alpha, area, Composer, (state) => state.slot === "Open" && state.away === "Free");
+      await submitTyped(alpha, area, words);
+      await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === ticket && state.turn.reply === "Complete");
+    };
+    await type("Summarize these checklist controls", 1);
+    const ordinary = sent();
+    expect(ordinary?.truncated).toBe(true);
+    expect(ordinary?.controls.map(({ label }) => label)).not.toContain(field);
+    expect(ordinary?.controls.map(({ label }) => label)).not.toContain(toggle);
+
+    world.ask.nextReplyChunks = ["Review the checklist edit on your phone."];
+    world.ask.nextActions = () => {
+      review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
+      return [reviewProposal("crowded-fill")];
+    };
+    await type(`Fill ${field} with ${value}`, 2);
+    expect(sent()?.controls.filter(({ label }) => label === field)).toEqual([expect.objectContaining({ role: "field", label: field })]);
+    expect(JSON.stringify(sent())).not.toContain(value);
+    expect(row(59)?.value).toBe(items[59]?.t);
+    await drawn(() => vi.waitFor(() => expect(button("Approve")).toBeDefined()));
+    await press("Approve");
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "crowded-fill" })]);
+    expect(row(59)?.value).toBe(value);
+    expect(row(58)?.value).toBe(items[58]?.t);
+    const checkItem = (label: string) => document.querySelector<HTMLButtonElement>(`button[data-screen-label="${label}"]`);
+    await expect.poll(async () => {
+      await later(alpha, 150);
+      return [JSON.stringify(world.notes.notes[0]?.format?.data).includes(value), checkItem(toggle)?.disabled];
+    }).toEqual([true, false]);
+
+    world.ask.nextReplyChunks = ["Review the checklist change on your phone."];
+    world.ask.nextActions = () => {
+      alsoPending(review, "crowded-toggle", { type: "screen_press", label: toggle }, lastOwnerTurn(world).messageId);
+      return [reviewProposal("crowded-toggle")];
+    };
+    await press("Talk");
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    await drawn(() => vi.waitFor(() => expect(checkItem(toggle)?.disabled).toBe(false)));
+    await drawn(() => speakUtterance(world, `Press ${toggle}`));
+    await drawn(() => vi.waitFor(() => expect(world.ask.said.at(-1)).toBe(`Press ${toggle}`)));
+    expect(sent()?.controls.filter(({ label }) => label === toggle)).toEqual([expect.objectContaining({ role: "toggle", label: toggle })]);
+    expect(JSON.stringify(sent())).not.toContain(value);
+    const mountedToggle = checkItem(toggle);
+    expect(mountedToggle?.getAttribute("aria-checked")).toBe("false");
+    await drawn(() => vi.waitFor(() => expect(button("Approve")).toBeDefined()));
+    await press("Approve");
+    await deviceReceipts(alpha, review).toEqual([
+      expect.objectContaining({ outcome: "applied", operationId: "crowded-fill" }),
+      expect.objectContaining({ outcome: "applied", operationId: "crowded-toggle" }),
+    ]);
+    expect(mountedToggle?.isConnected).toBe(true);
+    await drawn(() => vi.waitFor(() => expect(mountedToggle?.getAttribute("aria-checked")).toBe("true")));
+    expect(row(59)?.value).toBe(value);
   });
 
   async function openMessagesTalk(world: ReturnType<typeof scene>, extraMounts: readonly Mount[] = []) {
