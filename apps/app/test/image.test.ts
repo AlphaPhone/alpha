@@ -700,7 +700,10 @@ describe("Publish a release", () => {
     const damagedResult = await published(damaged);
     expect(damagedResult.ok).toBe(false);
     expect(damagedResult.ok ? "" : damagedResult.said).toContain("not the admitted APK");
-    expect([channel.uploads.length, damaged.run.state.stage, damaged.run.state.reused, JSON.parse(new TextDecoder().decode(channel.assets["alpha-update-stable.json"]))]).toEqual([2, "Uploaded", true, { schema: "alpha-update/v1", versionCode: 122, apkUrl: apkUrl(122), sha256: first.read.sha256, sizeBytes: first.read.apk.bytes }]);
+    expect([channel.uploads.length, damaged.run.state.stage, damaged.run.state.reused, JSON.parse(new TextDecoder().decode(channel.assets["alpha-update-stable.json"]))]).toEqual([2, "Uploaded", true, {
+      schema: "alpha-update/v1", variant: "launcher", versionCode: 122, versionName: "0.1.0", signerSha256: enrolledSigner.signerSha256,
+      apkUrl: apkUrl(122), sha256: first.read.sha256, sizeBytes: first.read.apk.bytes,
+    }]);
     // spec/release/index.md, "The upload happens before the receipt expires"
     const stale = delivered(124, 30);
     const staleResult = await published(stale);
