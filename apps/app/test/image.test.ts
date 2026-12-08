@@ -930,7 +930,7 @@ with patch("subprocess.run", side_effect=github):
 
     const channel = createGithubChannel((...args) => Effect.suspend(() => {
       calls.push(args);
-      if (args[1] === "repos/AlphaPhone/alpha/releases/tags/app-stable-alphacompute") return Effect.succeed("12345\n");
+      if (args[0] === "release" && args[1] === "view" && args[2] === "app-stable-alphacompute") return Effect.succeed("12345\n");
       if (args[1] === "repos/AlphaPhone/alpha/releases/12345/assets?per_page=100") {
         const more = args.includes("--paginate") ? [JSON.stringify(["alpha-phone-1435.apk", `sha256:${digest("signed APK")}`])] : [];
         return Effect.succeed([...assetPage, ...more].join("\n"));

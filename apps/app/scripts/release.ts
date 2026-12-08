@@ -471,7 +471,7 @@ export function githubChannelFor(
   const repoFlag = `--repo=${repo}`;
   return {
     assets: Effect.gen(function* () {
-      const id = (yield* runGh("api", `repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, "--jq", ".id")).trim();
+      const id = (yield* runGh("release", "view", tag, repoFlag, "--json", "databaseId", "--jq", ".databaseId")).trim();
       if (!/^[1-9][0-9]*$/.test(id)) return yield* new ReleaseRefused({ message: `GitHub returned an invalid release ID for ${tag}` });
       const rows = yield* runGh("api", `repos/${repo}/releases/${id}/assets?per_page=100`, "--paginate", "--jq", ".[] | [.name,.digest] | @json");
       return yield* Effect.try({ try: () => {
