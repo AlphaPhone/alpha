@@ -16,21 +16,28 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -42,6 +49,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.io.ByteArrayOutputStream
@@ -59,6 +67,9 @@ data class AssistantScreenshotAttachment(
     val byteSize: Int,
     val sourceUri: String? = null,
 ) {
+    val isDocument: Boolean
+        get() = !mimeType.trim().lowercase(Locale.ROOT).startsWith("image/")
+
     fun toWireImage(): ChatImageAttachment = ChatImageAttachment(
         dataUrl = dataUrl,
         base64Data = base64Data,
@@ -85,10 +96,41 @@ object AssistantScreenshotCodec {
     const val MAX_SOURCE_FILE_BYTES: Long = 20L * 1024L * 1024L
     const val MAX_IMAGE_BASE64_CHARS: Int = 5 * 1024 * 1024
     const val MAX_ENCODED_RAW_BYTES: Int = (MAX_IMAGE_BASE64_CHARS / 4) * 3
+    const val MAX_DOCUMENT_BASE64_CHARS: Int = 15 * 1024 * 1024
+    const val MAX_DOCUMENT_RAW_BYTES: Int = (MAX_DOCUMENT_BASE64_CHARS / 4) * 3
     const val MAX_BATCH_BASE64_CHARS: Int = 15 * 1024 * 1024
     const val MAX_NAME_LENGTH: Int = 255
     const val DEFAULT_SINGLE_SCREENSHOT_PROMPT: String = "What's in this screenshot?"
     const val DEFAULT_MULTI_SCREENSHOT_PROMPT: String = "What's in these screenshots?"
+    const val DEFAULT_SINGLE_FILE_PROMPT: String = "Summarize this file."
+    const val DEFAULT_MULTI_FILE_PROMPT: String = "Summarize these files."
+
+    val ACCEPTED_DOCUMENT_MIMES: Array<String> = arrayOf(
+        "application/pdf",
+        "text/plain",
+        "text/csv",
+        "text/comma-separated-values",
+        "text/markdown",
+        "text/x-markdown",
+        "application/json",
+    )
+
+    val ACCEPTED_FILE_PICKER_MIMES: Array<String> = arrayOf(
+        "application/pdf",
+        "text/plain",
+        "text/csv",
+        "text/comma-separated-values",
+        "text/markdown",
+        "text/x-markdown",
+        "application/json",
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "image/heic",
+        "image/tiff",
+        "image/svg+xml",
+    )
 
     private val SELF_CHAT_PACKAGES: Set<String> = setOf(
         "ai.alphacompute.os.overlay",
@@ -96,11 +138,39 @@ object AssistantScreenshotCodec {
     )
     private val EDGE_LADDER: IntArray = intArrayOf(2048, 1600, 1280, 1024, 768)
     private val JPEG_QUALITY_LADDER: IntArray = intArrayOf(85, 72, 60)
-    private val SUPPORTED_IMAGE_MIMES: Set<String> = setOf("image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp")
-    private val IMAGE_EXT_REGEX = Regex("\\.(png|jpe?g|webp|heic|heif|bmp|gif|tiff?)$", RegexOption.IGNORE_CASE)
+    private val SUPPORTED_IMAGE_MIMES: Set<String> = setOf(
+        "image/jpeg",
+        "image/jpg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+    )
+    private val SUPPORTED_DOCUMENT_MIMES: Set<String> = setOf(
+        "application/pdf",
+        "text/plain",
+        "text/csv",
+        "text/markdown",
+        "application/json",
+    )
+    private val IMAGE_EXT_REGEX = Regex("\\.(png|jpe?g|webp|heic|heif|bmp|gif|tiff?|svg)$", RegexOption.IGNORE_CASE)
+    private val DOCUMENT_EXT_TO_MIME: Map<String, String> = mapOf(
+        "pdf" to "application/pdf",
+        "txt" to "text/plain",
+        "csv" to "text/csv",
+        "md" to "text/markdown",
+        "markdown" to "text/markdown",
+        "json" to "application/json",
+    )
 
     fun defaultPromptForAttachments(count: Int): String =
         if (count > 1) DEFAULT_MULTI_SCREENSHOT_PROMPT else DEFAULT_SINGLE_SCREENSHOT_PROMPT
+
+    fun defaultPromptForAttachments(attachments: List<AssistantScreenshotAttachment>): String {
+        if (attachments.isEmpty()) return DEFAULT_SINGLE_SCREENSHOT_PROMPT
+        val hasDocument = attachments.any { it.isDocument }
+        if (!hasDocument) return defaultPromptForAttachments(attachments.size)
+        return if (attachments.size > 1) DEFAULT_MULTI_FILE_PROMPT else DEFAULT_SINGLE_FILE_PROMPT
+    }
 
     fun isSelfScreenshotSource(sourcePackage: String?): Boolean {
         val clean = sourcePackage?.trim().orEmpty()
@@ -128,12 +198,41 @@ object AssistantScreenshotCodec {
             stripped.contains("screenshot", ignoreCase = true)
     }
 
+    fun resolveSupportedDocumentMime(mimeType: String?, displayNameOrUri: String?): String? {
+        val normalizedMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        when (normalizedMime) {
+            "application/pdf" -> return "application/pdf"
+            "text/plain" -> return "text/plain"
+            "text/csv", "text/comma-separated-values", "application/csv" -> return "text/csv"
+            "text/markdown", "text/x-markdown" -> return "text/markdown"
+            "application/json", "text/json" -> return "application/json"
+        }
+        if (normalizedMime.isNotEmpty() &&
+            normalizedMime != "application/octet-stream" &&
+            normalizedMime != "*/*"
+        ) {
+            return null
+        }
+        val cleanName = displayNameOrUri
+            ?.substringBefore('?')
+            ?.substringBefore('#')
+            ?.substringAfterLast('/')
+            ?.trim()
+            .orEmpty()
+        val ext = cleanName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return DOCUMENT_EXT_TO_MIME[ext]
+    }
+
+    fun isSupportedDocument(mimeType: String?, displayNameOrUri: String?): Boolean =
+        resolveSupportedDocumentMime(mimeType, displayNameOrUri) != null
+
     fun batchFits(
         existing: List<AssistantScreenshotAttachment>,
         candidate: AssistantScreenshotAttachment,
     ): Boolean {
         if (existing.size >= MAX_ATTACHMENTS) return false
-        if (candidate.base64Data.length > MAX_IMAGE_BASE64_CHARS) return false
+        val itemCap = if (candidate.isDocument) MAX_DOCUMENT_BASE64_CHARS else MAX_IMAGE_BASE64_CHARS
+        if (candidate.base64Data.length > itemCap) return false
         val total = existing.sumOf { it.base64Data.length } + candidate.base64Data.length
         return total <= MAX_BATCH_BASE64_CHARS
     }
@@ -182,18 +281,24 @@ object AssistantScreenshotCodec {
     }
 
     fun buildDataUrl(mimeType: String, base64: String): String {
-        val lower = mimeType.trim().lowercase(Locale.ROOT)
+        val lower = mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
         val normalized = when {
             lower == "image/jpg" -> "image/jpeg"
             lower in SUPPORTED_IMAGE_MIMES -> lower
+            lower in SUPPORTED_DOCUMENT_MIMES -> lower
             else -> "image/jpeg"
         }
         val cleanBase64 = base64.replace(Regex("\\s+"), "")
         return "data:$normalized;base64,$cleanBase64"
     }
 
-    fun sanitizeDisplayName(rawName: String?, fallbackIndex: Int = 1, ensureJpgExtension: Boolean = false): String {
-        val fallbackBase = if (fallbackIndex <= 1) "Screenshot" else "Screenshot $fallbackIndex"
+    fun sanitizeDisplayName(
+        rawName: String?,
+        fallbackIndex: Int = 1,
+        ensureJpgExtension: Boolean = false,
+        defaultStem: String = "Screenshot",
+    ): String {
+        val fallbackBase = if (fallbackIndex <= 1) defaultStem else "$defaultStem $fallbackIndex"
         val cleaned = rawName
             ?.substringAfterLast('/')
             ?.substringAfterLast('\\')
@@ -208,6 +313,139 @@ object AssistantScreenshotCodec {
         return "$stem.jpg"
     }
 
+    fun createDocumentAttachment(
+        bytes: ByteArray,
+        mimeType: String?,
+        rawDisplayName: String?,
+        sourceUri: String? = null,
+        fallbackIndex: Int = 1,
+        encodeBase64: (ByteArray) -> String = { java.util.Base64.getEncoder().encodeToString(it) },
+    ): AssistantScreenshotAttachment? {
+        if (bytes.isEmpty() || bytes.size > MAX_DOCUMENT_RAW_BYTES) return null
+        val resolvedMime = resolveSupportedDocumentMime(mimeType, rawDisplayName ?: sourceUri) ?: return null
+        val base64 = encodeBase64(bytes)
+        if (base64.isEmpty() || base64.length > MAX_DOCUMENT_BASE64_CHARS) return null
+        val name = sanitizeDisplayName(
+            rawName = rawDisplayName,
+            fallbackIndex = fallbackIndex,
+            ensureJpgExtension = false,
+            defaultStem = "Document",
+        )
+        return AssistantScreenshotAttachment(
+            id = "doc-${UUID.randomUUID().toString().take(8)}",
+            displayName = name,
+            mimeType = resolvedMime,
+            base64Data = base64,
+            dataUrl = buildDataUrl(resolvedMime, base64),
+            width = 0,
+            height = 0,
+            byteSize = bytes.size,
+            sourceUri = sourceUri,
+        )
+    }
+
+    fun encodeBitmap(
+        bitmap: Bitmap,
+        displayName: String = "Screenshot.jpg",
+        maxLongEdge: Int = MAX_LONG_EDGE_PX,
+        maxRawBytes: Int = MAX_ENCODED_RAW_BYTES,
+        sourceUri: String? = null,
+    ): AssistantScreenshotAttachment? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        val encoded = encodeBitmapAcrossEdges(bitmap, maxLongEdge, maxRawBytes) ?: return null
+        val base64 = Base64.encodeToString(encoded.bytes, Base64.NO_WRAP)
+        if (base64.length > MAX_IMAGE_BASE64_CHARS) return null
+        val resolvedName = sanitizeDisplayName(
+            rawName = displayName,
+            fallbackIndex = 1,
+            ensureJpgExtension = true,
+        )
+        return AssistantScreenshotAttachment(
+            id = "shot-${UUID.randomUUID().toString().take(8)}",
+            displayName = resolvedName,
+            mimeType = "image/jpeg",
+            base64Data = base64,
+            dataUrl = buildDataUrl("image/jpeg", base64),
+            width = encoded.width,
+            height = encoded.height,
+            byteSize = encoded.bytes.size,
+            sourceUri = sourceUri,
+        )
+    }
+
+    fun decodeAttachmentFromContentUri(
+        context: Context,
+        uri: Uri,
+        fallbackIndex: Int = 1,
+        suggestedDisplayName: String? = null,
+    ): AssistantScreenshotAttachment? {
+        val uriText = uri.toString()
+        if (!isAllowedAttachmentUri(uriText)) return null
+        val resolver = context.contentResolver
+        val resolvedMime = runCatching { resolver.getType(uri) }.getOrNull()
+        val metadata = queryOpenableMetadata(context, uri)
+        val candidateName = metadata.displayName?.takeIf { it.isNotBlank() } ?: suggestedDisplayName
+        val docMime = resolveSupportedDocumentMime(resolvedMime, candidateName ?: uriText)
+        return if (docMime != null && !isImageMimeOrUri(resolvedMime, null)) {
+            decodeDocumentFromContentUri(
+                context = context,
+                uri = uri,
+                resolvedMimeOverride = docMime,
+                fallbackIndex = fallbackIndex,
+                suggestedDisplayName = candidateName,
+            )
+        } else {
+            decodeFromContentUri(
+                context = context,
+                uri = uri,
+                fallbackIndex = fallbackIndex,
+                suggestedDisplayName = candidateName,
+            )
+        }
+    }
+
+    fun decodeDocumentFromContentUri(
+        context: Context,
+        uri: Uri,
+        resolvedMimeOverride: String? = null,
+        fallbackIndex: Int = 1,
+        suggestedDisplayName: String? = null,
+    ): AssistantScreenshotAttachment? {
+        val uriText = uri.toString()
+        if (!isAllowedAttachmentUri(uriText)) return null
+        val resolver = context.contentResolver
+        val metadata = queryOpenableMetadata(context, uri)
+        if (metadata.declaredSize > MAX_DOCUMENT_RAW_BYTES.toLong()) return null
+        val candidateName = metadata.displayName?.takeIf { it.isNotBlank() } ?: suggestedDisplayName
+        val rawMime = resolvedMimeOverride ?: runCatching { resolver.getType(uri) }.getOrNull()
+        val supportedMime = resolveSupportedDocumentMime(rawMime, candidateName ?: uriText) ?: return null
+
+        val bytes = runCatching {
+            resolver.openInputStream(uri)?.use { stream ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_DOCUMENT_RAW_BYTES) return null
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray()
+            }
+        }.getOrNull() ?: return null
+
+        return createDocumentAttachment(
+            bytes = bytes,
+            mimeType = supportedMime,
+            rawDisplayName = candidateName,
+            sourceUri = uriText,
+            fallbackIndex = fallbackIndex,
+            encodeBase64 = { Base64.encodeToString(it, Base64.NO_WRAP) },
+        )
+    }
+
     fun decodeFromContentUri(
         context: Context,
         uri: Uri,
@@ -220,25 +458,8 @@ object AssistantScreenshotCodec {
         if (!isAllowedAttachmentUri(uriText)) return null
         val resolver = context.contentResolver
 
-        var displayName: String? = null
-        var declaredSize: Long = -1L
-        runCatching {
-            resolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) declaredSize = cursor.getLong(sizeIdx)
-                }
-            }
-        }
-        if (declaredSize > MAX_SOURCE_FILE_BYTES) return null
+        val metadata = queryOpenableMetadata(context, uri)
+        if (metadata.declaredSize > MAX_SOURCE_FILE_BYTES) return null
 
         val orientation = runCatching {
             resolver.openInputStream(uri)?.use { stream ->
@@ -275,7 +496,7 @@ object AssistantScreenshotCodec {
             val base64 = Base64.encodeToString(encoded.bytes, Base64.NO_WRAP)
             if (base64.length > MAX_IMAGE_BASE64_CHARS) return null
             val resolvedName = sanitizeDisplayName(
-                rawName = displayName?.takeIf { it.isNotBlank() } ?: suggestedDisplayName,
+                rawName = metadata.displayName?.takeIf { it.isNotBlank() } ?: suggestedDisplayName,
                 fallbackIndex = fallbackIndex,
                 ensureJpgExtension = true,
             )
@@ -298,6 +519,39 @@ object AssistantScreenshotCodec {
                 sampled.recycle()
             }
         }
+    }
+
+    fun formatByteSize(bytes: Int): String {
+        if (bytes < 1024) return "$bytes B"
+        if (bytes < 1024 * 1024) return String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+
+    private data class OpenableMetadata(
+        val displayName: String? = null,
+        val declaredSize: Long = -1L,
+    )
+
+    private fun queryOpenableMetadata(context: Context, uri: Uri): OpenableMetadata {
+        var displayName: String? = null
+        var declaredSize = -1L
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) declaredSize = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        return OpenableMetadata(displayName = displayName, declaredSize = declaredSize)
     }
 
     private data class EncodedImage(
@@ -381,11 +635,86 @@ internal fun AssistantScreenshotStrip(
         contentPadding = PaddingValues(vertical = 2.dp),
     ) {
         items(attachments, key = { it.id }) { attachment ->
-            AssistantScreenshotChip(
-                attachment = attachment,
-                thumbnailSize = thumbnailSize,
-                onRemove = onRemove?.let { remove -> { remove(attachment.id) } },
+            if (attachment.isDocument) {
+                AssistantDocumentChip(
+                    attachment = attachment,
+                    onRemove = onRemove?.let { remove -> { remove(attachment.id) } },
+                )
+            } else {
+                AssistantScreenshotChip(
+                    attachment = attachment,
+                    thumbnailSize = thumbnailSize,
+                    onRemove = onRemove?.let { remove -> { remove(attachment.id) } },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantDocumentChip(
+    attachment: AssistantScreenshotAttachment,
+    onRemove: (() -> Unit)?,
+) {
+    val isPdf = attachment.mimeType.equals("application/pdf", ignoreCase = true)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
+        ),
+        modifier = Modifier
+            .height(54.dp)
+            .widthIn(min = 128.dp, max = 216.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = if (onRemove != null) 6.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (isPdf) Icons.Outlined.PictureAsPdf else Icons.Outlined.Description,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
             )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = attachment.displayName,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = AssistantScreenshotCodec.formatByteSize(attachment.byteSize),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            if (onRemove != null) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .semantics { contentDescription = "Remove ${attachment.displayName}" }
+                        .clickable(role = Role.Button, onClick = onRemove),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
         }
     }
 }
