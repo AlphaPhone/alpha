@@ -642,7 +642,7 @@ public final class AlphaOverlayChatClientVoiceTest {
 
             assertEquals(1, peer.leasePosts.size());
             JSONObject approval = peer.leasePosts.get(0);
-            assertEquals(Set.of("packageName", "requestedAt", "maxOps", "durationMs"), approval.keySet());
+            assertEquals(4, approval.length());
             assertEquals(PhoneUsePeer.TARGET, approval.getString("packageName"));
             assertTrue(approval.get("requestedAt") instanceof Number);
             assertEquals(currentAt, approval.getLong("requestedAt"));
