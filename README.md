@@ -33,8 +33,12 @@ on the resident compatibility branch completed `pnpm eliza`, then
 `pnpm --filter @repo/agent build` stopped in `LoadPlugins` with
 `ModuleRefused` for the assembled route list. That revision declares four
 Inbox parameter routes with `:id`. The resident accepts `{id}` in route
-segments. The pin stays at `32593d70b1b8` here while the newer bundle is
-qualified.
+segments. Eliza candidate `9b9b860e25c3` fixes those routes. With that
+candidate, Alpha compatibility checkout `8da14b7c529d` built and booted
+the production agent, registered Inbox and Alpha's app routes, and served
+the route inventory. The shipping pin remains `32593d70b1b8` while the
+fix is outside Eliza's released `develop` ancestry.
+[Eliza Inbox repair](https://github.com/elizaOS/eliza/commit/9b9b860e25c3be9ac8fb5b9a1af77c9c414e54bc)
 
 ## Setup and checks
 
