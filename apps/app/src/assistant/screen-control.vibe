@@ -397,6 +397,18 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       const confirmed = tryPromise(() => receipt) catch () => undefined
       if (confirmed === false) return refused
       if (confirmed === undefined) return undefined
+      if (typeof confirmed !== "function") {
+        if (view !== "camera") return undefined
+        for (let check = 0; check < 50; check += 1) {
+          const after = try conversation.get()
+          const shown = viewNamed(after.context.showing)
+          if (after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping
+            || (shown !== view && shown !== confirmed.destination)) return undefined
+          if (shown === confirmed.destination && (Effect.try(confirmed.confirmed) catch () => false)) return { kind: "applied" } as const
+          try sleep(Duration.millis(settleMillis))
+        }
+        return undefined
+      }
       try sleep(Duration.millis(settleMillis))
       const after = try conversation.get()
       if (viewNamed(after.context.showing) !== view || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined

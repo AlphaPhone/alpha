@@ -867,6 +867,8 @@ pure val fair_recordingEnded = "weak"
 
 ### The last capture opens in Photos
 
+In the launcher, Ask Alpha can press the mounted **Open last photo** or **Open last video** control for the Camera visit and saved capture it saw. The same owner action opens that capture in Photos. The turn confirms the action once Photos draws the matching decoded still or video while the request is live. An older tile, a different capture, or a Photos page without that media cannot confirm the action.
+
 ```quint
 pure def canOpenLast(s: Camera, by: Actor): bool = by == Owner and s.showing and s.last != 0 and not(recording(s))
 

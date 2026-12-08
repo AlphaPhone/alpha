@@ -252,6 +252,87 @@ describe("Browser hit-test", () => {
     expect(world.camera.savedVideos).toHaveLength(1);
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it.each(["photo", "video"] as const)('Opens Camera %s in Photos (spec/app/camera/index.md, "The last capture opens in Photos")', async (kind) => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    holdHomeRole(world);
+    world.camera.galleryVolume = "external_primary";
+    const label = `Open last ${kind}`;
+    const review = textReview(world.notes.owner, "open-last-camera-capture", { type: "screen_press", label });
+    world.telephony.textReview = review;
+    world.ask.metadata = [];
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Camera", "view:Photos"));
+    const cameraRuntime = camera.runtime(alpha);
+    const asking = assistant.runtime(alpha);
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Camera" })));
+    await until(alpha, cameraRuntime, Camera, (state) => state.phase === "Ready");
+    await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Camera");
+
+    const image = world.photos.rows.find(({ name }) => name === "Camera.jpg")?.image;
+    if (!image) throw new Error("The captured JPEG fixture is unavailable");
+    const clip = new URL("./fakes/img/clip.webm", import.meta.url).href;
+    const name = kind === "photo" ? "Last Camera fixture.jpg" : "Last Camera fixture.mp4";
+    if (kind === "photo") {
+      await page.getByRole("button", { name: "Take photo", exact: true }).click();
+      world.photos.rows.unshift({ id: "m:external_primary:i:1", name, owned: true, kind: "image", image,
+        width: 1280, height: 720, size: 10_000, date: 1795401800000, revision: "last-camera-fixture" });
+    } else {
+      await page.getByRole("radio", { name: "Video mode", exact: true }).click();
+      await until(alpha, cameraRuntime, Camera, (state) => state.mode === "Video");
+      await page.getByRole("button", { name: "Start recording", exact: true }).click();
+      await until(alpha, cameraRuntime, Camera, (state) => state.film.stage === "Running");
+      await page.getByRole("button", { name: "Stop recording", exact: true }).click();
+      await until(alpha, cameraRuntime, Camera, (state) => state.film.stage === "Saved");
+      const recording = world.photos.rows.find(({ id }) => id === "m:external_primary:v:1");
+      if (recording === undefined) throw new Error("The saved video fixture is unavailable");
+      Object.assign(recording, { name, path: clip });
+    }
+    await expect.element(page.getByRole("button", { name: label, exact: true })).toBeVisible();
+
+    const read = Promise.withResolvers<void>();
+    world.photos.readGate = read.promise;
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    try {
+      await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+      await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+      world.ask.nextReplyChunks = ["Opening the Camera capture."];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await until(alpha, alpha.runtime, Shell, (shell) => shell.trail.at(-1) === "Photos");
+      await later(alpha, 400);
+      expect(review.receipts).toEqual([]);
+      expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { view: "camera", controls: expect.arrayContaining([
+        expect.objectContaining({ label, role: "button" }) as unknown,
+      ]) as unknown } });
+      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toContain(name);
+    } finally {
+      read.resolve();
+    }
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "open-last-camera-capture", outcome: "applied" }) as unknown]);
+    const viewer = document.querySelector("[data-alpha-view='Photos'] [data-alpha-subview='photos-viewer']");
+    const draw = viewer?.querySelector(kind === "photo" ? "[data-alpha-photo-frame] img" : "video");
+    if (draw instanceof HTMLImageElement && kind === "photo") {
+      expect(draw.alt).toBe(name);
+      expect(draw.currentSrc).toBe(image);
+      expect(draw.naturalWidth).toBeGreaterThan(0);
+    } else if (draw instanceof HTMLVideoElement && kind === "video") {
+      expect(draw.currentSrc).toBe(clip);
+      expect(draw.videoWidth).toBeGreaterThan(0);
+    } else {
+      throw new Error("Photos did not draw the matching Camera media");
+    }
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    const back = page.getByRole("button", { name: "Back to Camera", exact: true });
+    await expect.element(back).toBeVisible();
+    await back.click();
+    await expect.element(page.getByRole("button", { name: label, exact: true })).toBeVisible();
+    expect(world.photos.promptCount).toBe(0);
+  }, 30_000);
+
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Pressing Ask Alpha inside the top layer keeps it open, and pressing the separate dock closes a top layer that leaves Ask Alpha usable"
   it('Asks inside the alarm draft (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
     await page.viewport(390, 844);

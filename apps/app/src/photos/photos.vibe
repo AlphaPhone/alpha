@@ -698,6 +698,7 @@ const lifecycle = started(effect {
 const handoff = started(effect {
   const photos = try Library.Machine
   const viewer = try Viewer.Machine
+  const media = try OpenedPhoto
   const port = try PhotosPort
   const cache = try Catalog
   try Stream.runForEach(photos.changes, effect (state) => {
@@ -713,7 +714,20 @@ const handoff = started(effect {
       return row?.kind === "phone" && row.item.owned === true && row.item.id === capture.ownedId
     })
     const photo = exact ?? owned
-    if (photo !== undefined) try ignore(viewer.send({ type: "openItem", photo, listed: true, secure: state.secure, only: state.only, reviewing: false, origin: "CameraCapture" }, From.owner))
+    if (photo === undefined) return
+    const accepted = try exit(viewer.send({ type: "openItem", photo, listed: true, secure: state.secure, only: state.only, reviewing: false, origin: "CameraCapture" }, From.owner))
+    const report = capture.opened
+    if (report === undefined || !Exit.isSuccess(accepted)) return
+    const ticket = accepted.value.state.read.ticket
+    const id = rows.get(photo)?.item.id
+    try sync(() => report(() => effect {
+      const shown = try viewer.get()
+      const current = try media.current()
+      if (!shown.visible || shown.secure || shown.origin !== "CameraCapture" || shown.openedBy !== "Owner" || shown.gone
+        || shown.info || shown.editing || shown.cropping || shown.open !== photo || shown.read.ticket !== ticket || shown.read.status !== "Loaded"
+        || current.photo !== photo || !current.uri || id === undefined || (current.item ?? current.browser?.item)?.id !== id) return undefined
+      return { kind: shown.kind, uri: current.uri }
+    }))
   })
 }, "Camera photo handoff")
 

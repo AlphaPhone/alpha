@@ -832,9 +832,12 @@ import { type BrowserAlbum, type BrowserCapture, type BrowserEditReceipt, type B
 export { latestBrowserCapture, saveBrowserCapture, isBrowserEdit, canReplaceBrowserEdit }
 export type { BrowserAlbum, BrowserCapture, BrowserSource }
 
+export type CameraCaptureReadback = () => ({ readonly kind: "Still" | "Clip"; readonly uri: string } | undefined)!!
+
 export interface PhotoHandoff {
   readonly libraryId: string | undefined
   readonly ownedId: string | undefined
+  readonly opened?: (readback: CameraCaptureReadback) => void
 }
 
 /** The phone's permitted library and its reviewed read surface, or the captures saved in this browser. */
@@ -852,6 +855,7 @@ export service PhotosPort {
   hasHandoff(): boolean!!
   peekHandoff(): (PhotoHandoff | undefined)!!
   takeHandoff(): (PhotoHandoff | undefined)!!
+  discardHandoff(capture: PhotoHandoff): void!!
 }
 
 export error PhotosFailed { cause: unknown }
@@ -863,6 +867,7 @@ function entry() {
     hasHandoff: () => sync(() => next !== undefined),
     peekHandoff: () => sync(() => next),
     takeHandoff: () => sync(() => { const known = next; next = undefined; return known }),
+    discardHandoff: (capture: PhotoHandoff) => sync(() => { if (next === capture) next = undefined }),
   }
 }
 
