@@ -118,6 +118,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         default void onVoicePlaybackState(boolean speaking) {}
         default void onVoicePausedChanged(boolean paused) {}
         default void onVoicePartialTranscript(String partial) {}
+        default void onVoiceTranscript(String transcript) {}
         default void onVoiceLevelChanged(float normalizedLevel) {}
         void onLeaseRequested(String packageName, String appLabel);
         void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps);

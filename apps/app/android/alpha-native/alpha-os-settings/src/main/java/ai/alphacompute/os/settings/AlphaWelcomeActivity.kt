@@ -198,7 +198,9 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onSaveVoiceKey = viewModel::saveByokVoiceKey,
                     onRemoveVoiceKey = viewModel::removeByokVoiceKey,
                     onDownloadLocalModel = viewModel::downloadLocalAiModel,
-                    onDismissMeteredPrompt = viewModel::dismissMeteredDownloadPrompt,
+                    onDismissMeteredPrompt = {
+                        osState.localAi.meteredPrompt?.let(viewModel::dismissMeteredDownloadPrompt)
+                    },
                     onCancelLocalDownload = viewModel::cancelLocalAiDownload,
                     onActivateLocalModel = { modelId ->
                         viewModel.setLocalAiMode(LocalAiMode.LOCAL, modelId)
@@ -1047,8 +1049,9 @@ private fun LocalAiOobeSetupBody(
     onRefresh: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (!localAiState.meteredPromptModelId.isNullOrBlank()) {
-            val pendingId = localAiState.meteredPromptModelId.orEmpty()
+        val meteredPrompt = localAiState.meteredPrompt
+        if (meteredPrompt != null) {
+            val pendingId = meteredPrompt.modelId
             Text(
                 text = "Cellular network detected. Download model over cellular data?",
                 style = MaterialTheme.typography.bodySmall,
