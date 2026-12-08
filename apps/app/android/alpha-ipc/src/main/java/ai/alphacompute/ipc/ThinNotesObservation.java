@@ -462,8 +462,10 @@ public final class ThinNotesObservation {
             boolean digestDraft = "workflows-digest-draft".equals(layer);
             if (fileFilter && !files) return null;
             if (fileOptions && (!files || !APP_ACTION.equals(profile.carrier()))) return null;
-            if ((fileTrash || fileSelection || fileSelectedDetails || fileDestinationTitle != null) && (!files || !APP_ACTION.equals(profile.carrier())
+            if ((fileTrash || fileSelection || fileSelectedDetails) && (!files || !APP_ACTION.equals(profile.carrier())
                 || controls.length() < 1 || controls.length() > filesControlLimit)) return null;
+            if (fileDestinationTitle != null && (!files || !APP_ACTION.equals(profile.carrier())
+                || controls.length() < 1 || controls.length() > 2)) return null;
             if ((fileTrashCancel || fileShare) && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (fileDestinationFolderDraft && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 2)) return null;
             if ((scannerTitle != null || fileSearchableReview || fileScanCorrection) && (!files || !APP_ACTION.equals(profile.carrier())
@@ -806,7 +808,9 @@ public final class ThinNotesObservation {
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (files && "Select".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
-                    || (fileDestinationTitle != null && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
+                    || ((fileDestinationTitle != null || files && "Parent folder".equals(label))
+                        && (fileDestinationTitle == null || id == null || disabled || consequence != null
+                            || !"button".equals(role) || !("Cancel".equals(label) || "Parent folder".equals(label))))
                     || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (photoSections && !(photoTools || photoTab || clearPhotoFilter))
                     || (photoLibrary && !(photoTools || clearPhotoFilter))
@@ -908,6 +912,7 @@ public final class ThinNotesObservation {
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
                 allowed.add(new Control(id, role, label, consequence, disabled));
             }
+            if (fileDestinationTitle != null && !labels.contains("press Cancel")) return null;
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
             if (fileScanCorrection && (allowed.stream().noneMatch(control -> "Cancel correction".equals(control.label()))

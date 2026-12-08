@@ -73,10 +73,14 @@ pure def alwaysAnUnreadFolderShowsNothing(d: Sheet): bool =
 
 ### The destination is the folder showing, as it was last read, with the folders above it and the names in it
 
-When the owner opens Copy to or Move to in standalone Files and its destination
-folder has loaded, Ask Alpha can describe the open sheet and press its visible Cancel.
-The receipt waits for the same source folder and selection to reappear.
-The offer carries only Cancel, with no folder names or operation confirmation.
+On the owner-opened Copy to or Move to sheet, Ask Alpha can describe the
+current sheet and press Cancel or the available Parent folder button in
+Launcher and standalone Files. Parent folder shows one level up in the
+same sheet and keeps the selection. Its receipt waits for the reading
+of that folder to finish and appear, or for the volumes to appear at the
+top. Cancel waits for the same source folder and selection to reappear.
+The offer keeps folder names, paths and storage operation confirmations
+private.
 
 ```quint
 pure def ready(d: Sheet): bool = d.open and d.trail.length() > 0 and d.reading.status == R::Loaded
