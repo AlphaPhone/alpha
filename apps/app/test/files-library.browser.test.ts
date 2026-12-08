@@ -505,6 +505,18 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
   }
 });
 
+async function openFilesSurface(world: ReturnType<typeof scene>, standalone: boolean) {
+  const { alpha } = standalone
+    ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
+    : await open(world, only("home", "assistant", "notice", "view:Files"));
+  if (!standalone) {
+    await coverLifted(alpha);
+    await setAskFirst(alpha, false);
+    await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Files" })));
+  }
+  return alpha;
+}
+
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/scan.md, "Story: Leave the scan and come back"
 it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files tools in %s (spec/app/files/scan.md, "Story: Arrange the pages")', async (surface) => {
   await page.viewport(390, 844);
@@ -519,15 +531,8 @@ it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files to
   const start = textReview(world.notes.owner, "open-files-scanner", { type: "screen_press", label: "Scan document" });
   const close = textReview(world.notes.owner, "close-files-scanner", { type: "screen_press", label: "Close document" });
   world.telephony.textReview = start;
-  const { alpha } = standalone
-    ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
-    : await open(world, only("home", "assistant", "notice", "view:Files"));
+  const alpha = await openFilesSurface(world, standalone);
   try {
-    if (!standalone) {
-      await coverLifted(alpha);
-      await setAskFirst(alpha, false);
-      await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
-    }
     const tools = page.getByRole("button", { name: "Files tools", exact: true });
     await expect.element(tools).toBeVisible();
     const originalTools = tools.element();
@@ -561,7 +566,7 @@ it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files to
       await expect.element(page.getByRole("menuitem", { name: "Scan document", exact: true })).toBeVisible();
       await expect.poll(offer).toMatchObject({ layer: "files-options", controls: expect.arrayContaining([
         expect.objectContaining({ label: "Scan document", role: "button" }),
-      ]) });
+      ]) as unknown });
       await press("Scan document");
     } else {
       await tools.click();
@@ -569,7 +574,7 @@ it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files to
       await deviceReceipts(alpha, start).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-files-scanner" })]);
       expect(metadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Files tools", controls: expect.arrayContaining([
         expect.objectContaining({ label: "Scan document", role: "button" }),
-      ]) } });
+      ]) as unknown } });
     }
     const scanner = page.getByRole("dialog", { name: "Scan document", exact: true });
     await expect.element(scanner).toBeVisible();
@@ -578,7 +583,7 @@ it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files to
     let pastClose: string | undefined;
     if (standalone) {
       expect(offer()).toMatchObject({ layer: "files-scan-document", controls: [
-        { label: "Close document", role: "button", id: expect.any(String) },
+        { label: "Close document", role: "button", id: expect.any(String) as unknown },
       ] });
       pastClose = await press("Close document");
     } else {
@@ -638,15 +643,8 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
   const closeLinks = textReview(world.notes.owner, "close-scanned-links", { type: "screen_press", label: "Close links" });
   const recognizePage = textReview(world.notes.owner, "read-exact-scan-page", { type: "screen_press", label: "Read text on page 2" });
   world.telephony.textReview = start;
-  const { alpha } = standalone
-    ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
-    : await open(world, only("home", "assistant", "notice", "view:Files"));
+  const alpha = await openFilesSurface(world, standalone);
   try {
-    if (!standalone) {
-      await coverLifted(alpha);
-      await setAskFirst(alpha, false);
-      await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
-    }
     const files = page.getByRole("button", { name: "Files tools", exact: true });
     await files.click();
     await page.getByRole("menuitem", { name: "Scan document", exact: true }).click();
@@ -697,7 +695,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
       await deviceReceipts(alpha, openEdges).toEqual([expect.objectContaining({ outcome: "applied", operationId: "correct-scanned-page" })]);
       expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
         expect.objectContaining({ label: "Correct page 1", role: "button" }),
-      ]) } });
+      ]) as unknown } });
       expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Document page|Private|Retake|Replace|Remove page/u);
     }
     await expect.element(edges).toBeVisible();
@@ -706,8 +704,8 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
     if (standalone) {
       const initial = nativeOffer();
       expect(initial).toMatchObject({ layer: "files-scan-correction", controls: [
-        { role: "button", label: "Rotate 0°", id: expect.any(String) },
-        { role: "button", label: "Cancel correction", id: expect.any(String) },
+        { role: "button", label: "Rotate 0°", id: expect.any(String) as unknown },
+        { role: "button", label: "Cancel correction", id: expect.any(String) as unknown },
       ] });
       await edges.getByRole("button", { name: "Rotate 0°", exact: true }).click();
       await expect.element(edges.getByRole("button", { name: "Rotate 90°", exact: true })).toBeVisible();
@@ -771,7 +769,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
     await expect.element(links.getByRole("button", { name: privateLink, exact: true })).toBeVisible();
     if (standalone) {
       const observed = nativeOffer();
-      expect(observed).toMatchObject({ layer: "files-scan-links", controls: [{ role: "button", label: "Close links", id: expect.any(String) }] });
+      expect(observed).toMatchObject({ layer: "files-scan-links", controls: [{ role: "button", label: "Close links", id: expect.any(String) as unknown }] });
       expect(JSON.stringify(observed)).not.toContain(privateLink);
       const previous = observed?.controls[0]?.id;
       await nativePress("Close links");
@@ -800,7 +798,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
       await deviceReceipts(alpha, start).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-searchable-pdf" })]);
       expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
         expect.objectContaining({ label: "Searchable PDF", role: "button" }),
-      ]) } });
+      ]) as unknown } });
       expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private|Save PDF|Resume draft|Document page/u);
     }
     const dialog = page.getByRole("dialog", { name: "Review text", exact: true });
@@ -883,7 +881,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
       const metadata = world.ask.metadata?.at(-1);
       expect(metadata).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
         expect.objectContaining({ role: "button", label: read }),
-      ]) } });
+      ]) as unknown } });
       expect(JSON.stringify(metadata)).not.toMatch(/Document page|Private|blob:/u);
     }
     expect(otherPage.element().closest("li")).toBe(otherRow);

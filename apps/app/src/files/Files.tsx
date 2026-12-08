@@ -820,9 +820,9 @@ export function Files({ runtime, alpha }: FilesProps) {
   const scan = useScan(runtime);
   const previewing = usePreview(runtime, previewCovers).state;
   const [filtering, setFiltering] = useState(false);
-  const scanReturn = useRef<ScanLibraryReturn | undefined>(undefined);
+  const scanReturnRef = useRef<ScanLibraryReturn | undefined>(undefined);
   const firstBack = <AppBack alpha={alpha} firstPage />;
-  const scanner = <Scan runtime={runtime} alpha={alpha} returnToFiles={scanReturn} />;
+  const scanner = <Scan runtime={runtime} alpha={alpha} returnToFiles={scanReturnRef} />;
   const frame = cn("relative flex min-h-0 flex-1 flex-col", launcherTop);
   const header = (title: string) => <AppHeader title={title} className={launcherFirstHeader} leading={firstBack} />;
   if (cause) return <div className={frame}>{header("Files")}<Alert variant="destructive" className="m-4">Couldn't open Files</Alert></div>;
@@ -845,8 +845,96 @@ export function Files({ runtime, alpha }: FilesProps) {
       bindBack={backVisit === undefined ? undefined : (ticket) => bindTrash(backVisit, { kind: "return", ticket })} />{scanner}</>;
   }
   return <FilesBrowser runtime={runtime} alpha={alpha} state={state} shown={shown} scan={scan} previewing={previewing}
-    filtering={filtering} setFiltering={setFiltering} firstBack={firstBack} scanner={scanner} scanReturn={scanReturn} frame={frame}
+    filtering={filtering} setFiltering={setFiltering} firstBack={firstBack} scanner={scanner} scanReturn={scanReturnRef} frame={frame}
     can={can} send={send} owner={owner} tell={tell} bindTrash={bindTrash} />;
+}
+
+function createFilesScanEntry({ runtime, state, libraryRef, toolsRef, scanReturn, scanSourceVisit, scanReadTicket }: {
+  readonly runtime: FilesProps["runtime"];
+  readonly state: FilesState;
+  readonly libraryRef: RefObject<HTMLDivElement | null>;
+  readonly toolsRef: RefObject<HTMLButtonElement | null>;
+  readonly scanReturn: RefObject<ScanLibraryReturn | undefined>;
+  readonly scanSourceVisit: string | undefined;
+  readonly scanReadTicket: number | undefined;
+}) {
+  const readScanner = () => runtime.runSync(Effect.flatMap(ScannerMachine, (model) => model.get()));
+  const atFilesTop = (latest: FilesState) => browse(latest) === "AtTop"
+    && showing(runtime.runSync(Effect.flatMap(Shell, (shell) => shell.get())), "Files");
+  const captureScanEntry = (item: HTMLElement) => {
+    const library = libraryRef.current;
+    if (!library || scanSourceVisit === undefined || scanReadTicket === undefined) return undefined;
+    const menu = filesOptionsMenu(item, library, toolsRef.current);
+    if (!menu || library.dataset.alphaFilesNavigation !== scanSourceVisit) return undefined;
+    const storageTicket = state.storage.ticket;
+    const current = () => {
+      const latest = readFilesState(runtime);
+      return libraryRef.current === library && library.isConnected && atFilesTop(latest)
+        && settledLibrary(latest) && libraryVisit(latest) === scanSourceVisit && latest.storage.ticket === storageTicket;
+    };
+    const accepts = (latest: Scanner) => current() && canStartScanner(latest, "Owner") && latest.keeping.loading.ticket === scanReadTicket;
+    if (!accepts(readScanner())) return undefined;
+    const ticket = scanReadTicket + 1;
+    const back: ScanLibraryReturn = {
+      ticket, library, current,
+      arrived: (anchor) => anchor === library && current() && library.dataset.alphaFilesNavigation === scanSourceVisit,
+    };
+    const arrived = (anchor: Element) => {
+      const latest = readScanner();
+      return current() && !menu.isConnected && latest.open && latest.origin === "Document" && latest.keeping.loading.ticket === ticket
+        && anchor.matches(`[role="dialog"][data-alpha-thin-layer="${scanDocumentLayer}"][data-alpha-scan-ticket="${ticket}"]`);
+    };
+    return { accepts, arrived, back };
+  };
+  const bindScanEntry: RefCallback<HTMLDivElement> = (element) => element === null ? undefined
+    : thinScreenDestination(element, () => captureScanEntry(element)?.arrived, `${scanSourceVisit}:${scanReadTicket}`, "read");
+  const openScanner = (target: EventTarget | null) => {
+    const item = target instanceof HTMLElement ? target : undefined;
+    const source = item === undefined ? undefined : captureScanEntry(item);
+    if (scanSourceVisit !== undefined && source === undefined) {
+      if (item !== undefined) reportScreenPress(item, Promise.resolve(false));
+      return;
+    }
+    scanReturn.current = source?.back;
+    const answer = runtime.runPromise(startScan(source?.accepts ?? (() => atFilesTop(readFilesState(runtime)))));
+    if (item !== undefined && source !== undefined) reportScreenPress(item, answer.then((accepted) => accepted ? () => {
+      const shown = seeScreen(item.ownerDocument);
+      return shown?.root !== undefined && source.arrived(shown.root);
+    } : false));
+  };
+  return { bindScanEntry, openScanner };
+}
+
+function createFilesDetailsBindings({ runtime, state, owner, libraryRef, selectedDetailsRef, filterVisit, detailsEvent, openDetailsVisit, closeDetailsVisit }: {
+  readonly runtime: FilesProps["runtime"];
+  readonly state: FilesState;
+  readonly owner: <E extends Parameters<ReturnType<typeof useMachine>["can"]>[0]>(event: E) => boolean;
+  readonly libraryRef: RefObject<HTMLDivElement | null>;
+  readonly selectedDetailsRef: RefObject<HTMLDivElement | null>;
+  readonly filterVisit: string;
+  readonly detailsEvent: { readonly type: "showDetails"; readonly target: number } | undefined;
+  readonly openDetailsVisit: string | undefined;
+  readonly closeDetailsVisit: string | undefined;
+}) {
+  const bindOpenDetails: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || openDetailsVisit === undefined) return;
+    return thinScreenDestination(button, () => captureFilesSelectedDetails({ button, operation: "open", visit: openDetailsVisit, libraryRef, selectedDetailsRef, runtime, state, filterVisit, detailsEvent })?.arrived, state.picked);
+  };
+  const bindCloseDetails: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || closeDetailsVisit === undefined) return;
+    return thinScreenDestination(button, () => captureFilesSelectedDetails({ button, operation: "close", visit: closeDetailsVisit, libraryRef, selectedDetailsRef, runtime, state, filterVisit, detailsEvent })?.arrived, state.picked);
+  };
+  const closeDetails = (button?: HTMLButtonElement) => {
+    if (!owner(closeDetailsEvent)) return;
+    const press = button && closeDetailsVisit !== undefined
+      ? captureFilesSelectedDetails({ button, operation: "close", visit: closeDetailsVisit, libraryRef, selectedDetailsRef, runtime, state, filterVisit, detailsEvent }) : undefined;
+    if (button && closeDetailsVisit !== undefined && press === undefined) { reportScreenPress(button, Promise.resolve(false)); return; }
+    const answer = runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(closeDetailsEvent, From.owner, press?.current)));
+    if (button && press) reportScreenPress(button, answer.then((exit) => Exit.isSuccess(exit)
+      ? () => seeScreen(button.ownerDocument)?.root?.contains(press.library) === true && press.arrived(press.library)
+      : false));
+  };
+  return { bindOpenDetails, bindCloseDetails, closeDetails };
 }
 
 function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGroups, CategoryIcon, category, grid, sorted, marks, selecting, day, can, send, hold, owner, tell }: {
@@ -1025,50 +1113,9 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const allSelectedLayer = state.items.length === 1 ? singleSelectionLayer : "files-selection";
   const destinationLayer = destinationLayers[destination];
   const returnVisit = ordinaryFolder ? destinationReturnVisit(state) : undefined;
-  const readScanner = () => runtime.runSync(Effect.flatMap(ScannerMachine, (model) => model.get()));
-  const atFilesTop = (latest: FilesState) => browse(latest) === "AtTop"
-    && showing(runtime.runSync(Effect.flatMap(Shell, (shell) => shell.get())), "Files");
-  const captureScanEntry = (item: HTMLElement) => {
-    const library = libraryRef.current;
-    if (!library || scanSourceVisit === undefined || scanReadTicket === undefined) return undefined;
-    const menu = filesOptionsMenu(item, library, toolsRef.current);
-    if (!menu || library.dataset.alphaFilesNavigation !== scanSourceVisit) return undefined;
-    const storageTicket = state.storage.ticket;
-    const current = () => {
-      const latest = readFilesState(runtime);
-      return libraryRef.current === library && library.isConnected && atFilesTop(latest)
-        && settledLibrary(latest) && libraryVisit(latest) === scanSourceVisit && latest.storage.ticket === storageTicket;
-    };
-    const accepts = (latest: Scanner) => current() && canStartScanner(latest, "Owner") && latest.keeping.loading.ticket === scanReadTicket;
-    if (!accepts(readScanner())) return undefined;
-    const ticket = scanReadTicket + 1;
-    const back: ScanLibraryReturn = {
-      ticket, library, current,
-      arrived: (anchor) => anchor === library && current() && library.dataset.alphaFilesNavigation === scanSourceVisit,
-    };
-    const arrived = (anchor: Element) => {
-      const latest = readScanner();
-      return current() && !menu.isConnected && latest.open && latest.origin === "Document" && latest.keeping.loading.ticket === ticket
-        && anchor.matches(`[role="dialog"][data-alpha-thin-layer="${scanDocumentLayer}"][data-alpha-scan-ticket="${ticket}"]`);
-    };
-    return { accepts, arrived, back };
-  };
-  const bindScanEntry: RefCallback<HTMLDivElement> = (element) => element === null ? undefined
-    : thinScreenDestination(element, () => captureScanEntry(element)?.arrived, `${scanSourceVisit}:${scanReadTicket}`, "read");
-  const openScanner = (target: EventTarget | null) => {
-    const item = target instanceof HTMLElement ? target : undefined;
-    const source = item === undefined ? undefined : captureScanEntry(item);
-    if (scanSourceVisit !== undefined && source === undefined) {
-      if (item !== undefined) reportScreenPress(item, Promise.resolve(false));
-      return;
-    }
-    scanReturn.current = source?.back;
-    const answer = runtime.runPromise(startScan(source?.accepts ?? (() => atFilesTop(readFilesState(runtime)))));
-    if (item !== undefined && source !== undefined) reportScreenPress(item, answer.then((accepted) => accepted ? () => {
-      const shown = seeScreen(item.ownerDocument);
-      return shown?.root !== undefined && source.arrived(shown.root);
-    } : false));
-  };
+  const { bindScanEntry, openScanner } = createFilesScanEntry({
+    runtime, state, libraryRef, toolsRef, scanReturn, scanSourceVisit, scanReadTicket,
+  });
   const bindStartSelection: RefCallback<HTMLDivElement> = (item) => bindFilesStartSelection({ item, libraryRef, toolsRef, runtime, state, navigationVisit, chooseVisit, firstListed });
   const bindCancelSelection: RefCallback<HTMLButtonElement> = (element) => bindFilesCancelSelection({ element, libraryRef, runtime, state, cancelSelectionVisit, emptySelectionVisit, selectionLayer, filterVisit });
   const bindSelectAll: RefCallback<HTMLButtonElement> = (button) => bindFilesSelectAll({ button, libraryRef, runtime, state, selectAllVisit, emptySelectionVisit, selectionLayer });
@@ -1102,24 +1149,9 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const canDetails = detailsEvent !== undefined && owner(detailsEvent);
   const openDetailsVisit = canDetails ? selectionVisit : undefined;
   const closeDetailsVisit = ordinaryFolder ? selectedDetailsVisit(state) : undefined;
-  const bindOpenDetails: RefCallback<HTMLButtonElement> = (button) => {
-    if (!button || openDetailsVisit === undefined) return;
-    return thinScreenDestination(button, () => captureFilesSelectedDetails({ button, operation: "open", visit: openDetailsVisit, libraryRef, selectedDetailsRef, runtime, state, filterVisit, detailsEvent })?.arrived, state.picked);
-  };
-  const bindCloseDetails: RefCallback<HTMLButtonElement> = (button) => {
-    if (!button || closeDetailsVisit === undefined) return;
-    return thinScreenDestination(button, () => captureFilesSelectedDetails({ button, operation: "close", visit: closeDetailsVisit, libraryRef, selectedDetailsRef, runtime, state, filterVisit, detailsEvent })?.arrived, state.picked);
-  };
-  const closeDetails = (button?: HTMLButtonElement) => {
-    if (!owner(closeDetailsEvent)) return;
-    const press = button && closeDetailsVisit !== undefined
-      ? captureFilesSelectedDetails({ button, operation: "close", visit: closeDetailsVisit, libraryRef, selectedDetailsRef, runtime, state, filterVisit, detailsEvent }) : undefined;
-    if (button && closeDetailsVisit !== undefined && press === undefined) { reportScreenPress(button, Promise.resolve(false)); return; }
-    const answer = runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(closeDetailsEvent, From.owner, press?.current)));
-    if (button && press) reportScreenPress(button, answer.then((exit) => Exit.isSuccess(exit)
-      ? () => seeScreen(button.ownerDocument)?.root?.contains(press.library) === true && press.arrived(press.library)
-      : false));
-  };
+  const { bindOpenDetails, bindCloseDetails, closeDetails } = createFilesDetailsBindings({
+    runtime, state, owner, libraryRef, selectedDetailsRef, filterVisit, detailsEvent, openDetailsVisit, closeDetailsVisit,
+  });
   return (
     <section aria-label="Files" className={frame}>
       <div key={atTop ? "top" : "folder"} ref={libraryRef} inert={previewing} data-alpha-thin-layer={selectionLayer} data-alpha-thin-ready={filterVisit}

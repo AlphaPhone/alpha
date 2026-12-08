@@ -17,7 +17,7 @@ import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { SignInView } from "../account/SignInView.tsx";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import type { Time } from "../runtime/index.vibe";
-import type { Ledger, Transferring } from "./machines.ts";
+import { type Ledger, reportWalletScreenPress, type Transferring } from "./machines.ts";
 import { Passes } from "./Passes.tsx";
 import type { PassRecords } from "./passes.vibe";
 import { Receive } from "./Receive.tsx";
@@ -153,13 +153,7 @@ function Serving({ ledger, sending, offerReceive }: { ledger: Ledger; sending: T
   };
   const openReceive = (button: HTMLButtonElement) => {
     if (!can(receive)) return;
-    const arrived = receiveArrival(button);
-    const opened = send(receive);
-    if (arrived === undefined) { void opened; return; }
-    reportScreenPress(button, opened.then(() => () => {
-      const screen = seeScreen(button.ownerDocument);
-      return screen?.root !== undefined && arrived(screen.root);
-    }));
+    reportWalletScreenPress(button, receiveArrival(button), send(receive));
   };
   return (
     <>

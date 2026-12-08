@@ -203,11 +203,7 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
     if (view === "Wallet") expect.soft(screen, view).toMatchObject({
       layer: "wallet-sections",
       text: "Wallet sections",
-      controls: [
-        { role: "tab", label: "Crypto", value: "selected" },
-        { role: "tab", label: "Passes & Cards" },
-        { role: "button", label: "Receive" },
-      ],
+      controls: [{ role: "tab", label: "Crypto", value: "selected" }, { role: "tab", label: "Passes & Cards" }],
     });
     await finishTurn(alpha, chat, before);
   }

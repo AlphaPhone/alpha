@@ -207,6 +207,46 @@ function SignedOutAddOptions({ hasClock, showClock, onPhoneReminder }: {
   );
 }
 
+function bindWorkflowsClockClose({ button, mayCloseClock, runtime, screenRef, addRef, clockOpenerRef, owner, state, clockState, addLayer, readListing }: {
+  readonly button: HTMLButtonElement | null;
+  readonly mayCloseClock: boolean;
+  readonly runtime: WorkflowsProps["runtime"];
+  readonly screenRef: RefObject<HTMLDivElement | null>;
+  readonly addRef: RefObject<HTMLDivElement | null>;
+  readonly clockOpenerRef: RefObject<HTMLButtonElement | null>;
+  readonly owner: number | undefined;
+  readonly state: ReturnType<typeof useMachine>["state"];
+  readonly clockState: ReturnType<typeof useClock>["state"];
+  readonly addLayer: string;
+  readonly readListing: () => NonNullable<ReturnType<typeof useMachine>["state"]>;
+}) {
+  if (!button || !mayCloseClock) return undefined;
+  return thinScreenDestination(button, () => {
+    const frame = screenRef.current;
+    const add = addRef.current;
+    const opener = clockOpenerRef.current;
+    const panel = button.closest(`[data-alpha-thin-layer='${workflowsClockLayer}'][data-state='open']`);
+    const readClock = () => runtime.runSync(Effect.flatMap(ClockMachine, (machine) => machine.get()));
+    const listing = readListing();
+    const before = readClock();
+    if (!frame || !add || !opener || !panel || !frame.contains(add) || !add.contains(opener) || listing.owner !== owner
+      || listing.place.tag !== "ListingAdd" || listing.list.ticket !== state?.list.ticket || before !== clockState) return undefined;
+    const label = runtime.runSync(AlarmLabel);
+    const draftLabel = label.snapshot();
+    return (shown) => {
+      const after = readClock();
+      const current = readListing();
+      return shown === frame && screenRef.current === frame && addRef.current === add && clockOpenerRef.current === opener
+        && frame.contains(add) && add.contains(opener) && !panel.isConnected && current.owner === listing.owner
+        && current.place.tag === "ListingAdd" && current.list.ticket === listing.list.ticket && !after.open && !after.review.showing
+        && after.history.ticket === before.history.ticket && after.kind === before.kind && after.hour === before.hour
+        && after.minute === before.minute && after.snooze === before.snooze && after.label === before.label
+        && after.days.length === before.days.length && after.days.every((day, index) => day === before.days[index])
+        && after.handoff.id === before.handoff.id && after.handoff.outcome === before.handoff.outcome && label.snapshot() === draftLabel;
+    };
+  }, JSON.stringify([owner, state?.list.ticket, addLayer, clockState]));
+}
+
 /** The owner's workflows, prompts, reminders and schedules, with the last filter choices kept while looking at a row. */
 export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const standalone = use(StandaloneView) === "Workflows";
@@ -295,33 +335,9 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     return frame !== null && add !== null && opener !== null && frame.isConnected && frame.contains(add) && add.contains(opener)
       && listing.owner === owner && listing.place.tag === "ListingAdd" && listing.list.ticket === state?.list.ticket;
   };
-  const bindClockClose = (button: HTMLButtonElement | null) => {
-    if (!button || !mayCloseClock) return undefined;
-    return thinScreenDestination(button, () => {
-      const frame = screenRef.current;
-      const add = addRef.current;
-      const opener = clockOpenerRef.current;
-      const panel = button.closest(`[data-alpha-thin-layer='${workflowsClockLayer}'][data-state='open']`);
-      const readClock = () => runtime.runSync(Effect.flatMap(ClockMachine, (machine) => machine.get()));
-      const listing = readListing();
-      const before = readClock();
-      if (!frame || !add || !opener || !panel || !frame.contains(add) || !add.contains(opener) || listing.owner !== owner
-        || listing.place.tag !== "ListingAdd" || listing.list.ticket !== state?.list.ticket || before !== clockState) return undefined;
-      const label = runtime.runSync(AlarmLabel);
-      const draftLabel = label.snapshot();
-      return (shown) => {
-        const after = readClock();
-        const current = readListing();
-        return shown === frame && screenRef.current === frame && addRef.current === add && clockOpenerRef.current === opener
-          && frame.contains(add) && add.contains(opener) && !panel.isConnected && current.owner === listing.owner
-          && current.place.tag === "ListingAdd" && current.list.ticket === listing.list.ticket && !after.open && !after.review.showing
-          && after.history.ticket === before.history.ticket && after.kind === before.kind && after.hour === before.hour
-          && after.minute === before.minute && after.snooze === before.snooze && after.label === before.label
-          && after.days.length === before.days.length && after.days.every((day, index) => day === before.days[index])
-          && after.handoff.id === before.handoff.id && after.handoff.outcome === before.handoff.outcome && label.snapshot() === draftLabel;
-      };
-    }, JSON.stringify([owner, state?.list.ticket, addLayer, clockState]));
-  };
+  const bindClockClose = (button: HTMLButtonElement | null) => bindWorkflowsClockClose({
+    button, mayCloseClock, runtime, screenRef, addRef, clockOpenerRef, owner, state, clockState, addLayer, readListing,
+  });
   const bindDigestOpen = (button: HTMLButtonElement | null) => {
     if (!button || !mayOpenDigest) return;
     return thinScreenDestination(button, () => {

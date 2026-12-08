@@ -165,8 +165,8 @@ it.each(["empty library", "no gallery access"] as const)('Cancel a selected imag
   const cancel = async () => {
     const offer = offered();
     expect(offer).toMatchObject({ layer: "photos-scan-text", controls: expect.arrayContaining([
-      { role: "button", label: "Cancel scan", id: expect.any(String) },
-    ]) });
+      { role: "button", label: "Cancel scan", id: expect.any(String) as unknown },
+    ]) as unknown });
     expect(JSON.stringify(offer)).not.toMatch(/Private selected source|Selected image|blob:|Save/u);
     const id = await perform("Cancel scan");
     await expect.element(scan).not.toBeInTheDocument();
@@ -203,7 +203,7 @@ it.each(["empty library", "no gallery access"] as const)('Cancel a selected imag
     const offer = offered();
     expect(offer).toMatchObject({
       layer: "photos-scan-text",
-      controls: expect.not.arrayContaining([expect.objectContaining({ label: "Read text" })]),
+      controls: expect.not.arrayContaining([expect.objectContaining({ label: "Read text" })]) as unknown,
     });
     expect(JSON.stringify(offer)).not.toMatch(/ALPHA|SAMPLE|Line 1/u);
   }
@@ -219,8 +219,8 @@ it.each(["empty library", "no gallery access"] as const)('Cancel a selected imag
   const original = field.value;
   field.scrollIntoView({ block: "nearest" });
   expect(offered()).toMatchObject({ layer: "photos-scan-searchable-review", controls: [
-    { role: "button", label: "Cancel searchable PDF", id: expect.any(String) },
-    { role: "field", label, id: expect.any(String) },
+    { role: "button", label: "Cancel searchable PDF", id: expect.any(String) as unknown },
+    { role: "field", label, id: expect.any(String) as unknown },
   ] });
   expect(JSON.stringify(offered())).not.toMatch(/ALPHA|SAMPLE|Private|blob:|Save|Keep reviewed/u);
   const value = "A private\tcorrected line";

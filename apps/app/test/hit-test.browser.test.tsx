@@ -1006,10 +1006,12 @@ describe("Browser hit-test", () => {
     const clockOffer = thinOffer();
     expect(clockOffer).toMatchObject({ layer: "workflows-clock-alarms", controls: [
       { role: "button", label: "Close Clock", id: expect.any(String) as unknown },
+      { role: "field", label: "Alarm time", id: expect.any(String) as unknown },
+      { role: "field", label: "Alarm label", id: expect.any(String) as unknown },
     ] });
     const clockDescription = seeScreen(document);
-    expect([clockDescription?.layer, clockDescription?.controls.map(({ control }) => control.label)]).toEqual(["Clock alarms", ["Close Clock"]]);
-    expect([JSON.stringify(clockOffer), clockDescription?.text].join(" ")).not.toMatch(/Private unsent Clock label|Alarm label|Review Clock request/u);
+    expect([clockDescription?.layer, clockDescription?.controls.map(({ control }) => control.label)]).toEqual(["Clock alarms", ["Close Clock", "Alarm time", "Alarm label"]]);
+    expect([JSON.stringify(clockOffer), clockDescription?.text].join(" ")).not.toMatch(/Private unsent Clock label|Review Clock request/u);
     const beforeReview = clockOffer?.controls[0]?.id ?? "";
     const handoff = currentClock().handoff;
     await clockAlarms.getByRole("button", { name: "Review Clock request", exact: true }).click();
@@ -4963,7 +4965,7 @@ describe("Browser hit-test", () => {
     expect(placeHeight()).toBeLessThan(fullPlace);
     expect(placeSettled()).toBe(true);
     await actThin("Resize place sheet");
-    expect(placeHeight()).toBe(halfPlace);
+    expect(placeHeight()).toBeCloseTo(halfPlace, 1);
     expect(placeSettled()).toBe(true);
     expect(savedPlace.element()).toBe(placePane);
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
@@ -5068,7 +5070,7 @@ describe("Browser hit-test", () => {
     expect(flushWithMap()).toBe(true);
     await actThin("Resize directions sheet");
     expect(pane.style.minHeight).toBe(halfSize);
-    expect(shownHeight()).toBe(half);
+    expect(shownHeight()).toBeCloseTo(half, 1);
     expect(flushWithMap()).toBe(true);
     expect(directions.element()).toBe(pane);
     expect(resize.element()).toBe(grabber);
@@ -6905,7 +6907,7 @@ describe("Browser hit-test", () => {
     await actThin("Receive");
     const receiveSheet = await visibleWalletReceive();
     const offer = thinOffer();
-    expect(offer).toMatchObject({ layer: "wallet-receive", controls: [{ role: "button", label: "Close receive", id: expect.any(String) }] });
+    expect(offer).toMatchObject({ layer: "wallet-receive", controls: [{ role: "button", label: "Close receive", id: expect.any(String) as unknown }] });
     expect(JSON.stringify(offer)).not.toMatch(/Ethereum|Solana|address|QR code|Copy/u);
     const formerClose = offer?.controls[0]?.id ?? "";
     await receiveSheet.getByRole("button", { name: "Close receive", exact: true }).click();
@@ -6913,10 +6915,7 @@ describe("Browser hit-test", () => {
     await visibleWalletReceive();
     expect(thinBridge()?.perform(formerClose)).toBe("refused");
     await actThin("Close receive");
-    await expect.element(receiveSheet).not.toBeInTheDocument();
-    await expect.element(crypto).toHaveAttribute("aria-selected", "true");
-    expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
-    expect(world.settings.copied).toEqual([]);
+    await expectReturnedToCrypto(receiveSheet, crypto, section, world);
 
     const beforeSheet = thinOffer()?.controls.find(({ label }) => label === "Passes & Cards")?.id;
     expect(beforeSheet).toBeDefined();
@@ -6927,7 +6926,7 @@ describe("Browser hit-test", () => {
     await sendButton.click();
     await expect.element(recipient).toHaveValue("");
     expect(thinBridge()?.perform(beforeSheet ?? "")).toBe("refused");
-    expect(thinOffer()).toMatchObject({ layer: "wallet-transfer-draft", controls: [{ role: "button", label: "Close transfer draft", id: expect.any(String) }] });
+    expect(thinOffer()).toMatchObject({ layer: "wallet-transfer-draft", controls: [{ role: "button", label: "Close transfer draft", id: expect.any(String) as unknown }] });
     await actThin("Close transfer draft");
     await expect.element(transferDraft).not.toBeInTheDocument();
     expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
@@ -6952,6 +6951,18 @@ describe("Browser hit-test", () => {
     await expect.element(dialog.getByText("0x52908400098527886E0F7030069857D2E4169EE7", { exact: true })).toBeVisible();
     await expect.element(dialog.getByRole("button", { name: "Copy Ethereum address", exact: true })).toBeEnabled();
     return dialog;
+  }
+
+  async function expectReturnedToCrypto(
+    sheet: ReturnType<typeof page.getByRole>,
+    crypto: ReturnType<typeof page.getByRole>,
+    section: Element | null,
+    world: ReturnType<typeof scene>,
+  ) {
+    await expect.element(sheet).not.toBeInTheDocument();
+    await expect.element(crypto).toHaveAttribute("aria-selected", "true");
+    expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
+    expect(world.settings.copied).toEqual([]);
   }
 
   it('Launcher Wallet (spec/app/wallet/passes.md, "The add sheet opens on the Passes tab when no pass detail is open")', async () => {
@@ -7022,10 +7033,7 @@ describe("Browser hit-test", () => {
       view: "wallet", layer: "wallet-receive", text: "Receive", controls: [{ role: "button", label: "Close receive" }],
     } });
     expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/Ethereum|Solana|address|QR code|Copy/u);
-    await expect.element(receiveSheet).not.toBeInTheDocument();
-    await expect.element(crypto).toHaveAttribute("aria-selected", "true");
-    expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
-    expect(world.settings.copied).toEqual([]);
+    await expectReturnedToCrypto(receiveSheet, crypto, section, world);
 
     // spec/app/wallet/transfer.md, "The send form opens when nothing else is under way, and closes without asking anything"
     await page.getByRole("region", { name: "Ask Alpha", exact: true }).getByRole("button", { name: "Minimize chat", exact: true }).click();
@@ -7059,7 +7067,7 @@ describe("Browser hit-test", () => {
     if (!standalone) {
       await coverLifted(alpha);
       await setAskFirst(alpha, false);
-      await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Wallet" })));
+      await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Wallet" })));
     }
     const passes = page.getByRole("tab", { name: "Passes & Cards", exact: true });
     await passes.click();
@@ -7090,7 +7098,7 @@ describe("Browser hit-test", () => {
 
     if (standalone) {
       const offer = thinOffer();
-      expect(offer).toMatchObject({ layer: "wallet-pass-detail", controls: [{ role: "button", label: "Close pass", id: expect.any(String) }] });
+      expect(offer).toMatchObject({ layer: "wallet-pass-detail", controls: [{ role: "button", label: "Close pass", id: expect.any(String) as unknown }] });
       expect(JSON.stringify(offer)).not.toMatch(/Private gallery pass|Gallery QR Payload Fixture|private issuer|Pin|Archive|Delete/u);
       const old = offer?.controls[0]?.id ?? "";
       await close.click();

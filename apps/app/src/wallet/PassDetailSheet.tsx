@@ -3,10 +3,9 @@ import { Alert, Button, ConfirmDialog, ListGroup, ListRow, Sheet, SheetContent, 
 import { Archive, ArchiveRestore, ExternalLink, Nfc, Pin, PinOff, Sun, Trash2 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { BarcodeFormat, PassKind } from "../../gen/app__wallet__passes.ts";
-import { bindScreenControlVisit, reportScreenPress, seeScreen, walletPassDetailLayer, walletSections, walletSectionsLayer } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { walletPassDetailLayer, walletSectionsLayer } from "../assistant/screen-dom.ts";
 import { encodeAztec, encodeCode128, encodePdf417 } from "./barcode.ts";
-import type { Passing } from "./machines.ts";
+import { bindWalletSheetClose, type Passing, reportWalletScreenPress, walletReturnToTab } from "./machines.ts";
 import type { PassField, PassRecord } from "./pkpass.ts";
 
 /** Props for presenting a selected pass, boarding pass, ticket, loyalty card, or bank link. */
@@ -94,8 +93,8 @@ function FieldGrid({ fields, label }: { readonly fields: readonly PassField[]; r
 export function PassDetailSheet({ passing, record, selectedForScreen }: PassDetailSheetProps) {
   const { state, can, send } = passing;
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const sheet = useRef<HTMLDivElement>(null);
-  const closeButton = useRef<HTMLButtonElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   const close = { type: "closeDetail" } as const;
   const toggleBright = { type: "toggleBrightness" } as const;
@@ -107,35 +106,17 @@ export function PassDetailSheet({ passing, record, selectedForScreen }: PassDeta
   const openBank = { type: "openBankLink", id: record.id } as const;
   const offered = selectedForScreen !== undefined && !confirmDelete && state.selected === record.id && can(close);
 
-  const returnedToDeck = (button: HTMLButtonElement) => {
-    const panel = sheet.current;
-    const deck = walletSections(button.ownerDocument);
-    if (!offered || selectedForScreen?.() !== record || !panel?.contains(button) || deck === null
-      || panel.getAttribute("data-state") !== "open" || seeScreen(button.ownerDocument)?.root !== panel) return undefined;
-    return (anchor: Element) => anchor === deck && !panel.isConnected && deck.getAttribute("data-state") === "open"
-      && deck.querySelector('[data-alpha-wallet-tab="PassesTab"][aria-selected="true"]') !== null;
-  };
-  const bindClose = (button: HTMLButtonElement | null) => {
-    if (button === null) return;
-    closeButton.current = button;
-    const retireVisit = bindScreenControlVisit(button, record);
-    const retireDestination = thinScreenDestination(button, () => returnedToDeck(button), record);
-    return () => {
-      retireDestination();
-      retireVisit();
-      if (closeButton.current === button) closeButton.current = null;
-    };
-  };
+  const returnedToDeck = (button: HTMLButtonElement) => walletReturnToTab(
+    "PassesTab",
+    sheetRef.current,
+    button,
+    offered && selectedForScreen?.() === record && sheetRef.current?.getAttribute("data-state") === "open",
+  );
+  const bindClose = (button: HTMLButtonElement | null) => bindWalletSheetClose(closeButtonRef, button, record, returnedToDeck);
   const onClose = () => {
     if (!can(close)) return;
-    const button = closeButton.current;
-    const returned = button === null ? undefined : returnedToDeck(button);
-    const closed = send(close);
-    if (button === null || returned === undefined) { void closed; return; }
-    reportScreenPress(button, closed.then(() => () => {
-      const latest = seeScreen(button.ownerDocument)?.root;
-      return latest !== undefined && returned(latest);
-    }));
+    const button = closeButtonRef.current;
+    reportWalletScreenPress(button, button === null ? undefined : returnedToDeck(button), send(close));
   };
 
   const summaryFields = [...record.headerFields, ...record.primaryFields, ...record.secondaryFields, ...record.auxiliaryFields];
@@ -146,7 +127,7 @@ export function PassDetailSheet({ passing, record, selectedForScreen }: PassDeta
   return (
     <>
       <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
-        <SheetContent ref={sheet} title={<span data-screen-withheld="">{record.title}</span>}
+        <SheetContent ref={sheetRef} title={<span data-screen-withheld="">{record.title}</span>}
           description={<span data-screen-withheld="">{KIND_LABELS[record.kind]}</span>} closeLabel="Close pass" withAskAlpha={offered}
           data-alpha-thin-layer={offered ? walletPassDetailLayer : undefined}
           closeButtonProps={offered ? { ref: bindClose, "data-alpha-thin-control": walletSectionsLayer, "data-screen-press-receipt": "" } : undefined}>

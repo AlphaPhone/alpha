@@ -172,15 +172,29 @@ effect function fitsScanBudget(pages: ReadonlyArray<{ readonly image: number }>,
   return true
 }
 
-/** An image selected by the owner is admitted once, and the scanner's generated model gets a new page identity. */
-export effect function addScanImage(blob: Blob, replacing: number, camera: boolean) {
+effect function withAdmittedScanImage<R>(
+  blob: Blob,
+  run: (
+    accepted: NonNullable<Awaited<ReturnType<typeof scanImage>>>,
+    held: Effect.Success<typeof ScanAssets>,
+    model: Effect.Success<typeof Scan.Machine>,
+    state: Scan.Scan,
+    next: number,
+  ) => Effect.Effect<void, never, R>,
+) {
   const accepted = try admitScanImage(blob)
   if (accepted === undefined) return
   const held = try ScanAssets
   const model = try Scan.Machine
   try Semaphore.withPermit(held.turn, effect {
     const state = try model.get()
-    const next = state.images + 1
+    try run(accepted, held, model, state, state.images + 1)
+  })
+}
+
+/** An image selected by the owner is admitted once, and the scanner's generated model gets a new page identity. */
+export effect function addScanImage(blob: Blob, replacing: number, camera: boolean) {
+  try withAdmittedScanImage(blob, (accepted, held, model, state, next) => effect {
     if (!Scan.canAdd(state, next, replacing, camera, "Phone")) return
     if (!(try fitsScanBudget(state.pages, held, accepted.blob.size, replacing))) return
     try held.hold(next, accepted)
@@ -214,13 +228,7 @@ export effect function scanSelectedImage(blob: Blob) {
     const ready = try Stream.runHead(Stream.filter(readiness, (showing) => showing !== undefined))
     if (Option.getOrUndefined(ready) !== true) return
     if (!(try imageScanScope(origin)) || !(try current) || !(try device.showing())) return
-    const accepted = try admitScanImage(blob)
-    if (accepted === undefined) return
-    const held = try ScanAssets
-    const model = try Scan.Machine
-    try Semaphore.withPermit(held.turn, effect {
-      const state = try model.get()
-      const frame = state.images + 1
+    try withAdmittedScanImage(blob, (accepted, held, model, state, frame) => effect {
       if (!(try current) || !(try device.showing()) || !Scan.canStartImage(state, frame, "Phone")) return
       try held.hold(frame, accepted)
       if (!(try contained(model.send({ type: "startImage", frame }, From.phone), "opening selected image text"))) {

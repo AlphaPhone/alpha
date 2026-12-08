@@ -922,8 +922,13 @@ public final class AlphaFloatingOverlayController implements
         if (choose != null) choose.accept(approved && seeScreenEnabled && coreAssistVisit != null);
     }
 
+    private void runOnMain(Runnable task) {
+        if (Looper.myLooper() == Looper.getMainLooper()) task.run();
+        else mainHandler.post(task);
+    }
+
     @Override public void onVoiceState(boolean listening, String statusText) {
-        mainHandler.post(() -> {
+        runOnMain(() -> {
             voiceListening = listening;
             AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, voiceSpeaking);
             if (voiceStatusView != null) {
@@ -950,7 +955,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onVoicePlaybackState(boolean speaking) {
-        mainHandler.post(() -> {
+        runOnMain(() -> {
             voiceSpeaking = speaking;
             AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, voiceSpeaking);
             if (rootView != null && mode != Mode.SHEET) {
