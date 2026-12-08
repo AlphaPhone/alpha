@@ -297,6 +297,30 @@ object AssistSheetReducer {
         )
     }
 
+    /** Prefixes the first turn of a fresh conversation with the turns still shown above it. */
+    fun formatPromptWithHistory(history: List<AssistTurn>, prompt: String): String {
+        val lines = history
+            .filter { !it.isPending && !it.isError }
+            .flatMap { turn ->
+                listOfNotNull(
+                    turn.userPrompt.trim().takeIf { it.isNotEmpty() }?.let { "User: ${it.take(HISTORY_TURN_CHARS)}" },
+                    turn.answer.trim().takeIf { it.isNotEmpty() }?.let { "Alpha: ${it.take(HISTORY_TURN_CHARS)}" },
+                )
+            }
+        val kept = ArrayDeque<String>()
+        var size = 0
+        for (line in lines.asReversed()) {
+            if (size + line.length > HISTORY_TOTAL_CHARS) break
+            kept.addFirst(line)
+            size += line.length + 1
+        }
+        if (kept.isEmpty()) return prompt
+        return "Earlier in this chat:\n${kept.joinToString("\n")}\n\n$prompt"
+    }
+
+    private const val HISTORY_TURN_CHARS = 2_000
+    private const val HISTORY_TOTAL_CHARS = 16_000
+
     fun formatPromptWithQuote(prompt: String, quotedText: String?): String {
         val cleanPrompt = prompt.trim()
         val cleanQuote = quotedText?.trim().orEmpty()

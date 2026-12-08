@@ -5,6 +5,7 @@ import ai.alphacompute.os.overlay.ipc.OverlayChatTransport
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
+import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.ScreenshotAttachment
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.model.SeeScreenPreferenceSync
@@ -230,6 +231,19 @@ class OgOverlayParityTest {
         assertEquals(1, images.length())
         assertEquals("application/pdf", images.getJSONObject(0).getString("mimeType"))
         assertEquals("report.pdf", images.getJSONObject(0).getString("name"))
+    }
+
+    @Test
+    fun freshConversationCarriesTheTurnsStillShown() {
+        val shown = listOf(
+            AssistTurn(id = 1, userPrompt = "Plan my Saturday", answer = "Hike, then lunch.", receipts = emptyList()),
+            AssistTurn(id = 2, userPrompt = "Dropped", answer = "", receipts = emptyList(), isError = true),
+        )
+        assertEquals(
+            "Earlier in this chat:\nUser: Plan my Saturday\nAlpha: Hike, then lunch.\n\nMake it rainy-day friendly",
+            AssistSheetReducer.formatPromptWithHistory(shown, "Make it rainy-day friendly"),
+        )
+        assertEquals("Hi", AssistSheetReducer.formatPromptWithHistory(emptyList(), "Hi"))
     }
 
     @Test

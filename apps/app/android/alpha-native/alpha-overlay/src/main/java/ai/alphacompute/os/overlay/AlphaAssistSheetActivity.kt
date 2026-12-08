@@ -30,6 +30,7 @@ import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
+import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.model.SeeScreenPreferenceSync
@@ -38,6 +39,7 @@ import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.theme.AlphaOverlayTheme
 import ai.alphacompute.os.overlay.voice.OverlayVoiceController
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -57,7 +59,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private var seeScreenObserver: ContentObserver? = null
     private var connectionObserverJob: Job? = null
     private var activeChatJob: Job? = null
-    private var screenshotDecodeJob: Job? = null
+    private val attachmentDecodeJobs = mutableSetOf<Job>()
+    private var historyForFreshConversation: List<AssistTurn>? = null
     private var pendingInitialPrompt: String? = null
     private var ttsEngine: TextToSpeech? = null
     private var ttsReady: Boolean = false
@@ -138,7 +141,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             },
             onPartialTranscript = { partial ->
                 sheetState = AssistSheetReducer.setVoicePhase(
-                    sheetState,
+                    AssistSheetReducer.updateComposer(sheetState, partial),
                     sheetState.voicePhase,
                     partial,
                 )
@@ -305,8 +308,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         connectionObserverJob = null
         cancelInFlightTurn("Request cancelled when Ask Alpha closed.")
         stopReadAloud()
-        screenshotDecodeJob?.cancel()
-        screenshotDecodeJob = null
+        attachmentDecodeJobs.toList().forEach { it.cancel() }
+        attachmentDecodeJobs.clear()
         val shouldHandoffVoice = shouldHandoffVoiceOnStop(
             isVoiceListening = sheetState.isVoiceListening || sheetState.voicePhase == OverlayVoiceUiPhase.LISTENING,
             isFinishing = isFinishing,
@@ -428,8 +431,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun encodeCapturedBitmap(bitmap: Bitmap) {
         val nextIndex = sheetState.attachedScreenshots.size + 1
-        screenshotDecodeJob?.cancel()
-        screenshotDecodeJob = lifecycleScope.launch {
+        trackDecodeJob {
             val encoded = withContext(Dispatchers.IO) {
                 try {
                     ScreenshotAttachmentCodec.encodeBitmapAsAttachment(
@@ -468,6 +470,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         )
         sheetState = forked
         val persistable = forked.turns.filter { !it.isPending && !it.isError }
+        historyForFreshConversation = persistable
         if (persistable.isNotEmpty()) {
             receiptStore.saveTurns(persistable)
         } else {
@@ -630,16 +633,21 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val (pendingState, turnId) = started
         val pendingTurn = pendingState.turns.lastOrNull { it.id == turnId }
         val basePrompt = pendingTurn?.userPrompt ?: prompt.trim()
-        val resolvedPrompt = AssistSheetReducer.formatPromptWithQuote(basePrompt, pendingTurn?.quotedText ?: pendingQuote)
+        val quotedPrompt = AssistSheetReducer.formatPromptWithQuote(basePrompt, pendingTurn?.quotedText ?: pendingQuote)
         if (wasEditing) {
             agentClient.resetConversation()
             val rewoundPersistable = pendingState.turns.filter { !it.isPending && !it.isError }
+            historyForFreshConversation = rewoundPersistable
             if (rewoundPersistable.isEmpty()) {
                 receiptStore.clear()
             } else {
                 receiptStore.saveTurns(rewoundPersistable)
             }
         }
+        val seededHistory = historyForFreshConversation
+        val resolvedPrompt = seededHistory
+            ?.let { AssistSheetReducer.formatPromptWithHistory(it, quotedPrompt) }
+            ?: quotedPrompt
         sheetState = pendingState
         activeChatJob?.cancel()
         activeChatJob = lifecycleScope.launch {
@@ -658,6 +666,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     sharedAttachments = attachments,
                     nextSnapId = sheetState.nextSnapId,
                 )
+            }
+            if (outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success && historyForFreshConversation === seededHistory) {
+                historyForFreshConversation = null
             }
             val settled = when (outcome) {
                 is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success ->
@@ -770,13 +781,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         val remainingSlots = (ScreenshotAttachmentCodec.MAX_ATTACHMENTS - sheetState.attachedScreenshots.size)
             .coerceAtLeast(0)
         if (remainingSlots <= 0) return
-        screenshotDecodeJob?.cancel()
         val parsedUris = rawUris
             .take(remainingSlots)
             .mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
         if (parsedUris.isEmpty()) return
         val startIndex = sheetState.attachedScreenshots.size + 1
-        screenshotDecodeJob = lifecycleScope.launch {
+        trackDecodeJob {
             val decoded = withContext(Dispatchers.IO) {
                 parsedUris.mapIndexedNotNull { index, uri ->
                     ScreenshotAttachmentCodec.decodeAttachmentFromContentUri(
@@ -791,6 +801,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 sheetState = AssistSheetReducer.attachScreenshots(sheetState, decoded)
             }
         }
+    }
+
+    private fun trackDecodeJob(block: suspend CoroutineScope.() -> Unit) {
+        val job = lifecycleScope.launch(block = block)
+        attachmentDecodeJobs += job
+        job.invokeOnCompletion { attachmentDecodeJobs -= job }
     }
 
     @Suppress("DEPRECATION")

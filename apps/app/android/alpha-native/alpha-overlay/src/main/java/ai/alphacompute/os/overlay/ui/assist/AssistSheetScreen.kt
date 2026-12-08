@@ -77,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.AssistToolReceipt
 import ai.alphacompute.os.overlay.model.AssistTurn
@@ -113,8 +114,8 @@ fun AssistSheetScreen(
     onComposerChanged: (String) -> Unit,
     onSubmitPrompt: () -> Unit,
     onToggleVoice: () -> Unit,
-    onCycleContext: () -> Unit = {},
-    onOpenPhoneUseHud: () -> Unit = {},
+    onCycleContext: () -> Unit,
+    onOpenPhoneUseHud: () -> Unit,
     onDismiss: () -> Unit,
     onRemoveScreenshot: (String) -> Unit = {},
     onPauseVoice: () -> Unit = {},
@@ -374,6 +375,9 @@ fun AssistSheetScreen(
                     OgChatHeader(
                         isExpanded = isExpandedFull,
                         isSensitiveScreen = state.activeContext?.isSensitive == true,
+                        activeContext = state.activeContext,
+                        onCycleContext = onCycleContext,
+                        onOpenPhoneUseHud = onOpenPhoneUseHud,
                         onToggleExpand = {
                             if (isExpandedFull) {
                                 animateSheetTo(ChatSheetDragPhysics.restingHeight(keptShare, bounds))
@@ -553,6 +557,9 @@ fun AssistSheetScreen(
 private fun OgChatHeader(
     isExpanded: Boolean,
     isSensitiveScreen: Boolean,
+    activeContext: ActiveAppContext?,
+    onCycleContext: () -> Unit,
+    onOpenPhoneUseHud: () -> Unit,
     onToggleExpand: () -> Unit,
     onMinimize: () -> Unit,
     modifier: Modifier = Modifier,
@@ -572,6 +579,7 @@ private fun OgChatHeader(
             AlphaStarburstBadge(size = 34.dp)
             if (isSensitiveScreen) {
                 Surface(
+                    onClick = onCycleContext,
                     shape = CircleShape,
                     color = tokens.composerSurface,
                     border = BorderStroke(1.dp, tokens.border),
@@ -595,6 +603,12 @@ private fun OgChatHeader(
                         )
                     }
                 }
+            } else if (activeContext != null) {
+                ActiveContextPill(
+                    context = activeContext,
+                    onClick = onCycleContext,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
             }
         }
 
@@ -618,6 +632,17 @@ private fun OgChatHeader(
             horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
         ) {
             IconButton(
+                onClick = onOpenPhoneUseHud,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Icon(
+                    imageVector = AlphaLucideIcons.PictureInPicture2,
+                    contentDescription = "Open Phone Use HUD",
+                    tint = tokens.muted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(
                 onClick = onToggleExpand,
                 modifier = Modifier.size(38.dp),
             ) {
@@ -639,6 +664,46 @@ private fun OgChatHeader(
                     modifier = Modifier.size(20.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ActiveContextPill(
+    context: ActiveAppContext,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalAlphaOverlayDockTokens.current
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = CircleShape,
+        color = tokens.composerSurface,
+        border = BorderStroke(width = 1.dp, color = tokens.border),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = if (context.usesAppFunctions) {
+                    AlphaLucideIcons.Waypoints
+                } else {
+                    AlphaLucideIcons.Eye
+                },
+                contentDescription = null,
+                tint = tokens.accent,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = context.pillLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
