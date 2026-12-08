@@ -9,11 +9,10 @@ import android.content.Context;
  * Phone, Contacts and SMS exist only there. The decision is the shared
  * {@link ImageCapability#admitted(Context)}: a release launcher build without the test-mocks switch
  * (scripts/stage-aosp.ts refuses one), installed from a system partition (FLAG_SYSTEM; a sideloaded
- * or Play-style install never has it), with the Alpha product overlay's provisioning resource and the
+ * or Play-style install never has it), with the product's provisioning (its overlay on earlier images) and the
  * image system feature {@code <package>.aosp_image} that scripts/stage-aosp.ts writes into the image
- * product. MainActivity registers {@link AlphaTelephonyPlugin} only when this holds, and every
- * telephony method checks it again. Nothing the renderer, a URL, saved state or an agent sends can
- * turn it on.
+ * product. A qualifying host can reserve its native transports before the overlay is ready.
+ * Telephony operations read the current image admission before accessing phone data.
  */
 final class AlphaImageCapability {
  static final String UNAVAILABLE = "Phone, Contacts and Messages are available only on the Alpha Phone system image.";
@@ -21,10 +20,5 @@ final class AlphaImageCapability {
 
  static String featureName(String packageName) { return ImageCapability.featureName(packageName); }
 
- /**
-  * The image feature is read once per process by the shared capability; the provisioning resource is
-  * read from the installed package on every call, so the answer follows the image overlay as Android
-  * re-applies it after Alpha updates itself.
-  */
- static boolean verified(Context context) { return AlphaImageCapabilities.admitted(AlphaImageCapabilities.IMAGE, context); }
+ static boolean verified(Context context) { return AlphaImageCapabilities.IMAGE.admitted(context); }
 }

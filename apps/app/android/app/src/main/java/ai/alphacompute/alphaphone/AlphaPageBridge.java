@@ -66,6 +66,21 @@ final class AlphaPageBridge extends Bridge {
   launchers.clear();
  }
 
+ @Override public void callPluginMethod(String plugin, String method, com.getcapacitor.PluginCall call) {
+  if (("ElizaTelephony".equals(plugin) || "ElizaContacts".equals(plugin) || "AlphaOngoingCall".equals(plugin) || "ElizaSense".equals(plugin))
+    && !AlphaImageCapability.verified(getContext())) {
+   String event = call.getString("eventName", "");
+   boolean observe = "addListener".equals(method) && (
+     ("AlphaOngoingCall".equals(plugin) && "ongoingCall".equals(event))
+      || ("ElizaTelephony".equals(plugin) && java.util.Set.of("messagesChanged", "voicemailChanged", "smsSendUpdated", "mmsSendUpdated").contains(event)));
+   if (!observe && !"removeListener".equals(method) && !"removeAllListeners".equals(method)) {
+    call.reject(AlphaImageCapability.UNAVAILABLE, "unavailable");
+    return;
+   }
+  }
+  super.callPluginMethod(plugin, method, call);
+ }
+
  @Override public AppCompatActivity getActivity() {
   MainActivity holder = AlphaPage.holder();
   return holder != null ? holder : super.getActivity();

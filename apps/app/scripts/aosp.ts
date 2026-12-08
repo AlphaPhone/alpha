@@ -606,7 +606,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
       yield* writeSecureCameraOverlay(features, camera.source);
       if (production) {
         const hostValues = yield* attempt(() => readFileSync(place(CAPABILITY_VALUES), "utf8"));
-        yield* writeImageProvisioningOverlay(features, launcher.packageName, { mode: "StageProduction", hostValues, ...IMAGE_PROVISIONING });
+        yield* writeProductionImageProvisioning(features, launcher.packageName, hostValues);
       }
       const listenerApk = found.values["listener-apk"];
       const listenerDescriptor = found.values["listener-descriptor"];
@@ -660,6 +660,20 @@ export function stageStallionVerifiedBoot(sourceRoot: string, features: string) 
     writeFileSync(target, table.join("\n"), { flag: "wx" });
   }
 }
+
+const productionImageFeature = (target: string) => `${target}.image_provisioning`;
+const productionImageFeatureXml = (target: string) => `<?xml version="1.0" encoding="utf-8"?>\n<permissions>\n    <feature name="${productionImageFeature(target)}" version="1" />\n</permissions>\n`;
+
+/** Installs the image owner's provisioning beside its legacy package overlay after the SDK admits the release host. */
+export const writeProductionImageProvisioning = (features: string, target: string, hostValues: string) => Effect.gen(function* () {
+  yield* writeImageProvisioningOverlay(features, target, { mode: "StageProduction", hostValues, ...IMAGE_PROVISIONING });
+  yield* attempt(() => {
+    const name = `${productionImageFeature(target)}.xml`;
+    writeFileSync(join(features, "image-capabilities", name), productionImageFeatureXml(target), { flag: "wx" });
+    appendFileSync(join(features, "product.mk"),
+      `\nalpha_image_provisioning_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/image-capabilities\nPRODUCT_COPY_FILES += $(alpha_image_provisioning_dir)/${name}:$(TARGET_COPY_OUT_PRODUCT)/etc/permissions/${name}\n`);
+  });
+});
 
 /** Names the launcher Android's default dialer and SMS app, which Android gives a role only while no app holds it, as on a freshly flashed phone. */
 export function writeTelephonyDefaults(output: string, packageName: string): string {
@@ -731,8 +745,8 @@ const alphaLauncherHoldings = (options: { readonly staged: string; readonly apk:
 });
 
 /** What the built product gives Alpha: eliza's check of the launcher's install and framework defaults after every overlay, and location on by default. */
-const builtLauncherProblems = (options: { readonly out: string; readonly apk: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape }) => Effect.gen(function* () {
-  const { out, apk, aapt2, launcher, core } = options;
+const builtLauncherProblems = (options: { readonly staged: string; readonly out: string; readonly apk: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape }) => Effect.gen(function* () {
+  const { staged, out, apk, aapt2, launcher, core } = options;
   const built = yield* builtLauncher({ out, apk, aapt2, moduleName: launcher.moduleName, packageName: launcher.packageName, required: [...coreAccess(core)] });
   const settings = yield* appliedResources({ out, aapt2, target: "com.android.providers.settings", base: SETTINGS_PROVIDER, resources: [LOCATION_MODE] });
   const location = settings.applied[LOCATION_MODE];
@@ -747,8 +761,17 @@ const builtLauncherProblems = (options: { readonly out: string; readonly apk: st
       }
     }
   };
+  const name = `${productionImageFeature(launcher.packageName)}.xml`;
+  const features = join(staged, "brand/image-features");
+  const makefile = join(features, "product.mk");
+  const provisioned = existsSync(makefile) && readFileSync(makefile, "utf8").split("\n").includes(`PRODUCT_PACKAGES += ${IMAGE_PROVISIONING.module}`);
+  const declaration = join(features, "image-capabilities/AndroidManifest.xml");
+  const overlay = join(out, "product/overlay", `${IMAGE_PROVISIONING.module}.apk`);
+  const markers = [join(features, "image-capabilities", name), join(out, "product/etc/permissions", name)];
+  const policyMatches = [declaration, overlay].every((file) => existsSync(file) === provisioned)
+    && markers.every((file) => existsSync(file) === provisioned && (!provisioned || readFileSync(file, "utf8") === productionImageFeatureXml(launcher.packageName)));
   const home = yield* builtHomeProblems(out, aapt2, launcher.packageName, core);
-  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...home];
+  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home];
 });
 
 const APP_PARTITIONS = ["system", "system_ext", "product", "vendor", "odm"];
@@ -892,7 +915,7 @@ const launcherCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const core = existsSync(join(staged, SUITE_LAUNCHER_POLICY_DIR, CORE_PROVISIONING_CONFIG)) ? coreShapeOf(yield* aaptManifestTree(apk, { aapt })) : "HomeCore";
   const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName: launcher.packageName, core });
   const out = found.values.out;
-  const built = out === undefined ? [] : yield* builtLauncherProblems({ out, apk, aapt2: found.values.aapt2 ?? "aapt2", launcher, core });
+  const built = out === undefined ? [] : yield* builtLauncherProblems({ staged, out, apk, aapt2: found.values.aapt2 ?? "aapt2", launcher, core });
   const problems = [...report.problems, ...built];
   if (problems.length) return yield* new StageRefused({ problems, message: `The launcher would not hold everything it asks for: ${problems.join("; ")}` });
   return { ...report, built: out !== undefined, claims: "staging and build-tree evidence only: not a boot, roles granted on a device or acceptance" };
