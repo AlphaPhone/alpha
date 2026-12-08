@@ -560,8 +560,7 @@ function channelAt(
   const uploads: string[] = [];
   const reads: string[] = [];
   const port: ChannelPort = {
-    listed: Effect.sync(() => Object.keys(assets)),
-    assetDigest: (name) => Effect.sync(() => assets[name] === undefined ? undefined : digestOf(assets[name])),
+    assets: Effect.sync(() => new Map(Object.entries(assets).map(([name, bytes]) => [name, digestOf(bytes)]))),
     upload: (file, name, clobber) => Effect.suspend(() => {
       if (Object.hasOwn(assets, name) && !clobber) return Effect.fail(new ReleaseRefused({ message: `${name} already exists` }));
       assets[name] = readFileSync(file);
@@ -796,7 +795,8 @@ with patch("subprocess.run", side_effect=github):
     channel.assets["alpha-phone-142.apk"] = json("different bytes");
     expect(Exit.isFailure(await reconcile())).toBe(true);
     channel.assets["alpha-phone-142.apk"] = exactApk;
-    const replacedAtOrigin = { ...channel.port, assetDigest: (name: string) => name === "alpha-phone-142.apk" ? Effect.succeed(digest("replaced origin APK")) : channel.port.assetDigest(name) };
+    const replacedAtOrigin = { ...channel.port, assets: Effect.map(channel.port.assets, (assets) =>
+      new Map(assets).set("alpha-phone-142.apk", digest("replaced origin APK"))) };
     expect(Exit.isFailure(await Effect.runPromiseExit(reconcilePublication({ ...archived, port: replacedAtOrigin })))).toBe(true);
     channel.assets["alpha-phone-1000000000.apk"] = json("next candidate");
     expect(Exit.isFailure(await reconcile())).toBe(true);
@@ -821,7 +821,48 @@ with patch("subprocess.run", side_effect=github):
     write(directory, "release-signer.json", { ...JSON.parse(savedSigner) as object, lastRelease: { versionCode: 146 } });
     expect(await recordIntent()).toMatchObject({ ok: false });
     writeFileSync(recordFile, savedSigner);
-    expect(await recordIntent()).toMatchObject({ ok: true, value: { lastRelease: { versionCode: 145 }, state: { stage: "Recorded" } } });
+    const recordingChannel: ChannelPort = {
+      ...channel.port,
+      read: (url, bound) => Effect.gen(function* () {
+        if (url === manifestUrl() && (yield* Clock.currentTimeMillis) < 30_000) {
+          return { size: exactManifest.length, sha256: digestOf(exactManifest), bytes: exactManifest };
+        }
+        return yield* channel.port.read(url, bound);
+      }),
+      assets: Effect.gen(function* () {
+        const assets = yield* channel.port.assets;
+        return (yield* Clock.currentTimeMillis) < 60_000 ? new Map(assets).set("alpha-update-stable.json", digestOf(exactManifest)) : assets;
+      }),
+    };
+    const writesBeforeRecord = [...channel.uploads];
+    const beforeRecord = readFileSync(ambiguous.file, "utf8");
+    const overtakenDuringDownload = { ...channel.port, read: (url: string, bound: number) => Effect.gen(function* () {
+      const served = yield* channel.port.read(url, bound);
+      if (url === apkUrl(145)) channel.assets["alpha-phone-146.apk"] = json("higher release");
+      return served;
+    }) };
+    expect(await releasedOver(overtakenDuringDownload)("record", "--run", ambiguous.file, "--manifest", ambiguous.manifestFile))
+      .toMatchObject({ ok: false, said: expect.stringContaining("newer APK 146") });
+    delete channel.assets["alpha-phone-146.apk"];
+    const missingPointer = { ...channel.port, read: (url: string, bound: number) => url === manifestUrl()
+      ? Effect.fail(new ReleaseRefused({ message: "stable manifest returned HTTP 404", httpStatus: 404 })) : channel.port.read(url, bound) };
+    const expired = await Effect.runPromise(Effect.gen(function* () {
+      const recording = yield* Effect.forkChild(Effect.exit(release(["record", "--run", ambiguous.file, "--manifest", ambiguous.manifestFile], missingPointer)));
+      yield* TestClock.adjust("11 minutes");
+      return yield* Fiber.join(recording);
+    }).pipe(Effect.provide(TestClock.layer())));
+    expect(Exit.isFailure(expired) && String(Cause.squash(expired.cause))).toContain("cannot record launcher 145");
+    expect(readFileSync(ambiguous.file, "utf8")).toBe(beforeRecord);
+    expect(readFileSync(recordFile, "utf8")).toBe(savedSigner);
+    const recordedAfterLag = await Effect.runPromise(Effect.gen(function* () {
+      const recording = yield* Effect.forkChild(release(["record", "--run", ambiguous.file, "--manifest", ambiguous.manifestFile], recordingChannel));
+      yield* TestClock.adjust("40 seconds");
+      expect(readFileSync(recordFile, "utf8")).toBe(savedSigner);
+      yield* TestClock.adjust("1 minute");
+      return yield* Fiber.join(recording);
+    }).pipe(Effect.provide(TestClock.layer())));
+    expect(recordedAfterLag).toMatchObject({ lastRelease: { versionCode: 145 }, state: { stage: "Recorded" } });
+    expect(channel.uploads).toEqual(writesBeforeRecord);
     writeFileSync(recordFile, savedSigner);
     expect(await recordIntent()).toMatchObject({ ok: true, value: { lastRelease: { versionCode: 145 }, state: { stage: "Recorded" } } });
     expect((JSON.parse(readFileSync(ambiguous.file, "utf8")) as { taken: Channel.Event[] }).taken.filter((event) => event.type === "record")).toHaveLength(1);
@@ -885,9 +926,15 @@ with patch("subprocess.run", side_effect=github):
     let observedTarget = "";
     let observedContent = "";
     let failUpload = false;
+    const assetPage = Array.from({ length: 100 }, (_, index) => JSON.stringify([`retained-${index}.zip`, null]));
 
     const channel = createGithubChannel((...args) => Effect.suspend(() => {
       calls.push(args);
+      if (args[1] === "repos/AlphaPhone/alpha/releases/tags/app-stable-alphacompute") return Effect.succeed("12345\n");
+      if (args[1] === "repos/AlphaPhone/alpha/releases/12345/assets?per_page=100") {
+        const more = args.includes("--paginate") ? [JSON.stringify(["alpha-phone-1435.apk", `sha256:${digest("signed APK")}`])] : [];
+        return Effect.succeed([...assetPage, ...more].join("\n"));
+      }
       if (args[0] === "api") return Effect.succeed("1396333361\n");
       if (args[0] === "release" && args[1] === "upload") {
         observedUploadPath = args[args.length - 1] ?? "";
@@ -899,6 +946,10 @@ with patch("subprocess.run", side_effect=github):
       return Effect.fail(new ReleaseRefused({ message: `unexpected gh call: ${args.join(" ")}` }));
     }));
 
+    const inventory = await Effect.runPromise(channel.assets);
+    expect(inventory.size).toBe(101);
+    expect(inventory.get("alpha-phone-1435.apk")).toBe(digest("signed APK"));
+    calls.length = 0;
     const stagedExit = await Effect.runPromiseExit(channel.upload(apk, "alpha-phone-1174.apk", false));
     expect(Exit.isSuccess(stagedExit)).toBe(true);
     expect(calls[1]).toEqual([
