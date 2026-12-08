@@ -137,6 +137,11 @@ the exact text in the unsaved review. **Cancel searchable PDF** returned
 to the original OCR text. Gallery access remained denied and the lab
 restored its original tiles.
 
+With signed Core from `4c6f601994`, Ask Alpha used **Searchable PDF**,
+**Cancel searchable PDF** and **Cancel scan** in one conversation.
+Each returned **Done.** The final readback was the same Photos activity
+with the scan closed and gallery access still denied.
+
 On the same Android 35 lab, signed standalone Assistant from `9088330536`
 paired with signed Core from `6559db8f02`. Ask Alpha opened and closed
 **Threads** and **Runtime status** on the same Assistant activity and
@@ -548,8 +553,14 @@ gallery access stayed denied. In Files the owner opened the scanner,
 pressed **Read text** on page 1, opened **Review page text**, and closed the
 document. Files used the lab's temporary storage access, then its prior
 access mode was restored. These runs qualify the packaged picker and OCR.
-The named Ask Alpha presses above were run with the earlier Core and Files
-builds.
+With signed Core from `6559db8f02` and Files from `a57e9ff712`, Ask Alpha
+opened the scanner, ran **Read text on page 1**, opened **Searchable PDF**
+and filled **Page 1 line 1** in the unsaved review. Core returned **Done.**
+for each action and the exact change appeared in the mounted Files draft.
+The owner canceled the review and closed the populated scanner. A later
+attempt to close a fresh empty scanner through Ask Alpha could not confirm
+the current foreground. Files' lab storage permission returned to its
+original mode.
 With Core from `81289d1a81` and Calendar from `a63be0e143`, **Press
 Calendars** and **Press Close calendars** both returned **Done.** in the
 same conversation. The Calendar activity returned to the same Week and
