@@ -40,6 +40,7 @@ public final class ThinNotesObservation {
     private static final int MAX_CLOCK_TIMERS = 16;
     private static final int MAX_CLOCK_ALARMS = 64;
     private static final Pattern CLOCK_ROW_LABEL = Pattern.compile("(Pause timer|Resume timer|Edit alarm) in row ([1-9][0-9]?)");
+    private static final Pattern CLIP_TRIM_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
     private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
@@ -135,6 +136,16 @@ public final class ThinNotesObservation {
         return switch (label) {
             case "Play video", "Pause video" -> "photos-clip-viewer";
             case "Preview trim", "Pause preview" -> "photos-clip-editor";
+            default -> null;
+        };
+    }
+
+    private static String clipEditRole(String label) {
+        if (label == null) return null;
+        return switch (label) {
+            case "Crop video" -> "toggle";
+            case "Rotate video" -> "button";
+            case "Start seconds", "End seconds" -> "field";
             default -> null;
         };
     }
@@ -805,6 +816,7 @@ public final class ThinNotesObservation {
                 boolean notesRetryEarlier = notesPreviousFailed && "Try again".equals(label) && "button".equals(role)
                     && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
+                String clipEditRole = clipEditRole(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     + (wireValue == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
@@ -897,8 +909,9 @@ public final class ThinNotesObservation {
                     || (photoName && (id == null || !("field".equals(role) && "Album name".equals(label))
                         && !("button".equals(role) && "Cancel".equals(label))))
                     || (photoCrop && (id == null || !cropControl(role, label)))
-                    || ("Crop video".equals(label) && (!photos || !"photos-clip-editor".equals(layer)
-                        || !"toggle".equals(role) || id == null || disabled || consequence != null || wireValue != null))
+                    || (clipEditRole != null && (!photos || !"photos-clip-editor".equals(layer)
+                        || !clipEditRole.equals(role) || consequence != null || wireValue != null
+                        || (disabled ? !"field".equals(role) || id != null : id == null)))
                     || (photoScanText && (id == null || disabled || consequence != null || !photoScanTextControl(role, label)))
                     || (photos && photoScanTextControl(role, label) && !photoScanText)
                     || (photos && "Cancel searchable PDF".equals(label) && !photoSearchableReview)
@@ -1137,6 +1150,11 @@ public final class ThinNotesObservation {
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        if ("field".equals(clipEditRole(label))) {
+            return "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+                && "photos-clip-editor".equals(layer) && "field".equals(role) && value.length() <= 4_000
+                && CLIP_TRIM_SECONDS.matcher(value).matches();
+        }
         if (WORKFLOWS_CLOCK.equals(layer)) {
             return workflowClockField(profile, layer, role, label) && switch (label) {
                 case "Alarm time" -> CLOCK_DRAFT_TIME.matcher(value).matches();

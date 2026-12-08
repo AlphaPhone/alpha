@@ -1243,15 +1243,85 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   await expect.element(crop).toHaveAttribute("aria-pressed", "false");
   expect(original.getBoundingClientRect().width / uncroppedWidth).toBeCloseTo(1, 2);
 
-  await apply("Rotate video");
-  await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1);
-  await expect.poll(() => document.querySelector("video")?.style.transform).toContain("rotate(90deg)");
-  await apply("Start seconds", "1.2");
+  await expect.poll(() => offeredId("Rotate video")).toBeDefined();
+  const rotateId = offeredId("Rotate video") ?? "";
+  const originalStyle = original.style;
+  let heldTransform: string | undefined;
+  const delayedStyle = vi.spyOn(original, "style", "get").mockReturnValue(new Proxy(originalStyle, {
+    get(style, name) {
+      const property: unknown = Reflect.get(style, name);
+      return typeof property === "function" ? property.bind(style) : property;
+    },
+    set(style, name, value: unknown) {
+      if (name === "transform" && typeof value === "string") {
+        heldTransform = value;
+        return true;
+      }
+      return Reflect.set(style, name, value);
+    },
+  }));
+  try {
+    expect(bridge?.perform(rotateId)).toBe("pending");
+    await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1 && state.preview.showing && state.preview.shown === state.preview.revision);
+    await expect.poll(() => heldTransform).toContain("rotate(90deg)");
+    expect(originalStyle.transform).toContain("rotate(0deg)");
+    expect(bridge?.status(rotateId)).toBe("pending");
+  } finally {
+    delayedStyle.mockRestore();
+  }
+  if (heldTransform === undefined) throw new Error("The rotation preview never reached the player");
+  originalStyle.transform = heldTransform;
+  await expect.poll(() => bridge?.status(rotateId)).toBe("applied");
+  expect(document.querySelector("video")).toBe(original);
+  expect(original.style.transform).toContain("rotate(90deg)");
+
+  const trimWithDelayedSeek = async (label: "Start seconds" | "End seconds", value: number, slider: typeof start) => {
+    await expect.poll(() => original.seeking).toBe(false);
+    await expect.poll(() => offeredId(label)).toBeDefined();
+    const id = offeredId(label) ?? "";
+    const previousTime = original.currentTime;
+    const requestedSeeks: number[] = [];
+    const writeTime = vi.spyOn(original, "currentTime", "set").mockImplementation((seconds) => {
+      requestedSeeks.push(seconds);
+    });
+    const seeking = vi.spyOn(original, "seeking", "get").mockImplementation(() => requestedSeeks.length > 0);
+    try {
+      expect(bridge?.perform(id, String(value))).toBe("pending");
+      await expect.element(slider).toHaveAttribute("aria-valuenow", String(value));
+      await until(alpha, runtime, Viewer, (state) => state.preview.showing && state.preview.shown === state.preview.revision
+        && state.edit[label === "Start seconds" ? "start" : "end"] === Math.round(value * 10));
+      await expect.poll(() => requestedSeeks).toEqual([value]);
+      expect([original.currentTime, original.seeking, original.paused]).toEqual([previousTime, true, true]);
+      expect(bridge?.status(id)).toBe("pending");
+    } finally {
+      seeking.mockRestore();
+      writeTime.mockRestore();
+    }
+    original.currentTime = value;
+    await expect.poll(() => bridge?.status(id)).toBe("applied");
+    expect(document.querySelector("video")).toBe(original);
+    expect(original.seeking).toBe(false);
+    expect(original.currentTime).toBeCloseTo(value, 2);
+  };
+
+  await trimWithDelayedSeek("Start seconds", 1.2, start);
   await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
   expect(bridge?.perform(offeredId("End seconds") ?? "", "0.5")).toBe("refused");
   await expect.element(end).toHaveAttribute("aria-valuenow", "5");
-  await apply("End seconds", "3.7");
+  await trimWithDelayedSeek("End seconds", 3.7, end);
   await expect.element(end).toHaveAttribute("aria-valuenow", "3.7");
+  const exactTrim = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+  expect([exactTrim.edit.start, exactTrim.edit.end, exactTrim.position]).toEqual([12, 37, 12]);
+  const unchangedSeek = vi.spyOn(original, "currentTime", "set");
+  try {
+    await apply("End seconds", "3.7");
+    const unchanged = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+    expect([unchanged.preview.revision, unchanged.edit, unchanged.position]).toEqual([exactTrim.preview.revision, exactTrim.edit, 12]);
+    expect(unchangedSeek).not.toHaveBeenCalled();
+    expect(original.currentTime).toBeCloseTo(3.7, 2);
+  } finally {
+    unchangedSeek.mockRestore();
+  }
 
   const playPreview = page.getByRole("button", { name: "Preview trim", exact: true });
   const pausePreview = page.getByRole("button", { name: "Pause preview", exact: true });
@@ -1264,6 +1334,23 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   await userEvent.keyboard("{ArrowLeft}");
   await expect.element(end).toHaveAttribute("aria-valuenow", "3.6");
   expect(bridge?.perform(olderPreview)).toBe("refused");
+  await expect.poll(() => original.currentTime).toBeCloseTo(3.6, 2);
+  await expect.poll(() => original.seeking).toBe(false);
+  await expect.poll(() => offeredId("Start seconds")).toBeDefined();
+  const oldTrim = offeredId("Start seconds") ?? "";
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(end).toHaveAttribute("aria-valuenow", "3.5");
+  await expect.poll(() => original.currentTime).toBeCloseTo(3.5, 2);
+  await expect.poll(() => original.seeking).toBe(false);
+  const staleSeek = vi.spyOn(original, "currentTime", "set");
+  try {
+    expect(bridge?.perform(oldTrim, "1.8")).toBe("refused");
+    expect(staleSeek).not.toHaveBeenCalled();
+    expect(original.currentTime).toBeCloseTo(3.5, 2);
+    await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
+  } finally {
+    staleSeek.mockRestore();
+  }
   const player = document.querySelector("video");
   if (!player) throw new Error("The trim preview needs a mounted player");
   expect(player.paused).toBe(true);

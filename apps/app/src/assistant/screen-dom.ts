@@ -667,6 +667,14 @@ export function reportScreenPress(element: HTMLElement, result: Promise<ScreenPr
   else void result.catch(() => undefined);
 }
 
+/** Runs an owner handler's screen-specific path only for a requested screen receipt. @throws {never} */
+export function claimScreenPress(element: HTMLElement, run: () => Promise<ScreenPressReceipt>): boolean {
+  const slot = pressReceipts.get(element);
+  if (slot === undefined) return false;
+  slot.result ??= run();
+  return true;
+}
+
 /** Presses a control that requires its owner handler's receipt, when the control declares one. @throws {never} */
 export function pressWithScreenReceipt(element: HTMLElement): Promise<ScreenPressReceipt> | undefined {
   if (!element.hasAttribute("data-screen-press-receipt")) return undefined;

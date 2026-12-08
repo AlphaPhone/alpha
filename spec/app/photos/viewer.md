@@ -550,16 +550,21 @@ pure def sometimesMovedOn(s: Viewer): bool = s.open == 2 and s.read.ticket >= 2 
 
 Ask Alpha stays available while a video is open for editing. It can fill
 Start seconds and End seconds to tenths of a second within the range shown
-by the trim handles. Saving the video copy requires the owner's review of
+by the trim handles. Each fill confirms when the same mounted editor has
+drawn both handles for the accepted edit and the paused player reaches the
+requested handle. The next preview still starts at Start seconds. Filling
+the value already shown leaves the preview and playback untouched. Saving
+the video copy from Ask Alpha on the launcher requires the owner's review of
 the current edit.
 
 In standalone Photos, the elected assistant can press Edit video on the
 open clip. The phone gives Photos focus for the existing editor opening.
 The press is confirmed when the same clip's new editor has a decoded video
 and the phone confirms its preview. In that editor the assistant can rotate
-the clip, toggle Crop video and use the two trim controls. Crop video
-confirms when the same mounted clip shows the new crop and the control
-shows its new pressed state. This changes only the unsaved edit.
+the clip, toggle Crop video and use the two trim controls. A rotation confirms
+when the same clip draws the accepted angle. Crop video confirms when the
+same clip draws the new crop and the control shows its new pressed state.
+These actions change the unsaved edit.
 Close video editor can return
 to the same paused clip as soon as its editor opens, including while the
 first preview is pending. A late preview cannot reopen that editor.

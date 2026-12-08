@@ -1246,7 +1246,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, offer.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
     }
 
-    @Test public void admitsTheCenterCropToggleOnlyInTheSignedClipEditor() {
+    @Test public void admitsUnsavedClipEditsOnlyInTheSignedClipEditor() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
@@ -1272,6 +1272,25 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, template.formatted("{\"role\":\"toggle\",\"label\":\"Crop video\"}")));
         for (String extra : List.of("\"value\":\"on\"", "\"disabled\":true", "\"consequence\":\"outward\"")) {
             assertNull(ThinNotesObservation.offer(photos, template.formatted(control.substring(0, control.length() - 1) + "," + extra + "}")));
+        }
+        String rotate = control.replace("Crop video", "Rotate video").replace("toggle", "button");
+        String start = control.replace("Crop video", "Start seconds").replace("toggle", "field");
+        String end = start.replace("Start seconds", "End seconds").replace("b63c2", "b63c3");
+        var trim = ThinNotesObservation.offer(photos, template.formatted(start + "," + end));
+        assertNotNull(trim);
+        assertEquals(List.of("Start seconds", "End seconds"), trim.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(trim.controls().stream().allMatch(row -> row.value() == null && row.id() != null));
+        assertNotNull(ThinNotesObservation.offer(photos, template.formatted(rotate)));
+        assertNull(ThinNotesObservation.offer(photos, template.formatted(rotate).replace("photos-clip-editor", "photos-clip-viewer")));
+        assertNull(ThinNotesObservation.offer(photos, template.formatted(start.replace("field", "toggle"))));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, template.formatted(start)));
+        assertTrue(ThinNotesObservation.acceptsInput(photos, trim.layer(), "field", "Start seconds", "1.2"));
+        assertTrue(ThinNotesObservation.acceptsInput(photos, trim.layer(), "field", "End seconds", "5"));
+        assertFalse(ThinNotesObservation.acceptsInput(photos, "photos-clip-viewer", "field", "Start seconds", "1.2"));
+        assertFalse(ThinNotesObservation.acceptsInput(photos, trim.layer(), "button", "Start seconds", "1.2"));
+        assertFalse(ThinNotesObservation.acceptsInput(wrongCarrier, trim.layer(), "field", "Start seconds", "1.2"));
+        for (String invalid : List.of("1.25", "NaN", "-1", "1e2", "2s", "2\n")) {
+            assertFalse(ThinNotesObservation.acceptsInput(photos, trim.layer(), "field", "End seconds", invalid));
         }
     }
 
