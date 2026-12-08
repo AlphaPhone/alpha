@@ -389,13 +389,25 @@ class AlphaSettingsRouteTest {
         assertNull(localAi.meteredPrompt)
         assertFalse(receipt.isCompleted)
         assertNull(offer())
-        visit.drawnPrompt = null
-        visit.heading = null
+        Snapshot.withMutableSnapshot {
+            visit.drawnPrompt = null
+            visit.heading = null
+        }
         runCurrent()
         assertFalse(receipt.isCompleted)
-        visit.card = null
+        Snapshot.withMutableSnapshot { visit.card = null }
         assertEquals(true, receipt.await())
         assertEquals(NativeSettingsScreen.LOCAL_AI_LAYER, requireNotNull(offer()).layer)
+
+        draw(LocalAiMeteredPrompt(first.modelId))
+        visit.card?.visible = { true }
+        val retiring = requireNotNull(offer()).targets.single()
+        val lostRoute = async { cancel(retiring.id) }
+        runCurrent()
+        assertNull(localAi.meteredPrompt)
+        assertFalse(lostRoute.isCompleted)
+        Snapshot.withMutableSnapshot { visit.retire() }
+        assertNull(lostRoute.await())
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
