@@ -157,10 +157,17 @@ function inViewport(element: Element, complete = false): boolean {
   const box = element.getBoundingClientRect();
   if (view === null || (box.width === 0 && box.height === 0)) return !complete;
   const scroll = element.closest("[data-screen-scrollport]")?.getBoundingClientRect();
-  if (complete) return box.width > 0 && box.height > 0
-    && box.top >= Math.max(0, scroll?.top ?? 0) && box.left >= Math.max(0, scroll?.left ?? 0)
-    && box.bottom <= Math.min(view.innerHeight, scroll?.bottom ?? view.innerHeight)
-    && box.right <= Math.min(view.innerWidth, scroll?.right ?? view.innerWidth);
+  if (complete) {
+    const viewport = view.visualViewport;
+    const left = viewport?.offsetLeft ?? 0;
+    const top = viewport?.offsetTop ?? 0;
+    const right = left + (viewport?.width ?? view.innerWidth);
+    const bottom = top + (viewport?.height ?? view.innerHeight);
+    return box.width > 0 && box.height > 0
+      && box.top >= Math.max(top, scroll?.top ?? top) && box.left >= Math.max(left, scroll?.left ?? left)
+      && box.bottom <= Math.min(bottom, scroll?.bottom ?? bottom)
+      && box.right <= Math.min(right, scroll?.right ?? right);
+  }
   if (scroll !== undefined && (box.bottom <= scroll.top || box.top >= scroll.bottom || box.right <= scroll.left || box.left >= scroll.right)) return false;
   return box.bottom > 0 && box.right > 0 && box.top < view.innerHeight && box.left < view.innerWidth;
 }

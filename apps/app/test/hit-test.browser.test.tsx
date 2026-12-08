@@ -5772,9 +5772,31 @@ describe("Browser hit-test", () => {
     const opened = Promise.withResolvers<void>();
     const openedIds: string[] = [];
     world.telephony.readContact = async (contact) => { openedIds.push(contact); await opened.promise; };
+    const expectedPositions = ["Open contact in position 1", "Open contact in position 2", "Open contact in position 3"];
+    const positions = (offer: ReturnType<typeof thinOffer>) => offer?.controls.filter(({ label }) => label.startsWith("Open contact")).map(({ label }) => label);
+    const scrollport = benRow.closest<HTMLElement>("[data-screen-scrollport]");
+    const viewport = window.visualViewport;
+    const windowWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    if (!scrollport || !viewport) throw new Error("Expected a drawn Contacts scrollport and visual viewport");
+    const { width } = scrollport.style;
+    const visualWidth = vi.spyOn(viewport, "width", "get");
+    try {
+      scrollport.style.width = "calc(100% - 0.75px)";
+      const edge = benRow.getBoundingClientRect().right - viewport.offsetLeft;
+      expect(edge).toBeGreaterThan(Math.floor(edge));
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: Math.floor(edge) });
+      visualWidth.mockReturnValue(edge);
+      expect(positions(thinOffer())).toEqual(expectedPositions);
+      visualWidth.mockReturnValue(edge - 0.25);
+      expect(positions(thinOffer())).toEqual([]);
+    } finally {
+      scrollport.style.width = width;
+      visualWidth.mockRestore();
+      if (windowWidth) Object.defineProperty(window, "innerWidth", windowWidth);
+      else Reflect.deleteProperty(window, "innerWidth");
+    }
     const rowsOffer = thinOffer();
-    expect(rowsOffer?.controls.filter(({ label }) => label.startsWith("Open contact")).map(({ label }) => label))
-      .toEqual(["Open contact in position 1", "Open contact in position 2", "Open contact in position 3"]);
+    expect(positions(rowsOffer)).toEqual(expectedPositions);
     expect(JSON.stringify(rowsOffer)).not.toMatch(/Maya Chen|Ben Ortiz|Ada Fixture|v1\./);
     const benId = world.telephony.people.find(({ displayName }) => displayName === "Ben Ortiz")?.id;
     const second = rowsOffer?.controls.find(({ label }) => label === "Open contact in position 2")?.id ?? "";
