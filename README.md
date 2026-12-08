@@ -364,8 +364,10 @@ the query, position and page address private. **Previous match** and
 **Next match** moved the displayed position from **1 of 2** to **2 of 2**
 and back to **1 of 2**. **Close find in page** closed the bar and kept the
 same public page open. The Browser APK uses the lab Eliza build from
-`68bdd807b6`. At the Alpha production pin `32593d70b1`, native match
-steps are absent and the renderer keeps the arrows out of Ask Alpha.
+`68bdd807b6`. Its parent `e0819d84b9` already has the native match steps.
+The lab revision repairs the Inbox route declarations so the resident can
+start. At Alpha's production pin `32593d70b1`, Ask Alpha offers the Find
+field and Close. The arrows become available with a compatible Eliza pin.
 [Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
 
 The launcher and its optional per-view Android tasks share the React
@@ -588,6 +590,14 @@ With signed Core from `d31d790de4` and native Notes from `2c2db43374`,
 **More options** and **Close note options** returned **Done.** Ask Alpha
 named only **Close note options** while the menu was open. Closing it
 restored the same editor with its draft unchanged.
+
+With signed Core and native Notes from `afe5fa7408` on Android 35, Ask
+Alpha described two saved cards by position in both the grid and the
+single-column list. **Open note in position 2** opened the second card
+and confirmed after its editor appeared. Ask Alpha described the editor's
+controls without exposing the title or body. Both saved notes were
+unchanged. The lab removed both fixtures and restored the starting Notes
+layout and search.
 
 With signed Core from `7f49a77f98` and Notes from `8e817359fe`, the owner
 opened analysis for a synthetic note. Ask Alpha reported only **Close
