@@ -228,16 +228,20 @@ public final class AlphaOverlayChatClientVoiceTest {
         resolved.isDefault = true;
         resolved.activityInfo = expected.activities[0];
         packages.setResolveInfosForIntent(home, List.of(resolved));
+        assertTrue(screen.isSelectedAospHome(launcher));
         assertTrue(screen.isSignedOwnedActivity(launcher));
+        assertFalse(screen.isSelectedAospHome(picker));
         assertFalse(screen.isSignedOwnedActivity(picker));
 
         packages.setResolveInfosForIntent(home, List.of());
+        assertFalse(screen.isSelectedAospHome(launcher));
         assertFalse(screen.isSignedOwnedActivity(launcher));
         packages.setResolveInfosForIntent(home, List.of(resolved));
 
         packages.installPackage(launcherPackage(launcher, "/data/app/Launcher3QuickStep.apk", List.of(signer)));
         assertFalse(screen.isSignedOwnedActivity(launcher));
         packages.installPackage(launcherPackage(launcher, apk, List.of(wrongSigner)));
+        assertTrue(screen.isSelectedAospHome(launcher));
         assertFalse(screen.isSignedOwnedActivity(launcher));
         packages.installPackage(launcherPackage(launcher, apk, List.of(signer, wrongSigner)));
         assertFalse(screen.isSignedOwnedActivity(launcher));
@@ -398,6 +402,13 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertNull(AlphaOverlayChatClient.missingOwnedScreenReply(prompt, true, true));
         }
         assertNull(AlphaOverlayChatClient.missingOwnedScreenReply("Tap Back", false, true));
+        String unsupported = "Ask Alpha can’t use controls on this Launcher build.";
+        assertEquals(unsupported, AlphaOverlayChatClient.unsupportedAospHomeReply("Press Apps list"));
+        assertEquals(unsupported, AlphaOverlayChatClient.unsupportedAospHomeReply("fill Search apps with Calendar"));
+        for (String prompt : List.of("Press Save", "Fill Search apps with", "Can you press Apps list?",
+            "Press Apps list then call someone", "Fill Search apps with first\nsecond")) {
+            assertNull(AlphaOverlayChatClient.unsupportedAospHomeReply(prompt));
+        }
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

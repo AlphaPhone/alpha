@@ -466,6 +466,7 @@ final class AlphaNativeScreen {
 
     private Visibility visibility;
     private Target foreground;
+    private volatile boolean unsupportedAospHomeVisible;
     private volatile long foregroundGeneration;
     private Lease lease;
     private Lease prefetched;
@@ -493,6 +494,22 @@ final class AlphaNativeScreen {
 
     boolean isSignedOwnedActivity(ComponentName component) {
         return component != null && appAt(component) != null && hasOwnerSignature(component);
+    }
+
+    boolean isSelectedAospHome(ComponentName component) {
+        if (!AOSP_LAUNCHER.equals(component)) return false;
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            var selected = context.getPackageManager().resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+            return selected != null && selected.activityInfo != null
+                && component.equals(new ComponentName(selected.activityInfo.packageName, selected.activityInfo.name));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    boolean unsupportedAospHomeVisible() {
+        return unsupportedAospHomeVisible;
     }
 
     boolean isSignedLocalAssistant(ComponentName component) {
@@ -535,6 +552,10 @@ final class AlphaNativeScreen {
         App app = appAt(component);
         if (activity == null || app == null || !allowed(app)) {
             forgetForeground();
+            if (activity != null && visibleCount == 1 && allowsForegroundObservation()
+                && visibleActivities.stream().allMatch(activity::equals) && isSelectedAospHome(component)) {
+                visibility.watchUnsupportedAospHome(activity);
+            }
             return null;
         }
         Roots roots;
@@ -553,11 +574,15 @@ final class AlphaNativeScreen {
     }
 
     void noteNonFocusedActivity(ActivityId activity, int count) {
-        if (visibility != null && activity != null && count == 2) visibility.noteUnderlay(activity);
+        if (visibility == null || activity == null || count != 2) return;
+        visibility.retireUnsupportedAospHome();
+        visibility.noteUnderlay(activity);
     }
 
     void forgetForeground() {
         foreground = null;
+        if (visibility != null) visibility.retireUnsupportedAospHome();
+        else unsupportedAospHomeVisible = false;
         invalidateOffer();
         if (cancelAction != null) runNow(cancelAction);
     }
@@ -859,8 +884,12 @@ final class AlphaNativeScreen {
     }
 
     private boolean allowed(App app) {
-        if (visibility == null || (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) != 0) return false;
-        return unlockedOwner() && !PasswordSurfaces.visible() && hasOwnerSignature(app.activity());
+        return allowsForegroundObservation() && hasOwnerSignature(app.activity());
+    }
+
+    private boolean allowsForegroundObservation() {
+        return visibility != null && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0
+            && unlockedOwner() && !PasswordSurfaces.visible();
     }
 
     private boolean hasOwnerSignature(ComponentName component) {
@@ -869,12 +898,9 @@ final class AlphaNativeScreen {
     }
 
     private boolean isSignedAospHome() {
+        if (!isSelectedAospHome(AOSP_LAUNCHER)) return false;
         PackageManager packages = context.getPackageManager();
         try {
-            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
-            var selected = packages.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
-            if (selected == null || selected.activityInfo == null
-                || !AOSP_LAUNCHER.equals(new ComponentName(selected.activityInfo.packageName, selected.activityInfo.name))) return false;
             var installed = packages.getPackageInfo(AOSP_LAUNCHER.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
             var app = installed.applicationInfo;
             if (app == null || !app.enabled || (app.flags & ApplicationInfo.FLAG_SYSTEM) == 0
@@ -925,7 +951,18 @@ final class AlphaNativeScreen {
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     private final class Visibility implements VoiceInteractionSession.VisibleActivityCallback {
         private ActivityId underlay;
+        private ActivityId unsupportedAospHome;
         private boolean retiredHud;
+
+        private void watchUnsupportedAospHome(ActivityId activity) {
+            unsupportedAospHome = activity;
+            unsupportedAospHomeVisible = visibleActivities.contains(activity);
+        }
+
+        private void retireUnsupportedAospHome() {
+            unsupportedAospHome = null;
+            unsupportedAospHomeVisible = false;
+        }
 
         private boolean acceptsHud(ActivityId focused) {
             return !retiredHud && visibleActivities.size() <= 2 && !focused.equals(underlay)
@@ -957,6 +994,10 @@ final class AlphaNativeScreen {
             if (visibility != this) return;
             ActivityId visible = info.getActivityId();
             visibleActivities.add(visible);
+            if (unsupportedAospHome != null) {
+                if (visible.equals(unsupportedAospHome) && visibleActivities.size() == 1) unsupportedAospHomeVisible = true;
+                else retireUnsupportedAospHome();
+            }
             if (visibleActivities.size() > 2) retireHud();
             if (foreground == null) return;
             if (foreground.roots() == Roots.HUD_WITH_UNDERLAY) {
@@ -966,6 +1007,7 @@ final class AlphaNativeScreen {
 
         @Override public void onInvisible(ActivityId invisible) {
             if (visibility != this) return;
+            if (invisible.equals(unsupportedAospHome)) retireUnsupportedAospHome();
             if (visibleActivities.remove(invisible)) retireHud();
             if (foreground != null && invisible.equals(foreground.activity())) forgetForeground();
         }

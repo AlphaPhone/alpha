@@ -65,6 +65,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
         "(?i:press|tap|click) \\S.{0,119}|(?i:fill) \\S.{0,119}? (?i:with) \\S.*"
     );
+    private static final Pattern AOSP_HOME_REQUEST = Pattern.compile("(?i:(?:press|tap|click) Apps list|fill Search apps with \\S.*)");
     private static final Pattern SCREEN_REQUEST_BREAK = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
     private static final Pattern CHAT_PHRASE_PREFIX = Pattern.compile("^(?i:press release|tap into|fill me in)\\b");
 
@@ -85,7 +86,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         void read(Consumer<AlphaNativeScreen.Description> reply);
     }
 
-    record CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp,
+    record CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp, BooleanSupplier unsupportedAospHome,
         Consumer<AlphaCoreScreenTurn> run, Supplier<Runnable> yieldFocus) {}
 
     private enum VoiceScope { SHEET, AMBIENT }
@@ -427,6 +428,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private void runTurn(String prompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
         CoreScreenAccess coreScreen) {
         try {
+            String unsupported = unsupportedAospHomeReply(prompt);
+            if (unsupported != null && coreScreen != null && coreScreen.unsupportedAospHome().getAsBoolean()) {
+                if (speakReply) speakText(unsupported);
+                listener.onAssistantDone(unsupported, speakReply);
+                return;
+            }
             AlphaVoiceInteractionService.ensureResidentAgentStarted(appContext);
             String convId = ensureConversationId();
             if (convId.isEmpty()) {
@@ -461,6 +468,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             Log.w(TAG, "Overlay turn failed: " + failed.getMessage());
             listener.onAssistantError("Could not reach Alpha right now.");
         }
+    }
+
+    static String unsupportedAospHomeReply(String prompt) {
+        return prompt.length() <= MAX_SCREEN_REQUEST_UNITS && !SCREEN_REQUEST_BREAK.matcher(prompt).find()
+            && AOSP_HOME_REQUEST.matcher(prompt).matches() ? "Ask Alpha can’t use controls on this Launcher build." : null;
     }
 
     static String missingOwnedScreenReply(String prompt, boolean ownedScreen, boolean seeScreen) {
