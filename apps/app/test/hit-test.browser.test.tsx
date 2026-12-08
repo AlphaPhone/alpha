@@ -872,12 +872,45 @@ describe("Browser hit-test", () => {
     const savedDraft = page.getByRole("dialog", { name: "Edit alarm", exact: true });
     const cancelSaved = savedDraft.getByRole("button", { name: "Cancel", exact: true });
     const savedLabel = savedDraft.getByRole("textbox", { name: "Alarm label", exact: true });
+    const savedVibrate = savedDraft.getByRole("switch", { name: "Vibrate", exact: true });
     await expect.element(cancelSaved).toBeEnabled();
     await expect.element(savedLabel).toHaveValue(savedAlarm.label);
+    await expect.element(savedVibrate).toHaveAttribute("aria-checked", "true");
+    savedVibrate.element().scrollIntoView({ block: "nearest" });
+    const mountedSaved = savedDraft.element();
+    const mountedVibrate = savedVibrate.element();
     const pristine = thinOffer();
-    expect(pristine).toMatchObject({ layer: "clock-alarm-edit", controls: [{ role: "button", label: "Cancel", id: expect.any(String) as unknown }] });
+    expect(pristine?.layer).toBe("clock-alarm-edit");
+    expect(pristine?.controls.map(({ role, label, id }) => [role, label, typeof id]).sort()).toEqual([
+      ["button", "Cancel", "string"], ["toggle", "Vibrate", "string"],
+    ]);
     expect(JSON.stringify(pristine)).not.toContain(savedAlarm.label);
-    const staleCancel = pristine?.controls[0]?.id ?? "";
+    const supersededVibration = pristine?.controls.find(({ label }) => label === "Vibrate")?.id ?? "";
+    await savedVibrate.click();
+    await expect.element(savedVibrate).toHaveAttribute("aria-checked", "false");
+    await savedVibrate.click();
+    await expect.element(savedVibrate).toHaveAttribute("aria-checked", "true");
+    expect(thinBridge()?.perform(supersededVibration)).toBe("refused");
+
+    await actThin("Vibrate");
+    await expect.element(savedVibrate).toHaveAttribute("aria-checked", "false");
+    await actThin("Vibrate");
+    await expect.element(savedVibrate).toHaveAttribute("aria-checked", "true");
+    await actThin("Vibrate");
+    await expect.element(savedVibrate).toHaveAttribute("aria-checked", "false");
+    expect([savedDraft.element(), savedVibrate.element()]).toEqual([mountedSaved, mountedVibrate]);
+    expect([world.clock.alarms, clockWrites.slice(writesBefore)]).toEqual([[savedAlarm, otherAlarm], []]);
+    const changedSaved = thinOffer();
+    expect(changedSaved?.controls).toEqual([{ role: "toggle", label: "Vibrate", id: expect.any(String) as unknown }]);
+    const closedVibrate = changedSaved?.controls[0]?.id ?? "";
+    await cancelSaved.click();
+    await expect.element(savedDraft).not.toBeInTheDocument();
+
+    await firstSaved.click();
+    await expect.element(savedVibrate).toHaveAttribute("aria-checked", "true");
+    expect(thinBridge()?.perform(closedVibrate)).toBe("refused");
+    const staleCancel = thinOffer()?.controls.find(({ label }) => label === "Cancel")?.id ?? "";
+    expect(staleCancel).not.toBe("");
     const dirty = "Owner alarm draft kept private";
     await savedLabel.fill(dirty);
     await expect.element(savedLabel).toHaveValue(dirty);

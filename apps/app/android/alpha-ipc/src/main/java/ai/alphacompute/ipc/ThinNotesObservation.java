@@ -519,7 +519,7 @@ public final class ThinNotesObservation {
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
             if ((alarmDraft || savedAlarm || cityPicker) && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
-            if (savedAlarm && controls.length() != 1) return null;
+            if (savedAlarm && controls.length() > 2) return null;
             if (cityPicker && controls.length() > 3) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
@@ -917,9 +917,10 @@ public final class ThinNotesObservation {
                         && (!calendarNewEvent || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
                     || (directions && (id == null || (MAPS_ROUTE_CHOICES.contains(label) && (disabled || consequence != null))))
-                    || (savedAlarm && (id == null || !"button".equals(role) || !"Cancel".equals(label)))
+                    || (savedAlarm && (id == null || !("button".equals(role) && "Cancel".equals(label)
+                        || "toggle".equals(role) && "Vibrate".equals(label))))
                     || ("clock".equals(profile.app().id()) && "Vibrate".equals(label)
-                        && (!alarmDraft || id == null || disabled || consequence != null || !"toggle".equals(role)))
+                        && ((!alarmDraft && !savedAlarm) || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (settingsTitle != null && (id == null || !"button".equals(role)
                         || !(settingsBack.equals(label) || label.equals(settingsForward))))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
