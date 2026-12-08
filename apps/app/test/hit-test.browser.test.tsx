@@ -1294,7 +1294,13 @@ describe("Browser hit-test", () => {
     const retired = await actThin("Edit alarm");
     await expect.element(shownLabel).toHaveValue(savedAlarm.label);
     expect(savedDraft.element().querySelector("[aria-label='Selected minute']")?.textContent?.trim()).toBe("15");
-    expect(thinOffer()?.controls.map(({ label }) => label).sort()).toEqual(["Cancel", "Vibrate"]);
+    expect(thinOffer()?.controls.map(({ label }) => label).sort()).toEqual([
+      "Cancel", "Decrease hour", "Decrease minute", "Increase hour", "Increase minute", "Toggle AM or PM",
+    ]);
+    savedDraft.getByRole("switch", { name: "Vibrate", exact: true }).element().scrollIntoView({ block: "nearest" });
+    await expect.poll(() => thinOffer()?.controls.find(({ label }) => label === "Vibrate")).toMatchObject({
+      role: "toggle", label: "Vibrate", id: expect.any(String),
+    });
     await actThin("Cancel");
     await expect.element(savedDraft).not.toBeInTheDocument();
     expect(thinBridge()?.perform(retired)).toBe("refused");
