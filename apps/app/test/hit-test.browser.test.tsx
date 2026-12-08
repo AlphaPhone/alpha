@@ -2910,13 +2910,16 @@ describe("Browser hit-test", () => {
     const clipped = folderLabels()?.[1]?.id ?? "";
     expect(clipped).not.toBe("");
     if (viewport === null) throw new Error("Files rows need their scrolling viewport");
-    const priorHeight = viewport.style.maxHeight;
+    const { maxHeight, paddingBlock } = viewport.style;
     try {
       viewport.style.maxHeight = "1px";
+      viewport.style.paddingBlock = "0px";
+      expect(viewport.getBoundingClientRect().height).toBeLessThanOrEqual(1);
       expect([thinBridge()?.perform(clipped), library.files.calls.length]).toEqual(["refused", folderReadCount]);
       expect(folderLabels() ?? []).toEqual([]);
     } finally {
-      viewport.style.maxHeight = priorHeight;
+      viewport.style.maxHeight = maxHeight;
+      viewport.style.paddingBlock = paddingBlock;
     }
     expect(JSON.stringify(thinOffer())).not.toMatch(/Documents|Download|Internal storage/u);
     await pressBeforeRead("Open folder in position 2");
