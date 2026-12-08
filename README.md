@@ -979,6 +979,15 @@ video** each returned **Done.** The same decoded player reported its
 sound state changing to muted and back while paused at the same position.
 The fixture's bytes stayed unchanged. The lab restored media permission
 grants and removed the fixture.
+
+With signed Core and Photos from `8d26527227`, Ask Alpha described Albums,
+pressed **Open Videos album**, and confirmed after the exact synthetic clip
+appeared. **Back to albums** restored the same Photos activity and Albums
+tab. The descriptions kept the clip private. The lab checked the file and
+MediaStore row, removed the fixture, and restored the media permissions.
+The browser journeys also exercise a same-named custom album and confirm
+when an empty Favorites album's message is visible in a short viewport.
+
 In launcher Chromium at `65e9b1306e`, Ask Alpha pressed **Open last photo**
 and **Open last video** after a Camera capture. Each confirmation waited
 for Photos to decode the exact fixture. **Back to Camera** returned to
