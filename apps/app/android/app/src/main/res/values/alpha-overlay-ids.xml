@@ -8,4 +8,9 @@
     <item type="id" name="alpha_overlay_see_screen" />
     <item type="id" name="alpha_overlay_messages" />
     <item type="id" name="alpha_overlay_cancel_control" />
+    <item type="id" name="alpha_overlay_waveform" />
+    <item type="id" name="alpha_overlay_pause" />
+    <item type="id" name="alpha_overlay_keyboard" />
+    <item type="id" name="alpha_overlay_mute" />
+    <item type="id" name="alpha_overlay_screen_chip" />
 </resources>

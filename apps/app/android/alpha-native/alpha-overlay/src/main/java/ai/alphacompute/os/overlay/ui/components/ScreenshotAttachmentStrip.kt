@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.ui.components
 
 import ai.alphacompute.os.overlay.model.ScreenshotAttachment
+import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayDockTokens
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.BorderStroke
@@ -18,11 +19,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -38,7 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** Codex-style removable thumbnail chip row rendered directly above the Ask Alpha composer. */
+/** Removable screenshot preview thumbnail chip row rendered directly above the Ask Alpha composer. */
 @Composable
 fun ScreenshotAttachmentStrip(
     attachments: List<ScreenshotAttachment>,
@@ -69,10 +66,11 @@ private fun ScreenshotThumbnailChip(
     thumbnailSize: Dp,
     onRemove: (() -> Unit)?,
 ) {
+    val tokens = LocalAlphaOverlayDockTokens.current
     val previewBitmap = remember(attachment.id, attachment.base64Data) {
         decodePreviewImageBitmap(attachment.base64Data)
     }
-    val chipShape = RoundedCornerShape(14.dp)
+    val chipShape = RoundedCornerShape(16.dp)
 
     Box(
         modifier = Modifier.size(thumbnailSize),
@@ -80,12 +78,8 @@ private fun ScreenshotThumbnailChip(
         Surface(
             modifier = Modifier.fillMaxSize(),
             shape = chipShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            border = BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
-            ),
-            tonalElevation = 1.dp,
+            color = tokens.composerSurface,
+            border = BorderStroke(width = 1.dp, color = tokens.border),
         ) {
             if (previewBitmap != null) {
                 Image(
@@ -102,10 +96,10 @@ private fun ScreenshotThumbnailChip(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Image,
+                        imageVector = AlphaLucideIcons.Image,
                         contentDescription = attachment.displayName,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp),
+                        tint = tokens.muted,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
@@ -118,16 +112,16 @@ private fun ScreenshotThumbnailChip(
                     .padding(4.dp)
                     .size(22.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f))
+                    .background(tokens.dockSurface.copy(alpha = 0.92f))
                     .semantics { contentDescription = "Remove ${attachment.displayName}" }
                     .clickable(role = Role.Button, onClick = onRemove),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    imageVector = AlphaLucideIcons.Close,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.inverseOnSurface,
-                    modifier = Modifier.size(13.dp),
+                    tint = tokens.ink,
+                    modifier = Modifier.size(12.dp),
                 )
             }
         }

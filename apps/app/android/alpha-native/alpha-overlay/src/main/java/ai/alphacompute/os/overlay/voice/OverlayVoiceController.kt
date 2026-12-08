@@ -10,12 +10,14 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
 import ai.alphacompute.os.overlay.model.AntiSlopPolicy
+import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import java.util.Locale
 
 /** Voice capture lifecycle phase for the Ask Alpha orb & mic button. */
 enum class VoiceCapturePhase {
     IDLE,
     LISTENING_SYSTEM,
+    PAUSED,
     PROCESSING,
     LISTENING_FALLBACK,
 }
@@ -30,15 +32,31 @@ data class VoiceCaptureState(
     val partialTranscript: String = "",
     val lastCompletedTranscript: String = "",
     val usesSystemRecognizer: Boolean = false,
+    val voiceLevel: Float = 0f,
 ) {
     val isActive: Boolean
         get() = phase == VoiceCapturePhase.LISTENING_SYSTEM ||
             phase == VoiceCapturePhase.PROCESSING ||
             phase == VoiceCapturePhase.LISTENING_FALLBACK
+
+    val isPaused: Boolean
+        get() = phase == VoiceCapturePhase.PAUSED
+
+    fun toUiPhase(): OverlayVoiceUiPhase = when (phase) {
+        VoiceCapturePhase.IDLE -> OverlayVoiceUiPhase.IDLE
+        VoiceCapturePhase.LISTENING_SYSTEM, VoiceCapturePhase.LISTENING_FALLBACK -> OverlayVoiceUiPhase.LISTENING
+        VoiceCapturePhase.PAUSED -> OverlayVoiceUiPhase.PAUSED
+        VoiceCapturePhase.PROCESSING -> OverlayVoiceUiPhase.TRANSCRIBING
+    }
 }
 
 /** Deterministic pure reducer for voice capture transitions, tested directly on the JVM. */
 object VoiceCaptureReducer {
+
+    fun normalizeRmsDb(rmsdB: Float): Float {
+        if (!rmsdB.isFinite()) return 0f
+        return ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+    }
 
     fun onMicToggle(
         state: VoiceCaptureState,
@@ -50,6 +68,7 @@ object VoiceCaptureReducer {
                 phase = VoiceCapturePhase.IDLE,
                 partialTranscript = "",
                 usesSystemRecognizer = false,
+                voiceLevel = 0f,
             )
         }
         return if (speechAvailable && hasAudioPermission) {
@@ -57,19 +76,56 @@ object VoiceCaptureReducer {
                 phase = VoiceCapturePhase.LISTENING_SYSTEM,
                 partialTranscript = "",
                 usesSystemRecognizer = true,
+                voiceLevel = 0.25f,
             )
         } else {
             state.copy(
                 phase = VoiceCapturePhase.LISTENING_FALLBACK,
                 partialTranscript = "",
                 usesSystemRecognizer = false,
+                voiceLevel = 0.25f,
             )
         }
     }
 
+    fun onPause(state: VoiceCaptureState): VoiceCaptureState {
+        if (!state.isActive) return state
+        return state.copy(
+            phase = VoiceCapturePhase.PAUSED,
+            usesSystemRecognizer = false,
+            voiceLevel = 0f,
+        )
+    }
+
+    fun onResume(
+        state: VoiceCaptureState,
+        speechAvailable: Boolean,
+        hasAudioPermission: Boolean,
+    ): VoiceCaptureState {
+        if (state.phase != VoiceCapturePhase.PAUSED) return state
+        return if (speechAvailable && hasAudioPermission) {
+            state.copy(
+                phase = VoiceCapturePhase.LISTENING_SYSTEM,
+                usesSystemRecognizer = true,
+                voiceLevel = 0.25f,
+            )
+        } else {
+            state.copy(
+                phase = VoiceCapturePhase.LISTENING_FALLBACK,
+                usesSystemRecognizer = false,
+                voiceLevel = 0.25f,
+            )
+        }
+    }
+
+    fun onVoiceLevel(state: VoiceCaptureState, rmsdB: Float): VoiceCaptureState {
+        if (!state.isActive) return state
+        return state.copy(voiceLevel = normalizeRmsDb(rmsdB))
+    }
+
     fun onEndOfSpeech(state: VoiceCaptureState): VoiceCaptureState =
         if (state.phase == VoiceCapturePhase.LISTENING_SYSTEM) {
-            state.copy(phase = VoiceCapturePhase.PROCESSING)
+            state.copy(phase = VoiceCapturePhase.PROCESSING, voiceLevel = 0f)
         } else {
             state
         }
@@ -86,6 +142,7 @@ object VoiceCaptureReducer {
             partialTranscript = "",
             lastCompletedTranscript = cleaned.ifEmpty { rawFinal.trim() },
             usesSystemRecognizer = false,
+            voiceLevel = 0f,
         )
     }
 
@@ -94,6 +151,7 @@ object VoiceCaptureReducer {
         phase = VoiceCapturePhase.IDLE,
         partialTranscript = "",
         usesSystemRecognizer = false,
+        voiceLevel = 0f,
     )
 }
 
@@ -132,8 +190,31 @@ class OverlayVoiceController(
 
         when (next.phase) {
             VoiceCapturePhase.LISTENING_SYSTEM -> startSystemRecognition()
-            VoiceCapturePhase.IDLE -> stopSystemRecognition()
+            VoiceCapturePhase.IDLE, VoiceCapturePhase.PAUSED -> stopSystemRecognition()
             VoiceCapturePhase.LISTENING_FALLBACK, VoiceCapturePhase.PROCESSING -> Unit
+        }
+        return currentState
+    }
+
+    /** Pauses active capture cleanly into the OG voice-paused state. */
+    fun pause(): VoiceCaptureState {
+        stopSystemRecognition()
+        currentState = VoiceCaptureReducer.onPause(currentState)
+        onStateChanged(currentState)
+        return currentState
+    }
+
+    /** Resumes capture directly from the OG voice-paused state. */
+    fun resume(): VoiceCaptureState {
+        val next = VoiceCaptureReducer.onResume(
+            state = currentState,
+            speechAvailable = isSystemSpeechAvailable(),
+            hasAudioPermission = hasRecordAudioPermission(),
+        )
+        currentState = next
+        onStateChanged(next)
+        if (next.phase == VoiceCapturePhase.LISTENING_SYSTEM) {
+            startSystemRecognition()
         }
         return currentState
     }
@@ -205,7 +286,10 @@ class OverlayVoiceController(
 
         override fun onBeginningOfSpeech() = Unit
 
-        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onRmsChanged(rmsdB: Float) {
+            currentState = VoiceCaptureReducer.onVoiceLevel(currentState, rmsdB)
+            onStateChanged(currentState)
+        }
 
         override fun onBufferReceived(buffer: ByteArray?) = Unit
 
