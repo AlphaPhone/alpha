@@ -1030,7 +1030,7 @@ describe("Browser hit-test", () => {
       { role: "field", label: "Alarm time", id: expect.any(String) as unknown },
       { role: "field", label: "Alarm label", id: expect.any(String) as unknown },
       ...["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => ({
-        role: "toggle", label: `Repeat on ${day}`, id: expect.any(String) as unknown,
+        role: "toggle", label: `Repeat on ${day}`, id: expect.any(String) as unknown, value: "off",
       })),
     ];
     expect(clockOffer?.layer).toBe("workflows-clock-alarms");

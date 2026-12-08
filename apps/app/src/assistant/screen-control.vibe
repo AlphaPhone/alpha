@@ -7,7 +7,7 @@ import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -143,12 +143,14 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
 /** Describes the app's admitted native controls and public selections without sending Android action handles, leases or field values. */
 export function nativeScreenShown(offer: NativeScreenOffer, view: string, revision: number, sensitive: boolean, told: boolean): CapturedScreen | undefined {
   if (offer.view !== view || !describesScreen(told, sensitive, shownAs(view, offer.layer), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
-  const controls = offer.controls.map(({ value, ...control }) => {
+  const controls = offer.controls.map((seen) => {
+    const { value, ...control } = seen
     const switches = offer.layer === "settings-os-notifications" || offer.layer === "settings-os-phone-use"
     const selected = (offer.layer === "settings-os-themes" || switches) && control.role === "option" && value === "selected"
     const checked = switches && control.role === "toggle" && (value === "on" || value === "off")
     const walletTab = offer.layer === walletSectionsLayer && control.role === "tab" && value === "selected"
-    return selected || checked || walletTab ? { ...control, value } : control
+    const repeat = workflowRepeatValue(view, offer.layer, seen)
+    return selected || checked || walletTab || repeat !== undefined ? { ...control, value } : control
   })
   return {
     description: { view, revision, layer: offer.layer, controls, text: offer.text ?? "", truncated: false },

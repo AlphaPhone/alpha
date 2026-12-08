@@ -707,12 +707,14 @@ public final class ThinNotesObservation {
                 boolean closesTelegramFile = telegram && telegramFile && id != null && !disabled && consequence == null
                     && "button".equals(role) && "Close file".equals(label);
                 boolean closesWorkflowClock = workflows && workflowsClock && id != null && !disabled && consequence == null
-                    && "button".equals(role) && "Close Clock".equals(label);
+                    && "button".equals(role) && "Close Clock".equals(label) && !control.has("value");
                 boolean fillsWorkflowClock = id != null && !disabled && consequence == null && !control.has("value")
                     && workflowClockField(profile, layer, role, label);
+                String repeatValue = workflows && workflowsClock && control.opt("value") instanceof String choice
+                    && ("on".equals(choice) || "off".equals(choice)) ? choice : null;
                 boolean repeatsWorkflowDay = workflows && workflowsClock && "toggle".equals(role)
-                    && WORKFLOWS_REPEAT_DAYS.contains(label) && id != null && !disabled && consequence == null
-                    && !control.has("value");
+                    && WORKFLOWS_REPEAT_DAYS.contains(label) && id != null
+                    && control.length() == (repeatValue == null ? 3 : 4);
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
@@ -912,7 +914,7 @@ public final class ThinNotesObservation {
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
-                allowed.add(new Control(id, role, label, consequence, disabled));
+                allowed.add(new Control(id, role, label, consequence, disabled, repeatsWorkflowDay ? repeatValue : null));
             }
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
