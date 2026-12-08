@@ -490,7 +490,7 @@ class AlphaSettingsRouteTest {
         requireNotNull(bridgeRead).complete(newBridge)
         runCurrent()
         assertFalse(reading.isCompleted)
-        refresh.rendered(newAvf, newBridge)
+        Snapshot.withMutableSnapshot { refresh.rendered(newAvf, newBridge) }
         assertEquals(true, reading.await())
 
         avfRead = CompletableDeferred()
