@@ -213,24 +213,53 @@ pnpm cli ota device [--serial SERIAL]    # whether a connected phone can take wh
 pnpm cli ota emulator-e2e --avd NAME --v1-apk OLD --v2-apk NEW [--mode silent|background|prompt|negative]
 ```
 
-A phone takes a launcher update only when the channel's release is signed by the key that signed
-the Alpha it runs: Android refuses any other, and Alpha keeps no offer signed for another root.
-The release key lives only in the protected release workflow, so a build signed on a workstation
-(`adb install` of a locally signed APK, or an image staged with one) is off the channel for good:
-`ota device` reports `other-signer`, and **Settings → General → Check for updates** says the
-channel's version is signed with a different key. A phone is either a development phone, updated
-over the cable, or a channel phone, updated over the air. To put a development phone back on the
-channel, flash an image whose preinstalled Alpha is the channel's signed APK (the
-[Pixel release](#cut-a-pixel-release-from-github) image, or one staged from the published APK),
-then stop installing locally signed builds on it. An image built with its system updater switched
-off (`os_update_enabled = false`, every image until the
-[OS enrollment](#os-updater-enrollment-on-gcp) is recorded) reads no OS channel, and `ota device`
-reports `updater-disabled`.
+Android accepts a launcher update signed by the key that signed the installed Alpha. If
+`ota device` reports `other-signer`, Alpha Settings → General shows the signing-key
+mismatch. Check how Android classifies `ai.alphacompute.alphaphone` before replacing it.
+Set `ANDROID_SERIAL` to the connected Pixel's serial from `adb devices -l`. These commands
+list matching system and user-installed packages for Android user 0. Look for the exact name.
+
+```sh
+adb -s "$ANDROID_SERIAL" shell pm list packages -s --user 0 ai.alphacompute.alphaphone
+adb -s "$ANDROID_SERIAL" shell pm list packages -3 --user 0 ai.alphacompute.alphaphone
+```
+
+- **User-installed Alpha (`-3`).** Back up the Alpha data you need. Uninstalling Alpha
+  clears its app data. Check the other Android users and work profiles before removal,
+  since Android shares the package signer across them. Download the production APK
+  from a [numbered GitHub release](https://github.com/AlphaPhone/alpha/releases). Match its
+  SHA-256 to `apk.sha256` in that release's `alpha-release-bundle.json` and the signer
+  reported by `apksigner verify --print-certs "$APK"` to `signerSha256` in
+  [Alpha's release signer record](../apps/app/aosp/signing/release-signer.json). Then remove
+  the development package. On a single-user QA Pixel, an ordinary `adb -s "$ANDROID_SERIAL" install --no-incremental --user 0 "$APK"`
+  provisions the APK. Leave the installer identity to Android.
+- **System Alpha (`-s`).** An update to a preinstalled Alpha can also live under
+  `/data/app`. Removing that update restores the image's copy. If the image supplies
+  the development signer, use the [signed Pixel factory image](#cut-a-pixel-release-from-github)
+  and follow the backup and flashing steps.
+
+For a newly provisioned user-installed Alpha, choose **Alpha Phone** in Android's
+**Default home app** settings and enable **Allow from this source** under
+**Install unknown apps → Alpha Phone**. When a newer production release is available,
+let Alpha install it and confirm Android's **Update** prompt. You can start this update
+from **Alpha Settings → General**. Use Android's package list to check which app installed the update.
+
+```sh
+adb -s "$ANDROID_SERIAL" shell pm list packages -i --user 0 ai.alphacompute.alphaphone
+```
+
+The launcher row should show `installer=ai.alphacompute.alphaphone`. On the QA Pixel,
+this confirmed update took the public v1427 APK to v1444. Use the *next* strictly
+newer release to test unattended installation. A Pixel already on production v1174
+can take its first ordinary update directly from Alpha Settings.
+
+OS enrollment is separate. With `os_update_enabled = false`, the system updater
+reads no OS channel and `ota device` reports `updater-disabled`. See the
+[OS enrollment procedure](#os-updater-enrollment-on-gcp).
 
 To verify an unattended launcher update on a physical Pixel, use the workstation
-that has the phone on ADB. Set `ANDROID_SERIAL` to that Pixel's serial from
-`adb devices -l`. After the one-time Settings update on v1174, capture a baseline
-while the phone still runs the earlier version. Keep the receipts private.
+that has the phone on ADB. Capture a baseline before the next launcher release installs.
+Keep the receipts private.
 
 If this checkout sends the release command to a remote builder or lacks local project dependencies, use the
 [portable USB verifier and download checksum](https://github.com/AlphaPhone/alpha/issues/889#issuecomment-7442001631)
