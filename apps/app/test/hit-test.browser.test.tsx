@@ -7619,6 +7619,46 @@ describe("Browser hit-test", () => {
     return { world, activity };
   }
 
+  it('Keeps a Calendar reminder draft when Alpha cancels discard (spec/app/calendar/editor.md, "Story: Keep my draft through a restart")', async () => {
+    const { world } = await setupCalendarScene();
+    const { agent } = services(world);
+    const writes: string[] = [];
+    await openOver(fakeWorld(world, { agent: (request) => {
+      if (new URL(request.url).pathname.startsWith("/api/alpha/reminders/") && request.method !== "GET") writes.push(request.method);
+      return agent(request);
+    } }), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
+    await actThin("New event");
+    const draft = page.getByRole("group", { name: "Calendar draft", exact: true });
+    await draft.getByRole("button", { name: "Reminders", exact: true }).click();
+    const privateTitle = "Private Calendar reminder draft";
+    const title = draft.getByRole("textbox", { name: "Title", exact: true });
+    await title.fill(privateTitle);
+    const discard = draft.getByRole("button", { name: "Discard calendar draft", exact: true });
+    const dialog = page.getByRole("alertdialog", { name: "Discard calendar draft?", exact: true });
+    await expect.element(discard).toBeEnabled();
+    const sameDraft = draft.element();
+    await discard.click();
+    const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+    await expect.element(cancel).toBeEnabled();
+    const offer = thinOffer();
+    expect(offer).toMatchObject({ view: "calendar", layer: "calendar-reminder-discard", controls: [
+      { role: "button", label: "Cancel", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(offer)).not.toContain(privateTitle);
+    const stale = offer?.controls[0]?.id ?? "";
+    await cancel.click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await discard.click();
+    await expect.element(cancel).toBeVisible();
+    expect(thinBridge()?.perform(stale)).toBe("refused");
+    await actThin("Cancel");
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(draft.element()).toBe(sameDraft);
+    await expect.element(title).toHaveValue(privateTitle);
+    expect(thinOffer()).toMatchObject({ view: "calendar", layer: "calendar-reminder-draft", controls: [] });
+    expect([world.reminders.items, writes, world.calendar.phoneSaves, world.calendar.writes]).toEqual([[], [], 0, []]);
+  }, 30_000);
+
   it('Fills a new event in the packaged Calendar view (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
     const { world, activity } = await setupCalendarScene();
     await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });

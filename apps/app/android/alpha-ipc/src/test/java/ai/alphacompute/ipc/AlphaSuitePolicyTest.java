@@ -2260,6 +2260,32 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(notes, encoded.replace("\"view\":\"calendar\"", "\"view\":\"notes\"")));
     }
 
+    @Test public void describesOnlyCancelAndTheReturnOfTheSignedCalendarReminderDraft() {
+        var app = AlphaSuitePolicy.defaults().ruleForView("Calendar");
+        var calendar = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
+        var id = "a09ee84d-1d23-421e-a2aa-19cdb5970067";
+        var encoded = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-reminder-discard","revision":2,
+             "controls":[{"role":"button","label":"Cancel","id":"%s"}]}
+            """.formatted(id);
+        var offer = ThinNotesObservation.offer(calendar, encoded);
+        assertNotNull(offer);
+        assertEquals("Discard calendar draft?", offer.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(id, "button", "Cancel", null, false)), offer.controls());
+        assertNull(ThinNotesObservation.offer(calendar, encoded.replace("Cancel", "Discard")));
+        assertNull(ThinNotesObservation.offer(calendar, encoded.replace("Cancel\"", "Cancel\",\"value\":\"private title\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(app, ThinNotesObservation.ACTION), encoded));
+
+        var returned = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-reminder-draft","revision":3,"controls":[]}
+            """;
+        var draft = ThinNotesObservation.offer(calendar, returned);
+        assertNotNull(draft);
+        assertEquals("Calendar reminder draft", draft.publicTitle());
+        assertTrue(draft.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(calendar, encoded.replace("calendar-reminder-discard", "calendar-reminder-draft")));
+    }
+
     @Test public void describesCalendarRepeatPhoneDestinationAndAlertOnItsSignedNewEventDraft() {
         var policy = AlphaSuitePolicy.defaults();
         var calendar = new ThinNotesObservation.Profile(policy.ruleForView("Calendar"), ThinNotesObservation.APP_ACTION);

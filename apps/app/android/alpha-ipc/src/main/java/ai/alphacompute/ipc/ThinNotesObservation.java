@@ -303,12 +303,19 @@ public final class ThinNotesObservation {
                 || revision.doubleValue() != revision.longValue()) return null;
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
-            if ("calendar-calendars".equals(layer)) {
+            if ("calendar-reminder-draft".equals(layer)) {
+                return "calendar".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && controls.length() == 0
+                    ? new Offer(revision.longValue(), layer, List.of(), "Calendar reminder draft") : null;
+            }
+            if ("calendar-calendars".equals(layer) || "calendar-reminder-discard".equals(layer)) {
+                boolean discard = "calendar-reminder-discard".equals(layer);
+                String label = discard ? "Cancel" : "Close calendars";
+                String title = discard ? "Discard calendar draft?" : "Calendars";
                 if (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1) return null;
                 JSONObject close = controls.optJSONObject(0);
-                if (close == null || close.length() != 3 || !"button".equals(close.opt("role")) || !"Close calendars".equals(close.opt("label"))
+                if (close == null || close.length() != 3 || !"button".equals(close.opt("role")) || !label.equals(close.opt("label"))
                     || !(close.opt(ID) instanceof String id) || !validHandle(id)) return null;
-                return new Offer(revision.longValue(), layer, List.of(new Control(id, "button", "Close calendars", null, false)), "Calendars");
+                return new Offer(revision.longValue(), layer, List.of(new Control(id, "button", label, null, false)), title);
             }
             if (wallet || WALLET_SECTIONS.equals(layer) || WALLET_ADD_PASS.equals(layer)
                     || WALLET_PASS_DETAIL.equals(layer) || WALLET_RECEIVE.equals(layer) || WALLET_TRANSFER_DRAFT.equals(layer)) {
