@@ -1022,25 +1022,31 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(inbox, "inbox-search", "field", "Search mail", "subject:\nreview"));
     }
 
-    @Test public void admitsOnlyCancelAndVibrateOnTheSignedSavedAlarmEditor() {
+    @Test public void admitsFixedDraftControlsOnTheSignedSavedAlarmEditor() {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.ACTION);
         String cancel = "\"role\":\"button\",\"label\":\"Cancel\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"";
         String vibrate = "\"role\":\"toggle\",\"label\":\"Vibrate\",\"id\":\"21d7c33a-9d67-4247-9ec7-b3ec42cad453\"";
+        String step = "\"role\":\"button\",\"label\":\"Increase minute\",\"id\":\"d1222868-ee84-4b79-8f3b-85504961a3b0\"";
         String template = """
             {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-alarm-edit","revision":8,"controls":[%s]}
             """;
-        String offered = template.formatted("{" + cancel + "},{" + vibrate + "}");
+        String offered = template.formatted("{" + cancel + "},{" + vibrate + "},{" + step + "}");
         var parsed = ThinNotesObservation.offer(clock, offered);
         assertNotNull(parsed);
         assertEquals("Edit alarm", parsed.publicTitle());
-        assertEquals(List.of("Cancel", "Vibrate"), parsed.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals(List.of("Cancel", "Vibrate", "Increase minute"), parsed.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNotNull(ThinNotesObservation.offer(clock, template.formatted("{" + cancel + "}")));
         assertNotNull(ThinNotesObservation.offer(clock, template.formatted("{" + vibrate + "}")));
         assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
         assertNull(ThinNotesObservation.offer(clock, offered.replace("Cancel", "Save")));
         assertNull(ThinNotesObservation.offer(clock, offered.replace("Cancel", "Delete alarm")));
+        for (String label : List.of("Decrease minute", "Increase hour", "Decrease hour", "Toggle AM or PM")) {
+            assertNotNull(ThinNotesObservation.offer(clock, offered.replace("Increase minute", label)));
+        }
+        assertNull(ThinNotesObservation.offer(clock, offered.replace("Increase minute", "Set minute")));
+        assertNull(ThinNotesObservation.offer(clock, offered.replace(step, step + ",\"value\":\"15\"")));
         assertNull(ThinNotesObservation.offer(clock, offered.replace("\"button\"", "\"field\"")));
         assertNull(ThinNotesObservation.offer(clock, offered.replace("\"toggle\"", "\"button\"")));
         assertNull(ThinNotesObservation.offer(clock, offered.replace("clock-alarm-edit", "clock-alarms")));

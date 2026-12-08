@@ -10,7 +10,7 @@ import { type Alarm, Machine as AlarmsMachine } from "../../gen/app__clock__alar
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import { defaultSnooze } from "../../gen/app__clock__alarms.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
-import { layerVisit } from "../assistant/screen-dom.ts";
+import { layerVisit, screenFullyVisible } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
@@ -112,7 +112,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const thinDraft = existing === undefined && !saving ? "clock-alarm-draft" : undefined;
   const repeatControl = standalone && thinDraft !== undefined ? "" : undefined;
   const draft: AlarmDraft = { hour, minute, daysMask, label, sound, snoozeMinutes, vibrate };
-  const restingDraft = existing !== undefined && existing.phase === "Idle" && hour === existing.hour && minute === existing.minute
+  const timeUnchanged = existing !== undefined && hour === existing.hour && minute === existing.minute;
+  const restingDraft = existing !== undefined && existing.phase === "Idle"
     && daysMask === existing.daysMask && label === (existingMeta?.label ?? "") && sound === (existingMeta?.sound ?? "radar")
     && snoozeMinutes === existing.snoozeMinutes;
   const savedVisit = standalone && restingDraft && !saving && canClose && view.state?.tab === "Alarms"
@@ -125,7 +126,9 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     const visit = layerVisit(root);
     if (visit !== undefined) receipt.mounted = { root, visit };
   };
-  const offerSavedCancel = savedVisit !== undefined && vibrate === existing?.vibrate;
+  const offerSavedVibrate = savedVisit !== undefined && timeUnchanged;
+  const offerSavedTime = savedVisit !== undefined && vibrate === existing?.vibrate;
+  const offerSavedCancel = offerSavedTime && timeUnchanged;
   const liveSavedSheet = (element: HTMLButtonElement) => {
     if (existing === undefined || savedVisit === undefined) return undefined;
     const sheet = element.closest("[data-alpha-thin-layer='clock-alarm-edit']");
@@ -151,7 +154,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     }, savedVisit);
   };
   const bindSavedVibrate = (element: HTMLButtonElement | null) => {
-    if (!element || savedVisit === undefined) return undefined;
+    if (!element || !offerSavedVibrate) return undefined;
     return thinScreenDestination(element, () => {
       const sheet = liveSavedSheet(element);
       if (!sheet || element.getAttribute("aria-checked") !== String(vibrate)) return undefined;
@@ -161,22 +164,25 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   };
 
   const inNewAlarm = standalone && thinDraft !== undefined && view.state?.sheet.tag === "NewAlarm";
-  const timeVisit = inNewAlarm ? JSON.stringify([hour, minute, hour24]) : undefined;
+  const timeLayer = offerSavedTime ? "clock-alarm-edit" : inNewAlarm ? thinDraft : undefined;
+  const timeVisit = timeLayer === undefined ? undefined : JSON.stringify([hour, minute, hour24]);
   const timeButton = (step: TimeStep) => ({
-    "data-alpha-thin-control": timeVisit === undefined ? undefined : thinDraft,
+    "data-alpha-thin-control": timeLayer,
+    "data-alpha-thin-row": offerSavedTime ? "" : undefined,
     onClick: () => setTime((previous) => steppedTime(previous, step)),
     ref: (button: HTMLButtonElement | null) => {
-      if (button === null || timeVisit === undefined) return undefined;
+      if (button === null || timeVisit === undefined || timeLayer === undefined) return undefined;
       return thinScreenDestination(button, () => {
-        const sheet = button.closest("[data-alpha-thin-layer='clock-alarm-draft']");
+        const sheet = offerSavedTime ? liveSavedSheet(button) : button.closest(`[data-alpha-thin-layer='${timeLayer}']`);
         const clock = button.closest("[data-alpha-clock-draft-time]");
-        if (!sheet || !clock || clock.getAttribute("data-alpha-draft-revision") !== timeVisit) return undefined;
+        if (!sheet || !clock || (offerSavedTime && !screenFullyVisible(button)) || clock.getAttribute("data-alpha-draft-revision") !== timeVisit) return undefined;
         const next = steppedTime(time, step);
         const nextDisplay = formatAlarmTime(next.hour, next.minute, hour24);
         const [shownHour, shownMinute] = nextDisplay.time.split(":");
         const nextVisit = JSON.stringify([next.hour, next.minute, hour24]);
         const selected = (label: string) => clock.querySelector(`[aria-label="${label}"]`)?.textContent;
         return (anchor) => anchor === sheet && clock === button.closest("[data-alpha-clock-draft-time]")
+          && (!offerSavedTime || liveSavedSheet(button) === sheet)
           && clock.getAttribute("data-alpha-draft-revision") === nextVisit
           && selected("Selected hour") === shownHour && selected("Selected minute") === shownMinute
           && selected("Toggle AM or PM") === (hour24 ? undefined : nextDisplay.period);
@@ -337,8 +343,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
 
             <div className="flex items-center justify-between pt-0.5">
               <Label htmlFor="alarm-vibrate-switch">Vibrate</Label>
-              <Switch id="alarm-vibrate-switch" aria-label="Vibrate" ref={savedVisit === undefined ? undefined : bindSavedVibrate}
-                data-alpha-thin-control={savedVisit === undefined ? (inNewAlarm ? "" : undefined) : "clock-alarm-edit"}
+              <Switch id="alarm-vibrate-switch" aria-label="Vibrate" ref={offerSavedVibrate ? bindSavedVibrate : undefined}
+                data-alpha-thin-control={offerSavedVibrate ? "clock-alarm-edit" : inNewAlarm ? "" : undefined}
                 checked={vibrate} onCheckedChange={setVibrate} />
             </div>
           </div>

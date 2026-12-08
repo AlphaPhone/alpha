@@ -33,10 +33,14 @@ offer keeps saved titles and times private. Clock confirms when the same
 opening shows the selected saved revision, with the saved alarm unchanged.
 On a loaded saved alarm that is neither ringing nor snoozed, Ask Alpha can
 toggle Vibrate while the other draft fields match the saved alarm. It confirms
-the new setting in the same mounted editor for the same saved revision. The
-change stays in the draft. The owner can discard it or save it. Ask Alpha can
-press Cancel and return to the same Alarms tab when all draft fields match the
-saved alarm. The alarm's details and other controls stay private to the owner.
+the new setting in the same mounted editor for the same saved revision.
+While the other draft fields match the saved alarm, Ask Alpha can also use
+the fully visible hour and minute buttons and the AM or PM button when
+shown. It confirms after the same editor displays the requested step for
+that saved revision. Each step retires the earlier offer. The owner can
+discard or save these draft edits. Ask Alpha can press Cancel and return
+to the same Alarms tab when all draft fields match the saved alarm. The
+offer keeps the alarm's title, field values, and other controls private.
 
 ### Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases
 

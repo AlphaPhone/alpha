@@ -1175,12 +1175,38 @@ describe("Browser hit-test", () => {
     await expect.element(cancelSaved).toBeEnabled();
     await expect.element(savedLabel).toHaveValue(savedAlarm.label);
     await expect.element(savedVibrate).toHaveAttribute("aria-checked", "true");
+    const savedIncrease = savedDraft.getByRole("button", { name: "Increase minute", exact: true });
+    const savedMinute = () => savedDraft.element().querySelector("[aria-label='Selected minute']")?.textContent;
+    savedIncrease.element().scrollIntoView({ block: "nearest" });
+    const timeOffer = thinOffer();
+    expect(timeOffer?.layer).toBe("clock-alarm-edit");
+    const staleMinute = timeOffer?.controls.find(({ label }) => label === "Increase minute")?.id ?? "";
+    expect(staleMinute).not.toBe("");
+    expect(JSON.stringify(timeOffer)).not.toMatch(/Private saved alarm|pristine-alarm|09:15|"value"/u);
+    const editingTime = savedDraft.element();
+    await savedIncrease.click();
+    await expect.poll(savedMinute).toBe("16");
+    expect(thinBridge()?.perform(staleMinute)).toBe("refused");
+    expect(thinOffer()?.controls.some(({ label }) => label === "Cancel" || label === "Save" || label === "Vibrate")).toBe(false);
+    await actThin("Decrease minute");
+    await expect.poll(savedMinute).toBe("15");
+    await actThin("Increase minute");
+    await expect.poll(savedMinute).toBe("16");
+    await actThin("Decrease minute");
+    await expect.poll(savedMinute).toBe("15");
+    expect(savedDraft.element()).toBe(editingTime);
+    expect([world.clock.alarms, clockWrites.slice(writesBefore)]).toEqual([[savedAlarm, otherAlarm], []]);
+    await cancelSaved.element().scrollIntoView({ block: "nearest" });
+    await actThin("Cancel");
+    await expect.element(savedDraft).not.toBeInTheDocument();
+    await firstSaved.click();
+    await expect.poll(savedMinute).toBe("15");
     savedVibrate.element().scrollIntoView({ block: "nearest" });
     const mountedSaved = savedDraft.element();
     const mountedVibrate = savedVibrate.element();
     const pristine = thinOffer();
     expect(pristine?.layer).toBe("clock-alarm-edit");
-    expect(pristine?.controls.map(({ role, label, id }) => [role, label, typeof id]).sort()).toEqual([
+    expect(pristine?.controls.filter(({ label }) => label === "Cancel" || label === "Vibrate").map(({ role, label, id }) => [role, label, typeof id]).sort()).toEqual([
       ["button", "Cancel", "string"], ["toggle", "Vibrate", "string"],
     ]);
     expect(JSON.stringify(pristine)).not.toContain(savedAlarm.label);

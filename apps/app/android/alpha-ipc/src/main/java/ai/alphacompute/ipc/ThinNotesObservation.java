@@ -42,6 +42,8 @@ public final class ThinNotesObservation {
         "Repeat on Wed", "Repeat on Thu", "Repeat on Fri", "Repeat on Sat", "Repeat on Sun");
     private static final Pattern CLOCK_DRAFT_TIME = Pattern.compile("(?:[01][0-9]|2[0-3]):[0-5][0-9]");
     private static final Pattern CLOCK_DRAFT_MINUTES = Pattern.compile("(?:[1-9]|[1-5][0-9]|60)");
+    private static final Set<String> CLOCK_ALARM_TIME_STEPS = Set.of("Increase hour", "Decrease hour", "Increase minute",
+        "Decrease minute", "Toggle AM or PM");
     private static final int MAX_CLOCK_TIMERS = 16;
     private static final int MAX_CLOCK_ALARMS = 64;
     private static final Pattern CLOCK_ROW_LABEL = Pattern.compile("(Pause timer|Resume timer|Edit alarm) in row ([1-9][0-9]?)");
@@ -719,7 +721,7 @@ public final class ThinNotesObservation {
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
             if ((alarmDraft || savedAlarm || cityPicker || cityOptionsMenu || clockTimers || clockAlarms) && !signedClock) return null;
-            if (savedAlarm && controls.length() > 2) return null;
+            if (savedAlarm && controls.length() > CLOCK_ALARM_TIME_STEPS.size() + 2) return null;
             if (cityOptionsMenu && controls.length() > CLOCK_CITY_MOVES.size() + 1) return null;
             if (clockTimers && controls.length() > 5 + MAX_CLOCK_TIMERS) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
@@ -1178,7 +1180,7 @@ public final class ThinNotesObservation {
                         && (!calendarNewEvent || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
                     || (directions && (id == null || (MAPS_ROUTE_CHOICES.contains(label) && (disabled || consequence != null))))
-                    || (savedAlarm && (id == null || !("button".equals(role) && "Cancel".equals(label)
+                    || (savedAlarm && (id == null || !("button".equals(role) && ("Cancel".equals(label) || CLOCK_ALARM_TIME_STEPS.contains(label))
                         || "toggle".equals(role) && "Vibrate".equals(label))))
                     || ("clock".equals(profile.app().id()) && "Vibrate".equals(label)
                         && ((!alarmDraft && !savedAlarm) || id == null || disabled || consequence != null || !"toggle".equals(role)))
