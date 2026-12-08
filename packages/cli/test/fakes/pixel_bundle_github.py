@@ -62,7 +62,8 @@ elif args[:2] == ["api", "graphql"] and not any(arg.startswith("tag=") for arg i
                   isDraft=r["draft"], isPrerelease=r.get("prerelease", False), isLatest=r["id"] == state.get("latest"))
              for r in state["releases"]]
     pages = [{"data": {"repository": {"releases": {"nodes": nodes[i:i + 2]}}}} for i in range(0, len(nodes), 2)]
-    output(pages)
+    for page in pages:
+        subprocess.run(["jq", "-c", args[args.index("--jq") + 1]], input=json.dumps(page), text=True, check=True)
 elif args[:2] == ["api", "graphql"]:
     tag = next(arg[4:] for arg in args if arg.startswith("tag="))
     nodes = [dict(databaseId=r["id"], tagName=r["tag_name"]) for r in state["releases"]]
