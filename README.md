@@ -908,6 +908,15 @@ signed-out Maps search view. **Fill Search Maps with Alpha synthetic
 query** put the literal query in the real mounted field. **Press Back**
 returned to the same Maps activity. All three actions returned **Done.**
 No search was submitted and no account was connected.
+
+With signed Core from `37c696f013` and Maps from `05358782b0`, Ask Alpha
+filled and cleared the signed-out search draft. The owner opened a local
+pin from synthetic coordinates. Ask Alpha then opened **Rename place**,
+described the form without exposing its name or coordinates, and pressed
+**Cancel** after the owner edited its name. Reopening confirmed **Dropped
+pin** was unchanged. **Close place** and **Back** returned to the same Maps
+activity. Both Android location permissions stayed denied.
+
 With Core from `81289d1a81` and Calendar from `a63be0e143`, **Press
 Calendars** and **Press Close calendars** both returned **Done.** in the
 same conversation. The Calendar activity returned to the same Week and
