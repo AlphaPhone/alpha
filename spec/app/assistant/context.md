@@ -964,10 +964,15 @@ current evidence, Core answers locally that the screen is unavailable or
 asks the owner to turn on See screen. It does
 not use a previous screen from the conversation to answer the request.
 The launcher handles the same explicit request in its composer and in Talk.
+When the turn carries visible text or labeled controls from the current launcher
+view, the phone answers with the view's text, control labels and public states.
+It keeps editable field values out of that answer and renders the words as plain text.
+The mounted view, including a dialog, menu or nested editor visit, still has to
+match and stay permitted when the answer is kept and when prepared audio plays.
 If the turn cannot carry visible text or labeled controls, the current
 conversation shows the phone's unavailable answer and Talk can read it aloud.
-A request accompanied by the owner's own explicit attachment or quote keeps
-its ordinary chat meaning.
+An attachment, quote, or readable document open in Files still travels with an
+ordinary chat request.
 If the resident grounds a direct
 request in the description and the current offer has no action for that
 control, Core says that control is unavailable. When the live screen is

@@ -2298,6 +2298,65 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
   });
 
+  it('answers typed and spoken screen reads from the current Calendar editor without sending or reading its draft value (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    world.calendar.granted = true;
+    const { alpha, area } = await onComposer(world, { at: "view:Calendar", load: () => import("../src/calendar/index.tsx") });
+    const earlier = "Summarize our reminders";
+    const oldReply = "The Reminders sort menu has Sort by Title.";
+    const draft = "Unsent private Calendar title";
+    await drawnUntil(alpha, area, Conversation, (state) => state.ready && state.observing);
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.warmed);
+    world.ask.nextReplyChunks = [oldReply];
+    await fill("Message Alpha", earlier);
+    await press("Send");
+    await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 1 && state.turn.reply === "Complete");
+    await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "openView", view: "Calendar" }))));
+    await drawnUntil(alpha, area, Conversation, (state) => state.observing && state.context.showing.tag === "App" && state.context.showing.view === "Calendar");
+    await drawn(() => vi.waitFor(() => expect(button("New event")).toBeDefined()));
+    await press("New event");
+    await drawn(() => vi.waitFor(() => expect(document.querySelector('[data-alpha-subview="calendar-form"] input[aria-label="Title"]')).not.toBeNull()));
+    await fill("Title", draft);
+
+    const answers = () => [...document.querySelectorAll("[role='log'] article")]
+      .map((message) => message.textContent ?? "").filter((message) => message.includes("Title (field)") && message.includes("Start time (field)"));
+    await drawnUntil(alpha, area, Composer, (state) => state.slot === "Open" && state.away === "Free");
+    await fill("Message Alpha", "Describe this screen");
+    await press("Send");
+    await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 2 && state.turn.reply === "Complete");
+    await drawn(() => vi.waitFor(() => expect(answers()).toHaveLength(1)));
+
+    await press("Talk");
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    speakUtterance(world, "What do you see?");
+    await drawn(() => vi.waitFor(() => expect(answers()).toHaveLength(2)));
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    const spoken = world.voice.spoken.map(({ text }) => text).join(" ");
+    expect(spoken).toContain("Title (field)");
+    expect([...answers(), spoken].join(" ")).not.toMatch(/Unsent private Calendar title|Sort by Title/u);
+    expect(world.ask.said).toEqual([earlier]);
+    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
+
+    const preparing = Promise.withResolvers<void>();
+    const prepared = Promise.withResolvers<void>();
+    const played = world.voice.played.length;
+    world.voice.synthesisGate = () => {
+      preparing.resolve();
+      return prepared.promise;
+    };
+    try {
+      speakUtterance(world, "Describe my screen");
+      await drawn(() => preparing.promise);
+      await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "goHome" }))));
+      await drawnUntil(alpha, area, Conversation, (state) => state.context.showing.tag === "Home");
+    } finally {
+      world.voice.synthesisGate = undefined;
+      prepared.resolve();
+    }
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    expect(world.voice.played).toHaveLength(played);
+  });
+
   async function openMessagesTalk(world: ReturnType<typeof scene>, extraMounts: readonly Mount[] = []) {
     world.ask.metadata = [];
     const { alpha, area } = await onComposer(world, { at: "view:Messages", load: () => import("../src/messages/index.tsx") }, ...extraMounts);

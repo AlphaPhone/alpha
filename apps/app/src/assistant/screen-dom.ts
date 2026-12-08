@@ -86,7 +86,9 @@ export function layerVisit(root: Element): number | undefined {
   if (Observer === undefined) return undefined;
   let visit = 0;
   const observer = new Observer((changes) => { visit += changes.length; });
-  observer.observe(root, { attributes: true, attributeFilter: ["data-state", "hidden", "data-alpha-thin-layer"] });
+  observer.observe(root, { attributes: true, attributeFilter: root.hasAttribute("data-alpha-subview")
+    ? ["data-state", "hidden", "data-alpha-thin-layer", "data-alpha-subview", "inert", "aria-hidden"]
+    : ["data-state", "hidden", "data-alpha-thin-layer"] });
   const current = () => { visit += observer.takeRecords().length; return visit; };
   layerVisits.set(root, current);
   return current();
@@ -95,6 +97,13 @@ export function layerVisit(root: Element): number | undefined {
 /** The document Alpha draws in, or nothing where there is none. @throws {never} */
 export function frontDocument(): Document | undefined {
   return typeof document === "undefined" ? undefined : document;
+}
+
+/** The mounted, visible subviews inside a screen root and the visits in which they were shown. @throws {never} */
+export function screenSubviews(root: Element): ReadonlyMap<Element, number | undefined> {
+  return new Map([...root.querySelectorAll("[data-alpha-subview]")]
+    .filter((element) => element.closest(`${unseen},[data-secret]`) === null && rendered(element))
+    .map((element) => [element, layerVisit(element)]));
 }
 
 /** A viewfinder setting the Camera itself assigned to its visible control. @throws {never} */

@@ -7,7 +7,7 @@ import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -71,11 +71,63 @@ export interface ScreenVisit {
 
 const explicitScreenRead = /^(?:(?:Please |Can you )?Describe (?:the|this|my|the current) screen|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on) (?:the|this|my|the current) screen|Look at my screen|What do you see)[?.!]?$/iu
 
-/** The local answer to a whole request for the active screen with no visible text or labeled controls admitted into the turn. */
-export function unavailableScreenRead(words: string, captured: CapturedScreen | undefined): string | undefined {
-  const description = captured?.description
-  if (description !== undefined && (description.controls.length > 0 || description.text.trim() !== "")) return undefined
-  return explicitScreenRead.test(words.trim()) ? "I couldn’t see the active app screen. Reopen Ask Alpha and try again." : undefined
+export type ScreenRead = { readonly kind: "unavailable" } | {
+  readonly kind: "describe"
+  readonly view: string
+  readonly revision: number
+  readonly place: DomScreenPlace
+  readonly subviews: ReturnType<typeof screenSubviews>
+}
+
+function hasScreenWords(description: ScreenDescription): boolean {
+  return description.controls.length > 0 || description.text.trim() !== ""
+}
+
+/** A whole request to read the active view from the same observation the turn could send. */
+export function screenReadCommand(words: string, captured: CapturedScreen | undefined): ScreenRead | undefined {
+  if (!explicitScreenRead.test(words.trim())) return undefined
+  if (captured === undefined || !hasScreenWords(captured.description)) return { kind: "unavailable" }
+  if (captured.place?.kind !== "dom") return undefined
+  return { kind: "describe", view: captured.description.view, revision: captured.description.revision, place: captured.place,
+    subviews: screenSubviews(captured.place.root) }
+}
+
+function sameScreenPlace(seen: SeenScreen | undefined, place: DomScreenPlace): seen is SeenScreen {
+  return seen !== undefined && seen.root === place.root && seen.layer === place.layer && seen.tab === place.tab && seen.heading === place.heading
+    && (place.layerVisit === undefined || place.layerVisit === layerVisit(place.root))
+}
+
+function currentScreenRead(read: Extract<ScreenRead, { kind: "describe" }>): SeenScreen | undefined {
+  const page = frontDocument()
+  const seen = page === undefined ? undefined : seeScreen(page)
+  if (!sameScreenPlace(seen, read.place)) return undefined
+  const subviews = screenSubviews(read.place.root)
+  return subviews.size === read.subviews.size && [...read.subviews].every(([element, visit]) => subviews.has(element) && subviews.get(element) === visit)
+    ? seen : undefined
+}
+
+/** Whether audio queued from a screen read still belongs to the foreground view. */
+export function screenReadCurrent(read: ScreenRead): boolean {
+  return read.kind === "unavailable" || currentScreenRead(read) !== undefined
+}
+
+/** Plain words drawn by the same mounted visit, with public control states and no field values. */
+export function screenReadReply(read: ScreenRead, allowed: boolean): string {
+  const unavailable = "I couldn’t see the active app screen. Reopen Ask Alpha and try again."
+  if (read.kind === "unavailable" || !allowed) return unavailable
+  const seen = currentScreenRead(read)
+  if (seen === undefined) return unavailable
+  const description = describeScreen(seen, read.view, read.revision)
+  if (!hasScreenWords(description)) return unavailable
+  const controls = description.controls.map(({ label, role, value, disabled }) => {
+    const state = role === "toggle" && (value === "on" || value === "off") ? value
+      : (role === "tab" || role === "option") && value === "selected" ? value : undefined
+    const details = [role === "field" ? "field" : undefined, state, disabled ? "unavailable" : undefined].filter(Boolean)
+    return details.length === 0 ? label : `${label} (${details.join(", ")})`
+  })
+  return [description.layer === undefined || description.text.split("\n").includes(description.layer) ? "" : description.layer,
+    description.text, controls.length === 0 ? "" : `Controls: ${controls.join(", ")}.`,
+    description.truncated ? "Some screen content was omitted." : ""].filter(Boolean).join("\n\n")
 }
 
 /** The described view on this turn and the Home control the owner's whole request explicitly named. */
@@ -181,8 +233,7 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   const homeAdd = place.homeAddVisit !== undefined && homeAddVisitOf(place.root) === place.homeAddVisit
   const atHome = home !== null || homeAdd
   if (atHome !== (visit.view === "home") || (atHome && (operation.type !== "screen_press" || visit.homeLabel === undefined))) return undefined
-  if (seen === undefined || seen.root !== place.root || seen.layer !== place.layer || seen.tab !== place.tab || seen.heading !== place.heading
-    || (place.layerVisit !== undefined && place.layerVisit !== layerVisit(place.root)) || (atHome && seen.layer !== undefined && !homeAdd)) return undefined
+  if (!sameScreenPlace(seen, place) || (atHome && seen.layer !== undefined && !homeAdd)) return undefined
   const choice = chooseScreenControl(seen.controls.map((one) => ({ label: one.control.label, role: one.control.role, one })), operation.label, operation.type === "screen_fill")
   if (choice.kind !== "one" || choice.control.label !== operation.label) return undefined
   const { one: target, label, role } = choice.control
