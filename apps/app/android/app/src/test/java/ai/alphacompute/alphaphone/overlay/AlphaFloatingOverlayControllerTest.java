@@ -245,6 +245,22 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals(afterRecognition, voiceCalls.size());
                 assertEquals(6, messages.getChildCount());
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+
+                composer.setText("Owner's unsent draft");
+                overlay.continueVoiceFromHandoff("standalone-assistant");
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals("Listening...", voiceStatus.getText());
+                assertTrue(hide.performClick());
+                shadowOf(Looper.getMainLooper()).idle();
+                assertFalse(composer.isShown());
+                assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, overlay.currentMode());
+                assertEquals("Finish recording", talk.getContentDescription());
+                assertTrue(talk.performClick());
+                assertEquals(7, recognized.size());
+                recognized.get(6).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
+                assertFalse(composer.isShown());
+                assertEquals("Owner's unsent draft", composer.getText().toString());
+                assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
             }
         }
     }

@@ -853,11 +853,15 @@ sharing setting. Typing and submitting **Press See screen** uses that sheet's
 visible sharing toggle and confirms the changed setting when the control can
 be used. Typing and submitting **Press Voice dictation** removes that command
 from the current composer and uses the sheet's visible microphone control,
-with the normal microphone permission and capture status. A microphone
-recording belongs to the sheet that started it. If the
+with the normal microphone permission and capture status. A recording
+started by the sheet's dictation control belongs to that mounted sheet. If the
 sheet closes, a new recording starts, or the owner edits the composer before
 recognition finishes, the old result cannot put text into the composer or send
 a request. Dictation uses the same sheet's empty composer.
+An explicit native voice handoff is separate from sheet dictation. Its capture
+can continue in the floating pill across ordinary apps, but stops when the
+owner cancels, the device locks, or the foreground is protected. Its result
+does not put text into an occupied composer or replace an owner review.
 When the
 owner types **Fill Message Alpha with** and a value into the eligible Core
 sheet and submits it, the phone replaces that exact command in the same
