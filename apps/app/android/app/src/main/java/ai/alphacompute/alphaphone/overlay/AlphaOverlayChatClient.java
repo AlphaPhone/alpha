@@ -65,11 +65,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
         "(?i:press|tap|click) \\S.{0,119}|(?i:fill) \\S.{0,119}? (?i:with) \\S.*"
     );
-    private static final Pattern EXPLICIT_SCREEN_READ = Pattern.compile(
-        "(?i)(?:(?:Please |Can you )?Describe (?:the|this|my|the current) screen"
-            + "|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on)"
-            + " (?:the|this|my|the current) screen|Look at my screen|What do you see)[?.!]?"
-    );
     private static final String SCREEN_UNAVAILABLE = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
     private static final Pattern AOSP_HOME_REQUEST = Pattern.compile("(?i:(?:press|tap|click) Apps list|fill Search apps with \\S.*)");
     private static final Pattern SCREEN_REQUEST_BREAK = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
@@ -434,7 +429,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private void runTurn(String prompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
         CoreScreenAccess coreScreen) {
         try {
-            boolean readingScreen = EXPLICIT_SCREEN_READ.matcher(prompt).matches();
+            boolean readingScreen = AlphaIpcContract.isExplicitScreenRead(prompt);
             if (readingScreen && !seeScreen) {
                 finishLocal("Turn on See screen to describe the active app screen.", speakReply);
                 return;

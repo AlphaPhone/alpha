@@ -90,10 +90,8 @@ final class AlphaNativeScreen {
             var fill = ASSISTANT_FILL_REQUEST.matcher(request);
             if (fill.matches()) return new AssistantFill(fill.group(1) == null ? "" : fill.group(1));
             String command = request.trim();
-            if ("Describe the screen".equalsIgnoreCase(command)
-                || "What controls are on the Assistant app?".equalsIgnoreCase(command)
-                || "What controls are on this screen?".equalsIgnoreCase(command)
-                || "What controls are on this screen".equalsIgnoreCase(command)) return AssistantNavigation.READ;
+            if (AlphaIpcContract.isExplicitScreenRead(command)
+                || "What controls are on the Assistant app?".equalsIgnoreCase(command)) return AssistantNavigation.READ;
             for (AssistantNavigation navigation : AssistantNavigation.values()) {
                 if (navigation.control != null && ("Press " + navigation.control.label()).equalsIgnoreCase(command)) return navigation;
             }
