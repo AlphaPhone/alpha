@@ -278,6 +278,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
                 composer.setText("Owner's unsent draft");
+                shadowOf(Looper.getMainLooper()).idle();
                 String originalVoiceStatus = voiceStatus.getText().toString();
                 int originalVoiceCalls = voiceCalls.size();
                 overlay.continueVoiceFromHandoff("standalone-assistant");
