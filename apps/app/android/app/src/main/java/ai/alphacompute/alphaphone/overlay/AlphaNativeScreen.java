@@ -908,7 +908,8 @@ final class AlphaNativeScreen {
             return;
         }
         String captureKind = AlphaCameraCaptureHandoff.kindFor(profile, offered.offer().layer(), control.role(), control.label());
-        boolean needsFocus = captureKind != null || ThinNotesObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
+        boolean cameraReturn = ThinNotesObservation.returnsToCamera(profile, offered.offer().layer(), control.role(), control.label());
+        boolean needsFocus = captureKind != null || cameraReturn || ThinNotesObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
         Runnable restoreFocus = needsFocus ? yieldFocus.get() : () -> {};
         if (restoreFocus == null) {
             reply.accept(false);
@@ -916,6 +917,10 @@ final class AlphaNativeScreen {
         }
         if (captureKind != null) {
             prepareCameraTransition(offered, action, captureKind, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
+            return;
+        }
+        if (cameraReturn) {
+            returnToCamera(action, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
             return;
         }
         long timeout = ThinNotesObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
@@ -956,7 +961,7 @@ final class AlphaNativeScreen {
                 reply.accept(false);
                 return;
             }
-            CameraTransition pending = new CameraTransition(claim, currentTurn, restoreFocus, reply, unconfirmed);
+            CameraTransition pending = new CameraTransition(claim, CameraReceipt.DRAWN, currentTurn, restoreFocus, reply, unconfirmed);
             cameraTransition = pending;
             handler.postDelayed(pending.timeout, CAMERA_DESTINATION_TIMEOUT_MS);
             if (!AlphaCorePluginDispatch.launchCameraCapture(context, claim, kind, source, pending.callback)) {
@@ -968,10 +973,38 @@ final class AlphaNativeScreen {
         });
     }
 
+    private void returnToCamera(OfferedAction action, BooleanSupplier currentTurn,
+        Runnable restoreFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
+        String nonce = UUID.randomUUID().toString();
+        CameraTransition pending = new CameraTransition(nonce, CameraReceipt.RETURNED, currentTurn, restoreFocus, reply, unconfirmed);
+        cameraTransition = pending;
+        handler.postDelayed(pending.timeout, CAMERA_DESTINATION_TIMEOUT_MS);
+        Bundle arguments = action.arguments(null, false);
+        arguments.putString(AlphaCameraCaptureHandoff.RETURN_NONCE, nonce);
+        arguments.putBinder(AlphaCameraCaptureHandoff.RETURN_CALLBACK, pending.callback.asBinder());
+        try {
+            session.performDirectAction(action.action(), arguments, pending.signal, context.getMainExecutor(), result -> {
+                String status = result == null ? null : result.getString(ThinNotesObservation.STATUS);
+                if ("refused".equals(status)) pending.finish(CaptureResult.REFUSED);
+            });
+        } catch (RuntimeException unavailable) {
+            pending.finish(CaptureResult.REFUSED);
+        }
+    }
+
+    private record CameraReceipt(String fromPackage, String exactResult) {
+        private static final CameraReceipt DRAWN = new CameraReceipt(
+            AlphaCameraCaptureHandoff.PHOTOS_PACKAGE, AlphaCameraCaptureHandoff.DRAWN_RESULT);
+        private static final CameraReceipt RETURNED = new CameraReceipt(
+            AlphaCameraCaptureHandoff.CAMERA_PACKAGE, AlphaCameraCaptureHandoff.RETURNED_RESULT);
+    }
+
     private enum CaptureResult { APPLIED, REFUSED, UNCERTAIN }
 
     private final class CameraTransition {
         private final String claim;
+        private final CameraReceipt expected;
+        private final CancellationSignal signal = new CancellationSignal();
         private final BooleanSupplier currentTurn;
         private final Runnable restoreFocus;
         private final Consumer<Boolean> reply;
@@ -980,14 +1013,16 @@ final class AlphaNativeScreen {
         private final IAlphaActionCallback callback = new IAlphaActionCallback.Stub() {
             @Override public void onResult(String id, boolean switched, String result, String error) {
                 if (!claim.equals(id) || !AlphaCameraCaptureHandoff.signedOnlyPackage(
-                    context, Binder.getCallingUid(), AlphaCameraCaptureHandoff.PHOTOS_PACKAGE)) return;
-                boolean drawn = switched && (error == null || error.isEmpty()) && AlphaCameraCaptureHandoff.DRAWN_RESULT.equals(result);
-                handler.post(() -> finish(drawn ? CaptureResult.APPLIED : CaptureResult.UNCERTAIN));
+                    context, Binder.getCallingUid(), expected.fromPackage())) return;
+                boolean confirmed = switched && (error == null || error.isEmpty()) && expected.exactResult().equals(result);
+                handler.post(() -> finish(confirmed ? CaptureResult.APPLIED : CaptureResult.UNCERTAIN));
             }
         };
 
-        private CameraTransition(String claim, BooleanSupplier currentTurn, Runnable restoreFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
+        private CameraTransition(String claim, CameraReceipt expected, BooleanSupplier currentTurn, Runnable restoreFocus,
+            Consumer<Boolean> reply, Runnable unconfirmed) {
             this.claim = claim;
+            this.expected = expected;
             this.currentTurn = currentTurn;
             this.restoreFocus = restoreFocus;
             this.reply = reply;
@@ -998,6 +1033,7 @@ final class AlphaNativeScreen {
             if (cameraTransition != this) return;
             cameraTransition = null;
             handler.removeCallbacks(timeout);
+            signal.cancel();
             restoreFocus.run();
             if (outcome == CaptureResult.REFUSED) reply.accept(false);
             else if (outcome == CaptureResult.APPLIED && currentTurn.getAsBoolean() && allowsForegroundObservation()) reply.accept(true);

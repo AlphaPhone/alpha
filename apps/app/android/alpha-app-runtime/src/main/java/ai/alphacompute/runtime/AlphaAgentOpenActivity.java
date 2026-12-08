@@ -172,8 +172,9 @@ public final class AlphaAgentOpenActivity extends Activity {
             ParcelFileDescriptor file = null;
             BorrowedCameraCapture capture = null;
             try {
-                file = IAlphaCameraCaptureSource.Stub.asInterface(source).take(claim);
-                capture = BorrowedCameraCapture.inspect(file, claim, kind);
+                IAlphaCameraCaptureSource captureSource = IAlphaCameraCaptureSource.Stub.asInterface(source);
+                file = captureSource.take(claim);
+                capture = BorrowedCameraCapture.inspect(file, captureSource, claim, kind);
             } catch (RemoteException | RuntimeException unavailable) {
             } finally {
                 if (capture == null) BorrowedCameraCapture.closeFile(file);

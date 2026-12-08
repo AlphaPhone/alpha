@@ -1,9 +1,12 @@
 package ai.alphacompute.runtime;
 
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
+import ai.alphacompute.ipc.IAlphaActionCallback;
+import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.os.ParcelFileDescriptor;
+import android.os.RemoteException;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -22,6 +25,7 @@ final class BorrowedCameraCapture implements AutoCloseable {
     static final String PATH = "/_alpha_camera_capture_/";
     private static final Pattern RANGE = Pattern.compile("bytes=([0-9]{0,12})-([0-9]{0,12})");
     private final ParcelFileDescriptor file;
+    private final IAlphaCameraCaptureSource sourceBinder;
     private final String claim;
     private final String kind;
     private final String mime;
@@ -29,12 +33,15 @@ final class BorrowedCameraCapture implements AutoCloseable {
     private final long bytes;
     private final Dimensions dimensions;
     private boolean closed;
+    private boolean returnStarted;
 
     private record Dimensions(int width, int height, double duration) {}
     private record Span(long start, long end) {}
 
-    private BorrowedCameraCapture(ParcelFileDescriptor file, String claim, String kind, long bytes, Dimensions dimensions) {
+    private BorrowedCameraCapture(ParcelFileDescriptor file, IAlphaCameraCaptureSource sourceBinder, String claim, String kind,
+        long bytes, Dimensions dimensions) {
         this.file = file;
+        this.sourceBinder = sourceBinder;
         this.claim = claim;
         this.kind = kind;
         this.bytes = bytes;
@@ -44,8 +51,8 @@ final class BorrowedCameraCapture implements AutoCloseable {
         source = "https://localhost" + PATH + UUID.randomUUID() + (photo ? ".jpg" : ".mp4");
     }
 
-    static BorrowedCameraCapture inspect(ParcelFileDescriptor file, String claim, String kind) {
-        if (file == null) return null;
+    static BorrowedCameraCapture inspect(ParcelFileDescriptor file, IAlphaCameraCaptureSource sourceBinder, String claim, String kind) {
+        if (file == null || sourceBinder == null) return null;
         try {
             boolean photo = AlphaCameraCaptureHandoff.PHOTO.equals(kind);
             var descriptor = file.getFileDescriptor();
@@ -57,7 +64,7 @@ final class BorrowedCameraCapture implements AutoCloseable {
             }
             Dimensions size = photo ? photoSize(file) : videoSize(file);
             if (size.width() <= 0 || size.height() <= 0 || size.width() > 16_384 || size.height() > 16_384) return null;
-            return new BorrowedCameraCapture(file, claim, kind, bytes, size);
+            return new BorrowedCameraCapture(file, sourceBinder, claim, kind, bytes, size);
         } catch (ErrnoException | IOException | RuntimeException unavailable) {
             return null;
         }
@@ -96,6 +103,20 @@ final class BorrowedCameraCapture implements AutoCloseable {
 
     boolean matches(String claim) {
         return this.claim.equals(claim);
+    }
+
+    boolean armReturn(String nonce, IAlphaActionCallback callback) {
+        synchronized (this) {
+            if (closed || returnStarted || callback == null || !AlphaCameraCaptureHandoff.validClaim(nonce) || claim.equals(nonce)) {
+                return false;
+            }
+            returnStarted = true;
+        }
+        try {
+            return sourceBinder.armReturn(claim, nonce, callback);
+        } catch (RemoteException | RuntimeException unavailable) {
+            return false;
+        }
     }
 
     String screenLayer() {

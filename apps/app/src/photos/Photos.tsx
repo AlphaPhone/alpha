@@ -19,7 +19,7 @@ import { Time } from "../runtime/index.vibe";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { bindScreenFill, seeScreen } from "../assistant/screen-dom.ts";
 import { Catalog, type CatalogView, type ListedAlbum } from "./catalog.vibe";
-import { cameraBehind } from "./area.vibe";
+import { cameraBehind, closeBorrowedCameraCapture } from "./area.vibe";
 import { MediaGrid, startOfDay } from "./Grid.tsx";
 import { MediaViewer } from "./Viewer.tsx";
 import type { agentPhotos } from "./agent.vibe";
@@ -993,7 +993,9 @@ function PhotosReady({
         {inTrash && binOwner({ type: "cancelRecovery" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => binTalk({ type: "cancelRecovery" })}>Stop recovery</Button></div>}
         </>}
       </div>
-      <MediaViewer runtime={runtime} onBack={() => { void alpha.back(); }} backToCamera={backToCamera} gridBack={gridBack} stillScreenAllowed={!state.secure && !state.locked}
+      <MediaViewer runtime={runtime} onBack={() => { void alpha.back(); }}
+        onBorrowedBack={(photo, ticket, nonce) => runtime.runPromise(closeBorrowedCameraCapture(photo, ticket, nonce))}
+        backToCamera={backToCamera} gridBack={gridBack} stillScreenAllowed={!state.secure && !state.locked}
         albumNamesFor={(id) => [...content.albums.values()].filter((entry) => entry.owned?.memberIds.some((member) => member === id) === true).map((entry) => entry.title)}
         row={content.rows.get(opened)} before={index > 0 ? ids[index - 1] : undefined} after={index >= 0 ? ids[index + 1] : undefined} inTrash={inTrash}
         onAddToAlbum={!inTrash && state.shelf.write.outcome !== "Sent" && (offPageCamera ? canAddCamera && owner(cameraAlbum) : canStart && ids.includes(opened))

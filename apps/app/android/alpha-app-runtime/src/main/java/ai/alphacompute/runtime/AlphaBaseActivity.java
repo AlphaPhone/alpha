@@ -83,6 +83,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private JSONObject bufferedViewIntent;
     private volatile boolean pageLoaded;
     private volatile boolean topResumed;
+    private volatile long cameraTopLoss;
     private ForegroundAppBar foregroundAppBar;
     private long documentVisit;
     private long thinScreenRequest;
@@ -95,6 +96,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private volatile BorrowedCameraCapture borrowedCapture;
     private volatile boolean capturePageLocal;
     private volatile boolean captureSourceRead;
+    private CameraReturn cameraReturn;
+
+    private record CameraReturn(BorrowedCameraCapture capture, String nonce, IAlphaActionCallback callback,
+        CancellationSignal signal, long expires) {}
 
     private record ThinScreenOffer(ThinNotesObservation.Profile profile, VoiceInteractor assistant, WebView page, long visit,
         long expiry, ThinNotesObservation.Offer offer, Map<String, String> reviews, BorrowedCameraCapture capture) {}
@@ -187,6 +192,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);
+        if (topResumed && !top && "camera".equals(alphaAppId())) cameraTopLoss += 1;
         topResumed = top;
         if (foregroundAppBar != null) foregroundAppBar.setTopResumed(top);
         leaveScreenVisit();
@@ -301,13 +307,18 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String id;
         String value;
         String captureClaim;
+        String returnNonce;
+        IAlphaActionCallback returnCallback;
         boolean reviewed;
         try {
             id = arguments.getString(ThinNotesObservation.ID);
             value = arguments.getString(ThinNotesObservation.VALUE);
             captureClaim = arguments.getString(AlphaCameraCaptureHandoff.CLAIM);
+            returnNonce = arguments.getString(AlphaCameraCaptureHandoff.RETURN_NONCE);
+            returnCallback = IAlphaActionCallback.Stub.asInterface(arguments.getBinder(AlphaCameraCaptureHandoff.RETURN_CALLBACK));
             reviewed = Boolean.TRUE.equals(arguments.get(ThinNotesObservation.REVIEWED));
-            if (arguments.size() != 1 + (value == null ? 0 : 1) + (reviewed ? 1 : 0) + (captureClaim == null ? 0 : 1)) {
+            if (arguments.size() != 1 + (value == null ? 0 : 1) + (reviewed ? 1 : 0) + (captureClaim == null ? 0 : 1)
+                + (returnNonce == null ? 0 : 1) + (returnCallback == null ? 0 : 1)) {
                 complete.accept(screenResult("refused"));
                 return;
             }
@@ -322,6 +333,17 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || (value != null && !ThinNotesObservation.acceptsInput(
                 offered.profile(), offered.offer().layer(), target.role(), target.label(), value))) {
             complete.accept(screenResult("refused"));
+            return;
+        }
+        boolean returns = ThinNotesObservation.returnsToCamera(offered.profile(), offered.offer().layer(), target.role(), target.label());
+        if (returns || returnNonce != null || returnCallback != null) {
+            if (!returns || !AlphaCameraCaptureHandoff.validClaim(returnNonce) || returnCallback == null || target.disabled()
+                || target.consequence() != null || value != null || reviewed || captureClaim != null) {
+                complete.accept(screenResult("refused"));
+                return;
+            }
+            thinScreenOffer = null;
+            dispatchCameraReturn(offered, id, returnNonce, returnCallback, signal, complete);
             return;
         }
         String captureKind = AlphaCameraCaptureHandoff.kindFor(offered.profile(), offered.offer().layer(), target.role(), target.label());
@@ -360,6 +382,29 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }
     }
 
+    private void dispatchCameraReturn(ThinScreenOffer offered, String id, String nonce, IAlphaActionCallback callback,
+        CancellationSignal signal, Consumer<Bundle> complete) {
+        long request = thinScreenRequest;
+        long expires = SystemClock.uptimeMillis() + SCREEN_FOCUSED_READBACK_DURATION_MS;
+        whenScreenFocused(offered, signal, expires, () -> {
+            if (request != thinScreenRequest || offered.capture() == null || !thinOfferCurrent(offered, signal)) {
+                complete.accept(screenResult("refused"));
+                return;
+            }
+            CameraReturn pending = new CameraReturn(offered.capture(), nonce, callback, signal, expires);
+            cameraReturn = pending;
+            String handle = JSONObject.quote(id);
+            String witness = JSONObject.quote(nonce);
+            offered.page().evaluateJavascript(
+                "window.alphaThinScreen?.performCameraReturn(" + handle + ", " + witness + ") === 'pending'", sent -> {
+                    if (!"true".equals(sent)) {
+                        if (cameraReturn == pending) cameraReturn = null;
+                        complete.accept(screenResult("refused"));
+                    } else complete.accept(screenResult("pending"));
+                });
+        }, complete);
+    }
+
     private void prepareCameraCapture(ThinScreenOffer offered, String id, String claim, String kind, CancellationSignal signal,
         Consumer<Bundle> complete) {
         String handle = JSONObject.quote(id);
@@ -373,9 +418,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                     complete.accept(screenResult("refused"));
                     return;
                 }
+                var origin = new CameraCaptureSource.Origin(this, offered.page(), cameraTopLoss);
                 try {
                     diagnosticWorker.execute(() -> {
-                        var source = CameraCaptureSource.open(this, claim, kind, selected);
+                        var source = CameraCaptureSource.open(this, origin, claim, kind, selected);
                         mainHandler.post(() -> verifyCameraCapture(offered.page(), handle, claim, kind, source, current, complete));
                     });
                 } catch (RejectedExecutionException unavailable) {
@@ -574,6 +620,27 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             && users != null && users.isSystemUser() && users.isUserUnlocked() && power != null && power.isInteractive();
     }
 
+    long cameraReturnEpoch(long previousLoss) {
+        if (topResumed) return 0;
+        long loss = cameraTopLoss;
+        return loss > previousLoss ? loss : 0;
+    }
+
+    void readCameraReturn(WebView page, long loss, Consumer<Boolean> complete) {
+        long visit = documentVisit;
+        if (cameraTopLoss != loss || !screenPageCurrent(page, visit)) {
+            complete.accept(false);
+            return;
+        }
+        page.evaluateJavascript("(() => {"
+            + " const viewfinder = document.querySelector('[data-alpha-surface=app][data-alpha-view=Camera]"
+            + " [data-alpha-camera-root][data-alpha-camera-native] [data-alpha-camera=viewfinder]');"
+            + " const bounds = viewfinder?.getBoundingClientRect();"
+            + " return document.visibilityState === 'visible' && bounds?.width > 0 && bounds.height > 0"
+            + " && !viewfinder.closest('[hidden], [inert]');"
+            + " })()", visible -> complete.accept("true".equals(visible) && cameraTopLoss == loss && screenPageCurrent(page, visit)));
+    }
+
     void prepareOwnerCameraCapture(String claim, String kind, String selected, Consumer<CameraCaptureSource> complete) {
         var bridge = getBridge();
         WebView page = bridge == null ? null : bridge.getWebView();
@@ -583,9 +650,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             complete.accept(null);
             return;
         }
+        var origin = new CameraCaptureSource.Origin(this, page, cameraTopLoss);
         try {
             diagnosticWorker.execute(() -> {
-                var source = CameraCaptureSource.open(this, claim, kind, selected);
+                var source = CameraCaptureSource.open(this, origin, claim, kind, selected);
                 mainHandler.post(() -> {
                     if (source == null || hasWindowFocus() && screenPageCurrent(page, visit)) complete.accept(source);
                     else {
@@ -777,9 +845,17 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         return capture.read();
     }
 
-    public boolean releaseCameraCapture(String claim) {
+    public boolean releaseCameraCapture(String claim, String returnNonce) {
         BorrowedCameraCapture capture = borrowedCapture;
         if (capture == null || !capture.matches(claim)) return false;
+        if (returnNonce != null) {
+            CameraReturn pending = cameraReturn;
+            if (pending == null || pending.capture() != capture || !pending.nonce().equals(returnNonce)
+                || pending.signal().isCanceled() || SystemClock.uptimeMillis() >= pending.expires() || !captureSourceRead
+                || !cameraCaptureCurrent(capture)) return false;
+            cameraReturn = null;
+            if (!capture.armReturn(returnNonce, pending.callback())) return false;
+        }
         finishCameraCapture();
         return true;
     }
@@ -793,6 +869,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private void closeCameraCapture() {
         BorrowedCameraCapture capture = borrowedCapture;
         borrowedCapture = null;
+        cameraReturn = null;
         captureSourceRead = false;
         if (capture != null) capture.close();
     }

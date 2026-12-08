@@ -208,6 +208,12 @@ the shell's trail if Camera is directly behind Photos. Crop, edit and item
 info take Back first. An item opened from the grid returns to the grid.
 Back from a borrowed Camera capture releases the temporary read and leaves
 its dedicated Photos activity, returning to the same Camera task.
+Ask Alpha can press the borrowed viewer's visible **Back to Camera** button.
+Photos releases that capture by its current read ticket and sends a one-use
+return witness to the exact Camera activity that supplied it. The agent turn
+confirms only when that same Camera activity is foreground and its live
+viewfinder is drawn. A manual Back or a different activity does not confirm
+the agent's turn.
 
 For an ordinary photo or video the owner opened in standalone Photos,
 Ask Alpha can press Back from photo when its Library or album grid is still

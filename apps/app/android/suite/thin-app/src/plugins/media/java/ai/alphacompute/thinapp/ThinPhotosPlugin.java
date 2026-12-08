@@ -1,5 +1,6 @@
 package ai.alphacompute.thinapp;
 
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.runtime.AlphaBaseActivity;
 import ai.eliza.plugins.media.DocumentBytes;
 import ai.eliza.plugins.media.MediaLibraryKey;
@@ -60,12 +61,14 @@ public final class ThinPhotosPlugin extends PhotosPlugin {
     }
 
     @PluginMethod public void releaseCameraCapture(PluginCall call) {
-        if (!(getActivity() instanceof AlphaBaseActivity activity)) {
+        String nonce = call.getString("returnNonce");
+        if (!(getActivity() instanceof AlphaBaseActivity activity)
+            || (call.getData().has("returnNonce") && !AlphaCameraCaptureHandoff.validClaim(nonce))) {
             call.resolve(new JSObject().put("released", false));
             return;
         }
         activity.runOnUiThread(() -> call.resolve(new JSObject().put("released",
-            activity.releaseCameraCapture(call.getString("claimId", "")))));
+            activity.releaseCameraCapture(call.getString("claimId", ""), nonce))));
     }
 
     @PluginMethod public void readMessagePicture(PluginCall call) {

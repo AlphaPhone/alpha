@@ -1563,11 +1563,23 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(still);
         assertEquals("Camera photo", still.publicTitle());
         assertEquals(List.of(), still.controls());
-        var video = ThinNotesObservation.offer(borrowed, wire.formatted(videoLayer, play + "," + mute));
+        String backId = "3af51aa6-0ed4-4f5e-b203-0102b28c1af7";
+        String back = play.replace(playId, backId).replace("Play video", "Back to Camera");
+        var stillBack = ThinNotesObservation.offer(borrowed, wire.formatted(photoLayer, back));
+        assertNotNull(stillBack);
+        assertEquals(List.of(new ThinNotesObservation.Control(backId, "button", "Back to Camera", null, false)), stillBack.controls());
+        assertTrue(ThinNotesObservation.returnsToCamera(borrowed, photoLayer, "button", "Back to Camera"));
+        assertTrue(ThinNotesObservation.returnsToCamera(borrowed, videoLayer, "button", "Back to Camera"));
+        assertFalse(ThinNotesObservation.returnsToCamera(normal, videoLayer, "button", "Back to Camera"));
+        assertFalse(ThinNotesObservation.returnsToCamera(borrowed, videoLayer, "toggle", "Back to Camera"));
+        assertFalse(ThinNotesObservation.returnsToCamera(borrowed, "photos-clip-viewer", "button", "Back to Camera"));
+        assertNull(ThinNotesObservation.offer(borrowed, wire.formatted(videoLayer, back + "," + back.replace(backId, playId))));
+        var video = ThinNotesObservation.offer(borrowed, wire.formatted(videoLayer, play + "," + mute + "," + back));
         assertNotNull(video);
         assertEquals("Camera video", video.publicTitle());
         assertEquals(List.of(new ThinNotesObservation.Control(playId, "button", "Play video", null, false),
-            new ThinNotesObservation.Control(soundId, "toggle", "Mute video", null, false)), video.controls());
+            new ThinNotesObservation.Control(soundId, "toggle", "Mute video", null, false),
+            new ThinNotesObservation.Control(backId, "button", "Back to Camera", null, false)), video.controls());
         assertEquals(List.of(), ThinNotesObservation.offer(borrowed, wire.formatted(videoLayer, "")).controls());
         String paused = play.replace("Play video", "Pause video");
         String unmute = mute.replace("Mute video", "Unmute video");
@@ -1588,7 +1600,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(borrowed, wire.formatted(videoLayer, play + "," + paused.replace(playId, soundId))));
         assertNull(ThinNotesObservation.offer(borrowed, wire.formatted(videoLayer, mute + "," + unmute.replace(soundId, playId))));
         assertNull(ThinNotesObservation.offer(borrowed, wire.formatted(videoLayer, play + "," + mute.replace(soundId, playId))));
-        for (String label : List.of("Rewind video", "Save video", "Share", "Back to Camera", "Edit video", "play video")) {
+        for (String label : List.of("Rewind video", "Save video", "Share", "Edit video", "play video")) {
             assertNull(ThinNotesObservation.offer(borrowed, wire.formatted(videoLayer, play.replace("Play video", label))));
         }
         for (String role : List.of("field", "toggle", "option", "link")) {

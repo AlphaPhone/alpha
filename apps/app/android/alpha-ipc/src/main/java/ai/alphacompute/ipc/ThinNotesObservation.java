@@ -193,6 +193,13 @@ public final class ThinNotesObservation {
             && APP_ACTION.equals(profile.carrier()) && AlphaCameraCaptureHandoff.VIDEO_LAYER.equals(layer);
     }
 
+    public static boolean returnsToCamera(Profile profile, String layer, String role, String label) {
+        return profile != null && profile.cameraCapture()
+            && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
+            && APP_ACTION.equals(profile.carrier()) && cameraCaptureLayer(layer)
+            && "button".equals(role) && "Back to Camera".equals(label);
+    }
+
     private static boolean cameraCapturePlayback(String role, String label) {
         return "button".equals(role) && ("Play video".equals(label) || "Pause video".equals(label));
     }
@@ -200,29 +207,32 @@ public final class ThinNotesObservation {
     private static Offer cameraCaptureOffer(Profile profile, long revision, String layer, JSONArray controls) {
         if (!profile.cameraCapture() || !AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
             || !APP_ACTION.equals(profile.carrier())) return null;
-        if (AlphaCameraCaptureHandoff.PHOTO_LAYER.equals(layer)) {
-            return controls.length() == 0 ? new Offer(revision, layer, List.of(), "Camera photo") : null;
-        }
-        if (!AlphaCameraCaptureHandoff.VIDEO_LAYER.equals(layer) || controls.length() > 2) return null;
+        if (!cameraCaptureLayer(layer)) return null;
+        boolean video = AlphaCameraCaptureHandoff.VIDEO_LAYER.equals(layer);
+        if (controls.length() > (video ? 3 : 1)) return null;
         List<Control> allowed = new ArrayList<>(controls.length());
         boolean playback = false;
         boolean sound = false;
+        boolean returns = false;
         Set<String> ids = new HashSet<>();
         for (int index = 0; index < controls.length(); index++) {
             JSONObject control = controls.optJSONObject(index);
             if (control == null || control.length() != 3 || !(control.opt("role") instanceof String role)
                 || !(control.opt("label") instanceof String label) || !(control.opt(ID) instanceof String id)
                 || !validHandle(id) || !ids.add(id)) return null;
-            if (cameraCapturePlayback(role, label)) {
+            if (returnsToCamera(profile, layer, role, label)) {
+                if (returns) return null;
+                returns = true;
+            } else if (video && cameraCapturePlayback(role, label)) {
                 if (playback) return null;
                 playback = true;
-            } else if ("toggle".equals(role) && (MUTE_VIDEO.equals(label) || UNMUTE_VIDEO.equals(label))) {
+            } else if (video && "toggle".equals(role) && (MUTE_VIDEO.equals(label) || UNMUTE_VIDEO.equals(label))) {
                 if (sound) return null;
                 sound = true;
             } else return null;
             allowed.add(new Control(id, role, label, null, false));
         }
-        return new Offer(revision, layer, List.copyOf(allowed), "Camera video");
+        return new Offer(revision, layer, List.copyOf(allowed), video ? "Camera video" : "Camera photo");
     }
 
     public static boolean opensLocalMessageDraft(Profile profile, String layer, String role, String label) {

@@ -20,6 +20,7 @@ type ReviewBinding = { readonly draft: object; readonly prepare: () => Promise<R
 type ConfirmPress = (press: (dispatch?: () => void) => boolean, current: () => boolean) => Promise<boolean | (() => boolean)>;
 type Confirmation = { readonly witness: string; readonly confirm: ConfirmPress };
 type CameraCaptureBinding = { readonly visit: string; readonly capture: () => CameraCaptureDescriptor | undefined };
+type CameraReturnBinding = { readonly witness: string; readonly press: (nonce: string) => Promise<boolean> };
 type DestinationReadback = () => ((anchor: Element) => boolean) | undefined;
 type Destination = {
   readonly capture: DestinationReadback;
@@ -31,7 +32,8 @@ type Press = { readonly kind: "navigation"; readonly layer: string; readonly wit
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"]; readonly visit?: object } | Press
   | { readonly kind: "confirmation"; readonly binding: Confirmation }
-  | { readonly kind: "cameraCapture"; readonly binding: CameraCaptureBinding };
+  | { readonly kind: "cameraCapture"; readonly binding: CameraCaptureBinding }
+  | { readonly kind: "cameraReturn"; readonly binding: CameraReturnBinding };
 type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action; readonly ownerReview: boolean };
 type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SeenControl[] };
 type ScreenVisit = Pick<Displayed, "anchor" | "layer" | "visit"> & { readonly seen: Pick<SeenScreen, "root"> };
@@ -58,12 +60,20 @@ const reviews = new WeakMap<Element, ReviewBinding>();
 const confirmations = new WeakMap<Element, Confirmation>();
 const destinations = new WeakMap<Element, Destination>();
 const cameraCaptures = new WeakMap<Element, CameraCaptureBinding>();
+const cameraReturns = new WeakMap<HTMLButtonElement, CameraReturnBinding>();
 
 /** Binds an already saved capture to its visible Camera thumbnail. The descriptor stays on the phone. */
 export function thinCameraCapture(element: HTMLButtonElement, visit: string, capture: CameraCaptureBinding["capture"]): () => void {
   const binding = { visit, capture };
   cameraCaptures.set(element, binding);
   return () => { if (cameraCaptures.get(element) === binding) cameraCaptures.delete(element); };
+}
+
+/** Binds the exact borrowed viewer's Back button to its one-use native return witness. */
+export function thinCameraReturn(element: HTMLButtonElement, witness: string, press: CameraReturnBinding["press"]): () => void {
+  const binding = { witness, press };
+  cameraReturns.set(element, binding);
+  return () => { if (cameraReturns.get(element) === binding) cameraReturns.delete(element); };
 }
 
 /** Binds the mounted destination to the control. An exact source keeps the binding current through an equivalent redraw. */
@@ -104,6 +114,7 @@ export interface ThinWebScreenBridge {
   commit(nonce: string): Outcome;
   prepareCameraCapture(id: string): CameraCaptureDescriptor | null;
   cameraCaptureCurrent(id: string): boolean;
+  performCameraReturn(id: string, nonce: string): "pending" | "refused";
 }
 
 function shown(node: HTMLElement, view: string): Displayed | undefined {
@@ -139,6 +150,8 @@ function actionOf({ control, element }: SeenControl, ownerReview: boolean): Acti
   }
   const cameraCapture = cameraCaptures.get(element);
   if (cameraCapture !== undefined) return { kind: "cameraCapture", binding: cameraCapture };
+  const cameraReturn = element instanceof HTMLButtonElement ? cameraReturns.get(element) : undefined;
+  if (cameraReturn !== undefined) return { kind: "cameraReturn", binding: cameraReturn };
   const binding = confirmations.get(element);
   if (binding !== undefined || cameraSettingOf(element) !== null) {
     return binding !== undefined && control.value !== "selected" ? { kind: "confirmation", binding } : undefined;
@@ -159,7 +172,7 @@ function preparedConsequence(view: string, layer: string, label: string): "destr
 
 function sameAction(one: Action, other: Action): boolean {
   if (one.kind === "cameraCapture") return other.kind === one.kind && other.binding.visit === one.binding.visit;
-  if (one.kind === "confirmation") return other.kind === one.kind && other.binding.witness === one.binding.witness;
+  if (one.kind === "confirmation" || one.kind === "cameraReturn") return other.kind === one.kind && other.binding.witness === one.binding.witness;
   if (one.kind === "navigation") {
     if (other.kind !== one.kind || other.layer !== one.layer || other.witness !== one.witness) return false;
     const previous = one.destination;
@@ -365,7 +378,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         || (target.ownerReview && draftValues(screen) !== capture.draft)
         || live.control.label !== target.seen.control.label || live.control.role !== target.seen.control.role
         || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot) return "refused";
-      if (action.kind === "cameraCapture") return "refused";
+      if (action.kind === "cameraCapture" || action.kind === "cameraReturn") return "refused";
       if (action.kind === "fill") {
         if (typeof value !== "string" || /[^\P{Cc}\t\n]|[\u2028\u2029]/u.test(value)) return "refused";
         const hasLineFeedOrTab = /[\t\n]/u.test(value);
@@ -458,6 +471,24 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const before = cameraCapture.descriptor;
       const now = cameraCapture.current();
       return now !== undefined && now.kind === before.kind && now.path === before.path && now.libraryId === before.libraryId;
+    },
+    performCameraReturn(id, nonce) {
+      retireChanged(observer.takeRecords());
+      const capture = offered;
+      const target = typeof id === "string" ? capture?.handles.get(id) : undefined;
+      if (wireView !== "photos" || !capture || !target || target.ownerReview
+        || !["photos-camera-photo", "photos-camera-video"].includes(capture.displayed.layer)
+        || target.action.kind !== "cameraReturn" || target.seen.control.label !== "Back to Camera"
+        || typeof nonce !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(nonce)) return "refused";
+      const screen = current();
+      const live = screen?.controls.find(({ element }) => element === target.seen.element);
+      const action = live && actionOf(live, false);
+      if (!screen || !live || !sameVisit(screen, capture) || live.control.role !== "button" || live.control.label !== "Back to Camera"
+        || action?.kind !== "cameraReturn" || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot
+        || !screenFullyVisible(live.element)) return "refused";
+      retire();
+      void action.binding.press(nonce).catch(() => false);
+      return "pending";
     },
     prepare(id) {
       retireChanged(observer.takeRecords());

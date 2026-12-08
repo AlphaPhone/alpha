@@ -2,6 +2,7 @@ package ai.alphacompute.runtime;
 
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import android.app.KeyguardManager;
 import android.content.ContentResolver;
@@ -14,16 +15,19 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
+import android.os.RemoteException;
 import android.os.SystemClock;
 import android.os.UserManager;
 import android.provider.MediaStore;
+import android.webkit.WebView;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.regex.Pattern;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 final class CameraCaptureSource extends IAlphaCameraCaptureSource.Stub implements AutoCloseable {
-    private static final Handler EXPIRY = new Handler(Looper.getMainLooper());
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Pattern PATH = Pattern.compile("content://media/([A-Za-z0-9_-]{1,80})/(images|video)/media/([1-9][0-9]{0,18})");
     private static final Pattern LIBRARY = Pattern.compile("m:([A-Za-z0-9_-]{1,80}):([iv]):([1-9][0-9]{0,18})");
     private static final Pattern OWNED = Pattern.compile("(v:)?([1-9][0-9]{0,18})");
@@ -36,8 +40,17 @@ final class CameraCaptureSource extends IAlphaCameraCaptureSource.Stub implement
     private final String claim;
     private final Saved saved;
     private final boolean video;
+    private final Origin origin;
     private final long expiresAt = SystemClock.elapsedRealtime() + AlphaCameraCaptureHandoff.SOURCE_TTL_MS;
     private ParcelFileDescriptor descriptor;
+    private boolean taken;
+    private boolean returnArmed;
+
+    record Origin(WeakReference<AlphaBaseActivity> activity, WeakReference<WebView> page, long topLoss) {
+        Origin(AlphaBaseActivity activity, WebView page, long topLoss) {
+            this(new WeakReference<>(activity), new WeakReference<>(page), topLoss);
+        }
+    }
 
     private record Location(String volume, long row) {
         Uri uri(boolean video) {
@@ -48,16 +61,18 @@ final class CameraCaptureSource extends IAlphaCameraCaptureSource.Stub implement
 
     private record Saved(Location location, long bytes, long generation) {}
 
-    private CameraCaptureSource(Context context, String claim, Saved saved, boolean video, ParcelFileDescriptor descriptor) {
+    private CameraCaptureSource(Context context, Origin origin, String claim, Saved saved, boolean video,
+        ParcelFileDescriptor descriptor) {
         this.context = context.getApplicationContext();
+        this.origin = origin;
         this.claim = claim;
         this.saved = saved;
         this.video = video;
         this.descriptor = descriptor;
-        EXPIRY.postDelayed(this::close, AlphaCameraCaptureHandoff.SOURCE_TTL_MS);
+        MAIN.postDelayed(this::close, AlphaCameraCaptureHandoff.SOURCE_TTL_MS);
     }
 
-    static CameraCaptureSource open(Context context, String claim, String kind, String selectionJson) {
+    static CameraCaptureSource open(Context context, Origin origin, String claim, String kind, String selectionJson) {
         if (!AlphaCameraCaptureHandoff.CAMERA_PACKAGE.equals(context.getPackageName())
             || !AlphaIpcContract.hasSameSignatureAsCore(context)
             || !AlphaCameraCaptureHandoff.validClaim(claim) || !AlphaCameraCaptureHandoff.validKind(kind)
@@ -77,7 +92,7 @@ final class CameraCaptureSource extends IAlphaCameraCaptureSource.Stub implement
             descriptor = resolver.openFileDescriptor(before.location().uri(video), "r");
             if (descriptor == null || descriptor.getStatSize() != before.bytes()
                 || !before.equals(inspect(resolver, before.location(), video))) return null;
-            CameraCaptureSource source = new CameraCaptureSource(context, claim, before, video, descriptor);
+            CameraCaptureSource source = new CameraCaptureSource(context, origin, claim, before, video, descriptor);
             descriptor = null;
             return source;
         } catch (IOException | JSONException | RuntimeException unavailable) {
@@ -154,9 +169,69 @@ final class CameraCaptureSource extends IAlphaCameraCaptureSource.Stub implement
         } finally {
             Binder.restoreCallingIdentity(identity);
         }
-        ParcelFileDescriptor taken = descriptor;
+        ParcelFileDescriptor captured = descriptor;
         descriptor = null;
-        return taken;
+        taken = true;
+        return captured;
+    }
+
+    @Override public synchronized boolean armReturn(String requested, String nonce, IAlphaActionCallback callback) {
+        if (!taken || returnArmed || !claim.equals(requested) || claim.equals(nonce)
+            || !AlphaCameraCaptureHandoff.validClaim(nonce) || callback == null
+            || !AlphaCameraCaptureHandoff.signedOnlyPackage(context, Binder.getCallingUid(), AlphaCameraCaptureHandoff.PHOTOS_PACKAGE)
+            || !unlocked()) return false;
+        var activity = origin.activity().get();
+        if (activity == null || origin.page().get() == null) return false;
+        long loss = activity.cameraReturnEpoch(origin.topLoss());
+        if (loss == 0) return false;
+        returnArmed = true;
+        var receipt = new ReturnReceipt(nonce, callback, loss);
+        MAIN.postDelayed(receipt.timeout, AlphaCameraCaptureHandoff.RETURN_TTL_MS);
+        MAIN.post(receipt);
+        return true;
+    }
+
+    private final class ReturnReceipt implements Runnable {
+        private final String nonce;
+        private final IAlphaActionCallback callback;
+        private final long loss;
+        private final long deadline = SystemClock.elapsedRealtime() + AlphaCameraCaptureHandoff.RETURN_TTL_MS;
+        private final Runnable timeout = () -> settle(false);
+        private boolean settled;
+
+        ReturnReceipt(String nonce, IAlphaActionCallback callback, long loss) {
+            this.nonce = nonce;
+            this.callback = callback;
+            this.loss = loss;
+        }
+
+        @Override public void run() {
+            if (settled) return;
+            var activity = origin.activity().get();
+            var page = origin.page().get();
+            if (activity == null || page == null || activity.isFinishing() || activity.isDestroyed()
+                || !unlocked() || !callback.asBinder().isBinderAlive() || SystemClock.elapsedRealtime() >= deadline) {
+                settle(false);
+                return;
+            }
+            activity.readCameraReturn(page, loss, returned -> {
+                if (settled) return;
+                if (returned) settle(SystemClock.elapsedRealtime() < deadline);
+                else MAIN.postDelayed(this, 64L);
+            });
+        }
+
+        private void settle(boolean returned) {
+            if (settled) return;
+            settled = true;
+            MAIN.removeCallbacks(timeout);
+            MAIN.removeCallbacks(this);
+            try {
+                callback.onResult(nonce, returned, returned ? AlphaCameraCaptureHandoff.RETURNED_RESULT : null,
+                    returned ? null : AlphaIpcContract.FAIL_NOT_READY);
+            } catch (RemoteException unavailable) {
+            }
+        }
     }
 
     private boolean unlocked() {

@@ -33,15 +33,15 @@ module native {
 
   interface NativeCameraCapture {
     readCameraCapture(input: { readonly claimId: string }): Promise<unknown>
-    releaseCameraCapture(input: { readonly claimId: string }): Promise<{ readonly released: boolean }>
+    releaseCameraCapture(input: { readonly claimId: string; readonly returnNonce?: string }): Promise<{ readonly released: boolean }>
   }
 
   export async function readGrantedCapture(name: string, claimId: string): Promise<GrantedCameraCapture> {
     return Schema.decodeUnknownSync(CameraCapture)(await capacitorPlugin<NativeCameraCapture>(name).readCameraCapture({ claimId }))
   }
 
-  export async function releaseGrantedCapture(name: string, claimId: string): Promise<boolean> {
-    return (await capacitorPlugin<NativeCameraCapture>(name).releaseCameraCapture({ claimId })).released === true
+  export async function releaseGrantedCapture(name: string, claimId: string, returnNonce?: string): Promise<boolean> {
+    return (await capacitorPlugin<NativeCameraCapture>(name).releaseCameraCapture({ claimId, ...(returnNonce === undefined ? {} : { returnNonce }) })).released === true
   }
 
   function selectedPhotos(name: string): PhotosPlugin & NativePictures {
@@ -879,7 +879,7 @@ export service PhotosPort {
   takeHandoff(): (PhotoHandoff | undefined)!!
   discardHandoff(capture: PhotoHandoff): void!!
   readCameraCapture(claimId: string): (GrantedCameraCapture | undefined)!!
-  releaseCameraCapture(claimId: string): boolean!!
+  releaseCameraCapture(claimId: string, returnNonce?: string): boolean!!
 }
 
 export error PhotosFailed { cause: unknown }
@@ -912,8 +912,8 @@ export const phonePhotos = Layer.sync(PhotosPort, () => {
     readCameraCapture: (claimId: string) => effect {
       return Option.isSome(phone) ? (tryPromise(() => readGrantedCapture(photosName, claimId)) catch () => undefined) : undefined
     },
-    releaseCameraCapture: (claimId: string) => effect {
-      return Option.isSome(phone) && (tryPromise(() => releaseGrantedCapture(photosName, claimId)) catch () => false)
+    releaseCameraCapture: (claimId: string, returnNonce?: string) => effect {
+      return Option.isSome(phone) && (tryPromise(() => releaseGrantedCapture(photosName, claimId, returnNonce)) catch () => false)
     },
     saveEdit: () => succeed({ status: "not-started" } as const), editResult: () => succeed({ status: "not-started" } as const), ...entry() }
 })

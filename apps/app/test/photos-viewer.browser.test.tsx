@@ -112,6 +112,7 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
   const claim = crypto.randomUUID();
   const wrong = crypto.randomUUID();
   const held = Promise.withResolvers<void>();
+  const returning = Promise.withResolvers<void>();
   let released = false;
   let sourceAtReceipt: string | undefined;
   const read = vi.fn(async ({ claimId }: { readonly claimId: string }) => {
@@ -119,8 +120,9 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
     await held.promise;
     return { kind, source, width: 96, height: 48, duration: kind === "photo" ? 0 : 5 };
   });
-  const release = vi.fn(({ claimId }: { readonly claimId: string }) => {
+  const release = vi.fn(async ({ claimId, returnNonce }: { readonly claimId: string; readonly returnNonce?: string }) => {
     if (claimId !== claim || released) return { released: false };
+    if (returnNonce !== undefined) await returning.promise;
     released = true;
     return { released: true };
   });
@@ -179,14 +181,16 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
   const drawnOffer = offer();
   const layer = kind === "photo" ? "photos-camera-photo" : "photos-camera-video";
   expect(drawnOffer).toMatchObject({ view: "photos", layer });
-  expect(JSON.stringify(drawnOffer)).not.toMatch(/camera-capture|data:image|clip\.webm|Back to Camera|Edit|Share/u);
+  expect(JSON.stringify(drawnOffer)).not.toMatch(/camera-capture|data:image|clip\.webm|Edit|Share/u);
+  const offeredBack = { role: "button", label: "Back to Camera", id: expect.any(String) };
   if (kind === "photo") {
-    expect(drawnOffer?.controls).toEqual([]);
+    expect(drawnOffer?.controls).toEqual([offeredBack]);
   } else {
     const player = viewer()?.querySelector("video");
     if (!(player instanceof HTMLVideoElement)) throw new Error("The borrowed Camera video did not draw");
-    expect(drawnOffer?.controls).toHaveLength(2);
+    expect(drawnOffer?.controls).toHaveLength(3);
     expect(drawnOffer?.controls).toEqual(expect.arrayContaining([
+      offeredBack,
       { role: "button", label: "Play video", id: expect.any(String) },
       { role: "toggle", label: "Mute video", id: expect.any(String) },
     ]));
@@ -217,9 +221,33 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
   }
   const back = page.getByRole("button", { name: "Back to Camera", exact: true });
   await expect.element(back).toBeVisible();
-  await back.click();
-  await expect.poll(() => release.mock.calls.flat()).toEqual([{ claimId: claim }]);
+  const backId = () => {
+    const id = offer()?.controls.find((control) => control.label === "Back to Camera")?.id;
+    if (!id) throw new Error("No borrowed Camera return handle");
+    return id;
+  };
+  const nonce = crypto.randomUUID();
+  if (kind === "photo") {
+    const stale = backId();
+    await back.click();
+    await expect.poll(viewer).toBeNull();
+    expect(bridge.performCameraReturn(stale, nonce)).toBe("refused");
+    expect(release.mock.calls.flat()).toEqual([{ claimId: claim }]);
+  } else {
+    expect(bridge.perform(backId())).toBe("refused");
+    expect(release).not.toHaveBeenCalled();
+    const id = backId();
+    try {
+      expect(bridge.performCameraReturn(id, nonce)).toBe("pending");
+      await expect.poll(() => release.mock.calls.flat()).toEqual([{ claimId: claim, returnNonce: nonce }]);
+      expect(viewer()).not.toBeNull();
+      expect(bridge.performCameraReturn(id, nonce)).toBe("refused");
+    } finally {
+      returning.resolve();
+    }
+  }
   await expect.poll(viewer).toBeNull();
+  expect(release).toHaveBeenCalledTimes(1);
   handoff(claim);
   await expect.poll(() => reply.mock.calls.at(-1)?.[0]).toEqual(refused(claim));
   expect(reply).toHaveBeenCalledTimes(4);

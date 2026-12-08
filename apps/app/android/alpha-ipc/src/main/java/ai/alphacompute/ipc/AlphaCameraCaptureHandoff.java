@@ -14,11 +14,15 @@ public final class AlphaCameraCaptureHandoff {
     public static final String CLAIM = "cameraCaptureClaim";
     public static final String SOURCE = "cameraCaptureSource";
     public static final String KIND = "cameraCaptureKind";
+    public static final String RETURN_NONCE = "cameraCaptureReturnNonce";
+    public static final String RETURN_CALLBACK = "cameraCaptureReturnCallback";
     public static final String READY = "camera-capture-ready";
     public static final String DRAWN_RESULT = "{\"cameraCapture\":\"drawn\"}";
+    public static final String RETURNED_RESULT = "{\"cameraCapture\":\"returned\"}";
     public static final String PHOTO = "photo";
     public static final String VIDEO = "video";
     public static final long SOURCE_TTL_MS = 10_000L;
+    public static final long RETURN_TTL_MS = 8_000L;
 
     private AlphaCameraCaptureHandoff() {}
 
