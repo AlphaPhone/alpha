@@ -234,6 +234,11 @@ canvas, system permission dialog or app without an adapter does not become
 controllable just because it is visible. Signed APK installation confirms
 package and activity identity. It does not confirm every view in that APK.
 
+With signed Core from `7d3c1056dc` over the Android 35 lab's stock
+Launcher3, **Press Apps list** returned “Ask Alpha can’t use controls on
+this Launcher build.” The same Home activity and controls stayed visible.
+The stock Launcher3 signer differs from Alpha's AOSP image signer.
+
 With signed Core from `c8b321bf0f`, **Press Hide Ask Alpha** submitted in
 the floating sheet used its visible Hide control and returned to native
 Phone. The same Contacts view stayed in front. The command was handled
@@ -419,7 +424,13 @@ filters. With signed Core from `cc1d1d0cc2` and Camera from
 both returned **Done.** after each lens mounted on the same viewfinder.
 The Android 35 lab had two synthetic cameras for this run. A single-lens
 run reported that it could not confirm the front switch. Both runs left
-the camera and microphone permissions in their original states. In standalone Calendar, it opened the month chooser, moved from
+the camera and microphone permissions in their original states. With the
+one-lens Camera and Core from `661459830f`, the mounted viewfinder kept
+**Take photo** enabled and offered no lens switch. **Flash on** and
+**Flash off** each returned **Done.** and drew the confirmed selection on
+the same viewfinder. The lab restored its camera and microphone permissions.
+
+In standalone Calendar, Ask Alpha opened the month chooser, moved from
 December 2026 to January 2027 and back, then closed the chooser on the
 original selected day. In native Phone, Ask Alpha opened a new contact
 draft, filled Label (optional), and cancelled the draft. Ask Alpha filled and
