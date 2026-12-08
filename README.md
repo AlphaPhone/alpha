@@ -117,10 +117,10 @@ same sheet with the **Message Alpha** field focused. The lab temporarily
 enabled the Core accessibility service for the ambient pill and restored
 the original Android settings after the run.
 
-The same check passed with signed Core from `48d039997d`, after merging
-Alpha's voice-continuity work. All four corner samples still matched
-the surrounding Files permission page. The mark opened the sheet without
-focusing it, and Type focused the native Message Alpha field.
+The same check passed with signed Core from `48d039997d` and again from
+`5ce54d23f7`. All four corner samples matched the surrounding Files
+permission page. The mark opened the sheet without focusing it, and
+Type focused the native Message Alpha field.
 
 On the same Android 35 lab, the verified split overlay APK from
 `5c2e79baae` drew its two rounded top corners over the same dimmed Photos
@@ -607,6 +607,12 @@ showed the exact name, color and icon in the card. After approval once,
 Core showed **Done.** Reminders displayed one new list and still showed
 it after restart. This test used a separate lab Core and kept the
 official Eliza pin.
+
+With signed Core from `5ce54d23f7` and Reminders from `7f49a77f98`, Ask
+Alpha opened **New reminder**, filled **Title**, and pressed **Date** and
+**Time** to reveal their fields. It filled **Due date** and **Due time** in
+the same mounted draft, then pressed **Back**. The same lists returned
+without saving the synthetic reminder.
 
 With signed Core from `2e37b73c1e` and Calendar from `c752c22ef8`, Ask Alpha
 pressed **10 min** in an open Phone-calendar draft in the Android 35 lab.
