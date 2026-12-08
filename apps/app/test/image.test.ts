@@ -840,8 +840,8 @@ with patch("subprocess.run", side_effect=github):
       if (url === apkUrl(145)) channel.assets["alpha-phone-146.apk"] = json("higher release");
       return served;
     }) };
-    expect(await releasedOver(overtakenDuringDownload)("record", "--run", ambiguous.file, "--manifest", ambiguous.manifestFile))
-      .toMatchObject({ ok: false, said: expect.stringContaining("newer APK 146") });
+    const refusedAdvance = await releasedOver(overtakenDuringDownload)("record", "--run", ambiguous.file, "--manifest", ambiguous.manifestFile);
+    expect(refusedAdvance.ok ? "" : refusedAdvance.said).toContain("newer APK 146");
     delete channel.assets["alpha-phone-146.apk"];
     const missingPointer = { ...channel.port, read: (url: string, bound: number) => url === manifestUrl()
       ? Effect.fail(new ReleaseRefused({ message: "stable manifest returned HTTP 404", httpStatus: 404 })) : channel.port.read(url, bound) };
