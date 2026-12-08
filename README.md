@@ -733,6 +733,13 @@ Core returned **Done.** The same Clock activity showed **Resume** on
 the same timer, and the countdown did not advance across two readings
 three seconds apart. The synthetic timer was removed afterward.
 
+With signed Core and Clock from `5ec415d2b3`, **Press Pause** and
+**Press Resume** confirmed the same countdown. It stayed fixed while
+paused, then advanced from the paused time after resuming. **Press Edit
+alarm** opened the sole idle saved alarm. **Press Cancel** returned to
+the same disabled alarm in the same activity, with its saved settings
+intact. The synthetic timer and alarm were removed afterward.
+
 With signed Core from `a606ac81de` and Browser from `fc99d6c0d2`, Ask Alpha
 opened Edit address on an existing blank tab, filled the Address field, and
 cleared it through the visible controls. It named the open panel and its
