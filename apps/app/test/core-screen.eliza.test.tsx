@@ -251,7 +251,7 @@ it('Works the native Launcher and Phone Use HUD controls (spec/app/assistant/con
     { view: "phone-use-hud", layer: "phone-use-hud-digest", operation: { type: "screen_press", label: "Phone Use" } },
   ] as const;
   let index = 0;
-  let lease = crypto.randomUUID();
+  let lease: string = crypto.randomUUID();
   let unknownLayer = true;
   let drawerSearch = "Current installed-app search";
   const host = await mountCoreScreen(mine, {
@@ -287,7 +287,8 @@ it('Works the native Launcher and Phone Use HUD controls (spec/app/assistant/con
     for (const [position, { view, layer, operation }] of steps.entries()) {
       const id = `native-${position}`;
       const text = operation.type === "screen_fill" ? `Fill ${operation.label} with ${operation.value}` : `Press ${operation.label}`;
-      const handle = lease = crypto.randomUUID();
+      const handle = crypto.randomUUID();
+      lease = handle;
       await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, text);
       await mine.script({ kind: "text", parts: ["[answer] I can do that."] }, text);
       host.turn(id, text);
