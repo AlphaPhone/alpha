@@ -95,8 +95,12 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                     onNewContactDraftChange = { visit, field, value -> store.updateNewContactDraft(visit, field, value) },
                     onCloseContactDraft = { store.closeNewContactDraft(it) },
                     onSaveContactDraft = store::saveNewContactDraft,
-                    onContactDraftDrawn = { draft, drawn ->
-                        if (!drawn || store.uiState.value.newContactDraft === draft) mounts.contactDraft(draft, drawn)
+                    onContactDraftDrawn = { drawn ->
+                        if (store.uiState.value.newContactDraft === drawn.draft) mounts.contactDraft(drawn)
+                        currentScreen()
+                    },
+                    onContactDraftRemoved = { mount ->
+                        mounts.retireContactDraft(mount)
                         currentScreen()
                     },
                     onDialChar = store::appendDialChar,

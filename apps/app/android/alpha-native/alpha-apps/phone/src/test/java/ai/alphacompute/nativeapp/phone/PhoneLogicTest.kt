@@ -21,6 +21,17 @@ import org.junit.Test
 
 class PhoneLogicTest {
 
+    private class ContactDraftView(visit: Long) {
+        val mount = MountedContactDraft(visit)
+        var clippedFields = emptySet<NewContactField>()
+        private val fields = NewContactField.entries.associateWith { field ->
+            MountedContactDraftControl { field !in clippedFields }
+        }
+        private val cancel = MountedContactDraftControl { true }
+
+        fun drawn(draft: NewContactDraft) = DrawnContactDraft(mount, draft, fields - clippedFields, cancel)
+    }
+
     private class FakePhoneSystemProvider(
         var perms: PhonePermissionsSnapshot = PhonePermissionsSnapshot(),
         private val contactsList: MutableList<ContactEntry> = mutableListOf(),
@@ -135,6 +146,7 @@ class PhoneLogicTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun namedSearchTabsAndDraftsFollowTheForegroundWithoutWritingContactsOrDialing() = runTest {
         val existing = ContactEntry(id = "system-fixture", name = "Fixture Contact", phoneNumber = "4155550101")
@@ -158,7 +170,8 @@ class PhoneLogicTest {
         fun offer() = actions.offer(assistant, frame())
         suspend fun perform(id: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, frame(), id, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
-        fun mountDraft() = requireNotNull(store.uiState.value.newContactDraft).also { mounts.contactDraft(it, true) }
+        fun currentDraft() = requireNotNull(store.uiState.value.newContactDraft)
+        fun mountDraft() = ContactDraftView(currentDraft().visit).also { mounts.contactDraft(it.drawn(currentDraft())) }
 
         val recents = requireNotNull(offer())
         val search = "Search contacts & places"
@@ -248,7 +261,7 @@ class PhoneLogicTest {
 
         val ordinaryContacts = requireNotNull(offer())
         assertTrue(perform(ordinaryContacts.id("New contact"), ScreenInput.Press))
-        mountDraft()
+        val draftView = mountDraft()
         val draft = requireNotNull(offer())
         val label = "Label (optional)"
         val draftControls = setOf("Name" to "field", "Phone" to "field", label to "field", "Cancel" to "button")
@@ -256,37 +269,95 @@ class PhoneLogicTest {
         assertEquals(draftControls, draft.targets.map { it.label to it.role }.toSet())
         assertFalse(perform(ordinaryContacts.id("Keypad"), ScreenInput.Press))
         assertFalse(perform(draft.id("Name"), ScreenInput.Press))
-        assertTrue(perform(draft.id("Name"), ScreenInput.Fill("Nova Fixture")))
 
-        mountDraft()
+        suspend fun fillDrawn(id: String, value: String) {
+            val filling = async(start = CoroutineStart.UNDISPATCHED) {
+                actions.perform(assistant, frame(), id, ScreenInput.Fill(value))
+            }
+            assertFalse(filling.isCompleted)
+            assertNull(offer())
+            mounts.contactDraft(draftView.drawn(currentDraft()))
+            runCurrent()
+            assertTrue(filling.isCompleted)
+            assertEquals(true, filling.await())
+        }
+
+        fillDrawn(draft.id("Name"), "Nova Fixture")
         val named = requireNotNull(offer())
         assertFalse(perform(draft.id("Cancel"), ScreenInput.Press))
-        assertTrue(perform(named.id("Phone"), ScreenInput.Fill("+1 (415) 555-0102")))
-        mountDraft()
+        fillDrawn(named.id("Phone"), "+1 (415) 555-0102")
         val numbered = requireNotNull(offer())
         assertFalse(perform(numbered.id(label), ScreenInput.Press))
         assertFalse(perform(numbered.id(label), ScreenInput.Fill("Work\nMobile")))
-        assertTrue(perform(numbered.id(label), ScreenInput.Fill("After hours")))
-        val filled = mountDraft()
+        fillDrawn(numbered.id(label), "After hours")
+        val filled = currentDraft()
         assertEquals(Triple("Nova Fixture", "+1 (415) 555-0102", "After hours"), Triple(filled.name, filled.phone, filled.label))
-        val ready = requireNotNull(offer())
-        assertEquals(draftControls, ready.targets.map { it.label to it.role }.toSet())
-        assertTrue(perform(ready.id("Cancel"), ScreenInput.Press))
-        mounts.contactDraft(filled, false)
+        val sameValue = requireNotNull(offer()).id(label)
+        val repeating = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), sameValue, ScreenInput.Fill("After hours"))
+        }
+        runCurrent()
+        assertTrue(repeating.isCompleted)
+        assertEquals(true, repeating.await())
+
+        val beforeOwnerRevert = requireNotNull(offer()).id(label)
+        val redraw = async(start = CoroutineStart.UNDISPATCHED) {
+            store.uiState.first { it.newContactDraft !== filled }
+        }
+        store.updateNewContactDraft(filled.visit, NewContactField.LABEL, "Temporary owner edit")
+        store.updateNewContactDraft(filled.visit, NewContactField.LABEL, "After hours")
+        val restored = currentDraft()
+        runCurrent()
+        assertTrue(redraw.isCompleted)
+        assertTrue(redraw.await().newContactDraft === restored)
+        mounts.contactDraft(draftView.drawn(restored))
+        assertFalse(perform(beforeOwnerRevert, ScreenInput.Fill("Stale owner draft")))
+        val beforeClipping = requireNotNull(offer())
+        assertEquals(draftControls, beforeClipping.targets.map { it.label to it.role }.toSet())
+        draftView.clippedFields = setOf(NewContactField.LABEL)
+        assertFalse(perform(beforeClipping.id(label), ScreenInput.Fill("Clipped")))
+        mounts.contactDraft(draftView.drawn(restored))
+        assertEquals(draftControls - (label to "field"), requireNotNull(offer()).targets.map { it.label to it.role }.toSet())
+        assertEquals("After hours", currentDraft().label)
+
+        draftView.clippedFields = emptySet()
+        mounts.contactDraft(draftView.drawn(restored))
+        val editableLabel = requireNotNull(offer()).id(label)
+        val interrupted = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), editableLabel, ScreenInput.Fill("Pending label"))
+        }
+        assertFalse(interrupted.isCompleted)
+        assertEquals("Pending label", currentDraft().label)
+        store.updateNewContactDraft(restored.visit, NewContactField.NAME, "Owner edit")
+        val ownerDraft = currentDraft()
+        mounts.contactDraft(draftView.drawn(ownerDraft))
+        runCurrent()
+        assertTrue(interrupted.isCompleted)
+        assertNull(interrupted.await())
+        val ownerValues = Triple("Owner edit", "+1 (415) 555-0102", "Pending label")
+        assertEquals(ownerValues, Triple(ownerDraft.name, ownerDraft.phone, ownerDraft.label))
+        val ownerOffer = requireNotNull(offer())
+        assertEquals(draftControls, ownerOffer.targets.map { it.label to it.role }.toSet())
+        val publishedDraft = PhoneContextBuilder.fromState(store.uiState.value).toBoundedSnapshotJson()
+        assertTrue(listOf(ownerValues.first, ownerValues.second, ownerValues.third).none(publishedDraft::contains))
+        assertTrue(perform(ownerOffer.id("Cancel"), ScreenInput.Press))
+        mounts.retireContactDraft(draftView.mount)
         assertNull(store.uiState.value.newContactDraft)
 
         assertTrue(perform(requireNotNull(offer()).id("New contact"), ScreenInput.Press))
-        val blank = mountDraft()
+        val blankView = mountDraft()
+        val blank = currentDraft()
         val oldBlankOffer = requireNotNull(offer())
         assertEquals(Triple("", "", ""), Triple(blank.name, blank.phone, blank.label))
         assertTrue(store.closeNewContactDraft(blank.visit))
-        mounts.contactDraft(blank, false)
+        mounts.retireContactDraft(blankView.mount)
         assertTrue(store.openNewContactDraft())
-        val reopenedDraft = mountDraft()
+        val reopenedView = mountDraft()
+        mounts.retireContactDraft(blankView.mount)
         assertFalse(perform(oldBlankOffer.id(label), ScreenInput.Fill("Old draft")))
         assertEquals("", store.uiState.value.newContactDraft?.label)
         assertTrue(perform(requireNotNull(offer()).id("Cancel"), ScreenInput.Press))
-        mounts.contactDraft(reopenedDraft, false)
+        mounts.retireContactDraft(reopenedView.mount)
 
         assertTrue(perform(requireNotNull(offer()).id("Keypad"), ScreenInput.Press))
         val keypad = requireNotNull(offer())
@@ -359,11 +430,17 @@ class PhoneLogicTest {
             mounts.contactDraftSource(source, false)
             assertNull(offer())
             assertFalse(opening.isCompleted)
-            mounts.contactDraft(draft.copy(phone = "other"), true)
+            val draftView = ContactDraftView(draft.visit)
+            mounts.contactDraft(draftView.drawn(draft.copy(phone = "other")))
             runCurrent()
             assertNull(offer())
             assertFalse(opening.isCompleted)
-            mounts.contactDraft(draft, true)
+            draftView.clippedFields = setOf(NewContactField.PHONE)
+            mounts.contactDraft(draftView.drawn(draft))
+            runCurrent()
+            assertFalse(opening.isCompleted)
+            draftView.clippedFields = emptySet()
+            mounts.contactDraft(draftView.drawn(draft))
             assertTrue(opening.await())
             val editor = requireNotNull(offer())
             assertEquals("phone-new-contact", editor.layer)
@@ -376,7 +453,7 @@ class PhoneLogicTest {
             assertTrue(press(editor.targets.single { it.label == "Cancel" }.id))
             assertNull(store.uiState.value.newContactDraft)
             assertNull(offer())
-            mounts.contactDraft(draft, false)
+            mounts.retireContactDraft(draftView.mount)
             assertEquals("phone-contacts", requireNotNull(offer()).layer)
             assertUnchangedProviders()
         }

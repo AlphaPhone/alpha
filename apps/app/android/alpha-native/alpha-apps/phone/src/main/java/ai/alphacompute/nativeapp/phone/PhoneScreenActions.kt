@@ -19,12 +19,23 @@ internal const val CLOSE_CONTACT_DETAILS_LABEL = "Close contact details"
 
 internal class MountedRecentContact(val target: RecentContactTarget)
 internal class MountedContactDraftSource(val source: ContactDraftSource)
+internal class MountedContactDraft(val visit: Long)
+internal class MountedContactDraftControl(val stillDrawn: () -> Boolean)
+
+internal data class DrawnContactDraft(
+    val mount: MountedContactDraft,
+    val draft: NewContactDraft,
+    val fields: Map<NewContactField, MountedContactDraftControl>,
+    val cancel: MountedContactDraftControl?,
+) {
+    fun visible() = copy(fields = fields.filterValues { it.stillDrawn() }, cancel = cancel?.takeIf { it.stillDrawn() })
+}
 
 internal data class PhoneScreenAnchors(
     val recentContact: MountedRecentContact? = null,
     val contactDetailVisit: Long? = null,
     val contactDraftSource: MountedContactDraftSource? = null,
-    val contactDraft: NewContactDraft? = null,
+    val contactDraft: DrawnContactDraft? = null,
 )
 
 class PhoneScreenFrame internal constructor(internal val state: PhoneUiState, internal val anchors: PhoneScreenAnchors)
@@ -38,7 +49,7 @@ internal class PhoneScreenMounts(private val canOpenContactDraft: (PhoneUiState,
         return state?.let { current ->
             val placement = drawn.value
             val source = placement.contactDraftSource?.takeIf { canOpenContactDraft(current, it.source) }
-            val anchors = if (source === placement.contactDraftSource) placement else placement.copy(contactDraftSource = source)
+            val anchors = placement.copy(contactDraftSource = source, contactDraft = placement.contactDraft?.visible())
             presented?.takeIf { it.state === current && it.anchors == anchors } ?: PhoneScreenFrame(current, anchors)
         }.also { presented = it }
     }
@@ -57,8 +68,12 @@ internal class PhoneScreenMounts(private val canOpenContactDraft: (PhoneUiState,
         }
     }
 
-    fun contactDraft(draft: NewContactDraft, visible: Boolean) {
-        placement.update { it.copy(contactDraft = if (visible) draft else it.contactDraft.takeUnless { previous -> previous?.visit == draft.visit }) }
+    fun contactDraft(drawn: DrawnContactDraft) {
+        placement.update { it.copy(contactDraft = drawn) }
+    }
+
+    fun retireContactDraft(mount: MountedContactDraft) {
+        placement.update { it.copy(contactDraft = it.contactDraft.takeUnless { previous -> previous?.mount === mount }) }
     }
 }
 
@@ -68,8 +83,9 @@ internal val PhoneUiState.showsPhoneSearch: Boolean
 internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: PhoneScreenMounts): ScreenSurface? {
     val state = frame.state
     val detail = state.contactDetail
+    val draft = frame.anchors.contactDraft
     if (state.activeCall != null || detail?.visit != frame.anchors.contactDetailVisit ||
-        state.newContactDraft !== frame.anchors.contactDraft
+        state.newContactDraft !== draft?.draft
     ) return null
     if (detail != null) {
         if (state.newContactDraft != null) return null
@@ -79,16 +95,14 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
             },
         ))
     }
-    state.newContactDraft?.let { draft ->
-        return ScreenSurface("phone", "phone-new-contact", listOf(
-            ScreenControl.Field(NewContactField.NAME.label) { updateNewContactDraft(draft.visit, NewContactField.NAME, it) },
-            ScreenControl.Field(NewContactField.PHONE.label) { updateNewContactDraft(draft.visit, NewContactField.PHONE, it) },
-            ScreenControl.Field(NewContactField.LABEL.label) { value ->
-                updateNewContactDraft(draft.visit, NewContactField.LABEL, value) &&
-                    uiState.value.newContactDraft?.let { it.visit == draft.visit && it.label == value } == true
-            },
-            ScreenControl.Button(CANCEL_CONTACT_LABEL) { closeNewContactDraft(draft.visit) },
-        ))
+    if (draft != null) {
+        val controls = buildList {
+            for ((field, mounted) in draft.fields) {
+                add(ScreenControl.Field(field.label) { value -> fillDrawnContactField(state, draft, field, mounted, value, mounts) })
+            }
+            if (draft.cancel != null) add(ScreenControl.Button(CANCEL_CONTACT_LABEL) { closeNewContactDraft(draft.mount.visit) })
+        }
+        return controls.takeIf { it.isNotEmpty() }?.let { ScreenSurface("phone", "phone-new-contact", it) }
     }
     val layer = when (state.selectedTab) {
         PhoneTab.RECENTS -> "phone-recents"
@@ -145,10 +159,40 @@ private suspend fun PhoneStore.openDrawnContactDraft(
     val opened = startAddContactFromNumber(mounted.source) {
         it === before && mounts.drawn.value.contactDraftSource === mounted
     } ?: return false
+    return awaitDrawnContactDraft(opened, mounts) { drawn ->
+        drawn.fields[NewContactField.PHONE]?.stillDrawn()?.takeIf { it }
+    }
+}
+
+private suspend fun PhoneStore.fillDrawnContactField(
+    before: PhoneUiState,
+    source: DrawnContactDraft,
+    field: NewContactField,
+    mounted: MountedContactDraftControl,
+    value: String,
+    mounts: PhoneScreenMounts,
+): Boolean? {
+    val written = updateNewContactDraft(source.mount.visit, field, value) { state ->
+        val drawn = mounts.drawn.value.contactDraft
+        state === before && state.activeCall == null && TelecomCallBridge.liveCall.value == null &&
+            drawn != null && drawn.mount === source.mount && drawn.draft === source.draft &&
+            drawn.fields[field] === mounted && mounted.stillDrawn()
+    } ?: return false
+    return awaitDrawnContactDraft(written, mounts) { drawn ->
+        val placed = drawn.fields[field]
+        if (drawn.mount !== source.mount || (placed != null && placed !== mounted)) false
+        else mounted.stillDrawn().takeIf { it && placed === mounted }
+    }
+}
+
+private suspend fun PhoneStore.awaitDrawnContactDraft(
+    expected: NewContactDraft,
+    mounts: PhoneScreenMounts,
+    confirms: (DrawnContactDraft) -> Boolean?,
+): Boolean? {
     fun mountedDraft(state: PhoneUiState, drawn: PhoneScreenAnchors, call: ActiveCallState?): Boolean? =
-        if (state.newContactDraft !== opened || state.selectedTab != PhoneTab.CONTACTS || state.activeCall != null || call != null) false
-        else if (drawn.contactDraft === opened) true
-        else null
+        if (state.newContactDraft !== expected || state.selectedTab != PhoneTab.CONTACTS || state.activeCall != null || call != null) false
+        else drawn.contactDraft?.takeIf { it.draft === expected }?.let(confirms)
 
     val settled = combine(uiState, mounts.drawn, TelecomCallBridge.liveCall, ::mountedDraft).first { it != null }
     return true.takeIf { settled == true && mountedDraft(uiState.value, mounts.drawn.value, TelecomCallBridge.liveCall.value) == true }

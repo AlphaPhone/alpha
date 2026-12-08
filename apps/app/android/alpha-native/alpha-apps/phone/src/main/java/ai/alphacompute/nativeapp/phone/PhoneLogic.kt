@@ -92,7 +92,14 @@ data class NewContactDraft(
     val name: String = "",
     val phone: String = "",
     val label: String = "",
-)
+    internal val edit: Long = 0,
+) {
+    internal fun value(field: NewContactField): String = when (field) {
+        NewContactField.NAME -> name
+        NewContactField.PHONE -> phone
+        NewContactField.LABEL -> label
+    }
+}
 
 internal sealed class ContactDraftSource(val label: String) {
     data class Keypad(val dialInput: String) : ContactDraftSource("Add to contacts")
@@ -430,15 +437,25 @@ class PhoneStore(
         }
     }
 
-    fun updateNewContactDraft(visit: Long, field: NewContactField, value: String): Boolean =
-        _uiState.getAndUpdate { state ->
-            val draft = state.newContactDraft?.takeIf { it.visit == visit } ?: return@getAndUpdate state
-            state.copy(newContactDraft = when (field) {
-                NewContactField.NAME -> draft.copy(name = value)
-                NewContactField.PHONE -> draft.copy(phone = value)
-                NewContactField.LABEL -> draft.copy(label = value)
-            })
-        }.newContactDraft?.visit == visit
+    internal fun updateNewContactDraft(
+        visit: Long,
+        field: NewContactField,
+        value: String,
+        accepts: (PhoneUiState) -> Boolean = { true },
+    ): NewContactDraft? {
+        while (true) {
+            val state = _uiState.value
+            val draft = state.newContactDraft?.takeIf { it.visit == visit && accepts(state) } ?: return null
+            if (draft.value(field) == value) return draft
+            val edit = draft.edit + 1
+            val written = when (field) {
+                NewContactField.NAME -> draft.copy(name = value, edit = edit)
+                NewContactField.PHONE -> draft.copy(phone = value, edit = edit)
+                NewContactField.LABEL -> draft.copy(label = value, edit = edit)
+            }
+            if (_uiState.compareAndSet(state, state.copy(newContactDraft = written))) return written
+        }
+    }
 
     fun closeNewContactDraft(visit: Long): Boolean =
         _uiState.getAndUpdate { state ->

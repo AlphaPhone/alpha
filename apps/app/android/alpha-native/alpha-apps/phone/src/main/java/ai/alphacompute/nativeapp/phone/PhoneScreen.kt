@@ -7,6 +7,8 @@ import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.graphics.Rect
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -99,6 +101,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -123,7 +126,8 @@ internal fun PhoneScreen(
     onNewContactDraftChange: (Long, NewContactField, String) -> Unit,
     onCloseContactDraft: (Long) -> Unit,
     onSaveContactDraft: (Long) -> Unit,
-    onContactDraftDrawn: (NewContactDraft, Boolean) -> Unit,
+    onContactDraftDrawn: (DrawnContactDraft) -> Unit,
+    onContactDraftRemoved: (MountedContactDraft) -> Unit,
     onDialChar: (String) -> Unit,
     onDialBackspace: () -> Unit,
     onDialClear: () -> Unit,
@@ -319,6 +323,7 @@ internal fun PhoneScreen(
             onDismiss = { onCloseContactDraft(draft.visit) },
             onConfirm = { onSaveContactDraft(draft.visit) },
             onDrawn = onContactDraftDrawn,
+            onRemoved = onContactDraftRemoved,
         )
     }
 
@@ -1150,42 +1155,42 @@ private fun AddContactDialog(
     onChange: (NewContactField, String) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
-    onDrawn: (NewContactDraft, Boolean) -> Unit,
+    onDrawn: (DrawnContactDraft) -> Unit,
+    onRemoved: (MountedContactDraft) -> Unit,
 ) {
+    val layouts = remember(draft.visit) { mutableMapOf<View, ContactDraftLayout>() }
+    fun layoutOf(view: View) = layouts.getOrPut(view) { ContactDraftLayout(draft.visit, view) }
+    fun report(layout: ContactDraftLayout) {
+        if (layout.attached) onDrawn(layout.drawn(draft))
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(NEW_CONTACT_LABEL) },
         text = {
             val view = LocalView.current
-            var phoneField by remember(draft.visit) { mutableStateOf<LayoutCoordinates?>(null) }
-            fun reportPhoneField() {
-                onDrawn(draft, view.isAttachedToWindow && view.isShown && phoneField?.fullyVisible() == true)
+            val layout = layoutOf(view)
+            DisposableEffect(layout) {
+                layout.attached = true
+                onDispose {
+                    layout.attached = false
+                    layouts.remove(view, layout)
+                    onRemoved(layout.mount)
+                }
             }
-            DisposableEffect(view, draft.visit) { onDispose { onDrawn(draft, false) } }
-            SideEffect { reportPhoneField() }
+            SideEffect { report(layout) }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = draft.name,
-                    onValueChange = { onChange(NewContactField.NAME, it) },
-                    label = { Text(NewContactField.NAME.label) },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = draft.phone,
-                    onValueChange = { onChange(NewContactField.PHONE, it) },
-                    label = { Text(NewContactField.PHONE.label) },
-                    singleLine = true,
-                    modifier = Modifier.onGloballyPositioned {
-                        phoneField = it
-                        reportPhoneField()
-                    },
-                )
-                OutlinedTextField(
-                    value = draft.label,
-                    onValueChange = { onChange(NewContactField.LABEL, it) },
-                    label = { Text(NewContactField.LABEL.label) },
-                    singleLine = true,
-                )
+                for (field in NewContactField.entries) {
+                    OutlinedTextField(
+                        value = draft.value(field),
+                        onValueChange = { onChange(field, it) },
+                        label = { Text(field.label) },
+                        singleLine = true,
+                        modifier = Modifier.onGloballyPositioned {
+                            layout.fields.getValue(field).coordinates = it
+                            report(layout)
+                        },
+                    )
+                }
             }
         },
         confirmButton = {
@@ -1197,11 +1202,44 @@ private fun AddContactDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            val layout = layoutOf(LocalView.current)
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.onGloballyPositioned {
+                    layout.cancel.coordinates = it
+                    report(layout)
+                },
+            ) {
                 Text(CANCEL_CONTACT_LABEL)
             }
         },
     )
+}
+
+private class ContactDraftLayout(visit: Long, view: View) {
+    val mount = MountedContactDraft(visit)
+    var attached = false
+    val fields = NewContactField.entries.associateWith { ContactDraftControlLayout(view) { attached } }
+    val cancel = ContactDraftControlLayout(view) { attached }
+
+    fun drawn(draft: NewContactDraft) =
+        DrawnContactDraft(mount, draft, fields.mapValues { it.value.mount }, cancel.mount).visible()
+}
+
+private class ContactDraftControlLayout(view: View, attached: () -> Boolean) {
+    var coordinates: LayoutCoordinates? = null
+    val mount = MountedContactDraftControl { attached() && coordinates?.fullyVisibleIn(view) == true }
+}
+
+private fun LayoutCoordinates.fullyVisibleIn(view: View): Boolean {
+    if (!view.isAttachedToWindow || !view.isShown || !fullyVisible()) return false
+    val window = Rect()
+    view.getWindowVisibleDisplayFrame(window)
+    if (window.isEmpty) return false
+    val start = localToScreen(Offset.Zero)
+    val end = localToScreen(Offset(size.width.toFloat(), size.height.toFloat()))
+    return start.x >= window.left - 1 && start.y >= window.top - 1 &&
+        end.x <= window.right + 1 && end.y <= window.bottom + 1
 }
 
 @Composable
