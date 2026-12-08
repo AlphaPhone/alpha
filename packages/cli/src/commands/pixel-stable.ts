@@ -72,6 +72,13 @@ function link(value: unknown) {
   return parent;
 }
 
+async function completedPublication(receipts: Pick<Receipts, "read">, sha: string) {
+  const parent = link(await receipts.read("parent/" + sha));
+  const claim = claimFor(await receipts.read("next/" + parent), parent);
+  if (ota(claim.publication) !== sha || link(await receipts.read("published/" + sha)) !== parent) throw mismatch();
+  return claim.publication;
+}
+
 /** The manifest encoding whose digest identifies the pointer that was observed on GitHub. */
 export const formatManifest = (manifest: Readonly<Record<string, unknown>>) => Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
 
@@ -85,9 +92,7 @@ export async function reservedStablePublication(receipts: Pick<Receipts, "read">
   if (parent === genesis) {
     if (expectedPointer !== genesis) throw mismatch();
   } else {
-    const grandparent = link(await receipts.read("parent/" + parent));
-    const predecessor = claimFor(await receipts.read("next/" + grandparent), grandparent).publication;
-    if (ota(predecessor) !== parent || link(await receipts.read("published/" + parent)) !== grandparent) throw mismatch();
+    const predecessor = await completedPublication(receipts, parent);
     if (expectedPointer !== genesis && expectedPointer !== createHash("sha256").update(formatManifest(predecessor.manifest)).digest("hex")) throw mismatch();
   }
   return claim.publication;
@@ -105,13 +110,6 @@ export async function publishStable(incoming: PixelPublication, port: Port) {
     if (value === undefined) return false;
     if (link(value) !== claim.parent) throw mismatch();
     return true;
-  };
-  const priorOf = async (sha: string) => {
-    if (sha === genesis) return undefined;
-    const parent = link(await receipts.read("parent/" + sha));
-    const prior = await readNext(parent);
-    if (!prior || ota(prior.publication) !== sha || !await completed(prior)) throw mismatch();
-    return prior.publication;
   };
   let verified: string | undefined;
   const finish = async (claim: Claim, prior?: PixelPublication) => {
@@ -139,7 +137,7 @@ export async function publishStable(incoming: PixelPublication, port: Port) {
     const parent = link(await receipts.read("parent/" + live.ota));
     const claim = await readNext(parent);
     if (!claim || ota(claim.publication) !== live.ota || !isDeepStrictEqual(claim.publication.manifest, live.manifest)) throw mismatch();
-    if (!await completed(claim)) await finish(claim, await priorOf(parent));
+    if (!await completed(claim)) await finish(claim, parent === genesis ? undefined : await completedPublication(receipts, parent));
     current = claim.publication;
   }
   let parent = current ? ota(current) : genesis;

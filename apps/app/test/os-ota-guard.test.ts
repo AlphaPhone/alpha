@@ -579,7 +579,7 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
   it("wires channel_tag, versioned production OTA asset routing and pilot enrollment guard into release-os-ota-publish.yml", () => {
     const workflow = readFileSync(PUBLISH_WORKFLOW_PATH, "utf8");
     expect(workflow).toContain("channel_tag:");
-    expect(workflow).toContain('^os-[A-Za-z0-9][A-Za-z0-9._-]{0,124}$');
+    expect(workflow).toContain('[[ "$OS_CHANNEL_TAG" == os-pilot ]]');
     expect(workflow).toContain('--tag "$OS_CHANNEL_TAG"');
     expect(workflow).toContain('--ota-asset "$OS_ASSET_NAME"');
     expect(workflow).toContain("--enrollment aosp/pilot-system-update-enrollment.json");
