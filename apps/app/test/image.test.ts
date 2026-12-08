@@ -482,6 +482,9 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     writeFileSync(headlessConfig, "<resources />");
     core("");
     expect(await built(tools.aapt)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    core(activity(".Home", filter("android.intent.action.MAIN", ["HOME"])));
+    expect(await built(tools.aapt)).toMatchObject({ ok: false, problems: expect.arrayContaining([expect.stringContaining("after setup the built product's Home would not fall to CoreHome alone")]) });
+    core("");
     stock("");
     expect(await built(tools.aapt)).toMatchObject({ ok: false, problems: expect.arrayContaining([expect.stringContaining("after setup the built product's Home would not fall to StockLauncher3 alone")]) });
     rmSync(headlessConfig);

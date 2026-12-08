@@ -698,7 +698,9 @@ function writeHeadlessCoreProvisioning(output: string, packageName: string, auto
 const coreShapeOf = (manifestTree: string): CoreShape => {
   const manifest = parseXmlTree(manifestTree, { decodeAttribute: parseAaptAttributeValue }).children.find((node) => node.name === "manifest");
   const app = manifest?.children.find((node) => node.name === "application");
-  return app?.children.some((node) => (node.name === "activity" || node.name === "activity-alias") && node.children.some(homeFilter)) ? "HomeCore" : "HeadlessCore";
+  const declaresHome = app?.children.some((node) => (node.name === "activity" || node.name === "activity-alias")
+    && node.children.some((filter) => filter.name === "intent-filter" && named(filter, "category", HOME)));
+  return declaresHome ? "HomeCore" : "HeadlessCore";
 };
 
 /** What every stage provisions for Alpha's launcher: Home, the assistant (the Sense listener's entry on a listener image, Alpha's voice interaction otherwise), Autofill, all-files access, the phone and messages handlers, and a lock screen left to the system. */
