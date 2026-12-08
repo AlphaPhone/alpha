@@ -186,10 +186,10 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     override fun onProvideAssistContent(outContent: AssistContent) {
         super.onProvideAssistContent(outContent)
-        val activePkg = sheetState.activeContext?.packageName.orEmpty()
-        if (activePkg.isNotBlank()) {
-            outContent.webUri = Uri.parse("android-app://$activePkg")
-        }
+        outContent.intent = Intent()
+        outContent.clipData = null
+        outContent.webUri = null
+        outContent.structuredData = null
     }
 
     private fun handleVoiceToggle() {

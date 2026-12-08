@@ -529,6 +529,8 @@ Core to start a fresh, single-use Assist session. Android identifies the
 activity beneath the shade, and Core closes the shade as it opens. The
 tile supplies no screen, field, or prompt. If Core cannot accept the
 request, the split chat can open without access to the previous activity.
+An Assist request made while the split chat itself is open does not forward
+the chat's incoming share intent, attachment grants, or previous app URI.
 
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
