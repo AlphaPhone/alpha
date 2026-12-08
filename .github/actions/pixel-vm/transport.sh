@@ -115,14 +115,20 @@ case "$1" in
           tar -czf - .git | "${remote[@]}" 'sudo -n tar --no-same-owner -xzf - -C /srv/alpha'
           "${remote[@]}" 'sudo -n tee /srv/alpha-release/guest.sh >/dev/null' < "$guest/guest.sh"
           "${remote[@]}" "sudo -n bash /srv/alpha-release/guest.sh prepare $PIXEL_SOURCE"
+          if [[ -n "${3:-}" ]]; then
+            test -d "$3"
+            "${remote[@]}" 'sudo -n rm -rf /srv/alpha-release/suite-apks && sudo -n mkdir -m 700 /srv/alpha-release/suite-apks'
+            tar -czf - -C "$3" . | "${remote[@]}" 'sudo -n tar --no-same-owner -xzf - -C /srv/alpha-release/suite-apks'
+          fi
         fi
         "${remote[@]}" 'sudo -n tee /srv/alpha-release/input.json >/dev/null' < "$2"
         ;;
       build)
         [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ && "$PIXEL_ROLE" == build ]]
-        retry=
-        if [[ "$GITHUB_RUN_ATTEMPT" != "$PIXEL_ATTEMPT" ]]; then retry=" --job-attempt $GITHUB_RUN_ATTEMPT"; fi
-        "${remote[@]}" "sudo -n systemd-run --unit=alpha-pixel-build --working-directory=/srv/alpha /bin/bash /srv/alpha-release/guest.sh build $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $purpose$retry"
+        extra=
+        if [[ "$GITHUB_RUN_ATTEMPT" != "$PIXEL_ATTEMPT" ]]; then extra+=" --job-attempt $GITHUB_RUN_ATTEMPT"; fi
+        if [[ "${PIXEL_NATIVE_UI:-false}" == true ]]; then extra+=" --native-ui --suite-apks /srv/alpha-release/suite-apks"; fi
+        "${remote[@]}" "sudo -n systemd-run --unit=alpha-pixel-build --working-directory=/srv/alpha /bin/bash /srv/alpha-release/guest.sh build $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $purpose$extra"
         ;;
       wait)
         deadline=$((SECONDS + $2))

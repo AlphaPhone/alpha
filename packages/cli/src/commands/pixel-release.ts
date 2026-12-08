@@ -8,6 +8,7 @@ import path from "node:path";
 import { defineCommand } from "../runner.ts";
 import { stableOsHosts, stableOsManifest as releaseManifestUrl } from "./pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources, type PixelReleaseMapping, type PixelSigningSources } from "./pixel-release-mapping.ts";
+import { stagePixelNativeSuite } from "./pixel-native-suite.ts";
 
 const releaseBucket = "alpha-aosp-lab-20261024-private-apks";
 const qualificationBucket = "alpha-aosp-lab-20261024-pixel-qualification";
@@ -41,7 +42,11 @@ type Run = {
 type Request = {
   readonly receipt: string;
   readonly run: Run;
-} & ({ readonly action: "build" } | {
+} & ({
+  readonly action: "build";
+  readonly nativeUi: boolean;
+  readonly suiteApks: string | undefined;
+} | {
   readonly action: "sign";
   readonly controllerCommit: string;
   readonly signer: string | undefined;
@@ -72,6 +77,8 @@ type BuildReceipt = {
   readonly product: StoredArtifact;
   readonly mapping: PixelReleaseMapping;
   readonly mappingSha256: string;
+  readonly nativeUi?: true;
+  readonly suiteManifestSha256?: string;
   readonly enrollment?: { readonly qualificationSha256: string; readonly receipt: StoredArtifact };
 } & QualificationBinding;
 
@@ -121,6 +128,8 @@ function readRequest(flags: {
   readonly "signer-provenance": string | undefined;
   readonly "build-sha256": string | undefined;
   readonly "launcher-sha256": string | undefined;
+  readonly "native-ui": boolean;
+  readonly "suite-apks": string | undefined;
 }, positionals: readonly string[]): Request {
   const [action] = positionals;
   if (positionals.length !== 1 || (action !== "build" && action !== "sign")) throw new Error("Choose exactly one Pixel release action: build or sign");
@@ -139,17 +148,25 @@ function readRequest(flags: {
     bucket: purpose === "qualification" ? qualificationBucket : releaseBucket,
     prefix: pixelObjectPrefix(purpose, run, attempt, jobAttempt),
   } satisfies Run };
-  if (action === "sign") return {
-    ...request, action, signer: flags["signer-provenance"],
-    controllerCommit: stringFrom(flags["controller-commit"] ?? commit, commitSha, "--controller-commit"),
-    buildSha256: stringFrom(flags["build-sha256"], sha256, "--build-sha256"),
-    launcherSha256: stringFrom(flags["launcher-sha256"], sha256, "--launcher-sha256"),
-  };
+  if (action === "sign") {
+    if (flags["native-ui"] || flags["suite-apks"] !== undefined) {
+      throw new Error("--native-ui and --suite-apks belong to pixel-release build");
+    }
+    return {
+      ...request, action, signer: flags["signer-provenance"],
+      controllerCommit: stringFrom(flags["controller-commit"] ?? commit, commitSha, "--controller-commit"),
+      buildSha256: stringFrom(flags["build-sha256"], sha256, "--build-sha256"),
+      launcherSha256: stringFrom(flags["launcher-sha256"], sha256, "--launcher-sha256"),
+    };
+  }
   if (flags["controller-commit"] !== undefined || flags["signer-provenance"] !== undefined) throw new Error("--controller-commit belongs to pixel-release sign");
   if (flags["build-sha256"] !== undefined || flags["launcher-sha256"] !== undefined) {
     throw new Error("--build-sha256 and --launcher-sha256 belong to pixel-release sign");
   }
-  return { ...request, action };
+  if (flags["native-ui"] !== (flags["suite-apks"] !== undefined)) {
+    throw new Error("pixel-release build --native-ui requires --suite-apks DIR (and --suite-apks requires --native-ui)");
+  }
+  return { ...request, action, nativeUi: flags["native-ui"], suiteApks: flags["suite-apks"] };
 }
 
 function artifact(raw: JsonRecord, bucket: ArtifactBucket, object: string): StoredArtifact {
@@ -423,7 +440,13 @@ async function assertProductionStage(productFile: string, guest: Guest, launcher
   }
 }
 
-async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: string) {
+async function build(
+  guest: Guest,
+  run: Run,
+  delivery: StoredArtifact,
+  work: string,
+  nativeSuiteDir: string | undefined,
+) {
   const apk = path.join(work, "launcher.apk");
   await download(delivery, apk);
   const descriptor = path.join(work, "launcher-descriptor.json");
@@ -441,6 +464,19 @@ async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: str
       ...(guest.purpose === "qualification" ? ["--purpose", guest.purpose] : [])], guest.app);
     await confirmEnrollmentReceipt(guest.enrollment, applied);
   }
+  const nativeStage = nativeSuiteDir === undefined ? undefined : stagePixelNativeSuite({
+    repoRoot: guest.root,
+    stagedDir: staged,
+    suiteApksDir: nativeSuiteDir,
+    aospRoot,
+    aapt: "aapt",
+    apksigner: "apksigner",
+  });
+  const effectiveApk = nativeStage?.headlessCoreApk ?? apk;
+  const effectiveLauncherSha256 = nativeStage?.headlessCoreSha256 ?? delivery.sha256;
+  if (nativeStage !== undefined) {
+    await assertProductionStage(productFile, guest, effectiveLauncherSha256);
+  }
   const dist = path.join(work, "dist");
   await mkdir(dist);
   const number = buildNumber(run);
@@ -449,7 +485,7 @@ async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: str
   const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
   if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
   const targetFiles = path.join(dist, targets[0]);
-  runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", staged, "--apk", apk, "--aosp-source", aospRoot,
+  runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", staged, "--apk", effectiveApk, "--aosp-source", aospRoot,
     "--out", path.join(aospRoot, "out/target/product/stallion"), "--aapt2", path.join(aospRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
   await verifyUpdaterEnrollment(targetFiles, work, guest, run);
   const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
@@ -457,7 +493,8 @@ async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: str
     schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
     buildAttempt: run.jobAttempt,
     ...qualificationBinding(guest),
-    buildNumber: number, sourceLockSha256: guest.sourceLockSha256, launcherSha256: delivery.sha256,
+    buildNumber: number, sourceLockSha256: guest.sourceLockSha256, launcherSha256: effectiveLauncherSha256,
+    ...(nativeStage === undefined ? {} : { nativeUi: true as const, suiteManifestSha256: nativeStage.suiteManifestSha256 }),
     mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
     targetFiles: await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`),
     product: await upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
@@ -627,7 +664,7 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
 export const pixelReleaseCommand = defineCommand({
   name: "pixel-release",
   summary: "Build or sign a Pixel 10a image on its prepared release guest",
-  usage: "pixel-release build --delivery FILE | sign --build FILE --build-sha256 SHA --launcher-sha256 SHA [--controller-commit SHA], each with --commit SHA --run ID --attempt ID [--job-attempt ID] [--purpose release|qualification]",
+  usage: "pixel-release build --delivery FILE [--native-ui --suite-apks DIR] | sign --build FILE --build-sha256 SHA --launcher-sha256 SHA [--controller-commit SHA], each with --commit SHA --run ID --attempt ID [--job-attempt ID] [--purpose release|qualification]",
   flags: {
     delivery: { kind: "string", description: "Protected launcher delivery receipt" },
     build: { kind: "string", description: "Pixel build receipt from this release attempt" },
@@ -640,19 +677,22 @@ export const pixelReleaseCommand = defineCommand({
     attempt: { kind: "string", description: "GitHub workflow run attempt" },
     "job-attempt": { kind: "string", description: "GitHub workflow run attempt for this build or sign job (defaults to --attempt)" },
     purpose: { kind: "string", description: "Release or private qualification output lane (default release)" },
+    "native-ui": { kind: "boolean", description: "Opt-in normal-AOSP Alpha NEXT staging (Headless Core + Launcher3 + native/thin suite)" },
+    "suite-apks": { kind: "string", description: "Directory of signed release-suite-apks outputs with SHA256SUMS.txt (requires --native-ui)" },
   },
   run: async ({ flags, positionals }, ctx) => {
     const request = readRequest(flags, positionals);
     const file = path.resolve(ctx.cwd, request.receipt);
-    const input = request.action === "build" ? { kind: "build" as const, delivery: await readDelivery(file) } :
-      { kind: "sign" as const, receipt: await readBuild(file, request) };
+    const input = request.action === "build"
+      ? { kind: "build" as const, delivery: await readDelivery(file), suiteApks: request.suiteApks === undefined ? undefined : path.resolve(ctx.cwd, request.suiteApks) }
+      : { kind: "sign" as const, receipt: await readBuild(file, request) };
     const signer = request.action === "sign" && request.signer !== undefined ? await signerProvenance(request.signer) : undefined;
     const controller = request.action === "sign" ? request.controllerCommit : request.run.commit;
     const guest = await readGuest(ctx.rootDir, request.run, signer?.toolCommit ?? controller, signer !== undefined);
     await mkdir(workRoot, { recursive: true, mode: 0o700 });
     const work = await mkdtemp(path.join(workRoot, `${input.kind}-`));
     try {
-      const data = input.kind === "build" ? await build(guest, request.run, input.delivery, work) :
+      const data = input.kind === "build" ? await build(guest, request.run, input.delivery, work, input.suiteApks) :
         await sign(guest, request.run, controller, input.receipt, work, signer);
       return { ok: true, data, lines: [`Pixel release receipt gs://${data.stored.bucket}/${data.stored.object}#${data.stored.generation}`] };
     } finally {
