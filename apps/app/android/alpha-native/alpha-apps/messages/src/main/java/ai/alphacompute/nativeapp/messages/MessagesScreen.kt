@@ -976,28 +976,32 @@ private fun NewChatDialog(
 
 private class MessageListLayout(view: View) {
     var attached = false
-    val content = MessageControlLayout(view) { attached }
-    val startChat = MessageControlLayout(view) { attached }
+    val content = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
+    val startChat = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
     val mount = MountedMessageList(content.mount, startChat.mount)
 }
 
-private class NewChatLayout(visit: NewChatVisit, view: View) {
+private class NewChatLayout(visit: NewChatVisit, private val view: View) {
     var attached = false
-    val title = MessageControlLayout(view) { attached }
-    val fields = NewChatField.entries.associateWith { MessageControlLayout(view) { attached } }
-    val cancel = MessageControlLayout(view) { attached }
+    val title = control()
+    val fields = NewChatField.entries.associateWith { control() }
+    val cancel = control()
     val mount = MountedNewChat(visit, title.mount)
+
+    private fun control() = MessageControlLayout(view, { it.fullyVisibleIn(view) }) { attached }
 
     fun drawn(draft: NewChatDraft) = DrawnNewChat(mount, draft, fields.mapValues { it.value.mount }, cancel.mount)
 }
 
-private class MessageControlLayout(view: View, attached: () -> Boolean) {
+private class MessageControlLayout(view: View, visible: (LayoutCoordinates) -> Boolean, attached: () -> Boolean) {
     var coordinates: LayoutCoordinates? = null
-    val mount = MountedMessageControl { attached() && coordinates?.fullyVisibleIn(view) == true }
+    val mount = MountedMessageControl {
+        attached() && view.isAttachedToWindow && view.isShown && coordinates?.let(visible) == true
+    }
 }
 
 private fun LayoutCoordinates.fullyVisibleIn(view: View): Boolean {
-    if (!view.isAttachedToWindow || !view.isShown || !fullyVisible()) return false
+    if (!fullyVisible()) return false
     val window = Rect()
     view.getWindowVisibleDisplayFrame(window)
     if (window.isEmpty) return false
