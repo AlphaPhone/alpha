@@ -22,6 +22,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import ai.alphacompute.alphaphone.R;
+import ai.alphacompute.control.AlphaAccessibilityService;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -72,6 +73,9 @@ public final class AlphaFloatingOverlayControllerTest {
             setField(session, "coreAssistVisit", visit);
             setField(overlay, "coreAssistVisit", visit);
             callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
+            setField(overlay, "accessibilityHost", new AlphaAccessibilityService());
+            overlay.onForegroundWindowChanged("com.example.foreground", "com.example.foreground.MainActivity", false, false);
+            shadowOf(Looper.getMainLooper()).idle();
 
             EditText composer = root.findViewById(R.id.alpha_overlay_input);
             View send = root.findViewById(R.id.alpha_overlay_send);
@@ -112,8 +116,13 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(1, messages.getChildCount());
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
-            callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.PILL));
-            callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
+            View hide = getField(overlay, "hideSheetControl");
+            assertTrue(hide.performClick());
+            assertFalse(composer.isShown());
+            overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(composer.isAttachedToWindow() && composer.isShown());
+            assertEquals("Screen hidden", sharing.getText());
             String fallbackLiteral = "Local draft while the app screen is hidden";
             composer.setText("Fill Message Alpha with " + fallbackLiteral);
             assertTrue(send.performClick());
@@ -123,6 +132,9 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals("Filled Message Alpha.", ((TextView) messages.getChildAt(1)).getText());
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
+            setField(overlay, "capturedScreen", new AlphaOverlayChatClient.ScreenSnapshot(
+                "com.example.foreground", "", null, false, false, "", 0));
+            callInstanceMethod(overlay, "updateSeeScreenChip");
             composer.setText("Press See screen");
             assertTrue(send.performClick());
             assertEquals("Screen off", sharing.getText());
@@ -153,7 +165,6 @@ public final class AlphaFloatingOverlayControllerTest {
             })) {
                 setField(overlay, "chatClient", speech);
                 View mic = getField(overlay, "sheetMicButton");
-                View hide = getField(overlay, "hideSheetControl");
                 TextView voiceStatus = getField(overlay, "voiceStatusView");
                 String dictation = "Press Voice dictation";
                 mic.setEnabled(false);
