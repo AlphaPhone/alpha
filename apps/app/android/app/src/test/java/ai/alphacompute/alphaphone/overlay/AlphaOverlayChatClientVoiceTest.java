@@ -16,6 +16,7 @@ import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
 import android.app.Application;
 import android.app.KeyguardManager;
+import android.content.pm.ServiceInfo;
 import android.graphics.Rect;
 import android.view.WindowManager;
 import com.getcapacitor.PluginCall;
@@ -70,6 +71,7 @@ public final class AlphaOverlayChatClientVoiceTest {
 
     private static final class RecordingListener implements AlphaOverlayChatClient.Listener {
         final List<Boolean> listeningStates = new ArrayList<>();
+        final List<Boolean> playbackStates = new ArrayList<>();
         final List<String> statusTexts = new ArrayList<>();
         final List<String> transcripts = new ArrayList<>();
 
@@ -82,6 +84,9 @@ public final class AlphaOverlayChatClientVoiceTest {
         @Override public void onVoiceState(boolean listening, String statusText) {
             listeningStates.add(listening);
             statusTexts.add(statusText);
+        }
+        @Override public void onVoicePlaybackState(boolean speaking) {
+            playbackStates.add(speaking);
         }
         @Override public void onVoiceTranscript(String transcript) {
             transcripts.add(transcript);
@@ -587,15 +592,98 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
-    public void floatingOverlayHidesOverNativeAssistantAndPhoneUseHud() {
+    public void preserveVoiceOnCollapseKeepsMicAliveAcrossAppSwitchAndExplicitStopCancels() {
+        List<String> calls = new ArrayList<>();
+        RecordingListener listener = new RecordingListener();
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            calls.add(plugin + "." + method);
+            if ("startRecording".equals(method)) {
+                try {
+                    resolve.accept(new JSONObject().put("recordingId", "rec-live"));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+            }
+            return true;
+        });
+
+        try {
+            client.toggleVoiceInput();
+            assertTrue(client.isVoiceActivityActive());
+            client.onSheetCollapsed(true);
+            assertEquals(List.of("AlphaVoiceCloud.startRecording"), calls);
+            assertTrue(client.isVoiceActivityActive());
+
+            client.stopActiveVoiceSession();
+            assertEquals(List.of("AlphaVoiceCloud.startRecording", "AlphaVoiceCloud.cancelRecording"), calls);
+            assertFalse(client.isVoiceActivityActive());
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    public void cloudVoiceModeSpeaksRepliesAndTracksPlaybackState() throws Exception {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "cloud"));
+        List<String> played = new ArrayList<>();
+        RecordingListener listener = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if ("synthesizeLocal".equals(method)) {
+                try {
+                    resolve.accept(new JSONObject().put("playbackId", "cloud-reply-1"));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+            }
+            if ("play".equals(method)) {
+                played.add(options.optString("playbackId"));
+                resolve.accept(new JSONObject());
+            }
+            return true;
+        })) {
+            client.speakText("Opening Signal now.");
+            assertEquals(List.of("cloud-reply-1"), played);
+            assertEquals(List.of(true, false), listener.playbackStates);
+            assertFalse(client.isVoiceActivityActive());
+        }
+    }
+
+    @Test
+    public void foregroundServiceTypePromotesMicrophoneOnlyWithPermissionAndMediaPlaybackDuringSpeech() {
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            AlphaFloatingOverlayService.resolveForegroundServiceTypes(false, false, false)
+        );
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            AlphaFloatingOverlayService.resolveForegroundServiceTypes(false, true, false)
+        );
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            AlphaFloatingOverlayService.resolveForegroundServiceTypes(true, true, false)
+        );
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            AlphaFloatingOverlayService.resolveForegroundServiceTypes(false, true, true)
+        );
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            AlphaFloatingOverlayService.resolveForegroundServiceTypes(true, true, true)
+        );
+    }
+
+    @Test
+    public void floatingOverlayStaysVisibleOverNativeAppsHidesOverSensitivePackagesAndClassifiesModes() throws Exception {
         AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
         try {
             controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
             ShadowLooper.shadowMainLooper().idle();
             assertFalse(controller.isSensitiveHidden());
+            assertEquals(AlphaFloatingOverlayController.AppMode.STANDARD, controller.currentAppMode());
 
             for (String nativePackage : List.of(
-                "ai.alphacompute.os.overlay",
                 "ai.alphacompute.os.settings",
                 "ai.alphacompute.native.assistant",
                 "ai.alphacompute.native.phone",
@@ -604,7 +692,41 @@ public final class AlphaOverlayChatClientVoiceTest {
             )) {
                 controller.onForegroundWindowChanged(nativePackage, "MainActivity", false, false);
                 ShadowLooper.shadowMainLooper().idle();
-                assertTrue("Expected overlay hidden over " + nativePackage, controller.isSensitiveHidden());
+                assertFalse("Expected overlay visible over " + nativePackage, controller.isSensitiveHidden());
+            }
+
+            assertEquals(AlphaFloatingOverlayController.AppMode.ASSISTANT,
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.native.assistant", "AssistantActivity"));
+            assertEquals(AlphaFloatingOverlayController.AppMode.CALL,
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.native.phone", "InCallActivity"));
+            assertEquals(AlphaFloatingOverlayController.AppMode.CAMERA,
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.camera", "ThinAppActivity"));
+            assertEquals(AlphaFloatingOverlayController.AppMode.NAVIGATION,
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.maps", "ThinAppActivity"));
+            assertEquals(AlphaFloatingOverlayController.AppMode.NATIVE_APP,
+                AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.native.notes", "NotesActivity"));
+            assertTrue(AlphaFloatingOverlayController.AppMode.CAMERA.compactPill());
+            assertTrue(AlphaFloatingOverlayController.AppMode.CALL.compactPill());
+            assertTrue(AlphaFloatingOverlayController.AppMode.NAVIGATION.compactPill());
+            assertFalse(AlphaFloatingOverlayController.AppMode.NATIVE_APP.compactPill());
+
+            try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+                client.setForegroundAppMode(AlphaFloatingOverlayController.AppMode.CAMERA.wireName());
+                AlphaOverlayChatClient.ScreenSnapshot snap = new AlphaOverlayChatClient.ScreenSnapshot(
+                    "ai.alphacompute.camera", "Camera", null, false, false, "Camera view", 1
+                );
+                JSONObject payload = client.existingTurnPayload("Take a photo", snap, true);
+                assertEquals("camera", payload.getJSONObject("metadata").getJSONObject("overlayContext").getString("appMode"));
+            }
+
+            for (String sensitivePackage : List.of(
+                "ai.alphacompute.os.overlay",
+                "com.android.packageinstaller",
+                "com.x8bit.bitwarden"
+            )) {
+                controller.onForegroundWindowChanged(sensitivePackage, "MainActivity", false, false);
+                ShadowLooper.shadowMainLooper().idle();
+                assertTrue("Expected overlay hidden over " + sensitivePackage, controller.isSensitiveHidden());
             }
 
             controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
@@ -617,8 +739,8 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
-    public void floatingOverlaySuppressesRestingPillWhenNativeOverlayInstalledOrAccessibilityDisconnected() {
-        assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
+    public void floatingOverlayKeepsRestingPillVisibleWhenNativeOverlayInstalledAndPreservesVoiceMode() {
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
             true, true, true, false, false, AlphaFloatingOverlayController.Mode.PILL
         ));
         assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
@@ -639,32 +761,67 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
             true, false, false, false, true, AlphaFloatingOverlayController.Mode.CONTROL_ACTIVE
         ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
+            false, false, false, true, AlphaFloatingOverlayController.Mode.VOICE_ACTIVE
+        ));
         assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
             false, true, true, false, false, AlphaFloatingOverlayController.Mode.HIDDEN
         ));
 
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         ShadowSettings.setCanDrawOverlays(true);
         AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
         try {
             controller.attachFallbackService(app);
-            ShadowLooper.shadowMainLooper().idle();
+            drainOverlayFrame();
             assertFalse(controller.isSheetExpanded());
-            assertFalse(controller.isRootVisible());
+            assertTrue(controller.isRootVisible());
 
             controller.expandFromAssist("widget", "Check status", false);
-            ShadowLooper.shadowMainLooper().idle();
+            drainOverlayFrame();
             assertTrue(controller.isSheetExpanded());
             assertTrue(controller.isRootVisible());
 
             controller.collapseToPill();
-            ShadowLooper.shadowMainLooper().idle();
+            drainOverlayFrame();
             assertFalse(controller.isSheetExpanded());
+            assertTrue(controller.isRootVisible());
+
+            controller.onVoiceState(true, "Listening...");
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
+            assertTrue(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged("com.x8bit.bitwarden", "VaultActivity", false, false);
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.HIDDEN, controller.currentMode());
             assertFalse(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags());
+
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            controller.onVoiceState(true, "Listening...");
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
+
+            KeyguardManager keyguard = app.getSystemService(KeyguardManager.class);
+            ShadowKeyguardManager shadowKeyguard = Shadows.shadowOf(keyguard);
+            shadowKeyguard.setKeyguardLocked(true);
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
+            drainOverlayFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.HIDDEN, controller.currentMode());
+            assertFalse(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags());
+            shadowKeyguard.setKeyguardLocked(false);
         } finally {
+            Shadows.shadowOf(app.getSystemService(KeyguardManager.class)).setKeyguardLocked(false);
+            controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
             controller.detachFallbackService(app);
-            ShadowLooper.shadowMainLooper().idle();
+            drainOverlayFrame();
             ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
         }
     }
 
@@ -764,8 +921,8 @@ public final class AlphaOverlayChatClientVoiceTest {
 
             controller.onControlState(false, "", "", 0, 0);
             drainOverlayFrame();
-            assertFalse(controller.isRootVisible());
-            assertEquals(0, controller.currentWindowFlags());
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
         } finally {
             shadowKeyguard.setKeyguardLocked(false);
             controller.onControlState(false, "", "", 0, 0);
@@ -782,39 +939,34 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
-    public void floatingOverlayPendingExpandSurvivesMidAttachVisibilityRefreshWhenAmbientPillSuppressed() {
+    public void floatingOverlayPendingExpandSurvivesMidAttachVisibilityRefresh() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         ShadowSettings.setCanDrawOverlays(true);
         AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
         try {
             controller.expandFromAssist("widget", "Check weather", false);
-            ShadowLooper.shadowMainLooper().idle();
+            drainOverlayFrame();
             assertTrue(controller.hasPendingExpand());
 
             controller.attachFallbackService(app);
-            ShadowLooper.shadowMainLooper().idle();
+            drainOverlayFrame();
             assertFalse(controller.hasPendingExpand());
             assertTrue(controller.isSheetExpanded());
             assertTrue(controller.isRootVisible());
             assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
 
             controller.collapseToPill();
-            ShadowLooper.shadowMainLooper().idle();
+            drainOverlayFrame();
             assertFalse(controller.isSheetExpanded());
-            assertFalse(controller.isRootVisible());
-            assertEquals(0, controller.currentWindowFlags());
-
-            controller.ensureWindowAttached(true);
-            controller.applyVisibilityState();
-            assertTrue(controller.currentWindowFlags() != 0);
-            controller.collapseToPill();
-            controller.flushPendingExpandIfAttached();
-            assertFalse(controller.isRootVisible());
-            assertEquals(0, controller.currentWindowFlags());
+            assertTrue(controller.isRootVisible());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
         } finally {
             controller.detachFallbackService(app);
-            ShadowLooper.shadowMainLooper().idle();
+            drainOverlayFrame();
             ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
         }
     }
 

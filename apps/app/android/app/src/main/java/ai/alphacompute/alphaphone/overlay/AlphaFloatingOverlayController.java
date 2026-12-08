@@ -152,11 +152,6 @@ public final class AlphaFloatingOverlayController implements
     );
     private static final Set<String> ALWAYS_HIDE_PACKAGES = Set.of(
         "ai.alphacompute.os.overlay",
-        "ai.alphacompute.os.settings",
-        "ai.alphacompute.native.assistant",
-        "ai.alphacompute.native.phone",
-        "ai.alphacompute.native.messages",
-        "ai.alphacompute.native.notes",
         "com.android.packageinstaller",
         "com.google.android.packageinstaller",
         "proton.android.pass",
@@ -167,6 +162,58 @@ public final class AlphaFloatingOverlayController implements
         "com.google.android.apps.authenticator2",
         "com.authy.authy"
     );
+
+    private static final Set<String> NATIVE_ALPHA_APPS = Set.of(
+        "ai.alphacompute.os.settings",
+        "ai.alphacompute.native.phone",
+        "ai.alphacompute.native.messages",
+        "ai.alphacompute.native.notes"
+    );
+
+    /** Presentation mode for the foreground app so the floating overlay adapts without disappearing. */
+    public enum AppMode {
+        STANDARD("standard", false),
+        NATIVE_APP("native", false),
+        ASSISTANT("assistant", true),
+        CALL("call", true),
+        CAMERA("camera", true),
+        NAVIGATION("navigation", true);
+
+        private final String wireName;
+        private final boolean compactPill;
+
+        AppMode(String wireName, boolean compactPill) {
+            this.wireName = wireName;
+            this.compactPill = compactPill;
+        }
+
+        public String wireName() {
+            return wireName;
+        }
+
+        public boolean compactPill() {
+            return compactPill;
+        }
+    }
+
+    /** Classifies the foreground app window into a presentation mode for overlay integration. */
+    static AppMode resolveAppMode(String packageName, String activityName) {
+        String pkg = packageName == null ? "" : packageName.trim().toLowerCase(Locale.ROOT);
+        String act = activityName == null ? "" : activityName.trim().toLowerCase(Locale.ROOT);
+        if (pkg.isEmpty()) return AppMode.STANDARD;
+        if ("ai.alphacompute.native.assistant".equals(pkg)) return AppMode.ASSISTANT;
+        if (act.contains("incall") || act.contains("callactivity") || "com.android.dialer".equals(pkg)) {
+            return AppMode.CALL;
+        }
+        if ("ai.alphacompute.camera".equals(pkg) || pkg.contains(".camera") || act.contains("camera")) {
+            return AppMode.CAMERA;
+        }
+        if ("ai.alphacompute.maps".equals(pkg) || pkg.contains(".maps") || act.contains("navigation")) {
+            return AppMode.NAVIGATION;
+        }
+        if (NATIVE_ALPHA_APPS.contains(pkg)) return AppMode.NATIVE_APP;
+        return AppMode.STANDARD;
+    }
 
     static boolean isPermissionController(String packageName) {
         return packageName != null && PERMISSION_CONTROLLERS.contains(packageName);
@@ -188,18 +235,36 @@ public final class AlphaFloatingOverlayController implements
         boolean controlActive,
         Mode mode
     ) {
+        return shouldHideAmbientPill(
+            accessibilityConnected && foregroundConfirmed,
+            sensitiveHidden,
+            controlActive,
+            mode == Mode.VOICE_ACTIVE,
+            mode
+        );
+    }
+
+    static boolean shouldHideAmbientPill(
+        boolean overlayWindowReady,
+        boolean sensitiveHidden,
+        boolean controlActive,
+        boolean voiceActive,
+        Mode mode
+    ) {
         if (mode == Mode.SHEET) return false;
         if (mode == Mode.HIDDEN) return true;
         if (sensitiveHidden) return true;
-        if (controlActive || mode == Mode.LEASE_PROMPT) return false;
-        if (nativeOverlayInstalled) return true;
-        return !accessibilityConnected || !foregroundConfirmed;
+        if (controlActive || voiceActive || mode == Mode.LEASE_PROMPT || mode == Mode.VOICE_ACTIVE || mode == Mode.CONTROL_ACTIVE) {
+            return false;
+        }
+        return !overlayWindowReady;
     }
 
     /** Explicit mode of the floating Ask Alpha surface. */
     public enum Mode {
         HIDDEN,
         PILL,
+        VOICE_ACTIVE,
         SHEET,
         LEASE_PROMPT,
         CONTROL_ACTIVE
@@ -221,6 +286,7 @@ public final class AlphaFloatingOverlayController implements
                 keyguardHidden = true;
                 mainHandler.post(() -> {
                     clearPendingExpand();
+                    stopVoiceForProtectedOrLockedState();
                     if (mode == Mode.SHEET) collapseSheet();
                     else endAssist();
                     applyVisibilityState();
@@ -286,8 +352,10 @@ public final class AlphaFloatingOverlayController implements
     private Consumer<Boolean> pendingScreenReview;
     private Object screenFocusYield;
     private Mode mode = Mode.HIDDEN;
+    private AppMode foregroundAppMode = AppMode.STANDARD;
     private OverlayPalette activePalette = LIGHT_PALETTE;
     private boolean voiceListening;
+    private boolean voiceSpeaking;
     private volatile boolean seeScreenEnabled = true;
     private boolean keyguardHidden;
     private boolean sensitiveHidden;
@@ -556,12 +624,67 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(this::collapseSheet);
     }
 
+    /** Returns the classified presentation mode for the current foreground app window. */
+    public AppMode currentAppMode() {
+        return foregroundAppMode;
+    }
+
+    /** Returns the active overlay surface mode for diagnostics and unit tests. */
+    public Mode currentMode() {
+        return mode;
+    }
+
+    /** Continues an active voice session handed off from a native Activity without tearing down the pill. */
+    public void continueVoiceFromHandoff(String source) {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
+        mainHandler.post(() -> {
+            if (isDeviceLocked() || sensitiveHidden) return;
+            if (rootView == null) {
+                ensureWindowAttached(true);
+            }
+            if (rootView != null && mode != Mode.SHEET) {
+                setMode(Mode.VOICE_ACTIVE);
+            }
+            if (!voiceListening) {
+                chatClient.toggleVoiceInput();
+            }
+        });
+    }
+
     private void collapseSheet() {
         if (mode != Mode.SHEET) return;
         finishScreenReview(false);
         hideSoftKeyboard();
-        chatClient.onSheetCollapsed();
-        setMode(controlActive ? Mode.CONTROL_ACTIVE : Mode.PILL);
+        boolean preserveVoice = !sensitiveHidden && !keyguardHidden && isVoiceSessionActive();
+        chatClient.onSheetCollapsed(preserveVoice);
+        setMode(restingMode());
+    }
+
+    private boolean isVoiceSessionActive() {
+        return voiceListening || voiceSpeaking || chatClient.isVoiceActivityActive();
+    }
+
+    private void stopVoiceForProtectedOrLockedState() {
+        if (!isVoiceSessionActive()) return;
+        voiceListening = false;
+        voiceSpeaking = false;
+        chatClient.stopActiveVoiceSession();
+        AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, false, false);
+        if (mode == Mode.VOICE_ACTIVE) {
+            mode = controlActive ? Mode.CONTROL_ACTIVE : Mode.PILL;
+            updatePillAppearance();
+        }
+    }
+
+    private Mode restingMode() {
+        if (controlActive) return Mode.CONTROL_ACTIVE;
+        if (isVoiceSessionActive()) return Mode.VOICE_ACTIVE;
+        return Mode.PILL;
+    }
+
+    private boolean isOverlayWindowReady() {
+        return (fallbackServiceHost != null && Settings.canDrawOverlays(appContext))
+            || (isAccessibilityConnected() && foregroundConfirmed);
     }
 
     @Override public void onAccessibilityConnected(AlphaAccessibilityService service) {
@@ -600,16 +723,23 @@ public final class AlphaFloatingOverlayController implements
         boolean shouldHide = protectedScreen
             || isPermissionController(packageName)
             || (hasPackage && ALWAYS_HIDE_PACKAGES.contains(packageName));
+        AppMode nextAppMode = resolveAppMode(packageName, activityName);
         mainHandler.post(() -> {
             keyguardHidden = isDeviceLocked();
             foregroundConfirmed = hasPackage;
+            foregroundAppMode = nextAppMode;
+            chatClient.setForegroundAppMode(nextAppMode.wireName());
             sensitiveHidden = shouldHide;
-            if (shouldHide && mode == Mode.SHEET) {
-                collapseSheet();
+            if (shouldHide) {
+                stopVoiceForProtectedOrLockedState();
+                if (mode == Mode.SHEET) {
+                    collapseSheet();
+                }
             }
             if (rootView == null && !shouldHide) {
                 ensureWindowAttached();
             } else {
+                updatePillAppearance();
                 applyVisibilityState();
             }
         });
@@ -626,7 +756,7 @@ public final class AlphaFloatingOverlayController implements
                 }
                 if (mode == Mode.SHEET) {
                     hideSoftKeyboard();
-                    chatClient.onSheetCollapsed();
+                    chatClient.onSheetCollapsed(true);
                 }
                 if (rootView != null) {
                     setMode(Mode.CONTROL_ACTIVE);
@@ -750,6 +880,7 @@ public final class AlphaFloatingOverlayController implements
     @Override public void onVoiceState(boolean listening, String statusText) {
         mainHandler.post(() -> {
             voiceListening = listening;
+            AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, voiceSpeaking);
             if (voiceStatusView != null) {
                 voiceStatusView.setText(statusText == null ? "" : statusText);
                 voiceStatusView.setVisibility(statusText == null || statusText.isEmpty() ? View.GONE : View.VISIBLE);
@@ -757,6 +888,33 @@ public final class AlphaFloatingOverlayController implements
             int tint = listening ? activePalette.danger() : activePalette.accent();
             if (pillMicButton != null) pillMicButton.setImageTintList(ColorStateList.valueOf(tint));
             if (sheetMicButton != null) sheetMicButton.setImageTintList(ColorStateList.valueOf(tint));
+            if (rootView != null && mode != Mode.SHEET) {
+                if (listening && !controlActive) {
+                    setMode(Mode.VOICE_ACTIVE);
+                } else if (!listening && !voiceSpeaking && mode == Mode.VOICE_ACTIVE) {
+                    setMode(restingMode());
+                } else {
+                    updatePillAppearance();
+                }
+            } else if (listening && rootView == null) {
+                ensureWindowAttached(true);
+            }
+        });
+    }
+
+    @Override public void onVoicePlaybackState(boolean speaking) {
+        mainHandler.post(() -> {
+            voiceSpeaking = speaking;
+            AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, voiceSpeaking);
+            if (rootView != null && mode != Mode.SHEET) {
+                if (speaking && !controlActive && mode == Mode.PILL) {
+                    setMode(Mode.VOICE_ACTIVE);
+                } else if (!speaking && !voiceListening && mode == Mode.VOICE_ACTIVE) {
+                    setMode(restingMode());
+                } else {
+                    updatePillAppearance();
+                }
+            }
         });
     }
 
@@ -808,7 +966,7 @@ public final class AlphaFloatingOverlayController implements
                 if (active && mode != Mode.SHEET) {
                     setMode(Mode.CONTROL_ACTIVE);
                 } else if (!active && mode == Mode.CONTROL_ACTIVE) {
-                    setMode(Mode.PILL);
+                    setMode(restingMode());
                 }
                 updatePillAppearance();
             }
@@ -843,13 +1001,12 @@ public final class AlphaFloatingOverlayController implements
         } else {
             return;
         }
-        Mode initialMode = controlActive ? Mode.CONTROL_ACTIVE : Mode.PILL;
+        Mode initialMode = restingMode();
         if (!forceAttach && shouldHideAmbientPill(
-            isNativeOverlayInstalled(),
-            isAccessibilityConnected(),
-            foregroundConfirmed,
+            isOverlayWindowReady() && !keyguardHidden,
             sensitiveHidden,
             controlActive,
+            isVoiceSessionActive(),
             initialMode
         )) {
             return;
@@ -1040,7 +1197,13 @@ public final class AlphaFloatingOverlayController implements
         mic.setBackground(roundedRect(activePalette.accentTint(), activePalette.accentTint(), 0, dp(16)));
         mic.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         mic.setPadding(dp(6), dp(6), dp(6), dp(6));
-        mic.setOnClickListener(view -> openPill(true));
+        mic.setOnClickListener(view -> {
+            if (voiceListening) {
+                chatClient.toggleVoiceInput();
+            } else {
+                openPill(true);
+            }
+        });
         pill.addView(mic, new LinearLayout.LayoutParams(dp(32), dp(32)));
         pillMicButton = mic;
 
@@ -1054,7 +1217,13 @@ public final class AlphaFloatingOverlayController implements
         cancel.setPadding(dp(10), dp(6), dp(10), dp(6));
         cancel.setBackground(roundedRect(activePalette.dangerTint(), activePalette.danger(), dp(1), dp(16)));
         cancel.setVisibility(View.GONE);
-        cancel.setOnClickListener(view -> chatClient.cancelControl());
+        cancel.setOnClickListener(view -> {
+            if (controlActive) {
+                chatClient.cancelControl();
+            } else {
+                chatClient.stopActiveVoiceSession();
+            }
+        });
         LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1432,11 +1601,26 @@ public final class AlphaFloatingOverlayController implements
             String target = controlAppLabel.isEmpty() ? "app" : controlAppLabel;
             String progress = controlMaxOps > 0 ? " (" + controlUsedOps + "/" + controlMaxOps + ")" : "";
             pillLabel.setText("Acting in " + target + progress);
+            pillLabel.setVisibility(View.VISIBLE);
             pillActiveDot.setVisibility(View.VISIBLE);
+            pillCancelButton.setText("Cancel");
             pillCancelButton.setVisibility(View.VISIBLE);
             pillMicButton.setVisibility(View.GONE);
+        } else if (voiceListening || voiceSpeaking) {
+            pillLabel.setText(voiceListening ? "Listening..." : "Speaking...");
+            pillLabel.setVisibility(View.VISIBLE);
+            pillActiveDot.setVisibility(View.VISIBLE);
+            pillCancelButton.setText("Stop");
+            pillCancelButton.setVisibility(View.VISIBLE);
+            pillMicButton.setVisibility(voiceListening ? View.VISIBLE : View.GONE);
+        } else if (foregroundAppMode.compactPill()) {
+            pillLabel.setVisibility(View.GONE);
+            pillActiveDot.setVisibility(View.GONE);
+            pillCancelButton.setVisibility(View.GONE);
+            pillMicButton.setVisibility(View.VISIBLE);
         } else {
             pillLabel.setText("Ask Alpha");
+            pillLabel.setVisibility(View.VISIBLE);
             pillActiveDot.setVisibility(View.GONE);
             pillCancelButton.setVisibility(View.GONE);
             pillMicButton.setVisibility(View.VISIBLE);
@@ -1472,6 +1656,7 @@ public final class AlphaFloatingOverlayController implements
         if (rootView == null) return;
         keyguardHidden = isDeviceLocked();
         if (keyguardHidden) {
+            stopVoiceForProtectedOrLockedState();
             if (mode == Mode.SHEET) {
                 collapseSheet();
                 if (rootView == null) return;
@@ -1484,11 +1669,10 @@ public final class AlphaFloatingOverlayController implements
             keyguardPollTask = null;
         }
         boolean ambientHidden = shouldHideAmbientPill(
-            isNativeOverlayInstalled(),
-            isAccessibilityConnected(),
-            foregroundConfirmed,
+            isOverlayWindowReady() && !keyguardHidden,
             sensitiveHidden,
             controlActive,
+            isVoiceSessionActive(),
             mode
         );
         if (ambientHidden && mode != Mode.SHEET && !pendingTransientSurface && pendingExpand == null) {
@@ -1611,14 +1795,6 @@ public final class AlphaFloatingOverlayController implements
             appContext.getContentResolver().registerContentObserver(ACTIVE_THEME_URI, false, themeObserver);
             themeObserverRegistered = true;
         } catch (RuntimeException ignored) {
-        }
-    }
-
-    private boolean isNativeOverlayInstalled() {
-        try {
-            return AlphaIpcContract.hasCoreSignature(appContext, NATIVE_OVERLAY_PACKAGE);
-        } catch (RuntimeException absent) {
-            return false;
         }
     }
 
