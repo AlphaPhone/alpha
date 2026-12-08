@@ -5906,10 +5906,11 @@ describe("Browser hit-test", () => {
     const resizePlace = savedPlace.getByRole("button", { name: "Resize place sheet", exact: true });
     const placeHeight = () => placePane.getBoundingClientRect().height;
     const placeSettled = () => Math.abs(placePane.getBoundingClientRect().bottom - placeMap.getBoundingClientRect().bottom) <= 1;
-    await expect.poll(placeSettled).toBe(true);
+    const placeResizeId = () => thinOffer()?.controls.find(({ label }) => label === "Resize place sheet")?.id;
+    await expect.poll(() => placeSettled() ? placeResizeId() : undefined, { timeout: 4_000 }).toBeDefined();
     const halfPlace = placeHeight();
     const providerBeforeResize = maps.maps.asked.slice();
-    const stalePlaceResize = thinOffer()?.controls.find(({ label }) => label === "Resize place sheet")?.id ?? "";
+    const stalePlaceResize = placeResizeId() ?? "";
     expect(stalePlaceResize).not.toBe("");
     await resizePlace.click();
     await expect.poll(placeSettled).toBe(true);
