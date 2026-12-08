@@ -1274,11 +1274,19 @@ media surface or third-party web document needs its own semantics for precise
 labeled control. Account linking, Android permission prompts, passwords and
 payment surfaces retain their existing owner controls.
 
-The existing Phone Use flow can complement these controls with separately
-approved actions. Android AppFunctions runs functions that apps explicitly
-publish. Cross-app execution needs Android 16 and an eligible permission
-grant. The app still needs to describe the labels on its current screen.
+Phone Use can complement these controls with a separate owner-approved
+lease for a foreground Android app. A named press uses the exact visible,
+enabled accessibility node from the observed window. Ask Alpha confirms
+that Android accepted the press and that it observed the resulting screen.
+Text entry requires Android's **Set text** action and a local readback of
+the exact value in the same field. An unconfirmed result needs a fresh
+observation. Pressing a submit button is a separate action.
+
+Android AppFunctions runs functions that apps explicitly publish. Cross-app
+execution needs Android 16 and an eligible permission grant. The app still
+needs to describe the labels on its current screen.
 [Phone Use rules](spec/app/control/index.md) ·
+[Android accessibility actions](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo.AccessibilityAction) ·
 [Android AppFunctions](https://developer.android.com/reference/android/app/appfunctions/AppFunctionManager)
 
 ### The public site
