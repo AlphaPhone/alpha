@@ -315,4 +315,98 @@ class ContactsLogicTest {
         assertTrue(formatted.contains("Elena Vance"))
         assertTrue(formatted.contains("(415) 555-0192"))
     }
+
+    @Test
+    fun recipientResolverAutoSelectsSingleMatchAndSurfacesCrispDisambiguationForMultipleMatches() = runTest {
+        val shaw = ContactRecord(
+            id = "sys-42",
+            displayName = "Shaw Walters",
+            phones = listOf(
+                ContactPhone("(415) 555-0142", PhoneKind.MOBILE.label, PhoneKind.MOBILE),
+                ContactPhone("+14155550142", PhoneKind.WORK.label, PhoneKind.WORK),
+            ),
+        )
+        val bradshaw = ContactRecord(
+            id = "sys-43",
+            displayName = "Bradshaw",
+            phones = listOf(ContactPhone("(415) 555-0188")),
+        )
+        val duplicateSyncedShaw = ContactRecord(
+            id = "sys-44",
+            displayName = "Shaw Walters",
+            phones = listOf(ContactPhone("415-555-0142")),
+        )
+
+        val sole = ContactRecipientResolver.resolve(
+            contacts = listOf(shaw, bradshaw, duplicateSyncedShaw),
+            query = "shaw",
+            requirePhone = true,
+        )
+        assertTrue(sole is ContactDisambiguationResult.Exact)
+        assertEquals("sys-42", (sole as ContactDisambiguationResult.Exact).choice.contact.id)
+
+        val shawLin = ContactRecord(
+            id = "sys-45",
+            displayName = "Shaw Lin",
+            phones = listOf(ContactPhone("(415) 555-0199")),
+        )
+        val ambiguous = ContactRecipientResolver.resolve(
+            contacts = listOf(shaw, bradshaw, shawLin),
+            query = "shaw",
+            requirePhone = true,
+        )
+        assertTrue(ambiguous is ContactDisambiguationResult.Ambiguous)
+        assertEquals(
+            listOf("Shaw Lin", "Shaw Walters"),
+            (ambiguous as ContactDisambiguationResult.Ambiguous).choices.map { it.contact.displayName },
+        )
+
+        val provider = FakeContactsProvider(records = mutableListOf(shaw, bradshaw))
+        val store = ContactsStore(provider)
+        store.refreshFromSystemProvider()
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val openSingleShaw = VerifiedAgentOpen(
+            uri = "alpha://contacts/view/shaw",
+            claimId = "c-shaw-1",
+            ticket = 2,
+            nonce = "n-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(ContactsAgentOpenHandler.apply(store, openSingleShaw))
+        assertEquals("sys-42", store.uiState.value.selectedContactId)
+        assertNull(store.uiState.value.pendingDisambiguation)
+        assertEquals(true to null, replies.last())
+
+        val multiProvider = FakeContactsProvider(records = mutableListOf(shaw, bradshaw, shawLin))
+        val multiStore = ContactsStore(multiProvider)
+        multiStore.refreshFromSystemProvider()
+
+        val openMultiShaw = VerifiedAgentOpen(
+            uri = "alpha://contacts/resolve?q=shaw",
+            claimId = "c-shaw-2",
+            ticket = 3,
+            nonce = "n-3",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(ContactsAgentOpenHandler.apply(multiStore, openMultiShaw))
+        assertNull(multiStore.uiState.value.selectedContactId)
+        val pending = requireNotNull(multiStore.uiState.value.pendingDisambiguation)
+        assertEquals(listOf("Shaw Lin", "Shaw Walters"), pending.choices.map { it.contact.displayName })
+
+        val disambigCtx = ContactsContextBuilder.fromState(multiStore.uiState.value)
+        assertEquals("contact_disambiguation", disambigCtx.screen)
+        assertFalse(disambigCtx.toBoundedSnapshotJson().contains("555-0199"))
+
+        val caller = Any()
+        val actions = ScreenActions<Any, ContactsUiState> { multiStore.contactsScreenSurface(it) }
+        val offer = requireNotNull(actions.offer(caller, multiStore.uiState.value))
+        assertEquals("contacts-disambiguation", offer.layer)
+        val shawLinId = offer.targets.single { it.label == "Shaw Lin" }.id
+        assertEquals(true, actions.perform(caller, multiStore.uiState.value, shawLinId, ScreenInput.Press))
+        assertEquals("sys-45", multiStore.uiState.value.selectedContactId)
+        assertNull(multiStore.uiState.value.pendingDisambiguation)
+    }
 }

@@ -136,6 +136,25 @@ data class ContactsPermissionsSnapshot(
     val writeContacts: Boolean = false,
 )
 
+data class ContactMatchChoice(
+    val contact: ContactRecord,
+    val phone: ContactPhone? = contact.phones.firstOrNull(),
+)
+
+sealed interface ContactDisambiguationResult {
+    data object None : ContactDisambiguationResult
+    data class Exact(val choice: ContactMatchChoice) : ContactDisambiguationResult
+    data class Ambiguous(
+        val query: String,
+        val choices: List<ContactMatchChoice>,
+    ) : ContactDisambiguationResult
+}
+
+data class PendingContactDisambiguation(
+    val query: String,
+    val choices: List<ContactMatchChoice>,
+)
+
 data class ContactsUiState(
     val contacts: List<ContactRecord> = emptyList(),
     val filter: ContactsFilter = ContactsFilter.ALL,
@@ -143,6 +162,7 @@ data class ContactsUiState(
     val selectedContactId: String? = null,
     val draft: ContactDraft? = null,
     val pendingDeleteContactId: String? = null,
+    val pendingDisambiguation: PendingContactDisambiguation? = null,
     val isPickerMode: Boolean = false,
     val dataSource: ContactsDataSource = ContactsDataSource.PERMISSION_REQUIRED,
     val permissions: ContactsPermissionsSnapshot = ContactsPermissionsSnapshot(),
@@ -315,6 +335,123 @@ object ContactsOrganizer {
     }
 }
 
+object ContactRecipientResolver {
+    private val wordTokenRegex = Regex("[\\p{L}\\p{N}]+")
+
+    fun canonicalPhoneDigits(raw: String): String {
+        val digits = ContactsOrganizer.digitsOnly(raw)
+        return if (digits.length == 11 && digits.startsWith("1")) digits.substring(1) else digits
+    }
+
+    private fun normalizeName(raw: String): String =
+        raw.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+
+    private fun wordTokens(raw: String): List<String> =
+        wordTokenRegex.findAll(raw.lowercase(Locale.ROOT)).map { it.value }.toList()
+
+    private fun distinctPhones(contact: ContactRecord): List<ContactPhone> {
+        val seen = LinkedHashSet<String>()
+        val result = mutableListOf<ContactPhone>()
+        for (phone in contact.phones) {
+            if (phone.number.isBlank()) continue
+            val canonical = canonicalPhoneDigits(phone.number).ifEmpty { phone.number.trim().lowercase(Locale.ROOT) }
+            if (seen.add(canonical)) {
+                result += phone
+            }
+        }
+        return result
+    }
+
+    fun resolve(
+        contacts: List<ContactRecord>,
+        query: String,
+        requirePhone: Boolean = false,
+    ): ContactDisambiguationResult {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return ContactDisambiguationResult.None
+
+        val normalizedQuery = normalizeName(trimmed)
+        val queryDigits = canonicalPhoneDigits(trimmed)
+        val queryTokens = wordTokens(trimmed)
+        val pool = contacts.filter { !requirePhone || distinctPhones(it).isNotEmpty() }
+        if (pool.isEmpty()) return ContactDisambiguationResult.None
+
+        val exactMatches = pool.filter { contact ->
+            contact.id == trimmed ||
+                contact.id == "sys-$trimmed" ||
+                normalizeName(contact.displayName) == normalizedQuery ||
+                contact.emails.any { it.address.trim().lowercase(Locale.ROOT) == normalizedQuery } ||
+                (queryDigits.length >= 4 && distinctPhones(contact).any { canonicalPhoneDigits(it.number) == queryDigits })
+        }
+
+        val wordMatches = if (exactMatches.isNotEmpty() || queryTokens.isEmpty()) {
+            emptyList()
+        } else {
+            pool.filter { contact ->
+                val nameTokens = wordTokens(contact.displayName)
+                queryTokens.all { qt -> nameTokens.any { nt -> nt == qt } }
+            }
+        }
+
+        val partialMatches = if (exactMatches.isNotEmpty() || wordMatches.isNotEmpty()) {
+            emptyList()
+        } else {
+            pool.filter { contact ->
+                contact.displayName.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                    contact.company.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                    contact.emails.any { it.address.lowercase(Locale.ROOT).contains(normalizedQuery) } ||
+                    (queryDigits.isNotEmpty() && distinctPhones(contact).any { canonicalPhoneDigits(it.number).contains(queryDigits) })
+            }
+        }
+
+        val winningContacts = when {
+            exactMatches.isNotEmpty() -> exactMatches
+            wordMatches.isNotEmpty() -> wordMatches
+            else -> partialMatches
+        }.sortedBy { it.displayName.lowercase(Locale.ROOT) }
+
+        if (winningContacts.isEmpty()) return ContactDisambiguationResult.None
+
+        val choices = if (requirePhone) {
+            val seenPairs = LinkedHashSet<String>()
+            buildList {
+                for (contact in winningContacts) {
+                    val normalizedName = normalizeName(contact.displayName)
+                    for (phone in distinctPhones(contact)) {
+                        val canonical = canonicalPhoneDigits(phone.number).ifEmpty { phone.number.trim() }
+                        val dedupKey = "$normalizedName|$canonical"
+                        if (seenPairs.add(dedupKey)) {
+                            add(ContactMatchChoice(contact = contact, phone = phone))
+                        }
+                    }
+                }
+            }
+        } else {
+            val seenContacts = LinkedHashSet<String>()
+            buildList {
+                for (contact in winningContacts) {
+                    val phones = distinctPhones(contact)
+                    val primaryCanonical = phones.firstOrNull()?.let { canonicalPhoneDigits(it.number) }.orEmpty()
+                    val dedupKey = if (primaryCanonical.isNotEmpty()) {
+                        "${normalizeName(contact.displayName)}|$primaryCanonical"
+                    } else {
+                        contact.id
+                    }
+                    if (seenContacts.add(dedupKey)) {
+                        add(ContactMatchChoice(contact = contact, phone = phones.firstOrNull()))
+                    }
+                }
+            }
+        }
+
+        return when (choices.size) {
+            0 -> ContactDisambiguationResult.None
+            1 -> ContactDisambiguationResult.Exact(choices.single())
+            else -> ContactDisambiguationResult.Ambiguous(query = trimmed, choices = choices)
+        }
+    }
+}
+
 class ContactsStore(
     private val systemProvider: ContactsSystemProvider = NoOpContactsSystemProvider(),
     initialContacts: List<ContactRecord> = emptyList(),
@@ -368,10 +505,52 @@ class ContactsStore(
                 selectedContactId = contactId,
                 draft = null,
                 pendingDeleteContactId = null,
+                pendingDisambiguation = null,
                 statusBanner = null,
             )
         }
         return true
+    }
+
+    fun resolveAndOpenContact(query: String, requirePhone: Boolean = false): ContactDisambiguationResult {
+        val result = ContactRecipientResolver.resolve(
+            contacts = _uiState.value.contacts,
+            query = query,
+            requirePhone = requirePhone,
+        )
+        when (result) {
+            is ContactDisambiguationResult.Exact -> {
+                openContact(result.choice.contact.id)
+            }
+            is ContactDisambiguationResult.Ambiguous -> {
+                _uiState.update {
+                    it.copy(
+                        selectedContactId = null,
+                        draft = null,
+                        pendingDeleteContactId = null,
+                        pendingDisambiguation = PendingContactDisambiguation(
+                            query = result.query,
+                            choices = result.choices,
+                        ),
+                        statusBanner = null,
+                    )
+                }
+            }
+            ContactDisambiguationResult.None -> {
+                _uiState.update { it.copy(pendingDisambiguation = null) }
+            }
+        }
+        return result
+    }
+
+    fun selectDisambiguatedContact(contactId: String): Boolean {
+        val pending = _uiState.value.pendingDisambiguation ?: return false
+        if (pending.choices.none { it.contact.id == contactId }) return false
+        return openContact(contactId)
+    }
+
+    fun dismissDisambiguation() {
+        _uiState.update { it.copy(pendingDisambiguation = null) }
     }
 
     fun closeDetail() {
@@ -402,6 +581,7 @@ class ContactsStore(
                     notes = prefillNotes,
                 ),
                 pendingDeleteContactId = null,
+                pendingDisambiguation = null,
                 statusBanner = null,
             )
         }
@@ -644,7 +824,20 @@ object ContactsContextBuilder {
     fun fromState(state: ContactsUiState): ForegroundContextSnapshot {
         val draft = state.draft
         val selected = state.selectedContact
+        val disambig = state.pendingDisambiguation
         return when {
+            disambig != null -> ForegroundContextSnapshot(
+                view = "contacts",
+                route = "alpha://contacts/resolve",
+                screen = "contact_disambiguation",
+                focusedEntityId = null,
+                summary = "Choose contact (${disambig.choices.size} matches)",
+                sensitive = false,
+                metadata = mapOf(
+                    "matchCount" to disambig.choices.size.toString(),
+                    "contactCount" to state.contacts.size.toString(),
+                ),
+            )
             draft != null -> ForegroundContextSnapshot(
                 view = "contacts",
                 route = if (draft.isEditing) "alpha://contacts/edit" else "alpha://contacts/new",
@@ -704,6 +897,7 @@ object ContactsAgentOpenHandler {
             null, "", "all", "list" -> {
                 store.closeDetail()
                 store.closeDraft()
+                store.dismissDisambiguation()
                 store.selectFilter(ContactsFilter.ALL)
                 if (search != null) store.updateSearch(search)
                 true
@@ -711,6 +905,7 @@ object ContactsAgentOpenHandler {
             "favorites", "starred" -> {
                 store.closeDetail()
                 store.closeDraft()
+                store.dismissDisambiguation()
                 store.selectFilter(ContactsFilter.FAVORITES)
                 if (search != null) store.updateSearch(search)
                 true
@@ -718,6 +913,7 @@ object ContactsAgentOpenHandler {
             "search" -> {
                 store.closeDetail()
                 store.closeDraft()
+                store.dismissDisambiguation()
                 store.selectFilter(ContactsFilter.ALL)
                 store.updateSearch(search.orEmpty())
                 true
@@ -732,19 +928,11 @@ object ContactsAgentOpenHandler {
                 )
                 true
             }
-            "view", "contact" -> {
-                val requestedId = target.secondSegment() ?: target.queryOrPayload("id", "contactId")
-                val state = store.uiState.value
-                val matched = requestedId?.let { id ->
-                    state.contacts.firstOrNull {
-                        it.id == id || it.id == "sys-$id" || it.displayName.equals(id, ignoreCase = true)
-                    }
-                }
-                if (matched != null) {
-                    store.openContact(matched.id)
-                } else {
-                    false
-                }
+            "view", "contact", "resolve" -> {
+                val requested = target.secondSegment()
+                    ?: target.queryOrPayload("id", "contactId", "q", "query", "name")
+                val resolved = requested?.let { store.resolveAndOpenContact(it) }
+                resolved != null && resolved !is ContactDisambiguationResult.None
             }
             else -> false
         }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -47,9 +49,9 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -67,7 +69,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -111,6 +112,8 @@ internal fun ContactsScreen(
     onRequestDelete: (String) -> Unit,
     onCancelDelete: () -> Unit,
     onConfirmDelete: (String) -> Unit,
+    onSelectDisambiguation: (String) -> Unit,
+    onDismissDisambiguation: () -> Unit,
     onCallNumber: (String) -> Unit,
     onMessageNumber: (String) -> Unit,
     onEmailAddress: (String) -> Unit,
@@ -129,74 +132,288 @@ internal fun ContactsScreen(
     val draft = uiState.draft
     val selected = uiState.selectedContact
     val pendingDelete = uiState.pendingDeleteContact
+    val pendingDisambiguation = uiState.pendingDisambiguation
 
-    if (pendingDelete != null) {
-        AlertDialog(
-            onDismissRequest = onCancelDelete,
-            containerColor = AlphaObsidianRaised,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("Delete contact?") },
-            text = {
-                Text("Remove ${pendingDelete.displayName} from your device contacts? This cannot be undone.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = { onConfirmDelete(pendingDelete.id) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onCancelDelete) {
-                    Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
-                }
-            },
-        )
+    Box(modifier = Modifier.fillMaxSize()) {
+        when {
+            draft != null -> ContactEditorScreen(
+                draft = draft,
+                onFieldChange = { field, value -> onDraftFieldChange(draft.visit, field, value) },
+                onPhoneKindChange = { onDraftPhoneKindChange(draft.visit, it) },
+                onEmailKindChange = { onDraftEmailKindChange(draft.visit, it) },
+                onToggleFavorite = { onDraftToggleFavorite(draft.visit) },
+                onClose = { onCloseDraft(draft.visit) },
+                onSave = { onSaveDraft(draft.visit) },
+            )
+            selected != null -> ContactDetailScreen(
+                contact = selected,
+                snackbarHostState = snackbarHostState,
+                onBack = onCloseDetail,
+                onToggleFavorite = { onToggleFavorite(selected.id) },
+                onEdit = { onEditContact(selected.id) },
+                onRequestDelete = { onRequestDelete(selected.id) },
+                onCallNumber = onCallNumber,
+                onMessageNumber = onMessageNumber,
+                onEmailAddress = onEmailAddress,
+                onShareContact = { onShareContact(selected) },
+                onAskAlpha = {
+                    onAskAlpha("Help me with contact ${selected.displayName}")
+                },
+            )
+            else -> ContactsDirectoryScreen(
+                uiState = uiState,
+                snackbarHostState = snackbarHostState,
+                onFilterChange = onFilterChange,
+                onSearchChange = onSearchChange,
+                onSelectContact = onSelectContact,
+                onToggleFavorite = onToggleFavorite,
+                onCallNumber = onCallNumber,
+                onMessageNumber = onMessageNumber,
+                onNewContact = onNewContact,
+                onAskAlpha = { onAskAlpha("Look up a contact in Alpha Contacts") },
+                onRequestPermissions = onRequestPermissions,
+            )
+        }
+
+        if (pendingDisambiguation != null) {
+            AlphaContactDisambiguationSheet(
+                disambiguation = pendingDisambiguation,
+                onSelect = onSelectDisambiguation,
+                onDismiss = onDismissDisambiguation,
+            )
+        }
+
+        if (pendingDelete != null) {
+            AlphaDeleteContactSheet(
+                contact = pendingDelete,
+                onConfirm = { onConfirmDelete(pendingDelete.id) },
+                onDismiss = onCancelDelete,
+            )
+        }
     }
+}
 
-    when {
-        draft != null -> ContactEditorScreen(
-            draft = draft,
-            onFieldChange = { field, value -> onDraftFieldChange(draft.visit, field, value) },
-            onPhoneKindChange = { onDraftPhoneKindChange(draft.visit, it) },
-            onEmailKindChange = { onDraftEmailKindChange(draft.visit, it) },
-            onToggleFavorite = { onDraftToggleFavorite(draft.visit) },
-            onClose = { onCloseDraft(draft.visit) },
-            onSave = { onSaveDraft(draft.visit) },
-        )
-        selected != null -> ContactDetailScreen(
-            contact = selected,
-            snackbarHostState = snackbarHostState,
-            onBack = onCloseDetail,
-            onToggleFavorite = { onToggleFavorite(selected.id) },
-            onEdit = { onEditContact(selected.id) },
-            onRequestDelete = { onRequestDelete(selected.id) },
-            onCallNumber = onCallNumber,
-            onMessageNumber = onMessageNumber,
-            onEmailAddress = onEmailAddress,
-            onShareContact = { onShareContact(selected) },
-            onAskAlpha = {
-                onAskAlpha("Help me with contact ${selected.displayName}")
-            },
-        )
-        else -> ContactsDirectoryScreen(
-            uiState = uiState,
-            snackbarHostState = snackbarHostState,
-            onFilterChange = onFilterChange,
-            onSearchChange = onSearchChange,
-            onSelectContact = onSelectContact,
-            onToggleFavorite = onToggleFavorite,
-            onCallNumber = onCallNumber,
-            onMessageNumber = onMessageNumber,
-            onNewContact = onNewContact,
-            onAskAlpha = { onAskAlpha("Look up a contact in Alpha Contacts") },
-            onRequestPermissions = onRequestPermissions,
-        )
+@Composable
+private fun AlphaDeleteContactSheet(
+    contact: ContactRecord,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            color = AlphaObsidianCard,
+            border = BorderStroke(1.dp, AlphaHairline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(AlphaHairline),
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+                AlphaInkMonogram(
+                    name = contact.displayName,
+                    size = 56.dp,
+                    highlighted = false,
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Delete contact?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Remove ${contact.displayName} from your device contacts? This cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, AlphaHairline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                    ) {
+                        Text(CANCEL_DRAFT_LABEL, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Button(
+                        onClick = onConfirm,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                    ) {
+                        Text("Delete")
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlphaContactDisambiguationSheet(
+    disambiguation: PendingContactDisambiguation,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            color = AlphaObsidianCard,
+            border = BorderStroke(1.dp, AlphaHairline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(AlphaHairline),
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Choose contact",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${disambiguation.choices.size} contacts match \"${disambiguation.query}\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(
+                        items = disambiguation.choices,
+                        key = { "${it.contact.id}|${it.phone?.number.orEmpty()}" },
+                    ) { choice ->
+                        Surface(
+                            onClick = { onSelect(choice.contact.id) },
+                            shape = RoundedCornerShape(16.dp),
+                            color = AlphaObsidianRaised,
+                            border = BorderStroke(1.dp, AlphaHairline),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AlphaInkMonogram(
+                                    name = choice.contact.displayName,
+                                    size = 42.dp,
+                                    highlighted = choice.contact.isFavorite,
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = choice.contact.displayName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val detail = choice.phone?.let { "${it.number} | ${it.label}" }
+                                        ?: choice.contact.subtitle
+                                    Text(
+                                        text = detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = AlphaAccentInk,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, AlphaHairline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Text(CANCEL_DRAFT_LABEL, color = MaterialTheme.colorScheme.onSurface)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
     }
 }
 

@@ -200,24 +200,34 @@ export class SignalCoordinator {
     return this.backend.disconnect(options, signal);
   }
 
-  /** Resolve a chat by exact ID, ACI, normalized phone number, or case-insensitive title. */
+  /** Resolve a chat by exact ID, ACI, normalized phone number, exact/word-token title, or substring title. */
   async resolveChat(query: string, signal?: AbortSignal): Promise<ResolvedSignalChat> {
     const trimmed = query.trim();
     if (trimmed === "") return { kind: "none" };
     const chats = await this.backend.listChats({ limit: SIGNAL_MAX_READ_LIMIT }, signal);
-    const lower = trimmed.toLowerCase();
+    const lower = trimmed.normalize("NFKC").toLowerCase();
     const phone = normalizePhone(trimmed);
 
     const exact = chats.filter((chat) =>
       chat.id === trimmed
       || (chat.aci !== null && chat.aci.toLowerCase() === lower)
       || (phone !== "" && chat.number !== null && normalizePhone(chat.number) === phone)
-      || chat.title.toLowerCase() === lower,
+      || chat.title.normalize("NFKC").toLowerCase() === lower,
     );
     if (exact.length === 1) return { kind: "found", chat: exact[0] };
     if (exact.length > 1) return { kind: "several", titles: exact.slice(0, 5).map((chat) => chat.title) };
 
-    const partial = chats.filter((chat) => chat.title.toLowerCase().includes(lower));
+    const queryTokens = lower.match(/[\p{L}\p{N}]+/gu) ?? [];
+    if (queryTokens.length > 0) {
+      const wordMatched = chats.filter((chat) => {
+        const titleTokens = chat.title.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+        return queryTokens.every((qt) => titleTokens.some((tt) => tt === qt));
+      });
+      if (wordMatched.length === 1) return { kind: "found", chat: wordMatched[0] };
+      if (wordMatched.length > 1) return { kind: "several", titles: wordMatched.slice(0, 5).map((chat) => chat.title) };
+    }
+
+    const partial = chats.filter((chat) => chat.title.normalize("NFKC").toLowerCase().includes(lower));
     if (partial.length === 1) return { kind: "found", chat: partial[0] };
     if (partial.length > 1) return { kind: "several", titles: partial.slice(0, 5).map((chat) => chat.title) };
     return { kind: "none" };
