@@ -1,6 +1,7 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentDirectories;
@@ -342,6 +343,10 @@ public final class AlphaLocalAgentRunner {
         if (entry.getKey() != null && entry.getValue() != null) {
           procEnv.put(entry.getKey(), entry.getValue());
         }
+      }
+      if (!procEnv.containsKey(AlphaSignalBridge.ENV_BRIDGE_URL)
+          || !procEnv.containsKey(AlphaSignalBridge.ENV_BRIDGE_TOKEN)) {
+        AlphaSignalBridge.injectEnvironment(appContext, procEnv);
       }
       builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
 
