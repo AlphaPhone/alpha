@@ -252,7 +252,7 @@ it('Let Alpha read my favourites, then favourite the photo it proposed once I co
 });
 
 it('Use a photo in Messages from its still-open viewer (spec/app/photos/viewer.md, "Use in Messages offers the exact readable original of a permitted photo"; spec/app/messages/index.md, "A picture from Files is offered in a new recipient picker and can join only its chosen empty draft")', async () => {
-  const world = { ...scene(), phone: true, image: false };
+  const world = { ...scene(), phone: true, image: true };
   world.photos.access = { scope: "full", images: "full", videos: "denied" };
   const source = world.photos.rows[0];
   if (!source) throw new Error("No fixture picture");
@@ -273,16 +273,20 @@ it('Use a photo in Messages from its still-open viewer (spec/app/photos/viewer.m
     await press(source.name);
     await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded");
   };
+  const setProvisioned = async (admitted: boolean) => {
+    world.image = admitted;
+    await drawn(() => window.dispatchEvent(new Event("alpha-image-provisioning")));
+    await until(alpha, alpha.runtime, Shell, (shell) => shell.image === admitted);
+  };
   await openPicture();
+  await setProvisioned(false);
   await openPhotoMenu();
   const menu = document.querySelector<HTMLElement>("[role=menu]");
   if (!menu) throw new Error("The viewer action menu did not open");
   expect(menu.textContent).toContain("Email");
   expect(menu.textContent).not.toContain("Use in Messages");
   await drawn(() => menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  world.image = true;
-  await drawn(() => window.dispatchEvent(new Event("alpha-image-provisioning")));
-  await until(alpha, alpha.runtime, Shell, (shell) => shell.image);
+  await setProvisioned(true);
   await photoAction("Use in Messages");
   await started.promise;
   await press("Back from photo");
