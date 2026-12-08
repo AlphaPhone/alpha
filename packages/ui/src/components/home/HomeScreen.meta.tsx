@@ -30,8 +30,9 @@ export const meta: ComponentMeta<HomeScreenProps> = {
       await expect(onOpenTile.mock.calls).toEqual([["Settings"]]);
     },
     "Add to Home": async () => {
-      const sheet = await screen.findByRole("dialog", { name: "Add to Home" });
-      await expect(within(sheet).getAllByRole("button").map((row) => row.textContent)).toEqual(["Notes", "Files", "Workflows"]);
+      const sheet = within(await screen.findByRole("dialog", { name: "Add to Home" }));
+      const names = ["Close Add to Home", "Notes", "Files", "Workflows"];
+      await expect(sheet.getAllByRole("button")).toEqual(names.map((name) => sheet.getByRole("button", { name })));
     },
     "Assistant only": ({ canvasElement }: { canvasElement: HTMLElement }) =>
       expect([within(canvasElement).queryAllByRole("button"), within(canvasElement).queryByRole("region")]).toEqual([[], null]),
