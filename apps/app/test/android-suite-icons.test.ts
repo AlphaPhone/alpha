@@ -1,10 +1,13 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { buildSuiteOutputs, loadSuiteRegistry } from "../android/suite/generate-suite.ts";
 
 const ANDROID_DIR = join(import.meta.dirname, "../android");
 const REGISTRY_PATH = join(ANDROID_DIR, "suite/apps.json");
+const requireFromTest = createRequire(import.meta.url);
 
 const FORBIDDEN_LEGACY_HEXES = [
   "#0A0A0E",
@@ -28,6 +31,153 @@ const FORBIDDEN_LEGACY_HEXES = [
   "#F4F7FF",
 ];
 
+const ALLOWED_COOL_ACCENTS = new Set([
+  "#8A93FF",
+  "#22C55E",
+  "#38BDF8",
+  "#6366F1",
+  "#A78BFA",
+  "#2DD4BF",
+  "#F59E0B",
+  "#FB7185",
+]);
+
+interface LucideAppBinding {
+  readonly id: string;
+  readonly lucide: string;
+  readonly accent: string;
+  readonly nativeDir: string;
+  readonly prefix: string;
+  readonly inThinSuite: boolean;
+}
+
+const LUCIDE_APP_BINDINGS: readonly LucideAppBinding[] = [
+  { id: "phone", lucide: "phone-call", accent: "#22C55E", nativeDir: "alpha-apps/phone", prefix: "ic_launcher", inThinSuite: true },
+  { id: "messages", lucide: "message-square-text", accent: "#8A93FF", nativeDir: "alpha-apps/messages", prefix: "ic_launcher", inThinSuite: true },
+  { id: "notes", lucide: "sticky-note", accent: "#F59E0B", nativeDir: "alpha-apps/notes", prefix: "ic_launcher", inThinSuite: true },
+  { id: "camera", lucide: "camera", accent: "#F59E0B", nativeDir: "alpha-apps/camera", prefix: "ic_launcher", inThinSuite: true },
+  { id: "photos", lucide: "image", accent: "#FB7185", nativeDir: "alpha-apps/photos", prefix: "ic_launcher", inThinSuite: true },
+  { id: "files", lucide: "folder-closed", accent: "#8A93FF", nativeDir: "alpha-apps/files", prefix: "ic_launcher", inThinSuite: true },
+  { id: "reminders", lucide: "list-checks", accent: "#F59E0B", nativeDir: "alpha-apps/reminders", prefix: "ic_launcher", inThinSuite: true },
+  { id: "inbox", lucide: "mail", accent: "#8A93FF", nativeDir: "alpha-apps/inbox", prefix: "ic_launcher", inThinSuite: true },
+  { id: "workflows", lucide: "workflow", accent: "#A78BFA", nativeDir: "alpha-apps/workflows", prefix: "ic_launcher", inThinSuite: true },
+  { id: "contacts", lucide: "user-round", accent: "#38BDF8", nativeDir: "alpha-apps/contacts", prefix: "ic_launcher", inThinSuite: true },
+  { id: "calendar", lucide: "calendar", accent: "#FB7185", nativeDir: "alpha-apps/calendar", prefix: "ic_launcher", inThinSuite: true },
+  { id: "clock", lucide: "clock", accent: "#8A93FF", nativeDir: "alpha-apps/clock", prefix: "ic_launcher", inThinSuite: true },
+  { id: "telegram", lucide: "send", accent: "#38BDF8", nativeDir: "alpha-apps/telegram", prefix: "ic_launcher", inThinSuite: true },
+  { id: "slack", lucide: "hash", accent: "#A78BFA", nativeDir: "alpha-apps/slack", prefix: "ic_launcher", inThinSuite: true },
+  { id: "signal", lucide: "message-circle-dashed-check", accent: "#6366F1", nativeDir: "alpha-apps/signal", prefix: "ic_launcher", inThinSuite: false },
+  { id: "browser", lucide: "globe", accent: "#6366F1", nativeDir: "alpha-apps/browser", prefix: "ic_launcher", inThinSuite: true },
+  { id: "maps", lucide: "map-pin", accent: "#22C55E", nativeDir: "alpha-apps/maps", prefix: "ic_launcher", inThinSuite: true },
+  { id: "wallet", lucide: "wallet", accent: "#2DD4BF", nativeDir: "alpha-apps/wallet", prefix: "ic_launcher", inThinSuite: true },
+  { id: "settings", lucide: "settings", accent: "#8A93FF", nativeDir: "alpha-os-settings", prefix: "ic_alpha_adaptive", inThinSuite: true },
+];
+
+type LucideNodeTuple = readonly [string, Readonly<Record<string, string | number>>];
+
+function fmtCoord(value: number): string {
+  return Number(value.toFixed(4)).toString();
+}
+
+function normalizeSvgArcFlags(d: string): string {
+  const numRe = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/;
+  let index = 0;
+  let result = "";
+
+  const skipWs = () => {
+    while (index < d.length && /[\s,]/.test(d[index] ?? "")) index += 1;
+  };
+  const readNum = () => {
+    skipWs();
+    const match = numRe.exec(d.slice(index));
+    expect(match?.[0], `numeric token at ${index} in ${d}`).toBeDefined();
+    const token = match?.[0] ?? "";
+    index += token.length;
+    return token;
+  };
+  const readFlag = () => {
+    skipWs();
+    const flag = d[index] ?? "";
+    expect(["0", "1"]).toContain(flag);
+    index += 1;
+    return flag;
+  };
+
+  while (index < d.length) {
+    skipWs();
+    if (index >= d.length) break;
+    const ch = d[index] ?? "";
+    if (/[A-Za-z]/.test(ch)) {
+      index += 1;
+      if (ch === "a" || ch === "A") {
+        let first = true;
+        while (true) {
+          skipWs();
+          if (index >= d.length || /[A-Za-z]/.test(d[index] ?? "")) break;
+          const rx = readNum();
+          const ry = readNum();
+          const rot = readNum();
+          const la = readFlag();
+          const sw = readFlag();
+          const x = readNum();
+          const y = readNum();
+          result += `${first ? ch : " "}${rx} ${ry} ${rot} ${la} ${sw} ${x} ${y}`;
+          first = false;
+        }
+      } else {
+        result += ch;
+        while (index < d.length && !/[A-Za-z]/.test(d[index] ?? "")) {
+          result += d[index] ?? "";
+          index += 1;
+        }
+      }
+    } else {
+      result += ch;
+      index += 1;
+    }
+  }
+  return result.trim();
+}
+
+function lucideNodeToPathData(tag: string, attrs: Readonly<Record<string, string | number>>): string {
+  if (tag === "path") return normalizeSvgArcFlags(String(attrs.d ?? ""));
+  if (tag === "circle") {
+    const cx = Number(attrs.cx);
+    const cy = Number(attrs.cy);
+    const r = Number(attrs.r);
+    return `M${fmtCoord(cx)},${fmtCoord(cy - r)} A${fmtCoord(r)},${fmtCoord(r)} 0 1,1 ${fmtCoord(cx)},${fmtCoord(cy + r)} A${fmtCoord(r)},${fmtCoord(r)} 0 1,1 ${fmtCoord(cx)},${fmtCoord(cy - r)} Z`;
+  }
+  if (tag === "rect") {
+    const x = Number(attrs.x ?? 0);
+    const y = Number(attrs.y ?? 0);
+    const w = Number(attrs.width);
+    const h = Number(attrs.height);
+    const rx = Number(attrs.rx ?? attrs.ry ?? 0);
+    const ry = Number(attrs.ry ?? attrs.rx ?? 0);
+    if (rx === 0 && ry === 0) {
+      return `M${fmtCoord(x)},${fmtCoord(y)} H${fmtCoord(x + w)} V${fmtCoord(y + h)} H${fmtCoord(x)} Z`;
+    }
+    return `M${fmtCoord(x + rx)},${fmtCoord(y)} H${fmtCoord(x + w - rx)} A${fmtCoord(rx)},${fmtCoord(ry)} 0 0 1 ${fmtCoord(x + w)},${fmtCoord(y + ry)} V${fmtCoord(y + h - ry)} A${fmtCoord(rx)},${fmtCoord(ry)} 0 0 1 ${fmtCoord(x + w - rx)},${fmtCoord(y + h)} H${fmtCoord(x + rx)} A${fmtCoord(rx)},${fmtCoord(ry)} 0 0 1 ${fmtCoord(x)},${fmtCoord(y + h - ry)} V${fmtCoord(y + ry)} A${fmtCoord(rx)},${fmtCoord(ry)} 0 0 1 ${fmtCoord(x + rx)},${fmtCoord(y)} Z`;
+  }
+  if (tag === "line") {
+    return `M${fmtCoord(Number(attrs.x1))},${fmtCoord(Number(attrs.y1))} L${fmtCoord(Number(attrs.x2))},${fmtCoord(Number(attrs.y2))}`;
+  }
+  throw new Error(`Unsupported Lucide SVG element: ${tag}`);
+}
+
+async function loadOfficialLucidePaths(iconName: string): Promise<string[]> {
+  const pkgDir = dirname(requireFromTest.resolve("lucide-react/package.json"));
+  const iconUrl = pathToFileURL(join(pkgDir, "dist/esm/icons", `${iconName}.mjs`)).href;
+  const mod = (await import(iconUrl)) as { readonly __iconData?: { readonly node?: readonly LucideNodeTuple[] } };
+  const nodes = mod.__iconData?.node ?? [];
+  expect(nodes.length, `lucide-react icon ${iconName} must have SVG nodes`).toBeGreaterThan(0);
+  return nodes.map(([tag, attrs]) => lucideNodeToPathData(tag, attrs));
+}
+
+function extractXmlPathData(xml: string): string[] {
+  return [...xml.matchAll(/android:pathData="([^"]+)"/g)].map((match) => match[1] ?? "");
+}
+
 function extractCanonicalStarburstPath(): string {
   const xml = readFileSync(join(ANDROID_DIR, "app/src/main/res/drawable-v26/app_icon_foreground.xml"), "utf8");
   const match = /android:pathData="(M0 9\.59625[^"]+)"/.exec(xml);
@@ -45,7 +195,7 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
     const thinApps = registry.apps.filter((app) => app.surface === "app");
     expect(thinApps.length).toBe(18);
 
-    const allowedAccents = new Set(["#8A93FF", "#22C55E", "#F59E0B"]);
+    const thinAllowedAccents = new Set(["#8A93FF", "#22C55E", "#F59E0B"]);
 
     for (const app of thinApps) {
       for (const mipmap of ["ic_launcher.xml", "ic_launcher_round.xml"]) {
@@ -87,7 +237,7 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
         .filter((color): color is string => color !== undefined && color !== "#FFFFFF");
       expect(accentMatches.length, `${app.id} foreground accent`).toBeGreaterThan(0);
       for (const accent of accentMatches) {
-        expect(allowedAccents.has(accent), `${app.id} unexpected accent ${accent}`).toBe(true);
+        expect(thinAllowedAccents.has(accent), `${app.id} unexpected accent ${accent}`).toBe(true);
       }
 
       const mono = byPath.get(`flavors/${app.id}/res/drawable/ic_launcher_monochrome.xml`) ?? "";
@@ -102,7 +252,7 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
     }
   });
 
-  it("verifies all checked-in core and native Android adaptive icons conform to Alpha Obsidian and monochrome specs", () => {
+  it("verifies all checked-in core and pure-native Android adaptive icons conform to Alpha Obsidian and monochrome specs", () => {
     const nativeTargets = [
       {
         name: "core",
@@ -118,16 +268,6 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
           "alpha-native/native-ui/src/main/res/drawable/ic_alpha_adaptive_foreground.xml",
         ],
         monochrome: "alpha-native/native-ui/src/main/res/drawable/ic_alpha_adaptive_foreground.xml",
-      },
-      {
-        name: "os_settings",
-        adaptive: "alpha-native/alpha-os-settings/src/main/res/drawable/ic_alpha_adaptive_icon.xml",
-        layers: [
-          "alpha-native/alpha-os-settings/src/main/res/drawable/ic_alpha_adaptive_background.xml",
-          "alpha-native/alpha-os-settings/src/main/res/drawable/ic_alpha_adaptive_foreground.xml",
-          "alpha-native/alpha-os-settings/src/main/res/drawable/ic_alpha_adaptive_monochrome.xml",
-        ],
-        monochrome: "alpha-native/alpha-os-settings/src/main/res/drawable/ic_alpha_adaptive_monochrome.xml",
       },
       {
         name: "os_overlay",
@@ -149,36 +289,18 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
         ],
         monochrome: "alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_launcher_monochrome.xml",
       },
-      {
-        name: "native_phone",
-        adaptive: "alpha-native/alpha-apps/phone/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+      ...LUCIDE_APP_BINDINGS.map((binding) => ({
+        name: binding.id === "settings" ? "os_settings" : `native_${binding.id}`,
+        adaptive: binding.id === "settings"
+          ? "alpha-native/alpha-os-settings/src/main/res/drawable/ic_alpha_adaptive_icon.xml"
+          : `alpha-native/${binding.nativeDir}/src/main/res/mipmap-anydpi-v26/ic_launcher.xml`,
         layers: [
-          "alpha-native/alpha-apps/phone/src/main/res/drawable/ic_launcher_background.xml",
-          "alpha-native/alpha-apps/phone/src/main/res/drawable/ic_launcher_foreground.xml",
-          "alpha-native/alpha-apps/phone/src/main/res/drawable/ic_launcher_monochrome.xml",
+          `alpha-native/${binding.nativeDir}/src/main/res/drawable/${binding.prefix}_background.xml`,
+          `alpha-native/${binding.nativeDir}/src/main/res/drawable/${binding.prefix}_foreground.xml`,
+          `alpha-native/${binding.nativeDir}/src/main/res/drawable/${binding.prefix}_monochrome.xml`,
         ],
-        monochrome: "alpha-native/alpha-apps/phone/src/main/res/drawable/ic_launcher_monochrome.xml",
-      },
-      {
-        name: "native_messages",
-        adaptive: "alpha-native/alpha-apps/messages/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
-        layers: [
-          "alpha-native/alpha-apps/messages/src/main/res/drawable/ic_launcher_background.xml",
-          "alpha-native/alpha-apps/messages/src/main/res/drawable/ic_launcher_foreground.xml",
-          "alpha-native/alpha-apps/messages/src/main/res/drawable/ic_launcher_monochrome.xml",
-        ],
-        monochrome: "alpha-native/alpha-apps/messages/src/main/res/drawable/ic_launcher_monochrome.xml",
-      },
-      {
-        name: "native_notes",
-        adaptive: "alpha-native/alpha-apps/notes/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
-        layers: [
-          "alpha-native/alpha-apps/notes/src/main/res/drawable/ic_launcher_background.xml",
-          "alpha-native/alpha-apps/notes/src/main/res/drawable/ic_launcher_foreground.xml",
-          "alpha-native/alpha-apps/notes/src/main/res/drawable/ic_launcher_monochrome.xml",
-        ],
-        monochrome: "alpha-native/alpha-apps/notes/src/main/res/drawable/ic_launcher_monochrome.xml",
-      },
+        monochrome: `alpha-native/${binding.nativeDir}/src/main/res/drawable/${binding.prefix}_monochrome.xml`,
+      })),
     ];
 
     for (const target of nativeTargets) {
@@ -204,6 +326,30 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
           expect(["#00000000", "#FFFFFFFF"]).toContain(color);
         }
       }
+    }
+  });
+
+  it("matches official lucide-react icon paths verbatim across all 19 non-starburst pure-native apps with cool obsidian colorways", async () => {
+    for (const binding of LUCIDE_APP_BINDINGS) {
+      expect(ALLOWED_COOL_ACCENTS.has(binding.accent), `${binding.id} accent in cool palette`).toBe(true);
+      const officialSorted = (await loadOfficialLucidePaths(binding.lucide)).toSorted();
+      const bgPath = join(ANDROID_DIR, `alpha-native/${binding.nativeDir}/src/main/res/drawable/${binding.prefix}_background.xml`);
+      const fgPath = join(ANDROID_DIR, `alpha-native/${binding.nativeDir}/src/main/res/drawable/${binding.prefix}_foreground.xml`);
+      const monoPath = join(ANDROID_DIR, `alpha-native/${binding.nativeDir}/src/main/res/drawable/${binding.prefix}_monochrome.xml`);
+
+      const bgXml = readFileSync(bgPath, "utf8");
+      expect(bgXml, `${binding.id} obsidian radial start`).toContain('android:startColor="#151519"');
+      expect(bgXml, `${binding.id} obsidian radial end`).toContain('android:endColor="#09090B"');
+      expect(bgXml, `${binding.id} radial gradient`).toContain('android:type="radial"');
+
+      const fgXml = readFileSync(fgPath, "utf8");
+      expect(fgXml, `${binding.id} safe-zone transform`).toContain('android:translateX="30" android:translateY="30" android:scaleX="2.0" android:scaleY="2.0"');
+      expect(fgXml, `${binding.id} primary stroke`).toContain('android:strokeColor="#FFFFFF"');
+      expect(fgXml, `${binding.id} colorway accent`).toContain(`android:strokeColor="${binding.accent}"`);
+      expect(extractXmlPathData(fgXml).toSorted(), `${binding.id} native foreground vs lucide ${binding.lucide}`).toEqual(officialSorted);
+
+      const monoXml = readFileSync(monoPath, "utf8");
+      expect(extractXmlPathData(monoXml).toSorted(), `${binding.id} native monochrome vs lucide ${binding.lucide}`).toEqual(officialSorted);
     }
   });
 
