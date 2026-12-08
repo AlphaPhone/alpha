@@ -173,6 +173,7 @@ export interface LensFacts {
   readonly flash: boolean
   readonly flashSetting?: Flash
   readonly aspects: ReadonlyArray<Aspect>
+  readonly alternate: "Available" | "Unavailable" | "Unknown"
 }
 export interface CameraMedia {
   readonly path: string
@@ -241,13 +242,17 @@ function frameDimensions(size: CameraPreviewResult["captureSize"]): { width?: nu
   return { width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)) }
 }
 
-function lensFacts(bound: CameraPreviewResult, devices: ReadonlyArray<CameraDevice>): LensFacts {
+function lensFacts(bound: CameraPreviewResult, lens: Lens, devices: ReadonlyArray<CameraDevice>): LensFacts {
+  const device = devices.find((item) => item.deviceId === bound.deviceId)
+  const other = lens === "Front" ? "back" : "front"
   return {
     minimum: Math.round(bound.minZoom * 10),
     maximum: Math.round(bound.maxZoom * 10),
     flash: bound.hasFlash,
     flashSetting: bound.flash,
-    aspects: devices.find((item) => item.deviceId === bound.deviceId)?.supportedCaptureAspectRatios ?? [],
+    aspects: device?.supportedCaptureAspectRatios ?? [],
+    alternate: device?.direction !== directionOf(lens) ? "Unknown"
+      : devices.some((item) => item.direction === other) ? "Available" : "Unavailable",
   }
 }
 
@@ -330,7 +335,7 @@ export const phoneCamera = Layer.effect(CameraPort, effect {
       recordingTicket = 0
       captureSize = bound?.captureSize
       if (bound === undefined) return undefined
-      const facts = lensFacts(bound, lenses)
+      const facts = lensFacts(bound, lens, lenses)
       appliedZoom = Math.round(bound.zoom * 10)
       if (zoom !== appliedZoom && zoom >= facts.minimum && zoom <= facts.maximum) try writeZoom(zoom)
       return facts
@@ -475,7 +480,7 @@ export const browserCamera = Layer.effect(CameraPort, effect {
       if (!played) { release(stream); opened = undefined; owner = 0; bound(); return undefined }
       track.onended = () => { PubSub.publishUnsafe(signals, { ticket, kind: "preview-lost" }) }
       const flash = mirror ? false : (Effect.try(() => hasTorch(track)) catch () => false)
-      return { ...browserZoom, maximum: mirror ? browserZoom.minimum : browserZoom.maximum, flash, aspects: [] }
+      return { ...browserZoom, maximum: mirror ? browserZoom.minimum : browserZoom.maximum, flash, aspects: [], alternate: "Unknown" }
     }),
     stop: (ticket: number) => Semaphore.withPermit(turn, sync(() => {
       latest = Math.max(latest, ticket)

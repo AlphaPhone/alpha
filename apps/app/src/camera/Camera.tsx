@@ -374,7 +374,8 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const thinViewfinder = active && !overlayShown && !inProgress;
   const thinModes = thinViewfinder && allows(state.mic);
   const thinLight = thinViewfinder && native && lens?.flash === true;
-  const flip = { type: "flip" } satisfies Event;
+  const alternate = !port.nativePreview || lens?.alternate === "Available";
+  const flip = { type: "flip", alternate } satisfies Event;
   const nextLens = state.lens === "Back" ? "Front" : "Back";
   const canFlip = can(flip);
   const thinLens = thinViewfinder && native && canFlip;
@@ -451,9 +452,12 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         )}
         {!inProgress && (
           <button
-            type="button" className={headerButton} aria-label={flipLabels[state.lens]}
+            type="button" className={cn(headerButton, !alternate && "hidden")} hidden={!alternate} aria-label={flipLabels[state.lens]}
             data-alpha-camera-setting={nextLens} data-alpha-thin-control={thinLens ? "" : undefined}
-            ref={thinLens ? bindSetting(nextLens) : undefined} disabled={!canFlip} onClick={() => fire(flip)}
+            ref={thinLens ? bindSetting(nextLens) : undefined} disabled={!canFlip} onClick={() => {
+              if (canFlip) void runtime.runPromiseExit(Effect.flatMap(CameraMachine, (machine) =>
+                machine.send(flip, From.owner, samePreview)));
+            }}
           >
             <SwitchCamera className="size-5.5" aria-hidden />
           </button>

@@ -541,6 +541,8 @@ export effect function cameraScreenPress(setting: string, press: () => boolean, 
       Camera.free(after) && after.agent.stage !== "Asked" && (try cameraInFront())
   }
   if (setting === "Front" || setting === "Back") {
+    const alternate = !port.nativePreview || (try assets.lens(preview))?.alternate === "Available"
+    if (before.lens === setting || !Camera.canFlip(before, alternate, "Owner")) return false
     if (!(try sync(press))) return false
     const settled = timeout(Stream.runHead(Stream.filter(machine.changes, (state) =>
       state.visit !== visit || !state.showing || (state.preview > preview && state.phase !== "Starting"))), "5 seconds") catch () => Option.none()
