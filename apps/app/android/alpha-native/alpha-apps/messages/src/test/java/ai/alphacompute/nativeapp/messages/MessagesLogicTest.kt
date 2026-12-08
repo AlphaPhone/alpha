@@ -495,14 +495,14 @@ class MessagesLogicTest {
         assertEquals("", store.uiState.value.composerText)
         smsReply.show("")
         val stale = requireNotNull(offer())
-        val draft = "A local SMS draft"
+        val smsDraft = "A local SMS draft"
         val interrupted = async(start = CoroutineStart.UNDISPATCHED) {
-            actions.perform(assistant, frame(), stale.id("Text message"), ScreenInput.Fill(draft))
+            actions.perform(assistant, frame(), stale.id("Text message"), ScreenInput.Fill(smsDraft))
         }
-        assertEquals(draft, store.uiState.value.composerText)
+        assertEquals(smsDraft, store.uiState.value.composerText)
         store.updateComposer("Owner changed the reply")
-        store.updateComposer(draft)
-        smsReply.show(draft)
+        store.updateComposer(smsDraft)
+        smsReply.show(smsDraft)
         assertNull(interrupted.await())
         val fresh = requireNotNull(offer())
         val finalText = "A drawn SMS reply"
