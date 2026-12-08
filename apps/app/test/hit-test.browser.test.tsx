@@ -482,7 +482,14 @@ describe("Browser hit-test", () => {
     await expect.element(alarm).not.toBeInTheDocument();
     expect(countClockSheets({ document })).toBe(0);
     const row = page.getByRole("button", { name: /^Edit alarm .*Saved walk$/u });
-    await row.click();
+    const openSavedAlarm = async () => {
+      const minimize = page.getByRole("region", { name: "Ask Alpha", exact: true })
+        .getByRole("button", { name: "Minimize chat", exact: true });
+      if (minimize.query() !== null) await minimize.click({ timeout: 4_000 });
+      await expect.element(minimize).not.toBeInTheDocument();
+      await row.click({ timeout: 4_000 });
+    };
+    await openSavedAlarm();
     const savedDraft = page.getByRole("dialog", { name: "Edit alarm", exact: true });
     const savedLabel = savedDraft.getByRole("textbox", { name: "Alarm label", exact: true });
     const savedDock = savedDraft.getByRole("region", { name: "Ask Alpha", exact: true });
@@ -514,7 +521,7 @@ describe("Browser hit-test", () => {
     await approveDiscard.click();
     await deviceReceipts(alpha, approved).toEqual([expect.objectContaining({ outcome: "applied", operationId: "approve-alarm-discard" }) as unknown]);
     await expect.element(savedDraft).not.toBeInTheDocument();
-    await row.click();
+    await openSavedAlarm();
     await expect.element(savedLabel).toHaveValue(saved.label);
     await savedDraft.getByRole("button", { name: "Increase minute", exact: true }).click();
     const savedMinute = savedDraft.getByLabelText("Selected minute", { exact: true });
@@ -534,7 +541,7 @@ describe("Browser hit-test", () => {
     await approveDiscard.click();
     await deviceReceipts(alpha, reviewedSave).toEqual([expect.objectContaining({ outcome: "applied", operationId: "approve-alarm-save" }) as unknown]);
     await expect.element(savedDraft).not.toBeInTheDocument();
-    await row.click();
+    await openSavedAlarm();
     await expect.element(savedMinute).toHaveTextContent("16");
     await expect.element(savedLabel).toHaveValue(saved.label);
     await savedDraft.getByRole("button", { name: "Cancel", exact: true }).click();
