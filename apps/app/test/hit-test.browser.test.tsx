@@ -262,7 +262,8 @@ describe("Browser hit-test", () => {
     const review = textReview(world.notes.owner, "open-last-camera-capture", { type: "screen_press", label });
     world.telephony.textReview = review;
     world.ask.metadata = [];
-    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Camera", "view:Photos"));
+    const launcher = await open(world, only("home", "assistant", "notice", "view:Camera", "view:Photos"));
+    const { alpha } = launcher;
     const cameraRuntime = camera.runtime(alpha);
     const asking = assistant.runtime(alpha);
     await coverLifted(alpha);
@@ -331,6 +332,29 @@ describe("Browser hit-test", () => {
     await back.click();
     await expect.element(page.getByRole("button", { name: label, exact: true })).toBeVisible();
     expect(world.photos.promptCount).toBe(0);
+
+    await launcher.close();
+    const recentId = kind === "photo" ? "m:external_primary:i:1" : "m:external_primary:v:1";
+    const recent = world.photos.rows.find(({ id }) => id === recentId);
+    if (recent === undefined) throw new Error("Camera did not keep its capture in the native library");
+    delete recent.path;
+    delete world.photos.readGate;
+    const cameraLibrary = kind === "photo" ? "full" : "denied";
+    world.photos.access = { scope: cameraLibrary, images: cameraLibrary, videos: cameraLibrary };
+    const standalone = await openOver(fakeWorld(world), only("view:Camera", "notice"), { world, surface: { mode: "app", view: "Camera" } });
+    await expect.element(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
+    const last = () => thinOffer()?.controls.find((control) => control.label === label);
+    await expect.poll(last).toMatchObject({ role: "button", label, id: expect.any(String) as unknown });
+    const snapshot = thinOffer();
+    const handle = snapshot?.controls.find((control) => control.label === label)?.id;
+    const bridge = thinBridge();
+    if (!bridge || handle === undefined) throw new Error("Standalone Camera did not offer the retained capture");
+    const libraryId = kind === "photo" ? recentId : "v:1";
+    expect(JSON.stringify(snapshot)).not.toContain(libraryId);
+    expect(bridge.prepareCameraCapture(handle)).toEqual({ kind, path: "", libraryId });
+    expect(bridge.cameraCaptureCurrent(handle)).toBe(true);
+    await standalone.close();
+    expect(bridge.cameraCaptureCurrent(handle)).toBe(false);
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/shell/layers.md, "Pressing Ask Alpha inside the top layer keeps it open, and pressing the separate dock closes a top layer that leaves Ask Alpha usable"

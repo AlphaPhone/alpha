@@ -9,7 +9,7 @@ import { useMachine } from "../../gen/app__camera.react.ts";
 import type { Clock as Reading, Film } from "../../gen/app__camera__recording.ts";
 import { nearLimit, remaining, timer as elapsedClock } from "../../gen/app__camera__recording.ts";
 import { allows } from "../../gen/kit__permission.ts";
-import { CameraPort, ownedCaptureId, type CameraCaptureDescriptor, type CameraMedia, type LensFacts, type Point } from "../platform/index.vibe";
+import { CameraPort, type CameraMedia, type LensFacts, type Point } from "../platform/index.vibe";
 import { openCameraCapture } from "../platform/contextBridge.vibe";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { shallow, useTimed } from "../runtime/ui.tsx";
@@ -400,9 +400,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const canFlip = can(flip);
   const thinLens = thinViewfinder && native && canFlip;
   const thinZoom = thinViewfinder && native && free(state) && state.lens === "Back" && (lens?.maximum ?? oneTime) > (lens?.minimum ?? oneTime);
-  const captureVideo = last?.mime.startsWith("video/") === true;
-  const capture: CameraCaptureDescriptor | undefined = last && ownedCaptureId(last.path, captureVideo) !== undefined
-    ? { kind: captureVideo ? "video" : "photo", path: last.path, ...(last.libraryId === undefined ? {} : { libraryId: last.libraryId }) } : undefined;
+  const capture = last?.ownedCapture;
   const thinCapture = standalone && native && thinViewfinder && free(state) && can({ type: "openLast" }) && capture !== undefined;
   const bindNativeCapture = thinCapture ? (button: HTMLButtonElement | null) => {
     if (button === null) return undefined;
