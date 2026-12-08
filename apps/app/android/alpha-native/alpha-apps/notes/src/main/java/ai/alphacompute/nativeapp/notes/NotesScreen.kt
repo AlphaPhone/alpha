@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.notes
 
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
@@ -110,6 +111,7 @@ private fun resolveTintColor(
 internal fun NotesScreen(
     uiState: NotesUiState,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onToggleLayoutMode: () -> Unit,
     onOpenNote: (String) -> Unit,
     onCreateNote: () -> Unit,
@@ -144,6 +146,7 @@ internal fun NotesScreen(
         NotesHomeScreen(
             uiState = uiState,
             onSearchChange = onSearchChange,
+            onSearchPillPlaced = onSearchPillPlaced,
             onToggleLayoutMode = onToggleLayoutMode,
             onOpenNote = onOpenNote,
             onToggleChecklistItem = onToggleChecklistItem,
@@ -202,6 +205,7 @@ private fun shareNoteText(context: Context, note: NoteEntry) {
 private fun NotesHomeScreen(
     uiState: NotesUiState,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onToggleLayoutMode: () -> Unit,
     onOpenNote: (String) -> Unit,
     onToggleChecklistItem: (String, String) -> Unit,
@@ -252,6 +256,7 @@ private fun NotesHomeScreen(
                     query = uiState.searchQuery,
                     onQueryChange = onSearchChange,
                     placeholder = NOTES_SEARCH_LABEL,
+                    onPlaced = onSearchPillPlaced,
                     trailingContent = {
                         IconButton(onClick = onToggleLayoutMode) {
                             Icon(

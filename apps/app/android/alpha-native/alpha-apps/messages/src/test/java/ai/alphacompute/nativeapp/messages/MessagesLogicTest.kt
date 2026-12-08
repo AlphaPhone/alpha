@@ -2,8 +2,12 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -162,6 +166,28 @@ class MessagesLogicTest {
         assertTrue(perform(list.id("Search messages"), ScreenInput.Fill("Maya")))
         assertEquals("Maya", store.uiState.value.searchQuery)
         assertFalse(perform(list.id("Start chat"), ScreenInput.Press))
+
+        var searchDrawing = SearchPillDrawing.CLEARABLE
+        val pill = MountedSearchPill({ searchDrawing }) { store.updateSearch("") }
+        mounts.searchPills.placed(pill, true)
+        val beforeReplace = requireNotNull(offer()).id(CLEAR_SEARCH_LABEL)
+        store.updateSearch("New owner filter")
+        assertFalse(perform(beforeReplace, ScreenInput.Press))
+        assertEquals("New owner filter", store.uiState.value.searchQuery)
+        val beforeRemount = requireNotNull(offer()).id(CLEAR_SEARCH_LABEL)
+        val remounted = MountedSearchPill({ searchDrawing }) { store.updateSearch("") }
+        mounts.searchPills.placed(remounted, true)
+        mounts.searchPills.placed(pill, false)
+        assertFalse(perform(beforeRemount, ScreenInput.Press))
+        val clearing = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(requireNotNull(offer()).id(CLEAR_SEARCH_LABEL), ScreenInput.Press)
+        }
+        assertEquals("", store.uiState.value.searchQuery)
+        assertFalse(clearing.isCompleted)
+        searchDrawing = SearchPillDrawing.EMPTY
+        frame()
+        assertTrue(clearing.await())
+        assertTrue(requireNotNull(offer()).targets.none { it.label == CLEAR_SEARCH_LABEL })
 
         val filtered = requireNotNull(offer())
         assertTrue(perform(filtered.id("Start chat"), ScreenInput.Press))

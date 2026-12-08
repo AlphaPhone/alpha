@@ -64,6 +64,10 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     uiState = uiState,
                     mounts = mounts,
                     onSearchChange = store::updateSearch,
+                    onSearchPillPlaced = { pill, visible ->
+                        mounts.searchPills.placed(pill, visible)
+                        currentScreen()
+                    },
                     onOpenThread = store::openThread,
                     onCloseThread = store::closeThread,
                     onComposerChange = store::updateComposer,

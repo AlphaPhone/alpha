@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.phone
 
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -36,6 +38,7 @@ internal data class PhoneScreenAnchors(
     val contactDetailVisit: Long? = null,
     val contactDraftSource: MountedContactDraftSource? = null,
     val contactDraft: DrawnContactDraft? = null,
+    val search: DrawnSearchPill<PhoneUiState>? = null,
 )
 
 class PhoneScreenFrame internal constructor(internal val state: PhoneUiState, internal val anchors: PhoneScreenAnchors)
@@ -44,12 +47,16 @@ internal class PhoneScreenMounts(private val canOpenContactDraft: (PhoneUiState,
     private val placement = MutableStateFlow(PhoneScreenAnchors())
     val drawn: StateFlow<PhoneScreenAnchors> get() = placement
     private var presented: PhoneScreenFrame? = null
+    val searchPills = SearchPillFrames<PhoneUiState>()
 
     fun frame(state: PhoneUiState?): PhoneScreenFrame? {
+        val search = searchPills.capture(state?.takeIf {
+            it.showsPhoneSearch && it.activeCall == null && it.contactDetail == null && it.newContactDraft == null
+        })
         return state?.let { current ->
             val placement = drawn.value
             val source = placement.contactDraftSource?.takeIf { canOpenContactDraft(current, it.source) }
-            val anchors = placement.copy(contactDraftSource = source, contactDraft = placement.contactDraft?.visible())
+            val anchors = placement.copy(contactDraftSource = source, contactDraft = placement.contactDraft?.visible(), search = search)
             presented?.takeIf { it.state === current && it.anchors == anchors } ?: PhoneScreenFrame(current, anchors)
         }.also { presented = it }
     }
@@ -115,6 +122,7 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
                 updateSearch(value)
                 uiState.value.searchQuery == value
             })
+            if (state.searchQuery.isNotEmpty()) frame.anchors.search?.clearButton(uiState, state.copy(searchQuery = ""))?.let(::add)
         }
         for (tab in PhoneTab.entries) {
             add(ScreenControl.Button(tab.label) {

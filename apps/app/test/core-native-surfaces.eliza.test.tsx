@@ -4,7 +4,7 @@ import { elizaOwner, mountCoreScreen, onScreen } from "./eliza/conversation.ts";
 
 const nativeOwner = elizaOwner("core-native-surfaces");
 
-it('Works the native Launcher, Phone Use HUD, Camera and Notes controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+it('Works the native Launcher, Phone Use HUD, Camera, Notes, Phone and Messages controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const mine = nativeOwner();
   const steps = [
     { view: "launcher", layer: "launcher-home-menu", operation: { type: "screen_press", label: "Apps list" } },
@@ -14,10 +14,14 @@ it('Works the native Launcher, Phone Use HUD, Camera and Notes controls (spec/ap
     { view: "phone-use-hud", layer: "phone-use-hud-digest", operation: { type: "screen_press", label: "Phone Use" } },
     { view: "phone-use-hud", layer: "phone-use-hud-phone", operation: { type: "screen_press", label: "Collapse HUD sheet" } },
     { view: "camera", layer: "camera-mode", operation: { type: "screen_press", label: "Switch to front camera" } },
+    { view: "notes", layer: "notes-list", operation: { type: "screen_press", label: "Clear search" } },
     { view: "notes", layer: "notes-list", operation: { type: "screen_press", label: "Open note in position 2" } },
     { view: "notes", layer: "notes-editor", operation: { type: "screen_press", label: "More options" } },
     { view: "notes", layer: "notes-editor-options", operation: { type: "screen_press", label: "Close note options" } },
     { view: "notes", layer: "notes-editor-analysis", operation: { type: "screen_press", label: "Close note analysis" } },
+    { view: "phone", layer: "phone-recents", operation: { type: "screen_press", label: "Clear search" } },
+    { view: "phone", layer: "phone-contacts", operation: { type: "screen_press", label: "Clear search" } },
+    { view: "messages", layer: "messages-list", operation: { type: "screen_press", label: "Clear search" } },
   ] as const;
   let index = 0;
   let lease: string = crypto.randomUUID();

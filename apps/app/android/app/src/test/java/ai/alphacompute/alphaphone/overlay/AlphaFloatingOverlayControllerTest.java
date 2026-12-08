@@ -75,6 +75,32 @@ public final class AlphaFloatingOverlayControllerTest {
         return nativeAction("phone-use-hud", layer, "button", label);
     }
 
+    @Test public void admitsClearSearchOnlyOnNativeSearchLists() {
+        record SearchLists(String view, ComponentName component, List<String> shown, String covered) {}
+        var lists = List.of(
+            new SearchLists("notes", new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity"),
+                List.of("notes-list"), "notes-editor"),
+            new SearchLists("phone", new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity"),
+                List.of("phone-recents", "phone-contacts"), "phone-keypad"),
+            new SearchLists("messages", new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity"),
+                List.of("messages-list"), "messages-thread"));
+        for (var surface : lists) {
+            for (String layer : surface.shown()) {
+                var clear = nativeAction(surface.view(), layer, "button", "Clear search");
+                clear.getExtras().putString("value", "Private query");
+                var offer = AlphaNativeScreen.Offer.parse(surface.component(), List.of(clear), 1);
+                assertNotNull(offer);
+                assertEquals(1, offer.actions().size());
+                assertFalse(offer.summary().contains("Private query"));
+                assertNull(AlphaNativeScreen.Offer.parse(surface.component(), List.of(
+                    nativeAction(surface.view(), layer, "field", "Clear search")), 1));
+                assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(surface.component().getPackageName(), "OtherActivity"), List.of(clear), 1));
+            }
+            assertNull(AlphaNativeScreen.Offer.parse(surface.component(), List.of(
+                nativeAction(surface.view(), surface.covered(), "button", "Clear search")), 1));
+        }
+    }
+
     @Test public void readsNativeNotesCardsAndOnlyCloseFromCoveredLayers() {
         var notes = new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity");
         var sibling = new ComponentName(notes.getPackageName(), "ai.alphacompute.nativeapp.notes.OtherActivity");

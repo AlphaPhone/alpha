@@ -80,6 +80,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 NotesScreen(
                     uiState = uiState,
                     onSearchChange = store::updateSearch,
+                    onSearchPillPlaced = { pill, visible ->
+                        screenFrames.searchPills.placed(pill, visible)
+                        currentScreen()
+                    },
                     onToggleLayoutMode = store::toggleLayoutMode,
                     onOpenNote = store::openNote,
                     onCreateNote = { store.createNote() },

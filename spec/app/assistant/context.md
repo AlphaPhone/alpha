@@ -553,7 +553,12 @@ another origin (a frame of Alpha's own adds only its visible text) or of a
 native surface that provides no app-owned screen description. On the native
 Notes list and editor, the elected Alpha assistant and Notes verify each
 other's app identity and signer. The list offers its search, layout and
-New note controls. Ask Alpha can use **Open note in position 2** for a
+New note controls. Native Notes, Phone Recents and Contacts, and the
+native Messages list offer **Clear search** when the drawn field holds
+text and the clear button is fully visible. The press uses the owner's
+clear handler and confirms after the same field draws empty and the
+button disappears. The offer carries the label and omits the query.
+Ask Alpha can use **Open note in position 2** for a
 saved note with content when its whole card is visible and unobstructed.
 Positions count the entire filtered list, with pinned notes first. Ask
 Alpha confirms the opening when the matching editor draws Back. The

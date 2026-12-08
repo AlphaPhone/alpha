@@ -76,6 +76,7 @@ final class AlphaNativeScreen {
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
     private static final Pattern SAVED_NOTE_OPEN = Pattern.compile("Open note in position [1-9][0-9]{0,8}");
+    private static final Control CLEAR_SEARCH = new Control("button", "Clear search");
 
     private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
         String view() { return PHONE_USE_HUD.equals(activity) ? HUD_VIEW : name.toLowerCase(Locale.ROOT); }
@@ -169,7 +170,7 @@ final class AlphaNativeScreen {
             HUD_DIGEST, Set.of(new Control("button", "Phone Use"), HUD_COLLAPSE))),
         new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
             "Notes", Map.of(
-                "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"),
+                "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"), CLEAR_SEARCH,
                     new Control("button", "Single column view"), new Control("button", "Grid view")),
                 NATIVE_NOTE_OPTIONS, Set.of(new Control("button", "Close note options")),
                 NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis")),
@@ -181,9 +182,9 @@ final class AlphaNativeScreen {
                     new Control("button", "Mist tint"), new Control("button", "Terracotta tint")))),
         new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
-                "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, new Control("button", "Contact"),
+                "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "Contact"),
                     new Control("button", "Save")),
-                "phone-contacts", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, new Control("button", "New contact")),
+                "phone-contacts", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "New contact")),
                 NATIVE_PHONE_KEYPAD, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, new Control("button", "Backspace"),
                     new Control("button", "Add to contacts"),
                     new Control("button", "0"), new Control("button", "1"), new Control("button", "2"),
@@ -195,7 +196,7 @@ final class AlphaNativeScreen {
                 "phone-contact-details", Set.of(new Control("button", "Close contact details")))),
         new App(new ComponentName(NATIVE_MESSAGES, "ai.alphacompute.nativeapp.messages.MessagesActivity"),
             "Messages", Map.of(
-                "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),
+                "messages-list", Set.of(new Control("field", "Search messages"), CLEAR_SEARCH, new Control("button", "Start chat")),
                 NATIVE_NEW_CONVERSATION, Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
                     NEW_MESSAGE_DRAFT, new Control("button", "Cancel")),
                 "messages-thread", Set.of(new Control("button", "Back"), new Control("button", "Attach"),

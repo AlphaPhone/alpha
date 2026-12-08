@@ -70,6 +70,10 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                     uiState = mergedState,
                     onSelectTab = store::selectTab,
                     onSearchChange = store::updateSearch,
+                    onSearchPillPlaced = { pill, visible ->
+                        mounts.searchPills.placed(pill, visible)
+                        currentScreen()
+                    },
                     onToggleExpandRecent = store::toggleExpandedRecent,
                     onEnrichRecent = { entryId ->
                         lifecycleScope.launch { store.enrichRecentInsight(entryId) }

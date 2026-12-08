@@ -4,8 +4,11 @@ import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -228,9 +231,27 @@ class PhoneLogicTest {
         assertEquals("Maya", store.uiState.value.searchQuery)
         assertFalse(perform(returned.id("Contacts"), ScreenInput.Press))
 
+        var searchDrawing = SearchPillDrawing.CLEARABLE
+        val pill = MountedSearchPill({ searchDrawing }) { store.updateSearch("") }
+        mounts.searchPills.placed(pill, true)
+        suspend fun clearDrawnSearch(id: String) {
+            val clearing = async(start = CoroutineStart.UNDISPATCHED) { perform(id, ScreenInput.Press) }
+            assertEquals("", store.uiState.value.searchQuery)
+            assertFalse(clearing.isCompleted)
+            searchDrawing = SearchPillDrawing.EMPTY
+            frame()
+            assertTrue(clearing.await())
+            assertTrue(requireNotNull(offer()).targets.none { it.label == CLEAR_SEARCH_LABEL })
+        }
+        clearDrawnSearch(requireNotNull(offer()).id(CLEAR_SEARCH_LABEL))
+        assertTrue(perform(requireNotNull(offer()).id(search), ScreenInput.Fill("Maya")))
+        searchDrawing = SearchPillDrawing.CLEARABLE
+
         val filtered = requireNotNull(offer())
         assertTrue(perform(filtered.id("Contacts"), ScreenInput.Press))
         assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
+        assertFalse(perform(filtered.id(CLEAR_SEARCH_LABEL), ScreenInput.Press))
+        clearDrawnSearch(requireNotNull(offer()).id(CLEAR_SEARCH_LABEL))
         val contacts = requireNotNull(offer())
         assertEquals("phone-contacts", contacts.layer)
         val contact = store.uiState.value.contacts.first()

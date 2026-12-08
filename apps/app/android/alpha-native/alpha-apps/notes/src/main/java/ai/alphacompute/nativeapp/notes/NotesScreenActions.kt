@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.notes
 
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal const val NOTES_SEARCH_LABEL = "Search your notes"
@@ -42,6 +44,7 @@ class NotesScreenFrame internal constructor(
     internal val state: NotesUiState,
     internal val visible: Set<NotesScreenControl>,
     internal val confirmsControl: suspend (NotesUiState, NotesScreenControl) -> Boolean,
+    internal val search: DrawnSearchPill<NotesUiState>? = null,
 )
 
 internal class NotesScreenFrames(
@@ -49,6 +52,7 @@ internal class NotesScreenFrames(
 ) {
     private var current: NotesScreenFrame? = null
     private val covers = mutableSetOf<NotesScreenCover>()
+    val searchPills = SearchPillFrames<NotesUiState>()
 
     fun coverChanged(cover: NotesScreenCover, mounted: Boolean) {
         if (mounted) covers.add(cover) else covers.remove(cover)
@@ -69,10 +73,11 @@ internal class NotesScreenFrames(
             editor?.menuOpen == true || (editor != null && editor.analysis != NotesAnalysis.Idle) -> null
             else -> editorControls
         }
+        val search = searchPills.capture(state?.takeIf { visible != null && editor == null })
         if (state == null || visible == null) {
             current = null
-        } else if (current?.state !== state || current?.visible != visible) {
-            current = NotesScreenFrame(state, visible, confirmsControl)
+        } else if (current?.state !== state || current?.visible != visible || current?.search !== search) {
+            current = NotesScreenFrame(state, visible, confirmsControl, search)
         }
         return current
     }
@@ -192,6 +197,7 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
             updateSearch(value)
             uiState.value.searchQuery == value
         })
+        if (state.searchQuery.isNotEmpty()) frame.search?.clearButton(uiState, state.copy(searchQuery = ""))?.let(::add)
         add(ScreenControl.Button(notesLayoutLabel(state.isGridMode)) {
             toggleLayoutMode()
             uiState.value.isGridMode != state.isGridMode

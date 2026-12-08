@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import android.content.ClipData
@@ -96,6 +97,7 @@ internal fun MessagesScreen(
     uiState: MessagesUiState,
     mounts: MessagesScreenMounts,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
     onCloseThread: () -> Unit,
     onComposerChange: (String) -> Unit,
@@ -113,6 +115,7 @@ internal fun MessagesScreen(
         ConversationListScreen(
             uiState = uiState,
             onSearchChange = onSearchChange,
+            onSearchPillPlaced = onSearchPillPlaced,
             onOpenThread = onOpenThread,
             onDismissDigest = onDismissDigest,
             onNewChatClick = { onNewChatDialogChange(true) },
@@ -150,6 +153,7 @@ internal fun MessagesScreen(
 private fun ConversationListScreen(
     uiState: MessagesUiState,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
     onDismissDigest: () -> Unit,
     onNewChatClick: () -> Unit,
@@ -176,6 +180,7 @@ private fun ConversationListScreen(
                     query = uiState.searchQuery,
                     onQueryChange = onSearchChange,
                     placeholder = MESSAGES_SEARCH_LABEL,
+                    onPlaced = onSearchPillPlaced,
                 )
             }
         },

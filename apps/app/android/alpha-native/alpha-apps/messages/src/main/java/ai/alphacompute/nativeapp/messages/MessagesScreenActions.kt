@@ -2,6 +2,8 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -23,14 +25,17 @@ internal data class MessageScreenAnchors(
     val composer: String? = null,
     val attachment: MessageAttachmentVisit? = null,
     val newChat: NewChatDraft? = null,
+    val search: DrawnSearchPill<MessagesUiState>? = null,
 )
 
 internal class MessagesScreenMounts {
     val drawn = MutableStateFlow(MessageScreenAnchors())
     private var presented: MessagesScreenFrame? = null
+    val searchPills = SearchPillFrames<MessagesUiState>()
 
     fun frame(state: MessagesUiState?): MessagesScreenFrame? {
-        val anchors = drawn.value
+        val search = searchPills.capture(state?.takeIf { it.activeThreadId == null && it.newChatDraft == null })
+        val anchors = drawn.value.copy(search = search)
         return state?.let { visible ->
             presented?.takeIf { it.state === visible && it.anchors == anchors } ?: MessagesScreenFrame(visible, anchors)
         }.also { presented = it }
@@ -102,16 +107,17 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
             })
         })
     }
-    return ScreenSurface("messages", "messages-list", listOf(
-        ScreenControl.Field(MESSAGES_SEARCH_LABEL) { value ->
+    return ScreenSurface("messages", "messages-list", buildList {
+        add(ScreenControl.Field(MESSAGES_SEARCH_LABEL) { value ->
             updateSearch(value)
             uiState.value.searchQuery == value
-        },
-        ScreenControl.Button(MESSAGES_START_CHAT_LABEL) {
+        })
+        if (state.searchQuery.isNotEmpty()) frame.anchors.search?.clearButton(uiState, state.copy(searchQuery = ""))?.let(::add)
+        add(ScreenControl.Button(MESSAGES_START_CHAT_LABEL) {
             setNewChatDialogOpen(true)
             uiState.value.newChatDraft != null
-        },
-    ))
+        })
+    })
 }
 
 private suspend fun MessagesStore.fillDrawnNewChatMessage(

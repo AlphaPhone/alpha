@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
@@ -112,6 +113,7 @@ internal fun PhoneScreen(
     uiState: PhoneUiState,
     onSelectTab: (PhoneTab) -> Unit,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onToggleExpandRecent: (String) -> Unit,
     onEnrichRecent: (String) -> Unit,
     onSelectContact: (ContactEntry) -> Unit,
@@ -194,6 +196,7 @@ internal fun PhoneScreen(
                             query = uiState.searchQuery,
                             onQueryChange = onSearchChange,
                             placeholder = PHONE_SEARCH_LABEL,
+                            onPlaced = onSearchPillPlaced,
                         )
                     }
                 }

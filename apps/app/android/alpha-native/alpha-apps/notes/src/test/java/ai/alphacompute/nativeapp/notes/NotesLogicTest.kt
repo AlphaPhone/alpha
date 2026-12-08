@@ -12,8 +12,11 @@ import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -247,6 +250,28 @@ class NotesLogicTest {
         val visible = requireNotNull(offer())
         assertTrue(perform(assistant, visible.target("field").id, ScreenInput.Fill("")))
         assertEquals("", store.uiState.value.searchQuery)
+
+        var searchDrawing: SearchPillDrawing? = SearchPillDrawing.EMPTY
+        val pill = MountedSearchPill({ searchDrawing }) { store.updateSearch("") }
+        frames.searchPills.placed(pill, true)
+        fun clearSearch() = requireNotNull(offer()).targets.singleOrNull { it.label == CLEAR_SEARCH_LABEL }
+        assertNull(clearSearch())
+        store.updateSearch(" ")
+        searchDrawing = SearchPillDrawing.CLEARABLE
+        val clippedClear = requireNotNull(clearSearch())
+        searchDrawing = null
+        assertFalse(perform(assistant, clippedClear.id, ScreenInput.Press))
+        assertEquals(" ", store.uiState.value.searchQuery)
+        searchDrawing = SearchPillDrawing.CLEARABLE
+        val clear = requireNotNull(clearSearch())
+        val clearing = async(start = CoroutineStart.UNDISPATCHED) { perform(assistant, clear.id, ScreenInput.Press) }
+        assertEquals("", store.uiState.value.searchQuery)
+        assertFalse(clearing.isCompleted)
+        searchDrawing = SearchPillDrawing.EMPTY
+        frame()
+        assertTrue(clearing.await())
+        assertNull(clearSearch())
+        assertFalse(perform(assistant, clear.id, ScreenInput.Press))
 
         val first = store.uiState.value.notes.single { it.id == "note-groceries" }
         val second = store.uiState.value.notes.single { it.id == "note-design-sync" }
