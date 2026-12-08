@@ -12,6 +12,7 @@ internal sealed interface NotesScreenControl {
     data object NEW_NOTE : Fixed("New note")
     data object BACK : Fixed("Back")
     data object MORE_OPTIONS : Fixed("More options")
+    data object CLOSE_OPTIONS : Fixed("Close note options")
     data object TITLE : Fixed("Title")
     data object BODY : Fixed("Note")
     data object PIN : NotesScreenControl
@@ -20,6 +21,11 @@ internal sealed interface NotesScreenControl {
     data class Tint(val tint: NoteTint) : Fixed("${tint.label} tint")
     data class ChecklistField(val itemId: String) : NotesScreenControl
     data class ChecklistToggle(val itemId: String, val checked: Boolean) : NotesScreenControl
+}
+
+internal sealed interface NotesScreenCover {
+    class Options(val noteId: String) : NotesScreenCover
+    class Analysis : NotesScreenCover
 }
 
 class NotesScreenFrame internal constructor(
@@ -32,15 +38,29 @@ internal class NotesScreenFrames(
     private val confirmsControl: suspend (NotesUiState, NotesScreenControl) -> Boolean = { _, _ -> false },
 ) {
     private var current: NotesScreenFrame? = null
-    private val covers = mutableSetOf<Any>()
+    private val covers = mutableSetOf<NotesScreenCover>()
 
-    fun coverChanged(token: Any, mounted: Boolean) {
-        if (mounted) covers.add(token) else covers.remove(token)
+    fun coverChanged(cover: NotesScreenCover, mounted: Boolean) {
+        if (mounted) covers.add(cover) else covers.remove(cover)
         current = null
     }
 
-    fun capture(state: NotesUiState?, visible: Set<NotesScreenControl>): NotesScreenFrame? {
-        if (state == null || covers.isNotEmpty()) {
+    fun capture(
+        state: NotesUiState?,
+        editorControls: Set<NotesScreenControl>,
+        placedOptions: NotesScreenCover.Options? = null,
+    ): NotesScreenFrame? {
+        val visible = when {
+            state == null -> null
+            state.editor?.menuOpen == true ->
+                setOf(NotesScreenControl.CLOSE_OPTIONS).takeIf {
+                    placedOptions != null && covers.singleOrNull() === placedOptions &&
+                        state.editingNoteId == placedOptions.noteId
+                }
+            covers.isNotEmpty() -> null
+            else -> editorControls
+        }
+        if (state == null || visible == null) {
             current = null
         } else if (current?.state !== state || current?.visible != visible) {
             current = NotesScreenFrame(state, visible, confirmsControl)
@@ -67,7 +87,12 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
     val visible = frame.visible
     if (state.editor != null) {
         val note = state.editingNote ?: return null
-        if (state.editor.menuOpen || state.alphaAnalysis != null || state.isAskingAlpha) return null
+        if (state.alphaAnalysis != null || state.isAskingAlpha) return null
+        if (state.editor.menuOpen) {
+            return ScreenSurface("notes", "notes-editor-options", listOf(
+                ScreenControl.Button(NotesScreenControl.CLOSE_OPTIONS.label) { changeOptions(frame, false) },
+            ))
+        }
         val controls = buildList {
             if (NotesScreenControl.BACK in visible) {
                 add(ScreenControl.Button(NotesScreenControl.BACK.label) {
@@ -76,10 +101,7 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                 })
             }
             if (NotesScreenControl.MORE_OPTIONS in visible) {
-                add(ScreenControl.Button(NotesScreenControl.MORE_OPTIONS.label) {
-                    setEditorMenuOpen(true)
-                    uiState.value.editor?.menuOpen == true
-                })
+                add(ScreenControl.Button(NotesScreenControl.MORE_OPTIONS.label) { changeOptions(frame, true) })
             }
             if (NotesScreenControl.TITLE in visible) {
                 add(ScreenControl.Field(NotesScreenControl.TITLE.label, multiline = true) { value ->
@@ -162,4 +184,12 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
         }
     }
     return ScreenSurface("notes", "notes-list", controls)
+}
+
+private suspend fun NotesStore.changeOptions(frame: NotesScreenFrame, open: Boolean): Boolean? {
+    setEditorMenuOpen(open)
+    val updated = uiState.value
+    if (updated.editor?.menuOpen != open || updated.editingNoteId != frame.state.editingNoteId) return false
+    val target = if (open) NotesScreenControl.CLOSE_OPTIONS else NotesScreenControl.MORE_OPTIONS
+    return if (frame.confirmsControl(updated, target)) true else null
 }

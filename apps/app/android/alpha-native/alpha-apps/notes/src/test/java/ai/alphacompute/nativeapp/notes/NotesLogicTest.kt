@@ -14,6 +14,9 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
@@ -249,8 +252,11 @@ class NotesLogicTest {
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
         var drawTint = false
         var drawnToggle: NotesScreenControl.ChecklistToggle? = null
+        var menuReceipt = CompletableDeferred<NotesScreenFrame?>()
         val frames = NotesScreenFrames { state, control ->
             when (control) {
+                NotesScreenControl.MORE_OPTIONS, NotesScreenControl.CLOSE_OPTIONS ->
+                    menuReceipt.await()?.let { it.state === state && control in it.visible } == true
                 is NotesScreenControl.Tint -> drawTint && state.editingNote?.tint == control.tint
                 is NotesScreenControl.ChecklistToggle -> control == drawnToggle &&
                     state.editingNote?.checklist?.any { it.id == control.itemId && it.checked == control.checked } == true
@@ -258,7 +264,8 @@ class NotesLogicTest {
             }
         }
         var placed: Set<NotesScreenControl> = setOf(NotesScreenControl.NEW_NOTE)
-        fun frame() = frames.capture(store.uiState.value, placed)
+        var placedOptions: NotesScreenCover.Options? = null
+        fun frame() = frames.capture(store.uiState.value, placed, placedOptions)
         fun offer() = actions.offer(assistant, frame())
         suspend fun perform(action: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, frame(), action, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
@@ -272,17 +279,41 @@ class NotesLogicTest {
         assertEquals("notes-editor", clipped.layer)
         assertEquals(setOf("Back" to "button", "More options" to "button", "Title" to "field"), clipped.targets.map { it.label to it.role }.toSet())
 
-        assertTrue(perform(clipped.id("More options"), ScreenInput.Press))
+        val opened = async(start = CoroutineStart.UNDISPATCHED) { perform(clipped.id("More options"), ScreenInput.Press) }
         assertNull(offer())
-        val popup = Any()
+        val popup = NotesScreenCover.Options(noteId)
         frames.coverChanged(popup, true)
+        assertNull(offer())
+        placedOptions = popup
+        assertFalse(opened.isCompleted)
+        menuReceipt.complete(frame())
+        assertTrue(opened.await())
+        val firstMenu = requireNotNull(offer())
+        assertEquals("notes-editor-options", firstMenu.layer)
+        assertEquals(listOf("Close note options" to "button"), firstMenu.targets.map { it.label to it.role })
+        assertFalse(perform(firstMenu.id("Close note options"), ScreenInput.Fill("private draft")))
+
         store.setEditorMenuOpen(false)
         assertNull(offer())
         frames.coverChanged(popup, false)
         assertFalse(perform(clipped.id("Title"), ScreenInput.Fill("stale menu target")))
         val beforeOwnerOpenedMenu = requireNotNull(offer())
         store.setEditorMenuOpen(true)
-        store.setEditorMenuOpen(false)
+        val reopenedPopup = NotesScreenCover.Options(noteId)
+        frames.coverChanged(reopenedPopup, true)
+        assertNull(offer())
+        placedOptions = reopenedPopup
+        val currentMenu = requireNotNull(offer())
+        assertFalse(perform(firstMenu.id("Close note options"), ScreenInput.Press))
+        menuReceipt = CompletableDeferred()
+        val closed = async(start = CoroutineStart.UNDISPATCHED) { perform(currentMenu.id("Close note options"), ScreenInput.Press) }
+        assertNull(offer())
+        assertFalse(closed.isCompleted)
+        frames.coverChanged(reopenedPopup, false)
+        menuReceipt.complete(frame())
+        assertTrue(closed.await())
+        assertEquals(noteId, store.uiState.value.editingNoteId)
+        assertTrue(persistence.loadAll().single().title.isEmpty())
         assertFalse(perform(beforeOwnerOpenedMenu.id("Title"), ScreenInput.Fill("stale owner menu target")))
 
         placed = placed + NotesScreenControl.BODY
