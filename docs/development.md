@@ -607,7 +607,11 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    **build** on the enrolled image. A longer build continues in **finish-build**
    while the original VM is still running. **sign** re-derives the APK and APEX
    signing map, verifies the embedded APK, proves custody, and uses the
-   full-image signer. Its `pixel-build-<attempt>` and `pixel-sign-<attempt>`
+   full-image signer. It reads the SELinux policy from the finished factory and
+   compares the partition bytes reconstructed from the whole OTA. Its
+   `finalImagePolicy` receipt binds those checks to the hashes of the factory,
+   OTA, signed target-files and signed release record.
+   Its `pixel-build-<attempt>` and `pixel-sign-<attempt>`
    receipts carry the production fingerprint, OTA, fastboot image, verified
    boot metadata, signed target-files and release record with their private
    locations.
@@ -619,7 +623,9 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    public key, signed release record and `alpha-release-bundle.json`, advances
    the small `alpha-os-update.json` pointer on `os-stable`, and reads both the
    public manifest and whole OTA ZIP back. The production
-   publisher compares each candidate's security patch level and rollback
+   publisher verifies the final policy receipt before reserving the release.
+   Its pointer writer also checks the exact manifest bytes against the pending
+   protected reservation. The publisher compares each candidate's security patch level and rollback
    locations to the preceding protected signed record. On first publication it
    checks the enrolled trust profile and verifies that no predecessor exists. No recovery drill holds
    publication back; the drills and
@@ -785,6 +791,11 @@ also finish the earlier reserved publication from its original, protected object
 generations. A missing or changed public pointer without a matching pending
 publication holds the channel. Inspect the signed record and release index
 before restoring the exact withdrawn pointer or making an owner recovery decision.
+
+**Provisioning hold.** The v1427, v1431, v1435 and v1440 factory images and OTAs
+contain the development platform certificate in SELinux policy. Provision the
+spare only from a corrected release after its policy verification passes.
+[Factory investigation and affected releases](https://github.com/AlphaPhone/alpha/issues/673)
 
 **Existing pilot phones.** Test-key pilot phones continue to read `os-pilot`.
 Their explicit standalone workflow accepts a compatible signed pilot archive.
