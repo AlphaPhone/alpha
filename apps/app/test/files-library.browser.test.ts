@@ -781,10 +781,11 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
     } else {
       await ask(links, "Press Close links", closeLinks);
       await deviceReceipts(alpha, closeLinks).toEqual([expect.objectContaining({ outcome: "applied", operationId: "close-scanned-links" })]);
-      expect(seenMetadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scanned links", controls: [
+      const metadata = world.ask.metadata?.at(-1);
+      expect(metadata).toMatchObject({ screen: { view: "files", layer: "Scanned links", controls: [
         expect.objectContaining({ role: "button", label: "Close links" }),
       ] } });
-      expect(JSON.stringify(seenMetadata.at(-1))).not.toContain(privateLink);
+      expect(JSON.stringify(metadata)).not.toContain(privateLink);
     }
     await expect.element(links).not.toBeInTheDocument();
     expect(scanner.element()).toBe(keptScanner);
@@ -878,10 +879,11 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
     } else {
       await ask(scanner, `Press ${read}`, recognizePage, showRead);
       await deviceReceipts(alpha, recognizePage).toEqual([expect.objectContaining({ outcome: "applied", operationId: "read-exact-scan-page" })]);
-      expect(seenMetadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
+      const metadata = world.ask.metadata?.at(-1);
+      expect(metadata).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
         expect.objectContaining({ role: "button", label: read }),
       ]) } });
-      expect(JSON.stringify(seenMetadata.at(-1))).not.toMatch(/Document page|Private|blob:/u);
+      expect(JSON.stringify(metadata)).not.toMatch(/Document page|Private|blob:/u);
     }
     expect(otherPage.element().closest("li")).toBe(otherRow);
     expect(otherRow?.getAttribute("data-alpha-scan-reading")).toMatch(/^[1-9][0-9]*$/u);
