@@ -3,10 +3,11 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { copyFile, link, mkdtemp, readFile, rm, stat, statfs, symlink, truncate, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { isVersionedPixelTag, publishStable, stableOsHosts, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
+import { formatManifest, isVersionedPixelTag, publishStable, reservedStablePublication, stableOsHosts, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
 import { defineCommand } from "../runner.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "./pixel-release.ts";
 
@@ -482,7 +483,6 @@ async function finalize(dir: string, root: string, publication: PixelPublication
 }
 
 const pointerName = "alpha-os-update.json";
-const formatManifest = (value: Json) => Buffer.from(JSON.stringify(value, null, 2) + "\n");
 
 function markLatestDownload(root: string) {
   const query = `query($endCursor: String) {
@@ -699,7 +699,8 @@ export async function stableRollout(
 
 export const pixelBundleCommand = defineCommand({
   name: "pixel-bundle", summary: "Verify and publish a signed launcher and Pixel fastboot image",
-  usage: "pixel-bundle --receipts DIRECTORY --manifest FILE [--check | --stable-ota FILE [--ota-asset NAME]] --json", flags: {
+  usage: "pixel-bundle --manifest FILE (--check-stable-claim PREDECESSOR | --receipts DIRECTORY [--check | --stable-ota FILE [--ota-asset NAME]]) --json", flags: {
+    "check-stable-claim": { kind: "string", description: "Verify the protected pending publication before writing the stable pointer" },
     "stable-ota": { kind: "string", description: "Publish the protected Pixel attempt and recover its stable predecessor using this signed OTA" },
     "ota-asset": { kind: "string", description: "Immutable whole-OTA filename to publish on the versioned release and write to --manifest" },
     check: { kind: "boolean", description: "Verify the attributed production receipts before advancing the OTA pointer" },
@@ -707,7 +708,19 @@ export const pixelBundleCommand = defineCommand({
     manifest: { kind: "string", description: "Manifest read back by the protected OS publisher (or output path when --ota-asset is set)" },
   },
   run: async ({ flags, positionals }, ctx) => {
-    if (!flags.receipts || !flags.manifest || positionals.length) throw new Error("Provide the Pixel receipts and published OS manifest");
+    if (!flags.manifest || positionals.length) throw new Error("Provide the published OS manifest");
+    if (flags["check-stable-claim"] !== undefined) {
+      if (flags.check || flags.receipts || flags["stable-ota"] || flags["ota-asset"]) throw new Error("The stable claim uses the protected publication ledger");
+      const manifestFile = path.resolve(ctx.cwd, flags.manifest);
+      const publication = await reservedStablePublication(stablePublicationReceipts(storageToken), await json(manifestFile), flags["check-stable-claim"]);
+      if (!(await readFile(manifestFile)).equals(formatManifest(publication.manifest))) throw new Error("Stable manifest bytes differ from the protected reservation");
+      const work = await mkdtemp(path.join(tmpdir(), "pixel-stable-claim-"));
+      try {
+        await stageVerifiedPolicyRecord(work, publication.sign, bundleInputs(publication));
+        return { ok: true, data: { sha256: publication.manifest.sha256 } };
+      } finally { await rm(work, { recursive: true, force: true }); }
+    }
+    if (!flags.receipts) throw new Error("Provide the Pixel receipts and published OS manifest");
     if (flags["ota-asset"] && (!flags["stable-ota"] || flags.check)) throw new Error("--ota-asset requires --stable-ota without --check");
     const receipts = path.resolve(ctx.cwd, flags.receipts);
     const manifestPath = path.resolve(ctx.cwd, flags.manifest);

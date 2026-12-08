@@ -953,6 +953,12 @@ sys.exit(2)
     return {
       dir,
       digest,
+      async checkClaim(file: string, predecessor: string) {
+        const captured = createRecorder();
+        const code = await runCli({ argv: ["pixel-bundle", "--check-stable-claim", predecessor, "--manifest", file, "--json"], commands,
+          rootDir: templateRoot, cwd: dir, io: captured.io });
+        return { code, message: captured.err() + captured.out() };
+      },
       readGithub,
       buildCandidate,
       runAppTool,
@@ -995,9 +1001,13 @@ sys.exit(2)
       expect(latestTag()).toBe("alpha-v1009");
       expect(readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.map(a => a.name)).toEqual(["alpha-os-update.json"]);
 
+      expect((await harness.checkClaim(manifest1Out, "genesis")).code).toBe(1);
       const second = buildCandidate(1010, "78", 1796400002);
+      const manifest2Out = path.join(dir, "pending-2.json");
       fs.writeFileSync(path.join(dir, "interrupt-alpha-os-78-1.zip"), "");
-      await expect(stableRollout(dir, templateRoot, second.publication, second.localOta, { otaAssetName: second.assetName, runAppTool })).rejects.toThrow();
+      await expect(stableRollout(dir, templateRoot, second.publication, second.localOta, { otaAssetName: second.assetName, manifestOut: manifest2Out, runAppTool })).rejects.toThrow();
+      expect((await harness.checkClaim(manifest2Out, harness.digest(fs.readFileSync(manifest1Out)))).code).toBe(0);
+      expect((await harness.checkClaim(manifest2Out, "f".repeat(64))).code).toBe(1);
       const pointerAfterInterrupt = readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.find(a => a.name === "alpha-os-update.json");
       expect(pointerAfterInterrupt).toBeDefined();
       const pointerDoc = JSON.parse(fs.readFileSync(path.join(dir, String(pointerAfterInterrupt?.id)), "utf8")) as { url: string };
@@ -1049,7 +1059,14 @@ sys.exit(2)
     try {
       const first = buildCandidate(1009, "80", 1796400004);
       harness.armPointerFailure();
-      await expect(stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, runAppTool })).rejects.toThrow("Simulated crash");
+      const pending = path.join(dir, "pending.json");
+      await expect(stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, manifestOut: pending, runAppTool })).rejects.toThrow("Simulated crash");
+      expect((await harness.checkClaim(pending, "genesis")).code).toBe(0);
+      fs.appendFileSync(pending, " ");
+      expect((await harness.checkClaim(pending, "genesis")).message).toContain("manifest bytes differ");
+      const changed = JSON.parse(fs.readFileSync(pending, "utf8"));
+      fs.writeFileSync(pending, JSON.stringify({ ...changed, buildTimestamp: changed.buildTimestamp + 1 }));
+      expect((await harness.checkClaim(pending, "genesis")).code).toBe(1);
       expect(readGithub().releases.find(r => r.tag_name === "alpha-v1009")?.draft).toBe(false);
       await stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, runAppTool });
       expect(readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.map(a => a.name)).toEqual(["alpha-os-update.json"]);

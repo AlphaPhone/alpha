@@ -442,6 +442,14 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
     expect(Exit.isFailure(badTagExit)).toBe(true);
     expect(failureMessage(badTagExit)).toContain("os-*");
 
+    for (const tag of ["os-extra", "os-pilot"]) {
+      const file = join(work, `${tag}-standalone.json`);
+      writeFileSync(file, encodeJson({ ...releaseManifest, url: osArchiveUrl("alpha-os-release-1.zip", undefined, tag) }));
+      const refused = await Effect.runPromiseExit(release(["os-publish", "--run", join(work, "raw.json"), "--ota", dummyOta,
+        "--manifest", file, "--tag", tag, "--execute"], emptyPilot.port));
+      expect(failureMessage(refused)).toContain(`ineligible for ${tag}`);
+    }
+
     const wrongTagUrlExit = await Effect.runPromiseExit(
       release(
         [

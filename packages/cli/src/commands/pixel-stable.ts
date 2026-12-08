@@ -1,4 +1,5 @@
 // spec/release/os.md, "Story: Publish a signed OS update"
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 export const stableOsTag = "os-stable";
@@ -69,6 +70,27 @@ function link(value: unknown) {
   const { parent } = object(value);
   if (typeof parent !== "string" || (parent !== genesis && !digest.test(parent))) throw mismatch();
   return parent;
+}
+
+/** The manifest encoding whose digest identifies the pointer that was observed on GitHub. */
+export const formatManifest = (manifest: Readonly<Record<string, unknown>>) => Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
+
+/** Resolves only the armed, incomplete publication for the exact requested stable pointer change. */
+export async function reservedStablePublication(receipts: Pick<Receipts, "read">, manifest: PixelPublication["manifest"], expectedPointer: string) {
+  const target = manifest.sha256;
+  if (typeof target !== "string" || !digest.test(target) || (expectedPointer !== genesis && !digest.test(expectedPointer))) throw mismatch();
+  const parent = link(await receipts.read("parent/" + target));
+  const claim = claimFor(await receipts.read("next/" + parent), parent);
+  if (!isDeepStrictEqual(claim.publication.manifest, manifest) || await receipts.read("published/" + target) !== undefined) throw mismatch();
+  if (parent === genesis) {
+    if (expectedPointer !== genesis) throw mismatch();
+  } else {
+    const grandparent = link(await receipts.read("parent/" + parent));
+    const predecessor = claimFor(await receipts.read("next/" + grandparent), grandparent).publication;
+    if (ota(predecessor) !== parent || link(await receipts.read("published/" + parent)) !== grandparent) throw mismatch();
+    if (expectedPointer !== genesis && expectedPointer !== createHash("sha256").update(formatManifest(predecessor.manifest)).digest("hex")) throw mismatch();
+  }
+  return claim.publication;
 }
 
 /** Completes a reserved rollout, including downloaded assets, before another green build may take its place. */

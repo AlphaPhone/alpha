@@ -418,7 +418,10 @@ confirming absent public and private predecessors. An existing versioned
 Pixel release or a production fingerprint on the old pilot channel requires
 its signed history to be reconciled first. Each later release must pass the SDK's install checks against the exact preceding protected signed
 record, including the security patch level and every rollback location.
-An interrupted publisher finishes its reserved release and verifies the
+The public pointer writer accepts the exact manifest bytes of an armed, unfinished
+production reservation only after checking its protected predecessor and the signed
+factory and OTA policy record. A standalone archive may publish only to the enrolled
+test-key pilot. An interrupted publisher finishes its reserved release and verifies the
 whole OTA and the versioned downloads before another release advances.
 A withdrawn or replaced public manifest with no matching pending publication
 holds the channel for a release owner.
@@ -434,6 +437,9 @@ pure val maxOsBytes = 12884901888
 pure val osEarlierRepositories = Set("eliza-research/alpha", "eliza-research/alphaphone", "alphacompute/alpha", "alphacompute/alphaphone")
 
 pure def osKeptBy(repository: str): bool = repository == osChannelRepository or osEarlierRepositories.contains(repository)
+
+pure def osChannelAcceptsFlavor(tag: str, flavor: str): bool =
+  (tag == osChannelTag and flavor == "userdebug/test-keys") or (tag == stableOsChannelTag and flavor == "user/release-keys")
 
 pure def osPredecessorMatches(tag: str, expected: str, observed: str): bool =
   if (expected == "") tag != stableOsChannelTag else expected == observed
