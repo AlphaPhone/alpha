@@ -146,6 +146,12 @@ async function askInFilesDock(
   return dock;
 }
 
+async function minimizeFilesChat(dock: ReturnType<typeof page.getByRole>) {
+  const minimize = dock.getByRole("button", { name: "Minimize chat", exact: true });
+  await minimize.click({ timeout: 4_000 });
+  await expect.element(minimize).not.toBeInTheDocument();
+}
+
 function expectFilesButtonLayer(world: FilesScene, layer: string, ...labels: readonly string[]) {
   const metadata = world.ask.metadata?.at(-1);
   expect(metadata).toMatchObject({ screen: { view: "files", layer, controls: labels.map((label) =>
@@ -191,7 +197,7 @@ it.each(["Launcher", "standalone Files"] as const)('Plays and pauses local audio
     if (player === null) throw new Error("Files did not mount the recording");
     await expect.poll(() => player.readyState).toBeGreaterThanOrEqual(HTMLMediaElement.HAVE_METADATA);
     const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
-    const dock = page.locator("main[data-alpha-launcher]").getByRole("region", { name: "Ask Alpha", exact: true });
+    const dock = page.locator("[data-alpha-assistant-host]").getByRole("region", { name: "Ask Alpha", exact: true });
     const press = async (label: "Play audio" | "Pause audio", operation: string) => {
       if (launcher !== undefined) {
         const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
@@ -227,9 +233,7 @@ it.each(["Launcher", "standalone Files"] as const)('Plays and pauses local audio
     expect(preview.element().querySelector("audio")).toBe(player);
     await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
     if (launcher !== undefined) {
-      const minimize = dock.getByRole("button", { name: "Minimize chat", exact: true });
-      await minimize.click({ timeout: 4_000 });
-      await expect.element(minimize).not.toBeInTheDocument();
+      await minimizeFilesChat(dock);
       expect(preview.element().querySelector("audio")).toBe(player);
     }
     await preview.getByRole("button", { name: "Close", exact: true }).click();
@@ -643,17 +647,22 @@ it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (sp
       const header = document.querySelector("section[aria-label=Files] header");
       if (!main || !header) throw new Error("Files header did not mount");
       await expect.poll(() => Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
-      main.setAttribute("data-alpha-launcher", "");
+      const asLauncher = main.hasAttribute("data-alpha-launcher");
+      main.toggleAttribute("data-alpha-launcher", !asLauncher);
       try {
         expect(Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
       } finally {
-        main.removeAttribute("data-alpha-launcher");
+        main.toggleAttribute("data-alpha-launcher", asLauncher);
       }
       document.documentElement.style.removeProperty("--alpha-native-inset-top");
     }
     const openScanner = async () => {
-      await tools.click();
-      await page.getByRole("menuitem", { name: "Scan document", exact: true }).click();
+      const button = tools.element();
+      if (!(button instanceof HTMLButtonElement)) throw new Error("Files tools is not a button");
+      button.focus();
+      await userEvent.keyboard("{ArrowDown}");
+      const menu = page.getByRole("dialog", { name: "Files tools", exact: true });
+      await menu.getByRole("menuitem", { name: "Scan document", exact: true }).click({ timeout: 4_000 });
     };
     await openScanner();
     const scanner = page.getByRole("dialog", { name: "Scan document", exact: true });
@@ -706,8 +715,7 @@ it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (sp
       await dock.getByRole("button", { name: "Decline", exact: true }).click();
       await expect.element(approve).not.toBeInTheDocument();
       await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
-      await userEvent.keyboard("{Escape}");
-      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+      await minimizeFilesChat(dock);
     } else {
       await expect.poll(() => moveOffer(forward)).toMatchObject({ id: expect.any(String), consequence: "destructive" });
       const unreviewed = moveOffer(forward)?.id;
@@ -726,8 +734,7 @@ it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (sp
       const review = await ask(reverse, operation);
       await approve.click();
       await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
-      await userEvent.keyboard("{Escape}");
-      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+      await minimizeFilesChat(dock);
     } else if (bridge && stale !== undefined) {
       expect(bridge.perform(stale, undefined, true)).toBe("refused");
       await expect.poll(() => moveOffer(reverse)).toMatchObject({ id: expect.any(String), consequence: "destructive" });
