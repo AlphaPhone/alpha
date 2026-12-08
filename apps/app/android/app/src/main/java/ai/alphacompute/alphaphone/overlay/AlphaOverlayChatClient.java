@@ -428,8 +428,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private void runTurn(String prompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
         CoreScreenAccess coreScreen) {
         try {
-            String unsupported = unsupportedAospHomeReply(prompt);
-            if (unsupported != null && coreScreen != null && coreScreen.unsupportedAospHome().getAsBoolean()) {
+            String unsupported = coreScreen != null && coreScreen.current().getAsBoolean()
+                && coreScreen.unsupportedAospHome().getAsBoolean() ? unsupportedAospHomeReply(prompt, seeScreen) : null;
+            if (unsupported != null) {
                 if (speakReply) speakText(unsupported);
                 listener.onAssistantDone(unsupported, speakReply);
                 return;
@@ -470,8 +471,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    static String unsupportedAospHomeReply(String prompt) {
-        return prompt.length() <= MAX_SCREEN_REQUEST_UNITS && !SCREEN_REQUEST_BREAK.matcher(prompt).find()
+    static String unsupportedAospHomeReply(String prompt, boolean seeScreen) {
+        return seeScreen && prompt.length() <= MAX_SCREEN_REQUEST_UNITS && !SCREEN_REQUEST_BREAK.matcher(prompt).find()
             && AOSP_HOME_REQUEST.matcher(prompt).matches() ? "Ask Alpha can’t use controls on this Launcher build." : null;
     }
 

@@ -537,10 +537,11 @@ The mounted workspace menu can offer Apps list. The app drawer can offer
 Search apps from its mounted local search editor. A successful press confirms
 the drawer appeared. A successful fill confirms the requested value in that
 same drawer. The offer shares no existing query, installed apps, or results.
-If the selected Launcher3 is the sole visible activity and cannot pass those
-identity checks, Core answers a direct Apps list or Search apps command with
-a local message that its controls are unavailable. The rejection shares no
-screen description with the agent and does not admit the activity for actions.
+While See screen is on, if the selected Launcher3 is the sole visible
+activity and cannot pass those identity checks, Core answers a direct Apps
+list or Search apps command with a local message that its controls are
+unavailable. The rejection shares no screen description with the agent and
+does not admit the activity for actions.
 
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from

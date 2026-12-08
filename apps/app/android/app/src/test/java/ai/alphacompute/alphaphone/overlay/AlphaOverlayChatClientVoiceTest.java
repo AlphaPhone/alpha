@@ -403,11 +403,12 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
         assertNull(AlphaOverlayChatClient.missingOwnedScreenReply("Tap Back", false, true));
         String unsupported = "Ask Alpha can’t use controls on this Launcher build.";
-        assertEquals(unsupported, AlphaOverlayChatClient.unsupportedAospHomeReply("Press Apps list"));
-        assertEquals(unsupported, AlphaOverlayChatClient.unsupportedAospHomeReply("fill Search apps with Calendar"));
+        assertEquals(unsupported, AlphaOverlayChatClient.unsupportedAospHomeReply("Press Apps list", true));
+        assertEquals(unsupported, AlphaOverlayChatClient.unsupportedAospHomeReply("fill Search apps with Calendar", true));
+        assertNull(AlphaOverlayChatClient.unsupportedAospHomeReply("Press Apps list", false));
         for (String prompt : List.of("Press Save", "Fill Search apps with", "Can you press Apps list?",
             "Press Apps list then call someone", "Fill Search apps with first\nsecond")) {
-            assertNull(AlphaOverlayChatClient.unsupportedAospHomeReply(prompt));
+            assertNull(AlphaOverlayChatClient.unsupportedAospHomeReply(prompt, true));
         }
     }
 

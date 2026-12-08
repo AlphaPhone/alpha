@@ -550,9 +550,10 @@ final class AlphaNativeScreen {
 
     String seeForeground(ActivityId activity, ComponentName component, int visibleCount) {
         App app = appAt(component);
-        if (activity == null || app == null || !allowed(app)) {
+        boolean observable = activity != null && app != null && allowsForegroundObservation();
+        if (!observable || !hasOwnerSignature(app.activity())) {
             forgetForeground();
-            if (activity != null && visibleCount == 1 && allowsForegroundObservation()
+            if (observable && visibleCount == 1
                 && visibleActivities.stream().allMatch(activity::equals) && isSelectedAospHome(component)) {
                 visibility.watchUnsupportedAospHome(activity);
             }
@@ -574,9 +575,9 @@ final class AlphaNativeScreen {
     }
 
     void noteNonFocusedActivity(ActivityId activity, int count) {
-        if (visibility == null || activity == null || count != 2) return;
+        if (visibility == null || count <= 1) return;
         visibility.retireUnsupportedAospHome();
-        visibility.noteUnderlay(activity);
+        if (activity != null && count == 2) visibility.noteUnderlay(activity);
     }
 
     void forgetForeground() {
