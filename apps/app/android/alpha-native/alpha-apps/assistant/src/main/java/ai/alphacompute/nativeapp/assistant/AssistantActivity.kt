@@ -37,6 +37,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         { store.uiState.value },
         { store.updateComposer(it) },
         { state, value -> store.updateVoiceTranscript(state.voiceVisit, value, state) },
+        ::canStartScreenThread,
+        { state -> if (canStartScreenThread()) store.startNewThread(state) else null },
         ::screenRendered,
     )
     private var screenshotDecodeJob: Job? = null
@@ -111,6 +113,8 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     override fun currentScreen() = navigation.current()
 
     override fun describeScreen(state: AssistantNavigationFrame) = navigation.describe(state)
+
+    private fun canStartScreenThread() = screenshotDecodeJob?.isActive != true
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

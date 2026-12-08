@@ -206,6 +206,25 @@ public final class AlphaFloatingOverlayControllerTest {
             nativeAction("assistant", fallback, "field", "Message Alpha")), 1));
     }
 
+    @Test public void admitsAssistantNewOnlyAsTheExactDrawnDrawerButton() {
+        var assistant = new ComponentName("ai.alphacompute.native.assistant", "ai.alphacompute.nativeapp.assistant.AssistantActivity");
+        var wrong = new ComponentName(assistant.getPackageName(), "ai.alphacompute.nativeapp.assistant.OtherActivity");
+        var drawer = "assistant-threads";
+        var command = AlphaNativeScreen.AssistantCommand.parse("Press New");
+        assertEquals(drawer, command.layer());
+        assertNull(AlphaNativeScreen.AssistantCommand.parse("Press New thread"));
+        assertNull(AlphaNativeScreen.AssistantCommand.parse("Press New and send a message"));
+        var close = nativeAction("assistant", drawer, "button", "Close threads");
+        var create = nativeAction("assistant", drawer, "button", "New");
+        var offer = AlphaNativeScreen.Offer.parse(assistant, List.of(close, create), 1);
+        assertTrue(offer.actions().containsKey(command.control()));
+        assertEquals("Visible controls include Close threads, New.", offer.summary());
+        assertFalse(AlphaNativeScreen.Offer.parse(assistant, List.of(close), 1).actions().containsKey(command.control()));
+        assertNull(AlphaNativeScreen.Offer.parse(wrong, List.of(close, create), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", "assistant-chat", "button", "New")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", drawer, "field", "New")), 1));
+    }
+
     @Test public void keepsAnExplicitAssistantDraftLocalWhenTheAppIsUnavailable() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();

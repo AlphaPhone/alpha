@@ -18,9 +18,11 @@ import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -90,6 +92,8 @@ class AssistantStateTest {
             { store.uiState.value },
             store::updateComposer,
             { state, value -> store.updateVoiceTranscript(state.voiceVisit, value, state) },
+            { true },
+            store::startNewThread,
         ) { frame ->
             if (rendered !== frame) actions.invalidate()
             rendered = frame
@@ -232,6 +236,93 @@ class AssistantStateTest {
         assertFalse(store.updateVoiceTranscript(recognized.voiceVisit, "unavailable edit", recognized))
         assertEquals("Retain actual recognition", store.uiState.value.voiceInput?.transcript)
         assertTrue(store.uiState.value.activeThread?.turns.orEmpty().isEmpty())
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun threadsNewKeepsOwnerDraftsAndWaitsForTheNewEmptyChatToBeDrawn() = runTest {
+        val persistence = InMemoryAssistantPersistence()
+        val prior = AssistantThread("prior", "Private conversation title", "Earlier", emptyList())
+        val priorTurn = AssistantTurn("prior-turn", TurnAuthor.USER, "Private conversation message", "Earlier")
+        persistence.saveThreadHeader(prior, 1)
+        persistence.appendTurn(prior.id, priorTurn, 1)
+        val store = createStore(persistence)
+        val before = persistence.loadThreads()
+        var panel: AssistantPanel? = AssistantPanel.THREADS
+        var importing = false
+        lateinit var actions: ScreenActions<Any, AssistantNavigationFrame>
+        var rendered: AssistantNavigationFrame? = null
+        val navigation = AssistantScreenNavigation(
+            { store.uiState.value },
+            store::updateComposer,
+            { state, value -> store.updateVoiceTranscript(state.voiceVisit, value, state) },
+            { !importing },
+            { state -> if (importing) null else store.startNewThread(state) },
+        ) { frame ->
+            if (rendered !== frame) actions.invalidate()
+            rendered = frame
+        }
+        actions = ScreenActions(navigation::describe)
+        val owner = Any()
+        val close = AssistantNavigationControl.CLOSE_THREADS
+        val new = AssistantNewThreadControl
+        fun commit() = navigation.committed(store.uiState.value, { panel }) { control ->
+            if (control != close) false else {
+                panel = null
+                true
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(owner, navigation.current()))
+        fun newId() = offer().targets.single { it.label == new.label }.id
+        suspend fun press(id: String) = actions.perform(owner, navigation.current(), id, ScreenInput.Press)
+        fun closeOnly() = assertEquals(listOf(close.label), offer().targets.map { it.label })
+
+        navigation.placed(close) { true }
+        navigation.placed(new) { true }
+        commit()
+        val beforeEdit = newId()
+        store.updateComposer(" ")
+        commit()
+        closeOnly()
+        assertEquals(false, press(beforeEdit))
+        assertEquals(" ", store.uiState.value.composerText)
+        store.updateComposer("")
+        commit()
+        val beforeImport = newId()
+        importing = true
+        closeOnly()
+        assertEquals(false, press(beforeImport))
+        assertEquals(before, persistence.loadThreads())
+        importing = false
+        val oldVisit = newId()
+        panel = null
+        commit()
+        assertNull(actions.offer(owner, navigation.current()))
+        panel = AssistantPanel.THREADS
+        commit()
+        assertEquals(false, press(oldVisit))
+        val id = newId()
+        val receipt = async(start = CoroutineStart.UNDISPATCHED) { press(id) }
+        assertFalse(receipt.isCompleted)
+        val written = requireNotNull(store.uiState.value.activeThread)
+        assertFalse(written.id == prior.id)
+        assertEquals(listOf(written) + before, persistence.loadThreads())
+        assertTrue(written.turns.isEmpty())
+
+        panel = AssistantPanel.CHAT
+        navigation.placed(AssistantNavigationControl.OPEN_THREADS) { true }
+        commit()
+        runCurrent()
+        assertFalse(receipt.isCompleted)
+        navigation.placed(AssistantComposerControl) { true }
+        runCurrent()
+        assertTrue(receipt.isCompleted)
+        assertEquals(true, receipt.await())
+        assertEquals("assistant-chat", offer().layer)
+        assertEquals("" to written.id, store.uiState.value.let { it.composerText to it.activeThreadId })
+        assertEquals(false, press(id))
+        assertEquals(listOf(written) + before, persistence.loadThreads())
     }
 
     @Test
@@ -464,6 +555,8 @@ class AssistantStateTest {
         shouldFail = true
         store.submitPrompt(explicitPrompt = "Follow up")
         assertEquals("Local model timed out", store.uiState.value.lastError)
+        assertNull(store.startNewThread(store.uiState.value))
+        assertEquals("Follow up", store.uiState.value.retryablePrompt)
         store.startNewThread()
         assertNull(store.uiState.value.lastError)
         assertNull(store.uiState.value.retryablePrompt)

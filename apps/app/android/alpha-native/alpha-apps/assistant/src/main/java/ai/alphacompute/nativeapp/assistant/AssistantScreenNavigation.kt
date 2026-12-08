@@ -27,6 +27,11 @@ internal data object AssistantVoicePromptControl : AssistantScreenControl {
     override val from = AssistantPanel.VOICE_FALLBACK
 }
 
+internal data object AssistantNewThreadControl : AssistantScreenControl {
+    override val label = "New"
+    override val from = AssistantPanel.THREADS
+}
+
 internal enum class AssistantNavigationControl(
     override val label: String,
     override val from: AssistantPanel,
@@ -49,6 +54,8 @@ internal class AssistantScreenNavigation(
     private val currentState: () -> AssistantUiState,
     private val changeComposer: (String) -> Unit,
     private val changeVoicePrompt: (AssistantUiState, String) -> Boolean,
+    private val canStartThread: () -> Boolean,
+    private val startNewThread: (AssistantUiState) -> AssistantThread?,
     private val onRendered: (AssistantNavigationFrame?) -> Unit,
 ) {
     private val placements = mutableMapOf<AssistantScreenControl, () -> Boolean>()
@@ -94,7 +101,11 @@ internal class AssistantScreenNavigation(
                 (it != AssistantPanel.RUNTIME && placements.containsKey(AssistantNavigationControl.CLOSE_RUNTIME))
         }
         val controls = placements.filter { (control, drawn) ->
-            control.from == panel && (control != AssistantNavigationControl.CLOSE_VOICE_INPUT || state?.canCloseEmptyVoiceInput == true) && drawn()
+            control.from == panel && when (control) {
+                AssistantNavigationControl.CLOSE_VOICE_INPUT -> state?.canCloseEmptyVoiceInput == true
+                AssistantNewThreadControl -> state?.canStartEmptyThread == true && canStartThread()
+                else -> true
+            } && drawn()
         }.keys
         val before = rendered.value
         val frame = when {
@@ -116,6 +127,21 @@ internal class AssistantScreenNavigation(
                     rendered.first { destination -> destination.matches(frame, control.to) }
                     if (current().matches(frame, control.to)) true else null
                 }
+                AssistantNewThreadControl -> ScreenControl.Button(control.label) {
+                    if (current() !== frame) return@Button false
+                    val created = runCatching { startNewThread(frame.state) }.getOrElse { return@Button null }
+                        ?: return@Button false
+                    if (!press(AssistantNavigationControl.CLOSE_THREADS)) return@Button null
+                    current()
+                    rendered.first { destination ->
+                        destination != null && (!destination.state.showsNewThread(frame.state, created) ||
+                            destination.panel == AssistantPanel.CHAT && AssistantComposerControl in destination.controls)
+                    }
+                    val destination = current()
+                    if (destination?.panel == AssistantPanel.CHAT && AssistantComposerControl in destination.controls &&
+                        destination.state.showsNewThread(frame.state, created)
+                    ) true else null
+                }
                 AssistantComposerControl -> ScreenControl.Field(control.label, multiline = true) { value ->
                     if (current() !== frame || value.isBlank()) return@Field false
                     changeComposer(value)
@@ -130,6 +156,10 @@ internal class AssistantScreenNavigation(
                 }
             }
         })
+
+    private fun AssistantUiState.showsNewThread(before: AssistantUiState, created: AssistantThread): Boolean =
+        canStartEmptyThread && voiceVisit == before.voiceVisit && activeThreadId == created.id &&
+            threads.firstOrNull() === created && threads.drop(1) == before.threads
 
     private fun AssistantNavigationFrame?.showsDraft(source: AssistantNavigationFrame, value: String): Boolean =
         this != null && AssistantComposerControl in controls && matches(source, AssistantPanel.CHAT, value)

@@ -938,9 +938,14 @@ sharing within the sheet keep the context that belongs to that interaction.
 When the signed standalone Assistant is in front and See screen is on, an
 explicit request can name its current public navigation controls locally.
 **Press Threads** opens its actual drawer and **Press Close threads**
-returns to the same conversation. **Press Runtime status** opens its
-actual status sheet and **Press Close runtime status** returns to the same
-conversation. Each receipt waits for the destination to be drawn.
+returns to the same conversation. In that drawer, **Press New** starts
+one empty local conversation only while there is no composer draft,
+attachment or attachment import, send, retry, or open voice input. The
+receipt waits for the drawer to close and the new chat and empty composer
+to be drawn. Earlier conversations stay intact. **Press Runtime status**
+opens its actual status sheet and **Press Close runtime status** returns
+to the same conversation. Each receipt waits for the destination to be
+drawn.
 Only the voice input visit that started recognition can receive its
 callbacks or submit a final result.
 If Android refuses recognition before the Assistant process has made a

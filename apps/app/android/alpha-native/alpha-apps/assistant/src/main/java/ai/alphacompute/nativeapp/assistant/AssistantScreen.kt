@@ -224,6 +224,7 @@ internal fun AssistantScreen(
                                 onNewThread()
                                 scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
                             },
+                            modifier = Modifier.assistantControl(navigation, AssistantNewThreadControl),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         ) {
                             Icon(
@@ -232,7 +233,7 @@ internal fun AssistantScreen(
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("New", style = MaterialTheme.typography.labelLarge)
+                            Text(AssistantNewThreadControl.label, style = MaterialTheme.typography.labelLarge)
                         }
                         val close = AssistantNavigationControl.CLOSE_THREADS
                         IconButton(

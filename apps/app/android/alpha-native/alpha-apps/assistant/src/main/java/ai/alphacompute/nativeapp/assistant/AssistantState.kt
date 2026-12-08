@@ -60,6 +60,11 @@ data class AssistantUiState(
     internal val canCloseEmptyVoiceInput: Boolean
         get() = canFillVoicePrompt && voiceInput?.transcript == ""
 
+    internal val canStartEmptyThread: Boolean
+        get() = composerText.isEmpty() && attachedScreenshots.isEmpty() && !isSending &&
+            voiceInput == null && !isRuntimeSheetOpen && lastError == null &&
+            retryablePrompt == null && retryableAttachments.isEmpty()
+
     val activeThread: AssistantThread?
         get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
 
@@ -275,8 +280,19 @@ class AssistantStore(
     }
 
     fun startNewThread() {
-        epochClock += 1L
-        val newId = "thread-${epochClock}-${++threadCounter}"
+        createThread()
+    }
+
+    internal fun startNewThread(expected: AssistantUiState): AssistantThread? =
+        if (_uiState.value === expected && expected.canStartEmptyThread) createThread() else null
+
+    private fun createThread(): AssistantThread {
+        val existing = _uiState.value.threads
+        var newId: String
+        do {
+            epochClock += 1L
+            newId = "thread-${epochClock}-${++threadCounter}"
+        } while (existing.any { it.id == newId })
         val fresh = AssistantThread(
             id = newId,
             title = "New conversation",
@@ -295,6 +311,7 @@ class AssistantStore(
                 retryableAttachments = emptyList(),
             )
         }
+        return fresh
     }
 
     fun openVoiceSheet(onAutoSubmitFinal: ((Long, String) -> Unit)? = null) {

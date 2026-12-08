@@ -130,6 +130,7 @@ final class AlphaNativeScreen {
         READ("", null),
         THREADS(ASSISTANT_CHAT, "Threads"),
         CLOSE_THREADS("assistant-threads", "Close threads"),
+        NEW_THREAD("assistant-threads", "New"),
         RUNTIME(ASSISTANT_CHAT, "Runtime status"),
         CLOSE_RUNTIME("assistant-runtime", "Close runtime status"),
         CLOSE_VOICE_INPUT(ASSISTANT_VOICE_FALLBACK, "Close voice input");
@@ -158,7 +159,7 @@ final class AlphaNativeScreen {
             "launcher-apps", Set.of(new Control("field", "Search apps")))),
         new App(NATIVE_ASSISTANT, "Assistant", Map.of(
             ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(), AssistantDraftField.COMPOSER.control),
-            AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control()),
+            AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control(), AssistantNavigation.NEW_THREAD.control()),
             AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()),
             ASSISTANT_VOICE_FALLBACK, Set.of(AssistantNavigation.CLOSE_VOICE_INPUT.control(), AssistantDraftField.VOICE_PROMPT.control))),
         new App(PHONE_USE_HUD, "Phone Use HUD", Map.of(
