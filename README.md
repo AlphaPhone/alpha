@@ -608,6 +608,11 @@ resumed. With Files from `c77a8d2d22` and signed Core from `48d039997d`,
 same conversation. The owner reopened the same scanner and confirmed the
 saved draft and **Resume draft** were still there. The lab restored
 Files' original storage access.
+With signed Core from `cc1d1d0cc2` and Files from `9fb9c670eb`, the
+owner opened **Share** for one synthetic file. **Press Close share**
+returned **Done.** and the same Files activity showed **1 selected**
+with that same file. The share destinations were left untouched and the
+lab restored the original Files storage access.
 With signed Core and Maps from `48d039997d`, **Press Search** opened the
 signed-out Maps search view. **Fill Search Maps with Alpha synthetic
 query** put the literal query in the real mounted field. **Press Back**
