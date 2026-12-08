@@ -277,7 +277,10 @@ builds, not a release-signed update on a phone.
 To cut a routine release, merge the reviewed change into `main`. When CI and the
 Android checks pass for that commit, GitHub builds, signs, and publishes the launcher
 automatically. Follow the [launcher release runs](https://github.com/AlphaPhone/alpha/actions/workflows/release.yml)
-for its version. Publishing the APK starts [the Pixel workflow](../.github/workflows/release-pixel.yml).
+for its version. Before recording the release, the workflow checks the anonymous APK,
+the exact public manifest, GitHub’s retained digests and the release floor. It retries
+the APK download on HTTP 404, 429 and 5xx responses. Recording the publication
+starts [the Pixel workflow](../.github/workflows/release-pixel.yml).
 It checks that the public launcher channel still names that APK and records the build input. The next launcher can
 then publish while GCP builds and signs each admitted Pixel 10a image in turn. Each signed
 production image queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),

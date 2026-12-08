@@ -126,12 +126,14 @@ function checkReleaseWorkflows(rootDir: string): readonly DoctorCheck[] {
   }
   if (!launcher.includes("android verify --release-only")) launcherIssues.push("missing --release-only on pnpm android verify");
   if (!launcher.includes("github.repository_id == '1396333361'")) launcherIssues.push("missing repository_id guard on protected jobs");
-  if (!launcher.includes("release status")) launcherIssues.push("missing pnpm release status check");
-  if (!launcher.includes("release record")) launcherIssues.push("missing pnpm release record step");
+  for (const job of ["publish", "reconcile"]) {
+    const body = new RegExp(`^  ${job}:\\s*\\n((?: {4}[^\\n]*\\n|\\n)*)`, "m").exec(launcher)?.[1];
+    if (!body?.match(/^ +pnpm -s release record --run /m)) launcherIssues.push(`missing the final release health check and record in ${job}`);
+  }
   if (!launcher.includes("setup-java") || !launcher.includes("setup-android")) launcherIssues.push("missing JDK/Android SDK setup");
   const launcherCheck: DoctorCheck = launcherIssues.length > 0
     ? { id: "release-workflow", status: "fail", summary: "release.yml has missing release-safety steps", detail: launcherIssues.join("; ") }
-    : { id: "release-workflow", status: "pass", summary: "release.yml splits deliver and publish with SDK, Eliza, --release-only verify, status and record" };
+    : { id: "release-workflow", status: "pass", summary: "release.yml splits deliver and publish with SDK, Eliza, --release-only verification and a final channel health check when recording" };
 
   const osPublish = readText(path.join(rootDir, ".github/workflows/release-os-ota-publish.yml"));
   const osIssues: string[] = [];
