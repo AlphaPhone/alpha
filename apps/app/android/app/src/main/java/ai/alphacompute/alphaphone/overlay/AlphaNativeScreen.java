@@ -60,6 +60,7 @@ final class AlphaNativeScreen {
     private static final ComponentName PHONE_USE_HUD = new ComponentName("ai.alphacompute.os.overlay",
         "ai.alphacompute.os.overlay.AlphaPhoneUseHudActivity");
     private static final String HUD_VIEW = "phone-use-hud";
+    private static final String HUD_COLLAPSED = "phone-use-hud-collapsed";
     private static final String HUD_PHONE = "phone-use-hud-phone";
     private static final String HUD_DIGEST = "phone-use-hud-digest";
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
@@ -128,6 +129,7 @@ final class AlphaNativeScreen {
     private static final Control PHONE_CONTACTS = new Control("button", "Contacts");
     private static final Control PHONE_KEYPAD = new Control("button", "Keypad");
     private static final Control PHONE_SEARCH = new Control("field", "Search contacts & places");
+    private static final Control HUD_COLLAPSE = new Control("button", "Collapse HUD sheet");
     private static final List<App> APPS = List.of(
         new App(AOSP_LAUNCHER, "Launcher", Map.of(
             "launcher-home-menu", Set.of(new Control("button", "Apps list")),
@@ -137,8 +139,9 @@ final class AlphaNativeScreen {
             AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control()),
             AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()))),
         new App(PHONE_USE_HUD, "Phone Use HUD", Map.of(
-            HUD_PHONE, Set.of(new Control("button", "Digest")),
-            HUD_DIGEST, Set.of(new Control("button", "Phone Use")))),
+            HUD_COLLAPSED, Set.of(new Control("button", "Expand HUD sheet")),
+            HUD_PHONE, Set.of(new Control("button", "Digest"), HUD_COLLAPSE),
+            HUD_DIGEST, Set.of(new Control("button", "Phone Use"), HUD_COLLAPSE))),
         new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
             "Notes", Map.of(
                 "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"),
@@ -273,6 +276,7 @@ final class AlphaNativeScreen {
                 case "messages-attachments" -> "Attachments";
                 case NATIVE_NEW_CONVERSATION -> "New conversation";
                 case "phone-contact-details" -> "Contact details";
+                case HUD_COLLAPSED -> "Phone Use HUD";
                 case HUD_PHONE -> "Phone Use";
                 case HUD_DIGEST -> "Digest";
                 default -> "";

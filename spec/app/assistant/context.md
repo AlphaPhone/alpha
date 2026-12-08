@@ -741,12 +741,15 @@ installation and removal controls stay with the owner. Ask Alpha can use
 Back from either uncovered page.
 Private setting values, package audit details and installation errors stay
 in native Settings.
-The native translucent Phone Use HUD offers the other visible Phone Use
-or Digest tab when its tabs are drawn and no owner takeover or protected
-surface is in front. The phone confirms only when the same HUD draws the
-tab selected through the owner's handler. The offer carries neither
-digest entries nor session and target-app content. Stop, Resume, Take
-Over and Close HUD stay with the owner. When Android also reports an
+The native translucent Phone Use HUD offers **Expand HUD sheet** from
+its collapsed header. When the sheet is drawn, it offers **Collapse HUD
+sheet** and the other visible Phone Use or Digest tab. These controls
+are available while no owner takeover or protected surface is in front.
+The phone uses the owner's handler and confirms a size change after the
+same HUD finishes drawing it with its selected tab preserved. It confirms
+a tab change when the same sheet draws that tab. The offer carries
+neither digest entries nor session and target-app content. Stop, Resume,
+Take Over and Close HUD stay with the owner. When Android also reports an
 activity behind the HUD, this offer requires the exact signed, focused
 HUD activity and the exact other activity identifier from the same Assist
 request, with both still visible. No content or controls come from that

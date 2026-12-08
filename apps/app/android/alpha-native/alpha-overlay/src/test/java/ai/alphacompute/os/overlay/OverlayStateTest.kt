@@ -106,26 +106,40 @@ class OverlayStateTest {
     }
 
     @Test
-    fun phoneUseHud_confirmsOnlyTheOtherTabInTheSameMountedSheet() = runBlocking {
+    fun phoneUseHud_confirmsTheDrawnSheetAndSelectedTabInTheSameVisit() = runBlocking {
         var state = PhoneUseHudReducer.toggleSheetExpanded(PhoneUseHudState.idleState(brokerConnected = true))
         var supportedWindow = true
-        val navigation = HudTabNavigation(
-            activeTab = { state.actionableTab().takeIf { supportedWindow } },
+        val navigation = HudScreenNavigation(
+            requestedPane = { state.navigationPane().takeIf { supportedWindow } },
+            resize = { state = PhoneUseHudReducer.toggleSheetExpanded(state) },
             select = { state = PhoneUseHudReducer.selectTab(state, it) },
             onRendered = {},
         )
-        val actions = ScreenActions<Any, HudTabFrame>(navigation::describe)
+        val actions = ScreenActions<Any, HudScreenFrame>(navigation::describe)
         val core = Any()
 
         assertNull(actions.offer(core, navigation.current()))
-        state = PhoneUseHudReducer.toggleSheetExpanded(state)
+        navigation.rendered(state.navigationPane())
+        val collapsed = requireNotNull(navigation.current())
+        val header = requireNotNull(actions.offer(core, collapsed))
+        assertEquals("phone-use-hud-collapsed", header.layer)
+        val expand = header.targets.single()
+        assertEquals("Expand HUD sheet" to "button", expand.label to expand.role)
+        val expanding = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(core, collapsed, expand.id, ScreenInput.Press)
+        }
+        assertTrue(state.sheetExpanded)
+        assertFalse(expanding.isCompleted)
         assertNull(actions.offer(core, navigation.current()))
-        navigation.rendered(HudSheetTab.PHONE_USE)
+        navigation.rendered(state.navigationPane())
+        assertEquals(true, expanding.await())
+
         val phone = requireNotNull(navigation.current())
         val offer = requireNotNull(actions.offer(core, phone))
         assertEquals("phone-use-hud", offer.view)
         assertEquals("phone-use-hud-phone", offer.layer)
-        val digest = offer.targets.single()
+        assertEquals(listOf("Digest", "Collapse HUD sheet"), offer.targets.map { it.label })
+        val digest = offer.targets.first()
         assertEquals("Digest" to "button", digest.label to digest.role)
         assertEquals(false, actions.perform(Any(), phone, digest.id, ScreenInput.Press))
         assertEquals(false, actions.perform(core, phone, digest.id, ScreenInput.Fill("anything")))
@@ -137,22 +151,50 @@ class OverlayStateTest {
         assertEquals(before.copy(activeTab = HudSheetTab.NOTIFICATION_DIGEST), state)
         assertFalse(press.isCompleted)
         assertNull(navigation.current())
-        navigation.rendered(HudSheetTab.NOTIFICATION_DIGEST)
+        navigation.rendered(state.navigationPane())
         assertEquals(true, press.await())
 
         val onDigest = requireNotNull(navigation.current())
         state = state.copy(digestLoaded = true)
-        navigation.rendered(HudSheetTab.NOTIFICATION_DIGEST)
+        navigation.rendered(state.navigationPane())
         assertEquals(onDigest, navigation.current())
         val reverse = requireNotNull(actions.offer(core, onDigest))
         assertEquals("phone-use-hud-digest", reverse.layer)
-        assertEquals("Phone Use", reverse.targets.single().label)
+        assertEquals(listOf("Phone Use", "Collapse HUD sheet"), reverse.targets.map { it.label })
+        val collapse = reverse.targets.last()
         supportedWindow = false
-        assertEquals(false, actions.perform(core, navigation.current(), reverse.targets.single().id, ScreenInput.Press))
+        assertEquals(false, actions.perform(core, navigation.current(), collapse.id, ScreenInput.Press))
         supportedWindow = true
+        val expandedDigest = requireNotNull(navigation.current())
+        val digestControls = requireNotNull(actions.offer(core, expandedDigest)).targets
+        val collapsing = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(core, expandedDigest, digestControls.last().id, ScreenInput.Press)
+        }
+        assertEquals(HudSheetTab.NOTIFICATION_DIGEST, state.activeTab)
+        assertFalse(state.sheetExpanded)
+        assertFalse(collapsing.isCompleted)
+        assertNull(navigation.current())
+        navigation.rendered(state.navigationPane())
+        assertEquals(true, collapsing.await())
+
+        val stillDigest = requireNotNull(navigation.current())
+        val expandDigest = requireNotNull(actions.offer(core, stillDigest)).targets.single()
+        val interruptedExpand = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(core, stillDigest, expandDigest.id, ScreenInput.Press)
+        }
+        state = PhoneUseHudReducer.toggleSheetExpanded(state)
+        navigation.current()
+        state = PhoneUseHudReducer.toggleSheetExpanded(state)
+        navigation.current()
+        navigation.rendered(state.navigationPane())
+        assertNull(interruptedExpand.await())
+
         state = state.copy(lifecycle = HudLifecycleState.RUNNING)
         val mounted = requireNotNull(navigation.current())
-        val leaving = requireNotNull(actions.offer(core, mounted)).targets.single()
+        val currentOffer = requireNotNull(actions.offer(core, mounted))
+        assertEquals("phone-use-hud-digest", currentOffer.layer)
+        assertEquals(false, actions.perform(core, mounted, collapse.id, ScreenInput.Press))
+        val leaving = currentOffer.targets.first()
         val interrupted = async(start = CoroutineStart.UNDISPATCHED) {
             actions.perform(core, mounted, leaving.id, ScreenInput.Press)
         }
@@ -160,7 +202,7 @@ class OverlayStateTest {
         assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, state.lifecycle)
         navigation.hide()
         assertNull(interrupted.await())
-        navigation.rendered(state.activeTab)
+        navigation.rendered(state.navigationPane())
         assertNull(actions.offer(core, navigation.current()))
         assertEquals(false, actions.perform(core, navigation.current(), leaving.id, ScreenInput.Press))
     }

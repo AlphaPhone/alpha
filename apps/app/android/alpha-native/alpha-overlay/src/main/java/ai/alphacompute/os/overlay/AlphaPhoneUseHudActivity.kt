@@ -32,10 +32,10 @@ import kotlinx.coroutines.launch
  * Binder IPC (`/api/alpha/control/{state,lease,stop}` and read-only `/api/notifications`),
  * presenting honest idle/disconnected states when no resident broker or active lease is present.
  */
-class AlphaPhoneUseHudActivity : ScreenActionActivity<HudTabFrame>() {
+class AlphaPhoneUseHudActivity : ScreenActionActivity<HudScreenFrame>() {
 
     private var hudState by mutableStateOf(PhoneUseHudState.idleState())
-    private val navigation = HudTabNavigation(::activeTabForActions, ::selectTab, ::screenRendered)
+    private val navigation = HudScreenNavigation(::paneForActions, ::toggleSheetExpanded, ::selectTab, ::screenRendered)
     private lateinit var agentClient: AlphaOverlayAgentClient
     private var brokerPollJob: Job? = null
     private var connectionObserverJob: Job? = null
@@ -56,11 +56,9 @@ class AlphaPhoneUseHudActivity : ScreenActionActivity<HudTabFrame>() {
                 PhoneUseHudScreen(
                     state = hudState,
                     onInstantStop = { dispatchControlStop() },
-                    onToggleSheetExpanded = {
-                        updateHud(PhoneUseHudReducer.toggleSheetExpanded(hudState))
-                    },
+                    onToggleSheetExpanded = ::toggleSheetExpanded,
                     onSelectTab = ::selectTab,
-                    onTabsRendered = navigation::rendered,
+                    onHudRendered = navigation::rendered,
                     onOwnerTakeOver = {
                         updateHud(PhoneUseHudReducer.ownerTakeOver(hudState))
                     },
@@ -73,17 +71,26 @@ class AlphaPhoneUseHudActivity : ScreenActionActivity<HudTabFrame>() {
 
     override fun currentScreen() = navigation.current()
 
-    override fun describeScreen(state: HudTabFrame) = navigation.describe(state)
+    override fun describeScreen(state: HudScreenFrame) = navigation.describe(state)
 
-    private fun activeTabForActions(): HudSheetTab? =
+    private fun paneForActions(): HudPane? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             display?.displayId == Display.DEFAULT_DISPLAY && !isInMultiWindowMode &&
             !isInPictureInPictureMode
-        ) hudState.actionableTab() else null
+        ) hudState.navigationPane() else null
 
     private fun updateHud(next: PhoneUseHudState) {
-        if (hudState.actionableTab() != null && next.actionableTab() == null) navigation.hide()
+        val nextPane = next.navigationPane()
+        val changesPane = hudState.navigationPane() != nextPane
         hudState = next
+        if (changesPane) {
+            if (nextPane == null) navigation.hide()
+            else navigation.current()
+        }
+    }
+
+    private fun toggleSheetExpanded() {
+        updateHud(PhoneUseHudReducer.toggleSheetExpanded(hudState))
     }
 
     private fun selectTab(tab: HudSheetTab) {
