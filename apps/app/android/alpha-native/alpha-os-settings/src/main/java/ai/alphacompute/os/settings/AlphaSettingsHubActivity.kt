@@ -2,6 +2,7 @@ package ai.alphacompute.os.settings
 
 import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
@@ -31,7 +32,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
@@ -200,11 +204,18 @@ private fun AlphaSettingsNavApp(
                     viewModel.refreshLocalAiStatus()
                 }
             }
-            SettingsDetail(SettingsHubSection.LOCAL_AI, entry, navController, onRouteRendered) { back ->
+            val refresh = remember(entry, navController) {
+                LocalAiRefreshVisit({ navController.presents(entry) }, viewModel::refreshLocalAiStatus)
+            }
+            DisposableEffect(refresh) {
+                onDispose(refresh::retire)
+            }
+            SideEffect { refresh.rendered(state.localAi) }
+            SettingsDetail(SettingsHubSection.LOCAL_AI, entry, navController, onRouteRendered, readButtons = refresh::buttons) { back ->
                 LocalAiScreen(
                     state = state.localAi,
                     onBack = back,
-                    onRefresh = viewModel::refreshLocalAiStatus,
+                    onRefresh = { viewModel.refreshLocalAiStatus() },
                     onSelectMode = { mode -> viewModel.setLocalAiMode(mode) },
                     onDownloadModel = viewModel::downloadLocalAiModel,
                     onDismissMeteredPrompt = viewModel::dismissMeteredDownloadPrompt,
@@ -213,6 +224,14 @@ private fun AlphaSettingsNavApp(
                     onDeleteModel = viewModel::deleteLocalAiModel,
                     onUnload = viewModel::unloadLocalAiModels,
                     onAdoptPreStaged = viewModel::adoptPreStagedLocalAiModels,
+                    refreshModifier = Modifier.onGloballyPositioned { coordinates ->
+                        refresh.placed {
+                            coordinates.isAttached && coordinates.boundsInWindow().let { bounds ->
+                                !bounds.isEmpty && bounds.width + 1 >= coordinates.size.width &&
+                                    bounds.height + 1 >= coordinates.size.height
+                            }
+                        }
+                    },
                 )
             }
         }
@@ -327,6 +346,7 @@ private fun SettingsDetail(
     onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
     covered: () -> Boolean = { false },
     readChoices: () -> List<DrawnSettingChoice> = { emptyList() },
+    readButtons: () -> List<ScreenControl.Button> = { emptyList() },
     readCovered: () -> SettingsScreenFrame? = { null },
     content: @Composable (onBack: () -> Unit) -> Unit,
 ) {
@@ -339,6 +359,7 @@ private fun SettingsDetail(
             section,
             current = { resumed() && !isCovered() },
             readChoices = readChoices,
+            readButtons = readButtons,
             resumed = resumed,
             back = back,
         )

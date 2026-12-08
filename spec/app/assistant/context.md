@@ -702,8 +702,11 @@ The native Alpha OS Settings hub reports its Alpha OS heading and offers
 its visible Local AI, Phone Use & APK Control, Notification summaries,
 Sandboxed Google Play, Themes & navigation, and Linux Terminal (AVF)
 links as navigation buttons. Each subpage offers Back once it is visible.
-The Local AI and Linux Terminal pages report their headings. Local model
-status and management controls stay in Settings. Terminal launch, bridge
+The Local AI and Linux Terminal pages report their headings. With the
+Local AI status connection ready, Ask Alpha can press the fully visible
+**Refresh local AI status** button. It confirms when the same page reflects
+the status returned by that request. Local model status and management
+controls stay in Settings. Terminal launch, bridge
 settings and setup credentials stay with the owner. A Phone Use profile
 preview replaces the parent offer. Settings
 authorization stays at the owner surface. In Themes & navigation, Ask

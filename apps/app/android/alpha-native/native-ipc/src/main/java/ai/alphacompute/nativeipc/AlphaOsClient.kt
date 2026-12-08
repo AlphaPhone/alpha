@@ -22,9 +22,11 @@ import android.os.Build
 import android.os.IBinder
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -909,8 +911,8 @@ class AlphaOsClient(
 
     // ---- On-Device Local AI (AlphaCore AlphaPlatformBroker) ----
 
-    fun refreshLocalAiStatus() {
-        if (localAiJob?.isActive == true) return
+    fun refreshLocalAiStatus(): Deferred<LocalAiState?>? {
+        if (localAiJob?.isActive == true) return null
         val ctx = context?.applicationContext
         if (platformBroker == null && onPlatformPluginCall == null && ctx != null) {
             if (!bindPlatformBroker(ctx)) {
@@ -927,7 +929,7 @@ class AlphaOsClient(
                 }
                 schedulePlatformBindTimeout()
             }
-            return
+            return null
         }
         _state.update { current ->
             current.copy(
@@ -938,9 +940,11 @@ class AlphaOsClient(
                 ),
             )
         }
-        localAiJob = scope.launch(ioDispatcher) {
+        val refresh = scope.async(ioDispatcher) {
             refreshLocalAiStatusSync(statusMessage = null)
         }
+        localAiJob = refresh
+        return refresh
     }
 
     fun setLocalAiMode(mode: LocalAiMode, modelId: String? = null) {
@@ -1204,7 +1208,7 @@ class AlphaOsClient(
         }
     }
 
-    private fun refreshLocalAiStatusSync(statusMessage: String?) {
+    private fun refreshLocalAiStatusSync(statusMessage: String?): LocalAiState? {
         when (val outcome = invokeLocalLlmPlugin("status", JSONObject())) {
             is BrokerCallOutcome.Disconnected -> applyLocalAiDisconnected("Alpha Core platform service is disconnected.")
             is BrokerCallOutcome.Failed -> applyLocalAiError(outcome.message)
@@ -1220,10 +1224,12 @@ class AlphaOsClient(
                         applyLocalAiError("Received invalid Local AI status from Alpha Core.")
                     } else {
                         applyParsedLocalAiState(parsed)
+                        return parsed
                     }
                 }
             }
         }
+        return null
     }
 
     private fun applyParsedLocalAiState(next: LocalAiState) {

@@ -974,8 +974,10 @@ class AlphaOsClientEnginesTest {
             ioDispatcher = dispatcher,
         )
         try {
-            client.refreshLocalAiStatus()
+            val refresh = requireNotNull(client.refreshLocalAiStatus())
+            assertNull(client.refreshLocalAiStatus())
             advanceUntilIdle()
+            assertEquals(client.state.value.localAi, refresh.await())
             assertTrue(client.state.value.localAi.loaded)
             assertEquals(LocalAiMode.CLOUD, client.state.value.localAi.mode)
             assertEquals("Gemma 4 E2B", client.state.value.agent.modelLabel)
@@ -1094,8 +1096,9 @@ class AlphaOsClientEnginesTest {
             ioDispatcher = dispatcher,
         )
         try {
-            malformed.refreshLocalAiStatus()
+            val refresh = requireNotNull(malformed.refreshLocalAiStatus())
             advanceUntilIdle()
+            assertNull(refresh.await())
             assertFalse(malformed.state.value.localAi.loaded)
             assertTrue(malformed.state.value.localAi.models.isEmpty())
             assertEquals("Received invalid Local AI status from Alpha Core.", malformed.state.value.localAi.errorMessage)

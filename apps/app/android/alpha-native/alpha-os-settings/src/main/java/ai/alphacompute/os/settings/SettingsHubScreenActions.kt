@@ -3,10 +3,14 @@ package ai.alphacompute.os.settings
 import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeipc.LocalAiState
 import ai.alphacompute.nativeipc.ProfilePreviewState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.flow.first
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal enum class SettingsHubSection(
@@ -65,6 +69,7 @@ internal class SettingsDetailVisit(
     private val section: SettingsHubSection,
     private val current: () -> Boolean,
     private val readChoices: () -> List<DrawnSettingChoice> = { emptyList() },
+    private val readButtons: () -> List<ScreenControl.Button> = { emptyList() },
     private val resumed: () -> Boolean = current,
     private val back: () -> Boolean,
 ) {
@@ -75,10 +80,46 @@ internal class SettingsDetailVisit(
             presented = null
         } else {
             val choices = section.panel?.let { readChoices() }
-            if (presented == null || presented?.drawnChoices != choices) presented = SettingsDetailFrame(section, choices, current, resumed, back)
+            val buttons = readButtons()
+            if (presented?.drawnChoices != choices || presented?.drawnButtons != buttons) {
+                presented = SettingsDetailFrame(section, choices, buttons, current, resumed, back)
+            }
         }
         return presented
     }
+}
+
+internal class LocalAiRefreshVisit(
+    private val current: () -> Boolean,
+    private val refresh: () -> Deferred<LocalAiState?>?,
+) {
+    private var drawn by mutableStateOf<LocalAiState?>(null)
+    private var visible by mutableStateOf<() -> Boolean>({ false })
+
+    private val refreshButton = ScreenControl.Button(NativeSettingsScreen.REFRESH_LOCAL_AI_STATUS) {
+        if (!canRefresh()) return@Button false
+        val response = refresh()?.await() ?: return@Button false
+        snapshotFlow {
+            if (!current() || !visible()) null else drawn == response
+        }.first { it != false }
+    }
+
+    fun placed(visible: () -> Boolean) {
+        this.visible = visible
+    }
+
+    fun rendered(state: LocalAiState) {
+        drawn = state
+    }
+
+    fun retire() {
+        drawn = null
+        visible = { false }
+    }
+
+    fun buttons(): List<ScreenControl.Button> = if (canRefresh()) listOf(refreshButton) else emptyList()
+
+    private fun canRefresh(): Boolean = current() && visible() && drawn?.let { it.brokerConnected && !it.busy } == true
 }
 
 internal class SettingsProfilePreviewVisit {
@@ -108,6 +149,7 @@ private class SettingsProfilePreviewFrame(
 private class SettingsDetailFrame(
     private val section: SettingsHubSection,
     val drawnChoices: List<DrawnSettingChoice>?,
+    val drawnButtons: List<ScreenControl.Button>,
     private val current: () -> Boolean,
     private val resumed: () -> Boolean,
     private val back: () -> Boolean,
@@ -116,6 +158,7 @@ private class SettingsDetailFrame(
 
     override fun describe() = ScreenSurface("settings", section.layer, buildList {
         add(ScreenControl.Button("Back") { back() })
+        addAll(drawnButtons)
         drawnChoices.orEmpty().mapNotNull { it.button }.forEach { button ->
             add(ScreenControl.Button(button.label) {
                 if (!current()) false else button.press().takeIf { resumed() }

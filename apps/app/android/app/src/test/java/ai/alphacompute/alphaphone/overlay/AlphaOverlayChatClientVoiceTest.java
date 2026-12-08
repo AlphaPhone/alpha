@@ -154,10 +154,11 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertEquals(6, hub.actions().size());
 
         var back = settingsAction("settings-os-local-ai", "Back");
-        var localAi = AlphaNativeScreen.Offer.parse(settings, List.of(back), 2);
+        var refresh = settingsAction("settings-os-local-ai", "Refresh local AI status");
+        var localAi = AlphaNativeScreen.Offer.parse(settings, List.of(back, refresh), 2);
         assertNotNull(localAi);
         assertEquals("Local AI", localAi.text());
-        assertEquals(1, localAi.actions().size());
+        assertEquals(2, localAi.actions().size());
         assertNull(AlphaNativeScreen.Offer.parse(settings,
             List.of(back, settingsAction("settings-os-local-ai", "Delete model")), 2));
 

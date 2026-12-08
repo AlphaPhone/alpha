@@ -4,9 +4,14 @@ import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeipc.LocalAiMode
+import ai.alphacompute.nativeipc.LocalAiState
 import ai.alphacompute.nativeipc.ProfilePreviewState
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -287,6 +292,56 @@ class AlphaSettingsRouteTest {
         assertEquals("Back", detailOffer.targets.single().label)
         assertEquals(true, detailActions.perform(assistant, detailVisit.frame(), detailOffer.targets.single().id, ScreenInput.Press))
         assertEquals(AlphaSettingsRoute.HUB, route)
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun localAiRefreshWaitsForItsOwnStatusOnTheSameVisiblePage() = runTest {
+        val label = "Refresh local AI status"
+        val ready = LocalAiState(brokerConnected = true, loaded = true, mode = LocalAiMode.CLOUD)
+        var started = CompletableDeferred<Unit>()
+        var response = CompletableDeferred<LocalAiState?>()
+        val refresh = LocalAiRefreshVisit(current = { true }, refresh = {
+            started.complete(Unit)
+            response
+        })
+        val page = SettingsDetailVisit(SettingsHubSection.LOCAL_AI, current = { true }, readButtons = refresh::buttons) { true }
+        val caller = Any()
+        val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+        fun offeredLabels() = requireNotNull(actions.offer(caller, page.frame())).targets.map { it.label }
+        fun refreshTarget() = requireNotNull(actions.offer(caller, page.frame())).targets.single { it.label == label }
+
+        refresh.placed { true }
+        refresh.rendered(ready.copy(brokerConnected = false))
+        assertEquals(listOf("Back"), offeredLabels())
+        refresh.rendered(ready)
+        val scrolledAway = refreshTarget()
+        refresh.placed { false }
+        assertEquals(false, actions.perform(caller, page.frame(), scrolledAway.id, ScreenInput.Press))
+        assertFalse(started.isCompleted)
+
+        refresh.placed { true }
+        val active = refreshTarget()
+        val press = async { actions.perform(caller, page.frame(), active.id, ScreenInput.Press) }
+        started.await()
+        refresh.rendered(ready.copy(busy = true))
+        assertEquals(listOf("Back"), offeredLabels())
+        val updated = ready.copy(mode = LocalAiMode.LOCAL)
+        response.complete(updated)
+        runCurrent()
+        assertFalse(press.isCompleted)
+        Snapshot.withMutableSnapshot { refresh.rendered(updated) }
+        assertEquals(true, press.await())
+
+        started = CompletableDeferred()
+        response = CompletableDeferred()
+        val leaving = refreshTarget()
+        val retired = async { actions.perform(caller, page.frame(), leaving.id, ScreenInput.Press) }
+        started.await()
+        refresh.retire()
+        response.complete(ready)
+        assertNull(retired.await())
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

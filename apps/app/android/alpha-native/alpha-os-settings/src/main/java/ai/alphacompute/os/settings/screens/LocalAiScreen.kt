@@ -75,15 +75,16 @@ fun LocalAiScreen(
     onDeleteModel: (modelId: String) -> Unit,
     onUnload: () -> Unit,
     onAdoptPreStaged: () -> Unit,
+    refreshModifier: Modifier = Modifier,
 ) {
     AndroidSettingsScaffold(
         title = NativeSettingsScreen.LOCAL_AI_TITLE,
         onNavigateBack = onBack,
         actions = {
-            IconButton(onClick = onRefresh, enabled = !state.busy) {
+            IconButton(onClick = onRefresh, enabled = !state.busy, modifier = refreshModifier) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh local AI status",
+                    contentDescription = NativeSettingsScreen.REFRESH_LOCAL_AI_STATUS,
                 )
             }
         },
