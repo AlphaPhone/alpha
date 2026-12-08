@@ -283,7 +283,7 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
         return undefined
       }
       const confirmed = Effect.try(() => owned.confirmed()) catch () => false
-      if (!confirmed) try Effect.logWarning("Owned field readback failed", target.element.isConnected, place.root.contains(target.element), place.root.hasAttribute("data-alpha-wallet-safe-pass-draft"), target.element instanceof HTMLInputElement && target.element.value === operation.value)
+      if (!confirmed) try Effect.logWarning("Owned field readback failed", target.element.isConnected)
       return confirmed ? { kind: "applied" } as const : undefined
     }
     const choice = fillNamedChoice(target.element, operation.value)
