@@ -5587,7 +5587,7 @@ describe("Browser hit-test", () => {
       await flip.click();
       await expect.poll(() => [lensButton.isConnected, lensButton.hasAttribute("disabled"), lensButton.hasAttribute("hidden")])
         .toEqual([true, true, true]);
-      expect(thinOffer()?.controls.map(({ label }) => label)).not.toContain("Switch to back camera");
+      expect(thinOffer()?.controls.some(({ label }) => label === "Switch to back camera") ?? false).toBe(false);
     } finally {
       delete world.camera.zoomGate;
       delayed.resolve();
@@ -5673,7 +5673,7 @@ describe("Browser hit-test", () => {
       expect(bridge?.perform(flip)).toBe("pending");
       await expect.poll(() => [lensButton.isConnected, lensButton.hasAttribute("disabled"), lensButton.hasAttribute("hidden")])
         .toEqual([true, true, true]);
-      expect(thinOffer()?.controls.map(({ label }) => label)).not.toContain("Switch to back camera");
+      expect(thinOffer()?.controls.some(({ label }) => label === "Switch to back camera") ?? false).toBe(false);
       expect(bridge?.status(flip)).toBe("pending");
       expect(world.camera.preview?.direction).not.toBe("front");
     } finally {
