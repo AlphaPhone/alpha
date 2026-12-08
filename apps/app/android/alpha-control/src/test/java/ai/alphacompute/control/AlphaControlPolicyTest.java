@@ -127,18 +127,15 @@ public final class AlphaControlPolicyTest {
         check(!AlphaControlPolicy.requiresSnapshot("app_open_url"), "app_open_url needs no prior snapshot");
         check(AlphaControlPolicy.requiresSnapshot("ui_click"), "ui_click requires live snapshot");
 
-        check(AlphaAccessibilityService.didDirectSetTextApply(true, "hello", "hello"), "matching refreshed text accepts direct ACTION_SET_TEXT");
-        check(!AlphaAccessibilityService.didDirectSetTextApply(true, "hello", "stale"), "mismatched refreshed text triggers clipboard fallback on all packages");
-        check(!AlphaAccessibilityService.didDirectSetTextApply(true, "hello", null), "null refreshed text triggers clipboard fallback");
-        check(!AlphaAccessibilityService.didDirectSetTextApply(false, "hello", "hello"), "failed direct ACTION_SET_TEXT triggers clipboard fallback");
-
-        check(AlphaUiControlExecutor.shouldUseTier1ImeEnter(true, false, 35), "Tier-1 submit uses ACTION_IME_ENTER on API 30+");
-        check(!AlphaUiControlExecutor.shouldUseTier1ImeEnter(true, true, 35), "Tier-2 privileged inject bypasses Tier-1 IME enter");
-        check(!AlphaUiControlExecutor.shouldUseTier1ImeEnter(false, false, 35), "non-submit does not invoke IME enter");
-        check(!AlphaUiControlExecutor.shouldUseTier1ImeEnter(true, false, 29), "pre-API-30 skips ACTION_IME_ENTER");
+        check(AlphaAccessibilityService.matchesEditedText("hello", "hello", false), "exact field readback confirms the write");
+        check(!AlphaAccessibilityService.matchesEditedText("hello", "stale", false), "mismatched readback does not confirm the write");
+        check(!AlphaAccessibilityService.matchesEditedText("hello", "hello", true), "a matching hint is not the edited value");
+        check(AlphaAccessibilityService.matchesEditedText("", "Enter a name", true), "a displayed hint confirms the field was cleared");
+        check(AlphaAccessibilityService.matchesEditedText("", "", false), "literal empty text confirms the field was cleared");
+        check(!AlphaAccessibilityService.matchesEditedText("", null, false), "an unreadable field does not confirm the clear");
 
         check(AlphaUiControlExecutor.shouldRefreshPostActuation("ui_click"), "ui_click triggers post-actuation observation");
-        check(AlphaUiControlExecutor.shouldRefreshPostActuation("ui_set_text"), "ui_set_text triggers post-actuation observation");
+        check(!AlphaUiControlExecutor.shouldRefreshPostActuation("ui_set_text"), "a general observation cannot confirm a text entry");
         check(AlphaUiControlExecutor.shouldRefreshPostActuation("app_open_url"), "app_open_url triggers post-actuation observation");
         check(AlphaUiControlExecutor.shouldRefreshPostActuation("app_launch_package"), "app_launch_package triggers post-actuation observation");
         check(!AlphaUiControlExecutor.shouldRefreshPostActuation("ui_read_tree"), "ui_read_tree already observes and skips duplicate refresh");
@@ -377,6 +374,56 @@ public final class AlphaControlPolicyTest {
         refusedExecutor.pollOnce();
         check(refusedPushCount.get() == 0, "refused ui_click must not run post-actuation observation");
         check(refusedReceipts.size() == 1 && !refusedReceipts.get(0).has("postSnapshotId"), "refused receipt omits postSnapshotId");
+
+        List<JSONObject> fillReceipts = new ArrayList<>();
+        AtomicInteger fillDispatches = new AtomicInteger();
+        AtomicInteger offeredFillId = new AtomicInteger(301);
+        AlphaUiControlExecutor fillExecutor = new AlphaUiControlExecutor(
+            null,
+            (method, path, body) -> {
+                try {
+                    if ("/api/alpha-control/next".equals(path)) {
+                        JSONObject operation = new JSONObject()
+                            .put("type", "ui_set_text").put("nodeId", "w1_n4").put("text", "private fixture input");
+                        JSONObject next = new JSONObject().put("opId", offeredFillId.get())
+                            .put("boundSnapId", 10).put("expectedPackage", "org.mozilla.firefox").put("op", operation);
+                        byte[] envelope = new JSONObject().put("op", next).toString().getBytes(StandardCharsets.UTF_8);
+                        return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, envelope));
+                    }
+                    if ("/api/alpha-control/receipt".equals(path)) {
+                        fillReceipts.add(new JSONObject(new String(body, StandardCharsets.UTF_8)));
+                    }
+                    return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, null));
+                } catch (Exception failed) {
+                    throw new IllegalStateException(failed);
+                }
+            },
+            (op, snapId, expectedPkg) -> {
+                fillDispatches.incrementAndGet();
+                return offeredFillId.get() == 301
+                    ? new AlphaUiControlExecutor.StepOutcome("done", null, null, 11)
+                    : new AlphaUiControlExecutor.StepOutcome("done", null, null, 12, true);
+            },
+            (includeNonInteractive, maxNodes, shot) -> {
+                throw new AssertionError("text entry must not fall back to an unrelated screen observation");
+            },
+            () -> true,
+            0L
+        );
+        fillExecutor.pollOnce();
+        fillExecutor.pollOnce();
+        offeredFillId.incrementAndGet();
+        fillExecutor.pollOnce();
+        check(fillDispatches.get() == 2, "each offered fill runs only once even if its receipt is requested again");
+        check(fillReceipts.size() == 3, "both offers and the repeated receipt get an answer");
+        check("TEXT_FILL_UNCONFIRMED".equals(fillReceipts.get(0).getString("refusalCode"))
+            && !fillReceipts.get(0).has("postSnapshotId") && !fillReceipts.get(0).has("textVerified"),
+            "a newer observation alone cannot report a successful fill");
+        check(fillReceipts.get(0).toString().equals(fillReceipts.get(1).toString()), "repeated offers resend the same outcome");
+        JSONObject verifiedFill = fillReceipts.get(2);
+        check(verifiedFill.length() == 4 && verifiedFill.getInt("opId") == 302
+            && "done".equals(verifiedFill.getString("outcome")) && verifiedFill.getInt("postSnapshotId") == 12
+            && verifiedFill.getBoolean("textVerified"), "only operation, outcome, snapshot, and exact readback attestation are sent");
 
         CountDownLatch workerBlocked = new CountDownLatch(1);
         CountDownLatch releaseWorker = new CountDownLatch(1);

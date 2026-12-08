@@ -177,7 +177,7 @@ export type ControlOpPayload =
     readonly expectedPackage: string;
     readonly nodeId: string;
     readonly text: string;
-    readonly submit?: boolean;
+    readonly submit?: false;
   }
   | {
     readonly type: "ui_scroll";
@@ -296,6 +296,7 @@ export interface ControlReceiptRecord {
   readonly outcome: ExecutionOutcome;
   readonly refusalCode?: string;
   readonly postSnapshotId?: number;
+  readonly textVerified?: true;
   readonly result?: Record<string, unknown>;
   readonly receivedAtMs: number;
 }
@@ -518,8 +519,8 @@ export function parseControlOp(input: unknown): ControlOpPayload | undefined {
         || nodeId === undefined || !NODE_ID_PATTERN.test(nodeId)
         || text === undefined || text.length > MAX_SET_TEXT_LENGTH || text.includes("\0")
       ) return undefined;
-      const submit = readBoolean(rec, "submit");
-      if (rec.submit !== undefined && submit === undefined) return undefined;
+      const submit = rec.submit;
+      if (submit !== undefined && submit !== false) return undefined;
       return { type, snapshotId, expectedPackage, nodeId, text, ...(submit === undefined ? {} : { submit }) };
     }
     case "ui_scroll": {
@@ -1248,6 +1249,9 @@ export class AlphaControlCoordinator {
     if (!isLeaseModeValid(this.tier, this.lease.mode, this.lease.displayId)) {
       return { ok: false, code: "INVALID_EXECUTION_MODE", status: 409 };
     }
+    if (op.type === "ui_set_text" && this.lease.mode !== "ModeForeground") {
+      return { ok: false, code: "TEXT_FILL_REQUIRES_FOREGROUND", status: 409 };
+    }
     if (this.lease.usedOps >= this.lease.maxOps || nowMs >= this.lease.expiresAtMs) {
       return { ok: false, code: "LEASE_EXHAUSTED", status: 403 };
     }
@@ -1265,6 +1269,9 @@ export class AlphaControlCoordinator {
         const targetNode = this.foreground.nodes.find((node) => node.nodeId === op.nodeId);
         if (targetNode?.sensitive === true) {
           return { ok: false, code: "SENSITIVE_VIEW", status: 403 };
+        }
+        if (op.type === "ui_set_text" && targetNode?.editable !== true) {
+          return { ok: false, code: "TEXT_FIELD_NOT_OBSERVED", status: 409 };
         }
       }
     }
@@ -1313,19 +1320,21 @@ export class AlphaControlCoordinator {
     if (rawPostSnap !== undefined && postSnapshotId === undefined) {
       return { ok: false, code: "INVALID_RECEIPT", status: 400 };
     }
-    if (
-      outcomeRaw === "done"
-      && opRequiresSnapshot(this.pending.op)
-      && (postSnapshotId === undefined || postSnapshotId <= this.pending.boundSnapId)
-    ) {
+    const completedOp = this.pending.op;
+    const completedPkg = this.pending.expectedPackage;
+    const textFill = completedOp.type === "ui_set_text";
+    const textVerified = textFill && outcomeRaw === "done" && input.textVerified === true;
+    const missingReadback = opRequiresSnapshot(completedOp) && (postSnapshotId === undefined || postSnapshotId <= this.pending.boundSnapId);
+    const unconfirmedFill = textFill && (!textVerified || postSnapshotId !== this.foreground.snapId
+      || completedPkg !== this.foreground.packageName || this.foreground.targetKind !== "AllowedApp"
+      || this.foreground.protection !== "ScreenClear");
+    if (outcomeRaw === "done" && (missingReadback || unconfirmedFill)) {
       return { ok: false, code: "READBACK_REQUIRED", status: 409 };
     }
-    const result = typeof input.result === "object" && input.result !== null && !Array.isArray(input.result)
+    const result = !textFill && typeof input.result === "object" && input.result !== null && !Array.isArray(input.result)
       ? (input.result as Record<string, unknown>)
       : undefined;
 
-    const completedOp = this.pending.op;
-    const completedPkg = this.pending.expectedPackage;
     const record: ControlReceiptRecord = {
       opId,
       leaseId: this.pending.leaseId,
@@ -1333,6 +1342,7 @@ export class AlphaControlCoordinator {
       outcome: outcomeRaw,
       ...(refusalCode === undefined ? {} : { refusalCode }),
       ...(postSnapshotId !== undefined && postSnapshotId > 0 ? { postSnapshotId } : {}),
+      ...(textVerified ? { textVerified: true } : {}),
       ...(result === undefined ? {} : { result }),
       receivedAtMs: nowMs,
     };
@@ -1360,6 +1370,8 @@ export class AlphaControlCoordinator {
           this.registerDiscoveredFunctions(pkg, discovered);
         }
       }
+    } else if (textFill && refusalCode === "TEXT_FILL_UNCONFIRMED") {
+      this.needsReconcile = true;
     }
     this.pushReceipt(record);
     return {
@@ -1529,6 +1541,14 @@ function controlRefusalMessage(code: string, packageName?: string): string {
       return "External app control is paused for owner takeover.";
     case "READBACK_REQUIRED":
       return "UI action completion requires observed post-action screen readback.";
+    case "TEXT_FILL_UNCONFIRMED":
+      return "The field may have changed. Alpha needs a fresh screen observation before you can ask it to try again.";
+    case "TEXT_FILL_REQUIRES_FOREGROUND":
+      return "Alpha can verify a filled field only when the app is on the phone’s main screen.";
+    case "TEXT_FIELD_NOT_OBSERVED":
+      return "Alpha needs a fresh screen observation that shows the editable field before it can fill it.";
+    case "TEXT_SUBMIT_REQUIRES_SEPARATE_ACTION":
+      return "Filling and submitting require separate actions. Ask Alpha to press the visible submit control when it is ready.";
     case "INVALID_EXECUTION_MODE":
       return "Virtual display mode requires TierPrivileged and a valid owned virtual display.";
     case "PROTECTED_SCREEN":
@@ -1569,7 +1589,7 @@ export function controlActions(
     parameters: [
       {
         name: "op",
-        description: "Typed control operation (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute, virtual_display_create, virtual_display_release, virtual_display_launch, profile_preview, profile_apply, profile_restore).",
+        description: "Typed control operation (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute, virtual_display_create, virtual_display_release, virtual_display_launch, profile_preview, profile_apply, profile_restore). ui_set_text only fills a field. Submitting requires a separate action on the visible control.",
         required: true,
         schema: { type: "object" },
       },
@@ -1577,9 +1597,11 @@ export function controlActions(
     validate: () => Promise.resolve(coordinator.snapshot(now()).tier !== "TierNone"),
     handler: async (_runtime, _message, _state, options) => {
       const params = asRecord(asRecord(options).parameters);
-      const parsed = parseControlOp(params.op ?? params);
+      const operation = asRecord(params.op ?? params);
+      const parsed = parseControlOp(operation);
       if (parsed === undefined) {
-        const message = controlRefusalMessage("INVALID_OPERATION");
+        const message = controlRefusalMessage(operation.type === "ui_set_text" && operation.submit === true
+          ? "TEXT_SUBMIT_REQUIRES_SEPARATE_ACTION" : "INVALID_OPERATION");
         return { success: false, text: message, error: message, data: { code: "INVALID_OPERATION" } };
       }
       const dispatched = coordinator.dispatch(parsed, now());
@@ -1624,6 +1646,7 @@ export function controlActions(
           leaseId: receipt.leaseId,
           ...(receipt.refusalCode === undefined ? {} : { code: receipt.refusalCode }),
           ...(receipt.postSnapshotId === undefined ? {} : { postSnapshotId: receipt.postSnapshotId }),
+          ...(receipt.textVerified ? { textVerified: true } : {}),
           ...(receipt.result === undefined ? {} : { result: receipt.result }),
         },
       };
