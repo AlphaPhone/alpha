@@ -1150,9 +1150,8 @@ object AlphaOverlayBrokerProtocol {
         return segment.ifEmpty { rawUri }
     }
 
-    private fun defaultHeadersJson(): String =
+    internal fun defaultHeadersJson(): String =
         JSONObject()
-            .put("Content-Type", "application/json")
-            .put("X-Alpha-Client", "alpha-overlay")
+            .put("x-elizaos-client-id", "alpha-overlay")
             .toString()
 }

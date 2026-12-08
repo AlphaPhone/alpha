@@ -197,6 +197,22 @@ class AlphaOverlayAgentClientTest {
     }
 
     @Test
+    fun brokerProtocolHeadersOnlyCarryChannelPermittedClientId() {
+        val listFrame = AlphaOverlayBrokerProtocol.buildConversationListRequest("call-list")
+        val stopFrame = AlphaOverlayBrokerProtocol.buildControlStopRequest("call-stop")
+        val msgFrame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
+            callId = "call-msg",
+            conversationId = "conv-1",
+            prompt = "Hello",
+        )
+        for (frame in listOf(listFrame, stopFrame, msgFrame)) {
+            assertTrue(frame.headersJson.contains("\"x-elizaos-client-id\":\"alpha-overlay\""))
+            assertFalse(frame.headersJson.contains("content-type", ignoreCase = true))
+            assertFalse(frame.headersJson.contains("x-alpha-client", ignoreCase = true))
+        }
+    }
+
+    @Test
     fun boundedResponseStreamReportsTooLargeExplicitly() {
         val smallPayload = AlphaOverlayAgentClient.readBoundedStream(
             ByteArrayInputStream("{\"ok\":true}".toByteArray(StandardCharsets.UTF_8)),
