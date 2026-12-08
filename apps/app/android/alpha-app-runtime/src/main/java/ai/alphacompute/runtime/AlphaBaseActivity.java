@@ -348,7 +348,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || ThinNotesObservation.clearsPhotoFilter(profile, layer, role, label)
             || ThinNotesObservation.readsSlackSearch(profile, layer, role, label)
             || ThinNotesObservation.readsTelegramList(profile, layer, role, label)
-            || ThinNotesObservation.refreshesFiles(profile, layer, role, label);
+            || ThinNotesObservation.refreshesFiles(profile, layer, role, label)
+            || ThinNotesObservation.readsFilesDestinationParent(profile, layer, role, label);
         return longerReadback ? SCREEN_FOCUSED_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS;
     }
 

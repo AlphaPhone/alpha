@@ -125,6 +125,25 @@ public final class ThinScreenResultTest {
         assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(profile, offer, offer.controls().get(3), false, false));
     }
 
+    @Test public void confirmsFilesParentAfterAnOrdinaryCallbackDeadlineWithoutRepeatingThePress() {
+        var profile = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        var offer = ThinNotesObservation.offer(profile, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"files","layer":"files-copy-to","revision":1,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"Parent folder"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"Cancel"}]}
+            """);
+        var parent = offer.controls().getFirst();
+        var cancel = offer.controls().getLast();
+        var retained = new WebViewBoundary();
+        retained.start(AlphaBaseActivity.screenReadbackDuration(profile, offer, parent, false, false));
+        retained.respond(0, "\"pending\"");
+        while (retained.scheduled != null && retained.now < 1_800) retained.nextPoll();
+        retained.respond(retained.calls.size() - 1, "\"applied\"");
+        assertEquals(List.of("applied"), retained.replies);
+        assertEquals(1, retained.scripts().stream().filter(DISPATCH::equals).count());
+        assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(profile, offer, cancel, false, false));
+    }
+
     private static final class WebViewBoundary {
         private record Evaluation(String javascript, Consumer<String> callback) {}
 

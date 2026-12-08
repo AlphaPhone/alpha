@@ -2890,6 +2890,7 @@ describe("Browser hit-test", () => {
     await expect.poll(destinationFolder).toBe(folderName);
     expect(thinBridge()?.perform(oldDestination)).toBe("refused");
     await expect.poll(destinationCancelHandle).toBeDefined();
+    const parentButton = copyDialog.getByRole("button", { name: "Parent folder", exact: true }).element();
     const parentId = thinOffer()?.controls.find(({ label }) => label === "Parent folder")?.id ?? "";
     const earlierCalls = library.files.calls.length;
     const parentRead = Promise.withResolvers<void>();
@@ -2898,7 +2899,7 @@ describe("Browser hit-test", () => {
       expect(thinBridge()?.perform(parentId)).toBe("pending");
       await expect.element(copyDialog.getByRole("status", { name: "Reading the folder", exact: true })).toBeVisible();
       expect(thinBridge()?.status(parentId)).toBe("pending");
-      expect(thinOffer()?.controls.some(({ label }) => label === "Parent folder") ?? false).toBe(false);
+      expect(parentButton.getAttribute("data-alpha-thin-control")).toBeNull();
     } finally {
       parentRead.resolve();
       library.files.gate = Promise.resolve();

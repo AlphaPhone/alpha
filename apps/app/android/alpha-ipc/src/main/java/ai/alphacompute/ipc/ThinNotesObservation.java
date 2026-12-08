@@ -188,6 +188,12 @@ public final class ThinNotesObservation {
             && ("files-options".equals(layer) && "Refresh".equals(label) || "files-library".equals(layer) && "Retry".equals(label));
     }
 
+    public static boolean readsFilesDestinationParent(Profile profile, String layer, String role, String label) {
+        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && ("files-copy-to".equals(layer) || "files-move-to".equals(layer))
+            && "button".equals(role) && "Parent folder".equals(label);
+    }
+
     public static boolean handlesFilesScan(Profile profile, String layer, String role, String label) {
         return navigatesFilesScanner(profile, layer, role, label)
             || profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
@@ -810,7 +816,7 @@ public final class ThinNotesObservation {
                     || (files && "Select".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || ((fileDestinationTitle != null || files && "Parent folder".equals(label))
                         && (fileDestinationTitle == null || id == null || disabled || consequence != null
-                            || !"button".equals(role) || !("Cancel".equals(label) || "Parent folder".equals(label))))
+                            || !"button".equals(role) || !("Cancel".equals(label) || readsFilesDestinationParent(profile, layer, role, label))))
                     || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (photoSections && !(photoTools || photoTab || clearPhotoFilter))
                     || (photoLibrary && !(photoTools || clearPhotoFilter))

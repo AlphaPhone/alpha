@@ -74,8 +74,9 @@ pure def alwaysAnUnreadFolderShowsNothing(d: Sheet): bool =
 ### The destination is the folder showing, as it was last read, with the folders above it and the names in it
 
 On the owner-opened Copy to or Move to sheet, Ask Alpha can describe the
-current sheet and press Cancel or the available Parent folder button in
-Launcher and standalone Files. Parent folder shows one level up in the
+current sheet in Launcher and standalone Files. When its folder or volumes
+are ready it can press Cancel or the available Parent folder button.
+Parent folder shows one level up in the
 same sheet and keeps the selection. Its receipt waits for the reading
 of that folder to finish and appear, or for the volumes to appear at the
 top. Cancel waits for the same source folder and selection to reappear.
