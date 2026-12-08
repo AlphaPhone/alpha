@@ -1120,6 +1120,14 @@ number. In the same conversation, **Press Close contact details** returned
 **Done.** Android showed the same Contacts search and matching synthetic
 row after the sheet closed. Contacts and call permissions were denied.
 
+With signed native Phone and Core from `a33de18dba`, Ask Alpha opened
+**Open contact in position 2** in a filtered list and **Open favorite
+contact in position 1** with the filter cleared. Both opened the same
+synthetic card. **Close contact details** restored the originating list
+each time. The lab verified both provider records and the favorite state,
+then restored the prior search and read permission. Contact write
+permission stayed denied.
+
 With signed Core from `5ce54d23f7` and standalone Phone from `630fec5b55`,
 Ask Alpha opened **Keypad** on Android 35. With Phone state denied, it
 described **Recents** and **Keypad**. With the lab's read-only Phone state
