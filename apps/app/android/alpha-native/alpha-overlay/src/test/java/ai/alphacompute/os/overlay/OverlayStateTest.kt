@@ -150,14 +150,17 @@ class OverlayStateTest {
         supportedWindow = false
         assertEquals(false, actions.perform(core, navigation.current(), reverse.targets.single().id, ScreenInput.Press))
         supportedWindow = true
+        state = state.copy(lifecycle = HudLifecycleState.RUNNING)
         val mounted = requireNotNull(navigation.current())
         val leaving = requireNotNull(actions.offer(core, mounted)).targets.single()
         val interrupted = async(start = CoroutineStart.UNDISPATCHED) {
             actions.perform(core, mounted, leaving.id, ScreenInput.Press)
         }
         state = PhoneUseHudReducer.triggerTakeover(state, TakeoverTrigger.PROTECTED_SCREEN)
+        assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, state.lifecycle)
         navigation.hide()
         assertNull(interrupted.await())
+        navigation.rendered(state.activeTab)
         assertNull(actions.offer(core, navigation.current()))
         assertEquals(false, actions.perform(core, navigation.current(), leaving.id, ScreenInput.Press))
     }
