@@ -13,10 +13,13 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
@@ -71,7 +74,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
 
@@ -100,6 +103,11 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
         setContent {
             AlphaOverlayTheme {
+                val usesLightSurface = LocalAlphaDarkTheme.current == false
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView)
+                        .isAppearanceLightNavigationBars = usesLightSurface
+                }
                 AssistSheetScreen(
                     state = sheetState,
                     onComposerChanged = { text -> sheetState = ownerComposer.edit(sheetState, text) },
