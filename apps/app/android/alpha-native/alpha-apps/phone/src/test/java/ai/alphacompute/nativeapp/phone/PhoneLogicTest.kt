@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -384,63 +385,7 @@ class PhoneLogicTest {
         assertEquals(localBefore, store.uiState.value)
         assertFalse(perform(contacts.id("Keypad"), ScreenInput.Press))
 
-        val ordinary = MountedContactRow(PositionedContact(existing, ContactRowPosition(ContactRowSection.CONTACTS, 1))) { true }
-        val favorite = MountedContactRow(PositionedContact(existing, ContactRowPosition(ContactRowSection.FAVORITES, 1))) { true }
-        val ordinaryOpen = "Open contact in position 1"
-        val favoriteOpen = "Open favorite contact in position 1"
-        mounts.contactRow(ordinary, true)
-        mounts.contactRow(favorite, true)
-        val twoSections = requireNotNull(offer())
-        assertEquals(setOf(ordinaryOpen, favoriteOpen), twoSections.targets.map { it.label }.filter { it.startsWith("Open") }.toSet())
-        provider.perms = granted.copy(readContacts = false)
-        assertFalse(perform(twoSections.id(favoriteOpen), ScreenInput.Press))
-        assertTrue(requireNotNull(offer()).targets.none { it.label.startsWith("Open") })
-        provider.perms = granted
-
-        suspend fun visitContact(label: String, source: MountedContactRow) {
-            val chosen = requireNotNull(offer()).id(label)
-            val showing = async(start = CoroutineStart.UNDISPATCHED) { perform(chosen, ScreenInput.Press) }
-            val detail = requireNotNull(store.uiState.value.contactDetail)
-            assertEquals(existing, detail.contact)
-            assertNull(offer())
-            drawDetail(detail.visit, body = false)
-            runCurrent()
-            assertFalse("A drawn close control alone does not confirm the contact body", showing.isCompleted)
-            drawDetail(detail.visit)
-            runCurrent()
-            assertTrue(showing.isCompleted)
-            assertTrue(showing.await())
-            val shown = requireNotNull(offer())
-            assertEquals(listOf("Close contact details"), shown.targets.map { it.label })
-
-            mounts.contactRow(source, false)
-            val closed = async(start = CoroutineStart.UNDISPATCHED) {
-                perform(shown.id("Close contact details"), ScreenInput.Press)
-            }
-            assertNull(store.uiState.value.contactDetail)
-            runCurrent()
-            assertFalse(closed.isCompleted)
-            mounts.contactDetail(detail.visit, null)
-            runCurrent()
-            assertFalse("The duplicate in the other section does not confirm the originating row", closed.isCompleted)
-            mounts.contactRow(source, true)
-            runCurrent()
-            assertTrue(closed.isCompleted)
-            assertTrue(closed.await())
-        }
-
-        visitContact(ordinaryOpen, ordinary)
-        visitContact(favoriteOpen, favorite)
-        store.updateSearch(existing.name)
-        val searchResults = requireNotNull(offer())
-        assertTrue(searchResults.targets.any { it.label == ordinaryOpen })
-        assertTrue(searchResults.targets.none { it.label == favoriteOpen })
-        store.updateSearch("")
-        mounts.contactRow(ordinary, false)
-        mounts.contactRow(favorite, false)
-        assertEquals(1, provider.contactReads)
-        assertTrue(provider.placedNumbers.isEmpty())
-        assertTrue(provider.starredMutations.isEmpty())
+        checkContactRowNavigation(store, mounts, provider, offer = { offer() }) { perform(it, ScreenInput.Press) }
 
         val ordinaryContacts = requireNotNull(offer())
         assertTrue(perform(ordinaryContacts.id("New contact"), ScreenInput.Press))
@@ -574,6 +519,74 @@ class PhoneLogicTest {
         assertEquals(listOf(existing), systemContacts)
         assertEquals(listOf(existing), store.uiState.value.contacts)
         assertTrue(provider.placedNumbers.isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun TestScope.checkContactRowNavigation(
+        store: PhoneStore,
+        mounts: PhoneScreenMounts,
+        provider: FakePhoneSystemProvider,
+        offer: () -> ScreenActions.Offer?,
+        press: suspend (String) -> Boolean,
+    ) {
+        val existing = store.uiState.value.contacts.single()
+        val granted = provider.perms
+        fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+        val ordinary = MountedContactRow(PositionedContact(existing, ContactRowPosition(ContactRowSection.CONTACTS, 1))) { true }
+        val favorite = MountedContactRow(PositionedContact(existing, ContactRowPosition(ContactRowSection.FAVORITES, 1))) { true }
+        val ordinaryOpen = "Open contact in position 1"
+        val favoriteOpen = "Open favorite contact in position 1"
+        mounts.contactRow(ordinary, true)
+        mounts.contactRow(favorite, true)
+        val twoSections = requireNotNull(offer())
+        assertEquals(setOf(ordinaryOpen, favoriteOpen), twoSections.targets.map { it.label }.filter { it.startsWith("Open") }.toSet())
+        provider.perms = granted.copy(readContacts = false)
+        assertFalse(press(twoSections.id(favoriteOpen)))
+        assertTrue(requireNotNull(offer()).targets.none { it.label.startsWith("Open") })
+        provider.perms = granted
+
+        suspend fun visitContact(label: String, source: MountedContactRow) {
+            val chosen = requireNotNull(offer()).id(label)
+            val showing = async(start = CoroutineStart.UNDISPATCHED) { press(chosen) }
+            val detail = requireNotNull(store.uiState.value.contactDetail)
+            assertEquals(existing, detail.contact)
+            assertNull(offer())
+            mounts.contactDetail(detail.visit, DrawnContactDetail(detail.visit, closeVisible = true, bodyVisible = false))
+            runCurrent()
+            assertFalse("A drawn close control alone does not confirm the contact body", showing.isCompleted)
+            mounts.contactDetail(detail.visit, DrawnContactDetail(detail.visit, closeVisible = true, bodyVisible = true))
+            runCurrent()
+            assertTrue(showing.isCompleted)
+            assertTrue(showing.await())
+            val shown = requireNotNull(offer())
+            assertEquals(listOf("Close contact details"), shown.targets.map { it.label })
+
+            mounts.contactRow(source, false)
+            val closed = async(start = CoroutineStart.UNDISPATCHED) { press(shown.id("Close contact details")) }
+            assertNull(store.uiState.value.contactDetail)
+            runCurrent()
+            assertFalse(closed.isCompleted)
+            mounts.contactDetail(detail.visit, null)
+            runCurrent()
+            assertFalse("The duplicate in the other section does not confirm the originating row", closed.isCompleted)
+            mounts.contactRow(source, true)
+            runCurrent()
+            assertTrue(closed.isCompleted)
+            assertTrue(closed.await())
+        }
+
+        visitContact(ordinaryOpen, ordinary)
+        visitContact(favoriteOpen, favorite)
+        store.updateSearch(existing.name)
+        val searchResults = requireNotNull(offer())
+        assertTrue(searchResults.targets.any { it.label == ordinaryOpen })
+        assertTrue(searchResults.targets.none { it.label == favoriteOpen })
+        store.updateSearch("")
+        mounts.contactRow(ordinary, false)
+        mounts.contactRow(favorite, false)
+        assertEquals(1, provider.contactReads)
+        assertTrue(provider.placedNumbers.isEmpty())
+        assertTrue(provider.starredMutations.isEmpty())
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
