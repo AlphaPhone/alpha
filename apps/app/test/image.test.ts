@@ -455,7 +455,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     setup(1);
     declares("system_ext/priv-app/Settings/Settings.apk", "example.actualsettings",
       activity(".Settings", filter("android.settings.SETTINGS", ["DEFAULT"])) + activity(".FallbackHome", home(5)));
-    const decoy = "system/app/OtherHome/OtherHome.apk";
+    const decoy = "system/apex/example.home.module/app/OtherHome/OtherHome.apk";
     declares(decoy, "com.android.settings", activity(".Home", filter("android.intent.action.MAIN", ["HOME", "DEFAULT"], 10, '<data android:scheme="https" />')));
     stock(home(-1));
     const built = () => check(held, "--out", out, "--aapt2", tools.aapt2);

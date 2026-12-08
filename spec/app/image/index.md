@@ -185,7 +185,8 @@ pure def lawAHeadlessCoreKeepsEveryAccessButHome(access: Access): bool =
 
 ### Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core
 
-Android queries the built product for enabled activities and aliases that match
+Android queries the installed apps, including those inside APEX modules, for
+enabled activities and aliases that match
 MAIN, HOME and DEFAULT without data. Each component is one result, even when
 two filters on that component match. The package that handles the Settings
 intent is excluded. The highest-priority component must be unique and

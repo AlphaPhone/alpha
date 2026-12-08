@@ -768,15 +768,51 @@ const homeFilter = (filter: ManifestElement) =>
 const componentName = (pkg: string, name: string) =>
   `${pkg}/${name.startsWith(".") ? pkg + name : name.includes(".") ? name : `${pkg}.${name}`}`;
 
+function* partitionApps(root: string) {
+  for (const kind of ["app", "priv-app"]) {
+    const directory = join(root, kind);
+    if (!existsSync(directory)) continue;
+    for (const module of readdirSync(directory, { withFileTypes: true })) {
+      const location = join(directory, module.name);
+      const apks = module.isDirectory() ? readdirSync(location).filter((file) => file.endsWith(".apk")).map((file) => join(location, file))
+        : module.name.endsWith(".apk") ? [location] : [];
+      for (const apk of apks) yield { apk, privileged: kind === "priv-app" };
+    }
+  }
+}
+
+function* productApps(out: string, aapt2: string) {
+  const partitions = APP_PARTITIONS.filter((name) => existsSync(join(out, name)));
+  let packaged = false;
+  for (const partition of partitions) {
+    const root = join(out, partition);
+    yield* partitionApps(root);
+    const modules = join(root, "apex");
+    if (!existsSync(modules)) continue;
+    for (const entry of readdirSync(modules, { withFileTypes: true })) {
+      if (entry.isDirectory()) yield* partitionApps(join(modules, entry.name));
+      else if (/\.c?apex$/.test(entry.name)) packaged = true;
+    }
+  }
+  if (!packaged) return;
+  const activated = mkdtempSync(join(tmpdir(), "alpha-home-apex-"));
+  try {
+    const activator = aapt2.includes("/") ? join(dirname(aapt2), "apexd_host") : "apexd_host";
+    execFileSync(activator, ["--apex_path", activated, ...partitions.flatMap((name) => [`--${name}_path`, resolve(out, name)])]);
+    for (const module of readdirSync(activated, { withFileTypes: true })) {
+      if (module.isDirectory()) yield* partitionApps(join(activated, module.name));
+    }
+  } finally {
+    rmSync(activated, { recursive: true, force: true });
+  }
+}
+
 /** Reads the two empty-data intents used by Android's Home role from the installed manifests. */
 const builtHomeProblems = (out: string, aapt2: string, packageName: string, core: CoreShape) => attempt(() => {
   const homes = new Map<string, { pkg: string; candidate: HomeCandidate }>();
   const settings = new Map<string, { pkg: string; exported: boolean }>();
   const problems: string[] = [];
-  const apks = APP_PARTITIONS.flatMap((partition) => ["app", "priv-app"].map((kind) => join(out, partition, kind))).filter((directory) => existsSync(directory))
-    .flatMap((directory) => readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory()).flatMap((module) =>
-      readdirSync(join(directory, module.name)).filter((file) => file.endsWith(".apk")).map((file) => join(directory, module.name, file)))).sort();
-  for (const apk of apks) {
+  for (const { apk, privileged } of productApps(out, aapt2)) {
     const tree = parseXmlTree(execFileSync(aapt2, ["dump", "xmltree", "--file", "AndroidManifest.xml", apk], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }), { decodeAttribute: parseAaptAttributeValue });
     const manifest = tree.children.find((node) => node.name === "manifest");
     const pkg = manifest?.attrs.package;
@@ -800,10 +836,10 @@ const builtHomeProblems = (out: string, aapt2: string, packageName: string, core
           unsupported("conditional intent data");
           continue;
         }
-        if (!activity.attrs.name || [app, activity, filter].some((node) => node.attrs.featureFlag !== undefined)
+        if (manifest?.attrs.split || !activity.attrs.name || [app, activity, filter].some((node) => node.attrs.featureFlag !== undefined)
           || [app, activity].some((node) => node.attrs.enabled !== undefined && node.attrs.enabled !== "true")
           || (activity.attrs.exported !== "true" && activity.attrs.exported !== "false")) {
-          unsupported("unresolved activity name, enabled state, feature flag or exported state");
+          unsupported("split component or unresolved activity name, enabled state, feature flag or exported state");
           continue;
         }
         const exported = activity.attrs.exported === "true";
@@ -816,7 +852,7 @@ const builtHomeProblems = (out: string, aapt2: string, packageName: string, core
           unsupported(`unsupported Home filter priority ${raw}`);
           continue;
         }
-        const effective = basename(dirname(dirname(apk))) === "priv-app" ? priority : Math.min(priority, 0);
+        const effective = privileged ? priority : Math.min(priority, 0);
         if (component === PROVISION_HOME && (!named(filter, "category", SETUP) || activity.name !== "activity")) {
           unsupported("Provision's Home is not its setup activity");
           continue;
