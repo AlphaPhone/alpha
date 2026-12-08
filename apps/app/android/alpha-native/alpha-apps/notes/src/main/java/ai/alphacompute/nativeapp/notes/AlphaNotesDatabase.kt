@@ -50,8 +50,6 @@ object NotesDbSchema {
         )
     """.trimIndent()
 
-    private val checklistObjRegex = Regex("""\{(.*?)\}""", RegexOption.DOT_MATCHES_ALL)
-
     fun serializeChecklist(items: List<ChecklistItem>): String {
         if (items.isEmpty()) return "[]"
         return items.joinToString(prefix = "[", postfix = "]") { item ->
@@ -61,18 +59,102 @@ object NotesDbSchema {
 
     fun deserializeChecklist(json: String?): List<ChecklistItem> {
         if (json.isNullOrBlank() || json.trim() == "[]") return emptyList()
-        return checklistObjRegex.findAll(json).mapNotNull { match ->
-            val obj = match.value
+        return splitTopLevelObjects(json).mapNotNull { obj ->
             val id = BinderJsonCodec.extractStringField(obj, "id") ?: return@mapNotNull null
             val text = extractStringAllowEmpty(obj, "text") ?: ""
-            val checked = obj.contains("\"checked\":true")
+            val checked = extractBooleanField(obj, "checked")
             ChecklistItem(id = id, text = text, checked = checked)
-        }.toList()
+        }
     }
 
     fun parseTint(raw: String?): NoteTint {
         return NoteTint.entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
             ?: NoteTint.DEFAULT
+    }
+
+    private fun splitTopLevelObjects(json: String): List<String> {
+        val objects = mutableListOf<String>()
+        var inString = false
+        var escaped = false
+        var depth = 0
+        var start = -1
+        for (i in json.indices) {
+            val ch = json[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{' -> {
+                    if (depth == 0) start = i
+                    depth += 1
+                }
+                '}' -> {
+                    if (depth > 0) {
+                        depth -= 1
+                        if (depth == 0 && start >= 0) {
+                            objects += json.substring(start, i + 1)
+                            start = -1
+                        }
+                    }
+                }
+            }
+        }
+        return objects
+    }
+
+    private fun extractBooleanField(obj: String, key: String): Boolean {
+        var i = 0
+        while (i < obj.length) {
+            if (obj[i] == '"') {
+                val endQuote = findStringEnd(obj, i)
+                if (endQuote < 0) return false
+                val token = BinderJsonCodec.unescape(obj.substring(i + 1, endQuote))
+                var cursor = endQuote + 1
+                while (cursor < obj.length && obj[cursor].isWhitespace()) cursor += 1
+                if (cursor < obj.length && obj[cursor] == ':') {
+                    cursor += 1
+                    while (cursor < obj.length && obj[cursor].isWhitespace()) cursor += 1
+                    if (token == key) {
+                        return obj.startsWith("true", cursor)
+                    }
+                    if (cursor < obj.length && obj[cursor] == '"') {
+                        val valEnd = findStringEnd(obj, cursor)
+                        if (valEnd < 0) return false
+                        i = valEnd + 1
+                        continue
+                    }
+                }
+                i = endQuote + 1
+            } else {
+                i += 1
+            }
+        }
+        return false
+    }
+
+    private fun findStringEnd(raw: String, openQuoteIdx: Int): Int {
+        var i = openQuoteIdx + 1
+        var escaped = false
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '"') {
+                return i
+            }
+            i += 1
+        }
+        return -1
     }
 
     private fun extractStringAllowEmpty(json: String, key: String): String? {

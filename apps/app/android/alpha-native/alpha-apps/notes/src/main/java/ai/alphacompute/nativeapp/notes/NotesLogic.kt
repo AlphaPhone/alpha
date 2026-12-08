@@ -126,7 +126,7 @@ object NotesIntentParser {
                 useStylusMode = useStylusMode,
             )
         }
-        if (action == ACTION_SEND && mimeType == "text/plain") {
+        if (action == ACTION_SEND && isPlainTextMime(mimeType)) {
             if (cleanText.isNotEmpty() || cleanSubject.isNotEmpty()) {
                 return ParsedNotesIntent(
                     title = cleanSubject,
@@ -146,6 +146,11 @@ object NotesIntentParser {
             )
         }
         return null
+    }
+
+    private fun isPlainTextMime(mimeType: String?): Boolean {
+        val base = mimeType?.substringBefore(';')?.trim().orEmpty()
+        return base.equals("text/plain", ignoreCase = true)
     }
 }
 

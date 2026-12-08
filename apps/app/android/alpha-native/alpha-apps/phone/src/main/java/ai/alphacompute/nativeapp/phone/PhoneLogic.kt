@@ -137,6 +137,22 @@ object PhoneDialUriParser {
         val decoded = decodePercentEscapes(withoutParams)
         return decoded.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
     }
+
+    fun extractDialableFromIntent(
+        action: String?,
+        scheme: String?,
+        rawSchemeSpecificPart: String?,
+    ): String {
+        val isDial = action == "android.intent.action.DIAL"
+        val isView = action == "android.intent.action.VIEW"
+        if (!isDial && !isView) return ""
+        val cleanScheme = scheme?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (isView && cleanScheme != "tel") return ""
+        if (isDial && cleanScheme.isNotEmpty() && cleanScheme != "tel") return ""
+        val raw = rawSchemeSpecificPart?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        return parseDialableNumber(raw)
+    }
 }
 
 /**
