@@ -459,7 +459,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     declares(decoy, "com.android.settings", activity(".Home", filter("android.intent.action.MAIN", ["HOME", "DEFAULT"], 10, '<data android:scheme="https" />')));
     stock(home(-1));
     const built = (aapt = held.aapt) => check({ ...held, aapt }, "--out", out, "--aapt2", tools.aapt2);
-    const refused = async (problem: string) => expect(await built()).toMatchObject({ ok: false, problems: expect.arrayContaining([expect.stringContaining(problem)]) });
+    const refused = async (problem: string) => expect(await built()).toMatchObject({ ok: false, problems: expect.arrayContaining([expect.stringContaining(problem)]) as string[] });
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
     stock(home());
     await refused("after setup");
@@ -483,7 +483,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     core("");
     expect(await built(tools.aapt)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
     stock("");
-    expect(await built(tools.aapt)).toMatchObject({ ok: false, problems: expect.arrayContaining([expect.stringContaining("after setup the built product's Home would not fall to StockLauncher3 alone")]) });
+    expect(await built(tools.aapt)).toMatchObject({ ok: false, problems: expect.arrayContaining([expect.stringContaining("after setup the built product's Home would not fall to StockLauncher3 alone")]) as string[] });
     rmSync(headlessConfig);
     core(activity(".Home", home()));
     stock(home(-1));
