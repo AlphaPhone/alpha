@@ -7,7 +7,7 @@ import {
   CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, type CalendarTimeRowProps, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetClose, SheetContent, Spinner, StatusDot, Switch,
   calendarHourHeight, cn, dockClearance, focusRing,
 } from "@repo/ui";
-import { Effect, type ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime, Option } from "effect";
 import {
   Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, Layers, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
@@ -46,7 +46,7 @@ import { Machine as CalendarMachine } from "../../gen/app__calendar.effect.vibe"
 import { Machine as EditorMachine } from "../../gen/app__calendar__editor.effect.vibe";
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
-import { type Fields, confirmCalendarReschedule, kept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
+import { type Fields, confirmCalendarReschedule, kept, readKept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
 import { type Row, type ShownStore, daysOf, onDay, searchText, searchWords } from "./shown.ts";
 import { Requests, Shown } from "./stores.vibe";
 import { type CalendarRow, calendarRowKey, datedReminders } from "./reminders.ts";
@@ -1928,11 +1928,13 @@ function DiscardReminderDraft({ runtime, state, formRef, thin, onDiscard, onCanc
       const before = readEditor();
       if (JSON.stringify(before) !== JSON.stringify(state) || !Editor.enabled(before, cancelReminderDiscard)) return undefined;
       const expected = JSON.stringify(Editor.step(before, cancelReminderDiscard).state);
-      const readDraft = () => JSON.stringify(runtime.runSync(kept(before.day, before.owner)));
+      const readDraft = () => Option.getOrUndefined(runtime.runSync(readKept(before.owner)));
       const draft = readDraft();
+      if (draft?.calendar !== "Reminders") return undefined;
+      const retained = JSON.stringify(draft);
       return (anchor) => anchor === form && formRef.current === form
         && (dialogRef.current === null || dialogRef.current === dialog) && seeScreen(form.ownerDocument)?.root !== dialog
-        && JSON.stringify(readEditor()) === expected && readDraft() === draft;
+        && JSON.stringify(readEditor()) === expected && JSON.stringify(readDraft()) === retained;
     }, editorReady(state), "local-draft");
   };
   return <ConfirmDialog {...(open && thin ? { screenReview: { layer: reminderDiscardLayer, title: discardReminderTitle,
