@@ -1411,4 +1411,12 @@ class OverlayStateTest {
         assertEquals(AlphaOverlayBrokerProtocol.MAX_DIGEST_ENTRIES, bounded!!.size)
         assertEquals("n-1", bounded.first().id)
     }
+
+    @Test
+    fun assistSheetHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
+        assertTrue(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, false, false))
+        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(false, false, false))
+        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, true, false))
+        assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, false, true))
+    }
 }

@@ -127,7 +127,17 @@ class AssistantActivity : ComponentActivity() {
     override fun onStop() {
         screenshotDecodeJob?.cancel()
         screenshotDecodeJob = null
+        val shouldHandoffVoice = shouldHandoffVoiceOnStop(
+            isVoiceSheetOpen = store.uiState.value.isVoiceSheetOpen,
+            isFinishing = isFinishing,
+            isChangingConfigurations = isChangingConfigurations,
+        )
         store.closeVoiceSheet()
+        if (shouldHandoffVoice) {
+            runCatching {
+                startForegroundService(buildVoiceHandoffIntent("native-assistant"))
+            }
+        }
         contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
@@ -273,5 +283,20 @@ class AssistantActivity : ComponentActivity() {
         const val EXTRA_LEGACY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"
         const val EXTRA_START_VOICE: String = "start_voice"
         const val EXTRA_LEGACY_START_VOICE: String = "alpha.overlay.startVoice"
+        const val ACTION_HANDOFF_VOICE: String = "ai.alphacompute.alphaphone.action.HANDOFF_VOICE"
+        const val EXTRA_HANDOFF_SOURCE: String = "handoff_source"
+        const val CORE_PACKAGE: String = "ai.alphacompute.alphaphone"
+        const val CORE_OVERLAY_SERVICE: String = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
+
+        internal fun shouldHandoffVoiceOnStop(
+            isVoiceSheetOpen: Boolean,
+            isFinishing: Boolean,
+            isChangingConfigurations: Boolean,
+        ): Boolean = isVoiceSheetOpen && !isFinishing && !isChangingConfigurations
+
+        internal fun buildVoiceHandoffIntent(source: String): Intent =
+            Intent(ACTION_HANDOFF_VOICE)
+                .setClassName(CORE_PACKAGE, CORE_OVERLAY_SERVICE)
+                .putExtra(EXTRA_HANDOFF_SOURCE, source)
     }
 }

@@ -278,4 +278,12 @@ class AssistantStateTest {
         assertNull(store.uiState.value.lastError)
         assertNull(store.uiState.value.retryablePrompt)
     }
+
+    @Test
+    fun assistantActivityHandsOffActiveVoiceOnlyWhenBackgroundedAcrossApps() {
+        assertTrue(AssistantActivity.shouldHandoffVoiceOnStop(true, false, false))
+        assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(false, false, false))
+        assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, true, false))
+        assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, false, true))
+    }
 }
