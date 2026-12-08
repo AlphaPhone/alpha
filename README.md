@@ -154,6 +154,14 @@ verified the navigation icons against each palette, and restored the
 original **Tokyo Night** setting. Dismissing Ask Alpha returned to the same
 Photos activity with media and microphone permissions still denied.
 
+With signed Core and communications APKs from `565f3025ab` on Android 35,
+Phone and Messages and the standalone Phone, Messages and Contacts views
+kept their bottom controls with Accessibility off. A direct tap reached
+Phone's center **Contacts** tab. The elected Android Assistant opened Ask
+Alpha over the same activities and described the native Phone and Messages
+controls. Closing Ask Alpha returned to the same standalone Contacts activity.
+Switching to Notes brought the resting Ask Alpha pill back.
+
 With signed Core from `6559db8f02`, the same tile opened the live elected
 Assistant over the Photos scan without replacing the foreground Photos
 activity. The scan came from a synthetic JPEG chosen in Android's picker.
