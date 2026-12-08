@@ -29,6 +29,9 @@ include(
     ":alpha-apps:phone",
     ":alpha-apps:messages",
     ":alpha-apps:notes",
+    ":alpha-apps:contacts",
+    ":alpha-apps:calendar",
+    ":alpha-apps:clock",
 )
 
 // Phase 1 pure Android OS bridges & Settings APK (auto-included once Control v2 + Phase 1

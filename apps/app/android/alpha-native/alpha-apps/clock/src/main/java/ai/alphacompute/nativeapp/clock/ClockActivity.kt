@@ -1,0 +1,369 @@
+package ai.alphacompute.nativeapp.clock
+
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
+import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeui.theme.AlphaThemeMode
+import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.AlarmClock
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
+import kotlinx.coroutines.delay
+
+class ClockActivity : ScreenActionActivity<ClockUiState>() {
+    private lateinit var database: AlphaClockDatabase
+    private lateinit var scheduler: AndroidClockAlertScheduler
+    private lateinit var ringer: ClockRingerController
+    private lateinit var contextPublisher: AlphaContextPublisher
+    private lateinit var store: ClockStore
+    private var isActivityResumed by mutableStateOf(false)
+    private var pendingRingtoneDraftVisit: Long? = null
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {}
+
+    private val ringtonePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val visit = pendingRingtoneDraftVisit ?: return@registerForActivityResult
+        pendingRingtoneDraftVisit = null
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        @Suppress("DEPRECATION")
+        val pickedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+        } else {
+            result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+        }
+        if (pickedUri == null) {
+            store.updateAlarmDraftRingtone(visit, "silent", "Silent")
+        } else {
+            val title = runCatching {
+                RingtoneManager.getRingtone(this, pickedUri)?.getTitle(this)
+            }.getOrNull().orEmpty().ifBlank { "Custom ringtone" }
+            store.updateAlarmDraftRingtone(visit, pickedUri.toString(), title)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableAlphaEdgeToEdge()
+
+        AndroidClockAlertScheduler.ensureChannels(applicationContext)
+        database = AlphaClockDatabase(applicationContext)
+        scheduler = AndroidClockAlertScheduler(applicationContext)
+        ringer = ClockRingerController(applicationContext)
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "clock")
+        store = ClockStore(
+            persistence = SqliteClockPersistence(database),
+            scheduler = scheduler,
+            wallClockMs = { System.currentTimeMillis() },
+            monotonicClockMs = { SystemClock.elapsedRealtime() },
+        )
+
+        requestNotificationPermissionIfNeeded()
+        handleIntent(intent)
+
+        setContent {
+            val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
+            AlphaAppTheme(themeMode = activeTheme) {
+                val uiState = store.uiState.collectAsState().value
+                val contextSnapshot = remember(uiState) { ClockContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(isActivityResumed, contextSnapshot) {
+                    if (isActivityResumed) {
+                        contextPublisher.publish(contextSnapshot)
+                    }
+                }
+
+                LaunchedEffect(uiState.ringingAlert) {
+                    ringer.syncRinging(uiState.ringingAlert)
+                }
+
+                LaunchedEffect(
+                    uiState.stopwatch.isRunning,
+                    uiState.timers.any { it.status == TimerStatus.RUNNING },
+                ) {
+                    val fastTick = uiState.stopwatch.isRunning
+                    val mediumTick = uiState.timers.any { it.status == TimerStatus.RUNNING }
+                    while (true) {
+                        delay(
+                            when {
+                                fastTick -> 50L
+                                mediumTick -> 250L
+                                else -> 1000L
+                            },
+                        )
+                        store.tick()
+                    }
+                }
+
+                BackHandler(enabled = uiState.alarmDraft != null || uiState.showAddCitySheet) {
+                    when {
+                        uiState.alarmDraft != null -> store.closeAlarmDraft()
+                        uiState.showAddCitySheet -> store.closeAddCitySheet()
+                    }
+                }
+
+                ClockScreen(
+                    uiState = uiState,
+                    onSelectTab = store::selectTab,
+                    onNewAlarm = { store.openNewAlarmDraft() },
+                    onEditAlarm = { store.openEditAlarmDraft(it) },
+                    onToggleAlarm = { store.toggleAlarm(it) },
+                    onDeleteAlarm = { store.deleteAlarm(it) },
+                    onDraftTimeChange = store::updateAlarmDraftTime,
+                    onDraftToggleDay = store::toggleAlarmDraftDay,
+                    onDraftLabelChange = store::updateAlarmDraftLabel,
+                    onDraftVibrateChange = store::updateAlarmDraftVibrate,
+                    onDraftPickRingtone = ::launchRingtonePicker,
+                    onDraftSilentRingtone = { visit ->
+                        store.updateAlarmDraftRingtone(visit, "silent", "Silent")
+                    },
+                    onDraftSnoozeChange = store::updateAlarmDraftSnooze,
+                    onCloseAlarmDraft = { store.closeAlarmDraft(it) },
+                    onSaveAlarmDraft = { store.saveAlarmDraft(it) },
+                    onDismissRinging = {
+                        uiState.ringingAlert?.let { alert ->
+                            AndroidClockAlertScheduler.cancelNotification(applicationContext, alert.id)
+                        }
+                        ringer.stop()
+                        store.dismissRingingAlert()
+                    },
+                    onSnoozeRinging = {
+                        uiState.ringingAlert?.let { alert ->
+                            AndroidClockAlertScheduler.cancelNotification(applicationContext, alert.id)
+                        }
+                        ringer.stop()
+                        store.snoozeRingingAlert()
+                    },
+                    onUpdateTimerCreator = store::updateTimerCreator,
+                    onStartTimerFromCreator = { store.startTimerFromCreator() },
+                    onStartPresetTimer = { durationMs, label ->
+                        store.createAndStartTimer(durationMs, label)
+                    },
+                    onPauseTimer = { store.pauseTimer(it) },
+                    onResumeTimer = { store.resumeTimer(it) },
+                    onResetTimer = { store.resetTimer(it) },
+                    onAddMinuteTimer = { store.addMinuteToTimer(it) },
+                    onDeleteTimer = { store.deleteTimer(it) },
+                    onToggleStopwatch = store::toggleStopwatch,
+                    onLapStopwatch = { store.recordStopwatchLap() },
+                    onResetStopwatch = store::resetStopwatch,
+                    onOpenAddCity = store::openAddCitySheet,
+                    onCloseAddCity = store::closeAddCitySheet,
+                    onCitySearchChange = store::updateCitySearch,
+                    onAddCity = { city -> store.addWorldCity(city.city, city.region, city.timeZoneId) },
+                    onRemoveCity = { store.removeWorldCity(it) },
+                    onOpenExactAlarmSettings = ::openExactAlarmSettings,
+                    onAskAlpha = { prompt -> AlphaCrossAppIntents.launchAskAlpha(this, initialPrompt = prompt) },
+                    onDismissStatusBanner = store::clearStatusBanner,
+                )
+
+                SideEffect {
+                    screenRendered(currentScreen())
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        store.reloadFromPersistence()
+        handleIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        contextPublisher.connect()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isActivityResumed = true
+        store.reloadFromPersistence()
+        store.tick()
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        contextPublisher.clear()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        contextPublisher.disconnect()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        ringer.stop()
+        contextPublisher.close()
+        database.close()
+        super.onDestroy()
+    }
+
+    override fun currentScreen(): ClockUiState = store.uiState.value
+
+    override fun describeScreen(state: ClockUiState) = store.clockScreenSurface(state)
+
+    private fun launchRingtonePicker(visit: Long, currentUri: String?) {
+        pendingRingtoneDraftVisit = visit
+        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Select alarm ringtone")
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            val parsed = currentUri?.takeIf { it.isNotBlank() && it != "silent" }?.let {
+                runCatching { Uri.parse(it) }.getOrNull()
+            }
+            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, parsed)
+        }
+        runCatching { ringtonePickerLauncher.launch(intent) }
+    }
+
+    private fun openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            runCatching { startActivity(intent) }
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            }
+        }
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            ClockAgentOpenHandler.apply(store, verified)
+            return
+        }
+
+        val alertId = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID)
+        val alertKind = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND)
+        if (!alertId.isNullOrBlank()) {
+            val state = store.uiState.value
+            if (alertKind == RingingAlert.Kind.TIMER.name &&
+                state.timers.any { it.id == alertId && it.status == TimerStatus.RINGING }
+            ) {
+                store.selectTab(ClockTab.TIMER)
+                return
+            }
+            if (state.alarms.any { it.id == alertId && it.isRinging }) {
+                store.selectTab(ClockTab.ALARMS)
+                return
+            }
+        }
+
+        val daysExtra = intent.getIntegerArrayListExtra(AlarmClock.EXTRA_DAYS)
+        val hourExtra = if (intent.hasExtra(AlarmClock.EXTRA_HOUR)) {
+            intent.getIntExtra(AlarmClock.EXTRA_HOUR, -1).takeIf { it >= 0 }
+        } else {
+            null
+        }
+        val minuteExtra = if (intent.hasExtra(AlarmClock.EXTRA_MINUTES)) {
+            intent.getIntExtra(AlarmClock.EXTRA_MINUTES, -1).takeIf { it >= 0 }
+        } else {
+            null
+        }
+        val lengthExtra = if (intent.hasExtra(AlarmClock.EXTRA_LENGTH)) {
+            intent.getIntExtra(AlarmClock.EXTRA_LENGTH, -1).takeIf { it > 0 }
+        } else {
+            null
+        }
+        val snoozeExtra = if (intent.hasExtra(AlarmClock.EXTRA_ALARM_SNOOZE_DURATION)) {
+            intent.getIntExtra(AlarmClock.EXTRA_ALARM_SNOOZE_DURATION, -1).takeIf { it > 0 }
+        } else {
+            null
+        }
+
+        val parsed = ClockIntentParser.parse(
+            action = intent.action,
+            hour = hourExtra,
+            minute = minuteExtra,
+            message = intent.getStringExtra(AlarmClock.EXTRA_MESSAGE),
+            days = daysExtra,
+            vibrate = intent.getBooleanExtra(AlarmClock.EXTRA_VIBRATE, true),
+            ringtoneUri = intent.getStringExtra(AlarmClock.EXTRA_RINGTONE),
+            skipUi = intent.getBooleanExtra(AlarmClock.EXTRA_SKIP_UI, false),
+            lengthSeconds = lengthExtra,
+            snoozeMinutes = snoozeExtra,
+        ) ?: return
+
+        when (parsed) {
+            is ParsedClockIntent.SetAlarm -> {
+                if (parsed.hour != null) {
+                    store.createAlarmDirectly(
+                        hour = parsed.hour,
+                        minute = parsed.minute ?: 0,
+                        label = parsed.message,
+                        daysMask = parsed.daysMask,
+                        vibrate = parsed.vibrate,
+                        ringtoneUri = parsed.ringtoneUri,
+                    )
+                    if (parsed.skipUi) finish()
+                } else {
+                    store.selectTab(ClockTab.ALARMS)
+                    store.openNewAlarmDraft()
+                }
+            }
+            is ParsedClockIntent.SetTimer -> {
+                if (parsed.lengthSeconds != null) {
+                    store.createAndStartTimer(parsed.lengthSeconds * 1000L, parsed.message)
+                    if (parsed.skipUi) finish()
+                } else {
+                    store.selectTab(ClockTab.TIMER)
+                }
+            }
+            ParsedClockIntent.ShowAlarms -> {
+                store.selectTab(ClockTab.ALARMS)
+            }
+            is ParsedClockIntent.DismissAlarm -> {
+                store.selectTab(ClockTab.ALARMS)
+                store.dismissAlarm(
+                    matchHour = parsed.hour,
+                    matchMinute = parsed.minute,
+                    matchLabel = parsed.message,
+                )
+            }
+            is ParsedClockIntent.SnoozeAlarm -> {
+                store.selectTab(ClockTab.ALARMS)
+                store.snoozeAlarm(overrideMinutes = parsed.snoozeMinutes)
+            }
+        }
+    }
+}
