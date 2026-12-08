@@ -137,6 +137,18 @@ the exact text in the unsaved review. **Cancel searchable PDF** returned
 to the original OCR text. Gallery access remained denied and the lab
 restored its original tiles.
 
+On the same Android 35 lab, signed standalone Assistant from `9088330536`
+paired with signed Core from `6559db8f02`. Ask Alpha opened and closed
+**Threads** and **Runtime status** on the same Assistant activity and
+confirmed each press. **Fill Message Alpha in the Assistant app with
+Standalone synthetic unsent** changed the mounted standalone field.
+The confirmation omitted the draft text. **Fill Message Alpha with Core
+synthetic unsent** in the Core sheet changed only its own field. The
+visible drafts stayed separate and unsent, and microphone access stayed
+denied. The first build crashed in Threads because Android's action
+callback lacks Compose's animation clock.
+[Compose animation state](https://developer.android.com/develop/ui/compose/state-hoisting#ui-element-state)
+
 The shared launcher composer can stay inside an ordinary menu, sheet,
 dialog or choice list that offers it. The browser journeys exercise Notes,
 Calendar, Workflows, World Clock, Reminders and an alarm's Snooze duration.
