@@ -25,6 +25,10 @@ import com.getcapacitor.annotation.PermissionCallback;
  @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS})
 })
 public final class AlphaDevicePlugin extends Plugin {
+ @PluginMethod public void imageProvisioning(PluginCall call) {
+  call.resolve(new JSObject().put("admitted", AlphaImageCapability.verified(getContext())));
+ }
+
  @PluginMethod public void takeBillingReturn(PluginCall call) {
   String session = BillingReturn.take();
   call.resolve(new JSObject().put("session", session == null ? org.json.JSONObject.NULL : session));
