@@ -789,12 +789,13 @@ Telegram each got the phone's unavailable answer. Dismissing Ask Alpha
 left each companion in the same activity. The earlier Core from
 `da28b9f844` had answered those screens using the Reminders exchange.
 
-The same Core and the signed native Settings APK from `0acac0f296` accepted
-**Press Cancel** on the owner-opened **Cellular download confirmation**.
-Settings returned to the same Local AI page with the prompt closed. The
-owner had not authorized a download, and the lab restored the original
-network policy. The model's separate screen-description answer was not
-confirmed in that run.
+With signed Core from `79ffbd889e` and native Settings from `0acac0f296`,
+Ask Alpha described the owner-opened **Cellular download confirmation**
+using its title and the **Cancel** control. **Press Cancel** returned to
+the same Local AI page with the prompt closed and no download authorized.
+The lab restored the original network policy. This pairing answered the
+screen read on the phone after the earlier model response had failed to
+describe the confirmation.
 
 With signed Core and Messages from `d3fadf1b8a`, **Press New message**
 opened the standalone draft while SMS read, SMS send and Contacts read
