@@ -1137,9 +1137,10 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
     "data-alpha-thin-control": selectedFolderVisit(afterShare) === undefined ? "files-library" : markedLayer,
     "data-screen-press-receipt": "",
     onClick: (event) => {
-      event.preventDefault();
       const button = event.currentTarget;
       const press = captureShareClose(button);
+      if (!press && event.isTrusted) return;
+      event.preventDefault();
       if (!press) { reportScreenPress(button, Promise.resolve(false)); return; }
       const closed = runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(closeShareEvent, From.owner, press.current)));
       reportScreenPress(button, closed.then((exit) => Exit.isSuccess(exit)
