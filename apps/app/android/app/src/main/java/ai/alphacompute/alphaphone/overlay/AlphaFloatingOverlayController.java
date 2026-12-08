@@ -387,6 +387,8 @@ public final class AlphaFloatingOverlayController implements
     private boolean approvingLease;
     private String controlAppLabel = "";
     private boolean controlActive;
+    private boolean stoppingControl;
+    private AlphaOverlayChatClient.ControlStopOutcome controlStopOutcome;
     private int controlUsedOps;
     private int controlMaxOps;
     private boolean screenReceiverRegistered;
@@ -1024,10 +1026,12 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {
         mainHandler.post(() -> {
+            String target = label == null || label.isBlank() ? (packageName == null ? "" : packageName) : label;
+            if (!active || !controlActive || !target.equals(controlAppLabel)) controlStopOutcome = null;
             controlActive = active;
             controlUsedOps = usedOps;
             controlMaxOps = maxOps;
-            controlAppLabel = label == null || label.isBlank() ? (packageName == null ? "" : packageName) : label;
+            controlAppLabel = target;
             if (active && rootView == null) {
                 ensureWindowAttached();
             }
@@ -1039,6 +1043,21 @@ public final class AlphaFloatingOverlayController implements
                 }
                 updatePillAppearance();
             }
+        });
+    }
+
+    @Override public void onControlStop(AlphaOverlayChatClient.ControlStopOutcome outcome) {
+        mainHandler.post(() -> {
+            stoppingControl = false;
+            controlStopOutcome = outcome;
+            if (outcome == AlphaOverlayChatClient.ControlStopOutcome.STOPPED) {
+                controlActive = false;
+                if (mode == Mode.CONTROL_ACTIVE) {
+                    setMode(restingMode());
+                    return;
+                }
+            }
+            updatePillAppearance();
         });
     }
 
@@ -1282,6 +1301,10 @@ public final class AlphaFloatingOverlayController implements
         cancel.setVisibility(View.GONE);
         cancel.setOnClickListener(view -> {
             if (controlActive) {
+                if (stoppingControl) return;
+                stoppingControl = true;
+                controlStopOutcome = null;
+                updatePillAppearance();
                 chatClient.cancelControl();
             } else {
                 chatClient.stopActiveVoiceSession();
@@ -1838,6 +1861,7 @@ public final class AlphaFloatingOverlayController implements
         pillLabel.setVisibility(progressVisibility);
         pillActiveDot.setVisibility(progressVisibility);
         pillCancelButton.setVisibility(progressVisibility);
+        pillCancelButton.setEnabled(!controlActive || !stoppingControl);
         pillCancelButton.setText(showingVoice ? "Stop" : "Cancel");
         pillCancelButton.setContentDescription(showingVoice ? "Stop voice session" : "Cancel control");
         pillTypeButton.setVisibility(progressVisibility == View.GONE ? View.VISIBLE : View.GONE);
@@ -1846,7 +1870,15 @@ public final class AlphaFloatingOverlayController implements
         if (controlActive) {
             String target = controlAppLabel.isEmpty() ? "app" : controlAppLabel;
             String progress = controlMaxOps > 0 ? " (" + controlUsedOps + "/" + controlMaxOps + ")" : "";
-            pillLabel.setText("Acting in " + target + progress);
+            if (stoppingControl) {
+                pillLabel.setText("Stopping Phone Use…");
+            } else if (controlStopOutcome == AlphaOverlayChatClient.ControlStopOutcome.REFUSED) {
+                pillLabel.setText("Couldn’t stop Phone Use.");
+            } else if (controlStopOutcome == AlphaOverlayChatClient.ControlStopOutcome.UNKNOWN) {
+                pillLabel.setText("Couldn’t confirm Phone Use stopped.");
+            } else {
+                pillLabel.setText("Acting in " + target + progress);
+            }
         } else if (showingVoice) {
             pillLabel.setText(voiceListening ? "Listening..." : voiceSpeaking ? "Speaking..." : "Transcribing...");
         }

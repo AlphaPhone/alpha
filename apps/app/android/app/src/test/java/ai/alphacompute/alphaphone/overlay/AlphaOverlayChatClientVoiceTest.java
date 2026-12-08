@@ -61,6 +61,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -106,7 +107,11 @@ public final class AlphaOverlayChatClientVoiceTest {
         final List<String> assistantReplies = new ArrayList<>();
         final List<String> assistantErrors = new ArrayList<>();
         final List<AskedLease> leaseRequests = new CopyOnWriteArrayList<>();
+        final List<AlphaOverlayChatClient.ControlStopOutcome> controlStops = new CopyOnWriteArrayList<>();
+        final List<Boolean> controlStates = new CopyOnWriteArrayList<>();
         final CountDownLatch assistantSettled = new CountDownLatch(1);
+        final CountDownLatch controlStopSettled = new CountDownLatch(1);
+        final CountDownLatch controlStateRead = new CountDownLatch(1);
         @Override public void onAssistantDelta(String accumulatedText) { assistantUpdates.add(accumulatedText); }
         @Override public void onAssistantDone(String finalText, boolean spoken) {
             assistantReplies.add(finalText);
@@ -126,7 +131,14 @@ public final class AlphaOverlayChatClientVoiceTest {
         @Override public void onLeaseRequested(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {
             leaseRequests.add(new AskedLease(consent, appLabel));
         }
-        @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
+        @Override public void onControlStop(AlphaOverlayChatClient.ControlStopOutcome outcome) {
+            controlStops.add(outcome);
+            controlStopSettled.countDown();
+        }
+        @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {
+            controlStates.add(active);
+            controlStateRead.countDown();
+        }
     }
 
     @Before
@@ -693,16 +705,87 @@ public final class AlphaOverlayChatClientVoiceTest {
             .put("fullText", "I need permission to use the phone.").put("actionResults", new JSONArray().put(result));
     }
 
+    @Test
+    public void phoneUseStopReachesBothAuthoritiesWhileChatIsBlocked() throws Exception {
+        RecordingListener listener = new RecordingListener();
+        try (var peer = new PhoneUsePeer(PhoneUsePeer.TARGET); var client = new AlphaOverlayChatClient(app, listener)) {
+            peer.blockChat = true;
+            peer.stopReplyCodes(200, 200);
+            var workerField = AlphaOverlayChatClient.class.getDeclaredField("worker");
+            workerField.setAccessible(true);
+            var worker = (ExecutorService) workerField.get(client);
+            var releaseWorker = new CountDownLatch(1);
+            var prompt = worker.submit(() -> {
+                try {
+                    peer.stream(client, null);
+                } finally {
+                    assertTrue(releaseWorker.await(5, TimeUnit.SECONDS));
+                }
+                return null;
+            });
+            try {
+                assertTrue(peer.chatOpened.await(5, TimeUnit.SECONDS));
+                client.cancelControl(peer.channel);
+                assertTrue(peer.stopRequests.await(5, TimeUnit.SECONDS));
+                assertTrue(peer.chatClosed.await(5, TimeUnit.SECONDS));
+                assertFalse(prompt.isDone());
+                client.cancelControl(peer.channel);
+                assertTrue(listener.controlStates.isEmpty());
+                assertTrue(listener.controlStops.isEmpty());
+                peer.releaseStop.countDown();
+                assertTrue(listener.controlStopSettled.await(5, TimeUnit.SECONDS));
+                assertTrue(listener.controlStateRead.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(AlphaOverlayChatClient.ControlStopOutcome.STOPPED), listener.controlStops);
+                assertEquals(List.of(false), listener.controlStates);
+                assertEquals(2, peer.stopPosts.size());
+                assertTrue(peer.stopPosts.stream().allMatch(body -> "kill_switch".equals(body.opt("reason")) && body.length() == 1));
+            } finally {
+                peer.releaseStop.countDown();
+                peer.releaseChat.countDown();
+                releaseWorker.countDown();
+            }
+            prompt.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    public void phoneUseStopRefusalOrPartialAcknowledgmentNeverReportsInactive() throws Exception {
+        for (var expected : List.of(AlphaOverlayChatClient.ControlStopOutcome.REFUSED, AlphaOverlayChatClient.ControlStopOutcome.UNKNOWN)) {
+            RecordingListener listener = new RecordingListener();
+            try (var peer = new PhoneUsePeer(PhoneUsePeer.TARGET); var client = new AlphaOverlayChatClient(app, listener)) {
+                boolean refused = expected == AlphaOverlayChatClient.ControlStopOutcome.REFUSED;
+                peer.stopReplyCodes(refused ? 403 : 200, refused ? 403 : 503);
+                peer.releaseStop.countDown();
+                client.cancelControl(peer.channel);
+                assertTrue(listener.controlStopSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(expected), listener.controlStops);
+                assertEquals(2, peer.stopPosts.size());
+                assertTrue(listener.controlStates.isEmpty());
+            }
+        }
+    }
+
     private static final class PhoneUsePeer implements AutoCloseable {
         private static final String TARGET = "org.mozilla.firefox";
         private static final String STREAM = "/api/conversations/fixture/messages/stream";
         private static final String STATE = "/api/alpha/control/state";
         private static final String LEASE = "/api/alpha/control/lease";
+        private static final String STOP = "/api/alpha/control/stop";
+        private static final String INTERRUPT = "/api/alpha-control/interrupt";
         private final List<JSONObject> leasePosts = new CopyOnWriteArrayList<>();
+        private final List<JSONObject> stopPosts = new CopyOnWriteArrayList<>();
+        private final CountDownLatch chatOpened = new CountDownLatch(1);
+        private final CountDownLatch chatClosed = new CountDownLatch(1);
+        private final CountDownLatch releaseChat = new CountDownLatch(1);
+        private final CountDownLatch stopRequests = new CountDownLatch(2);
+        private final CountDownLatch releaseStop = new CountDownLatch(1);
         private final AgentChannel channel;
         private final String foregroundPackage;
         private volatile String state;
         private volatile String events;
+        private volatile boolean blockChat;
+        private volatile int stopCode;
+        private volatile int interruptCode;
 
         PhoneUsePeer(String foregroundPackage) {
             this.foregroundPackage = foregroundPackage;
@@ -711,21 +794,30 @@ public final class AlphaOverlayChatClientVoiceTest {
                 [
                   {"method":"POST","path":"/api/conversations/fixture/messages/stream","stream":true},
                   {"method":"GET","path":"/api/alpha/control/state"},
-                  {"method":"POST","path":"/api/alpha/control/lease"}
+                  {"method":"POST","path":"/api/alpha/control/lease"},
+                  {"method":"POST","path":"/api/alpha/control/stop"}
                 ]
                 """));
+            assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.NATIVE,
+                "[{\"method\":\"POST\",\"path\":\"/api/alpha-control/interrupt\"}]"));
             AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
                 private final ByteArrayOutputStream written = new ByteArrayOutputStream();
+                private volatile boolean blockedChat;
                 @Override public OutputStream output() { return written; }
                 @Override public InputStream input() throws IOException {
                     try {
                         var request = new JSONObject(written.toString(StandardCharsets.UTF_8));
+                        if (blockChat && STREAM.equals(request.getJSONObject("payload").getString("path"))) {
+                            blockedChat = true;
+                            chatOpened.countDown();
+                            awaitFixture(releaseChat);
+                        }
                         return new ByteArrayInputStream(respond(request).getBytes(StandardCharsets.UTF_8));
                     } catch (JSONException malformed) {
                         throw new IOException(malformed);
                     }
                 }
-                @Override public void close() {}
+                @Override public void close() { if (blockedChat) chatClosed.countDown(); }
             }, System::nanoTime);
             channel = new AgentChannel(policy, socket);
             assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/phone-use-fixture.sock")));
@@ -738,6 +830,11 @@ public final class AlphaOverlayChatClientVoiceTest {
                 .put("lease", new JSONObject().put("status", "LeaseInactive")).put("leaseRequest", request)
                 .put("needsReconcile", false).put("takeover", "TakeoverNone").put("pending", JSONObject.NULL)
                 .put("killed", false).toString();
+        }
+
+        void stopReplyCodes(int stop, int interrupt) {
+            stopCode = stop;
+            interruptCode = interrupt;
         }
 
         void stream(AlphaOverlayChatClient client, AlphaOverlayChatClient.ScreenSnapshot captured, JSONObject... frames) throws Exception {
@@ -761,6 +858,7 @@ public final class AlphaOverlayChatClientVoiceTest {
                     + new JSONObject().put("id", id).put("stream", "complete") + "\n";
             }
             String body;
+            int status = 200;
             if (STATE.equals(path) && "GET".equals(method)) {
                 body = state;
             } else if (LEASE.equals(path) && "POST".equals(method)) {
@@ -771,14 +869,35 @@ public final class AlphaOverlayChatClientVoiceTest {
                     .put("usedOps", 0).put("expiresAtMs", System.currentTimeMillis() + 60_000);
                 body = new JSONObject().put("lease", lease).toString();
                 state = new JSONObject(state).put("lease", lease).put("leaseRequest", JSONObject.NULL).toString();
+            } else if ((STOP.equals(path) || INTERRUPT.equals(path)) && "POST".equals(method)) {
+                byte[] intent = Base64.getDecoder().decode(payload.getString("bodyBase64"));
+                stopPosts.add(new JSONObject(new String(intent, StandardCharsets.UTF_8)));
+                stopRequests.countDown();
+                awaitFixture(releaseStop);
+                status = STOP.equals(path) ? stopCode : interruptCode;
+                var revoked = new JSONObject().put("status", "LeaseRevoked").put("packageName", TARGET)
+                    .put("mode", "ModeForeground").put("displayId", 0);
+                var stopped = new JSONObject().put("killed", true).put("lease", revoked)
+                    .put("pending", JSONObject.NULL).put("leaseRequest", JSONObject.NULL);
+                body = status == 200 ? stopped.toString() : "{\"error\":\"STOP_UNAVAILABLE\"}";
+                if (status == 200) state = body;
             } else {
                 throw new IOException("Unexpected Phone Use fixture route");
             }
-            var result = new JSONObject().put("status", 200).put("headers", new JSONObject()).put("body", body);
+            var result = new JSONObject().put("status", status).put("headers", new JSONObject()).put("body", body);
             return new JSONObject().put("id", id).put("ok", true).put("result", result) + "\n";
         }
 
         @Override public void close() { channel.retire(1); }
+
+        private static void awaitFixture(CountDownLatch release) throws IOException {
+            try {
+                if (!release.await(5, TimeUnit.SECONDS)) throw new IOException("Phone Use fixture timed out");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Phone Use fixture interrupted", interrupted);
+            }
+        }
     }
 
     private static JSONObject steps(String... statuses) throws Exception {
