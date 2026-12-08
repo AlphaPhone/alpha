@@ -565,14 +565,18 @@ sys.exit(2)
         digest: "sha256:" + digest(Buffer.from(String(id))), size_in_bytes: 90, expired: false,
         workflow_run: { id: 77, head_sha: pixel, head_branch: "main", repository_id: owner.id, head_repository_id: owner.id } });
       const input = artifact("build", 42, earlier), delivered = artifact("delivery", 41, earlier), signedReceipt = artifact("sign", 45, end);
+      const suiteArtifact = { ...artifact("suite", 43, earlier), size_in_bytes: 600_000_000 };
       const receipts = (rows: (typeof input)[]) => put("artifacts.json", [{ artifacts: rows }]);
       const select = (kind: string): unknown => {
         const chosen = parseJson(execFileSync("python3", [path.join(templateRoot, "scripts/ci/app_update_producer.py"),
           "launcher-pixel-receipt-artifact", dir, kind, "1"], { encoding: "utf8", stdio: "pipe" }));
         return typeof chosen === "object" && chosen !== null && "id" in chosen ? chosen.id : undefined;
       };
+      receipts([input, delivered, suiteArtifact, signedReceipt]);
+      expect([select("build"), select("delivery"), select("suite"), select("sign")]).toEqual([42, 41, 43, 45]);
+      receipts([{ ...input, size_in_bytes: 2_000_000 }, delivered, suiteArtifact, signedReceipt]);
+      expect(() => select("build")).toThrow();
       receipts([input, delivered, signedReceipt]);
-      expect([select("build"), select("delivery"), select("sign")]).toEqual([42, 41, 45]);
       const previousSign = artifact("sign", 44, earlier);
       const stale = [artifact("build", 40, earlier), artifact("delivery", 39, earlier), previousSign];
       receipts([...stale, input, delivered, signedReceipt]);
@@ -662,6 +666,17 @@ sys.exit(2)
       prepare("77");
       put("build-receipt.json", { ...build, launcherSha256: "f".repeat(64) });
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
+      const headlessCoreSha = digest(Buffer.from("headless-core-apk"));
+      put("build-receipt.json", { ...build, nativeUi: true, launcherSha256: headlessCoreSha });
+      put("sign-receipt.json", { ...signed, launcherSha256: headlessCoreSha });
+      expect((await execute("--check")).message).toContain("Different admitted source or launcher");
+      put("suite-receipt.json", {
+        schema: "alpha-pixel-suite/v1", run: "48099492775", attempt: "1", sourceSha: pixel,
+        signerSha256: digest(Buffer.from("alpha-release-signer")), headlessCoreApk: "alpha-core-headless-release.apk",
+        headlessCoreSha256: headlessCoreSha, apkCount: 22,
+      });
+      expect((await execute("--check")).code).toBe(0);
+      fs.unlinkSync(path.join(dir, "suite-receipt.json"));
       put("build-receipt.json", build); put("sign-receipt.json", { ...signed, image: { ...signed.image, object: "pixel-qualification/77/1/sign/fastboot-image.zip" } });
       expect((await execute("--check")).message).toContain("Unexpected production object");
       prepare("77");

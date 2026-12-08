@@ -120,8 +120,8 @@ function pixelSourceCI(source: string, sourceRecord: Json, prior?: Json) {
 }
 
 export function pixelBundleInputs(input: { run: string; attempt: string; signAttempt?: string; source: string; sdk: string; inventory: string; avbSha: string;
-  delivery: Json; build: Json; sign: Json; manifest: Json }) {
-  const { delivery, build, sign, manifest } = input;
+  delivery: Json; build: Json; sign: Json; suite?: Json; manifest: Json }) {
+  const { delivery, build, sign, suite, manifest } = input;
   const id = string(input.run, positive, "Pixel run");
   const attempt = string(input.attempt, positive, "admitted Pixel attempt");
   const expectedSignAttempt = input.signAttempt === undefined ? attempt : string(input.signAttempt, positive, "sign job attempt");
@@ -147,8 +147,26 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
     }
     signObjectAttempt = expectedSignAttempt;
   }
-  if (build.sourceLockSha256 !== string(input.inventory, sha, "reviewed source inventory") ||
-      build.launcherSha256 !== delivery.sha256 || sign.launcherSha256 !== delivery.sha256 || delivery.public !== false) throw new Error("Different admitted source or launcher");
+  if (build.sourceLockSha256 !== string(input.inventory, sha, "reviewed source inventory") || delivery.public !== false) {
+    throw new Error("Different admitted source or launcher");
+  }
+  if (build.nativeUi === true) {
+    if (suite === undefined || suite.schema !== "alpha-pixel-suite/v1") {
+      throw new Error("Different admitted source or launcher");
+    }
+    const headlessCoreSha = string(suite.headlessCoreSha256, sha, "Headless Core digest");
+    string(suite.sourceSha, commit, "suite source");
+    string(suite.signerSha256, sha, "suite signer");
+    if (build.launcherSha256 !== headlessCoreSha || sign.launcherSha256 !== headlessCoreSha) {
+      throw new Error("Different admitted source or launcher");
+    }
+  } else if (build.nativeUi === undefined) {
+    if (suite !== undefined || build.launcherSha256 !== delivery.sha256 || sign.launcherSha256 !== delivery.sha256) {
+      throw new Error("Different admitted source or launcher");
+    }
+  } else {
+    throw new Error("Different admitted source or launcher");
+  }
   const version = number(delivery.number, "launcher version");
   if (version > 2100000000) throw new Error("Invalid launcher version");
   const apkName = "alpha-phone-" + version + ".apk";
@@ -266,16 +284,24 @@ function compareAssets(actual: Asset[], expected: File[], complete: boolean) {
 }
 
 async function readPublication(receipts: string, manifest: Json): Promise<PixelPublication> {
-  return { pins: await json(path.join(receipts, "pins.json")), delivery: await json(path.join(receipts, "private-storage-receipt.json")),
-    build: await json(path.join(receipts, "build-receipt.json")), sign: await json(path.join(receipts, "sign-receipt.json")), manifest };
+  const suitePath = path.join(receipts, "suite-receipt.json");
+  return {
+    pins: await json(path.join(receipts, "pins.json")),
+    delivery: await json(path.join(receipts, "private-storage-receipt.json")),
+    build: await json(path.join(receipts, "build-receipt.json")),
+    sign: await json(path.join(receipts, "sign-receipt.json")),
+    ...(existsSync(suitePath) ? { suite: await json(suitePath) } : {}),
+    manifest,
+  };
 }
 
-function bundleInputs({ pins, delivery, build, sign, manifest }: PixelPublication) {
+function bundleInputs({ pins, delivery, build, sign, suite, manifest }: PixelPublication) {
   return pixelBundleInputs({
     run: string(pins.run, positive, "Pixel run"), attempt: string(pins.attempt, positive, "receipt attempt"),
     signAttempt: string(pins.signAttempt, positive, "sign job attempt"),
     source: string(pins.source, commit, "Pixel source"), sdk: string(pins.sdk, commit, "reviewed SDK"),
-    inventory: string(pins.inventory, sha, "source inventory"), avbSha: string(pins.avb, sha, "reviewed AVB digest"), delivery, build, sign, manifest,
+    inventory: string(pins.inventory, sha, "source inventory"), avbSha: string(pins.avb, sha, "reviewed AVB digest"),
+    delivery, build, sign, ...(suite === undefined ? {} : { suite }), manifest,
   });
 }
 
