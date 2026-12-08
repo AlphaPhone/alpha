@@ -2174,7 +2174,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
   // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"
   it("a spoken turn tells the agent the same screen a typed turn sent at that moment does, location and view claim included", async () => {
-    const { world, alpha, area } = await openPhoneTalk(false);
+    const { world, alpha, area } = await openPhoneTalk(false, { ...scene(), phone: true, signedIn: false }, ...only("home", "home/cards"));
     world.ask.metadata = [];
 
     await fill("Message Alpha", "What is on my screen?");
