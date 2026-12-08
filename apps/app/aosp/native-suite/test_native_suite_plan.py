@@ -612,19 +612,53 @@ class NativeSuitePlanTest(unittest.TestCase):
         rows = grid_ints["grid_num_rows"]
 
         layout_root = ET.fromstring((partner_dir / "xml" / "partner_default_layout.xml").read_text())
-        occupied: set[tuple[int, int, int]] = set()
+        occupied_desktop: set[tuple[int, int, int]] = set()
+        occupied_hotseat: set[int] = set()
         thin_favorites: dict[str, str] = {}
+        widgets: dict[str, tuple[int, int, int, int, int]] = {}
+
+        for widget in layout_root.findall("appwidget"):
+            screen = int(widget.attrib["screen"])
+            x = int(widget.attrib["x"])
+            y = int(widget.attrib["y"])
+            span_x = int(widget.attrib["spanX"])
+            span_y = int(widget.attrib["spanY"])
+            self.assertGreaterEqual(screen, 0)
+            self.assertGreaterEqual(x, 0)
+            self.assertGreaterEqual(y, 0)
+            self.assertGreater(span_x, 0)
+            self.assertGreater(span_y, 0)
+            self.assertLessEqual(x + span_x, cols)
+            self.assertLessEqual(y + span_y, rows)
+            for dx in range(span_x):
+                for dy in range(span_y):
+                    coord = (screen, x + dx, y + dy)
+                    self.assertNotIn(coord, occupied_desktop, f"overlapping widget coordinate {coord}")
+                    occupied_desktop.add(coord)
+            widgets[widget.attrib["className"]] = (screen, x, y, span_x, span_y)
+
         for fav in layout_root.findall("favorite"):
+            container = int(fav.attrib.get("container", "-100"))
             screen = int(fav.attrib["screen"])
             x = int(fav.attrib["x"])
             y = int(fav.attrib["y"])
-            self.assertGreaterEqual(x, 0)
-            self.assertLess(x, cols)
-            self.assertGreaterEqual(y, 0)
-            self.assertLess(y, rows)
-            coord = (screen, x, y)
-            self.assertNotIn(coord, occupied, f"duplicate partner layout coordinate {coord}")
-            occupied.add(coord)
+            if container == -101:
+                self.assertGreaterEqual(screen, 0)
+                self.assertLess(screen, cols)
+                self.assertEqual(x, screen)
+                self.assertEqual(y, 0)
+                self.assertNotIn(screen, occupied_hotseat, f"duplicate hotseat slot {screen}")
+                occupied_hotseat.add(screen)
+            else:
+                self.assertEqual(container, -100)
+                self.assertGreaterEqual(screen, 0)
+                self.assertGreaterEqual(x, 0)
+                self.assertLess(x, cols)
+                self.assertGreaterEqual(y, 0)
+                self.assertLess(y, rows)
+                coord = (screen, x, y)
+                self.assertNotIn(coord, occupied_desktop, f"duplicate partner layout coordinate {coord}")
+                occupied_desktop.add(coord)
             thin_favorites[fav.attrib["packageName"]] = fav.attrib["className"]
 
         for spec in EXPECTED_MODULES.values():
@@ -635,7 +669,19 @@ class NativeSuitePlanTest(unittest.TestCase):
                     "ai.alphacompute.thinapp.ThinAppActivity",
                     f"partner_default_layout.xml missing replaceable thin entry for {thin_pkg}",
                 )
-        self.assertNotIn((0, 2, 4), occupied, "partner_default_layout.xml slot (2, 4) must remain free for AlphaAssistant")
+        self.assertNotIn(2, occupied_hotseat, "partner_default_layout.xml hotseat slot 2 must remain free for AlphaAssistant")
+        for col in range(cols):
+            self.assertNotIn((0, col, 0), occupied_desktop, f"page 0 row 0 col {col} must stay clear for Launcher3 QSB")
+        self.assertEqual(
+            set(widgets.keys()),
+            {
+                "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider",
+                "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider",
+                "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider",
+                "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider",
+                "ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider",
+            },
+        )
 
     def test_aosp_privileged_bridges_authorize_native_os_settings_with_least_privilege(self):
         bridge_bp = (AOSP_ROOT / "control-bridge" / "Android.bp").read_text()

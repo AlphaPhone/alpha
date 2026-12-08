@@ -1,0 +1,234 @@
+package ai.alphacompute.nativeapp.inbox
+
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
+import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeui.theme.AlphaThemeMode
+import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+
+class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
+    private lateinit var agentTransport: AlphaAgentTransport
+    private lateinit var cloudProbe: AndroidPlatformCloudProbe
+    private lateinit var contextPublisher: AlphaContextPublisher
+    private lateinit var cacheDb: AlphaInboxCacheDatabase
+    private lateinit var store: InboxStore
+    private var isActivityResumed by mutableStateOf(false)
+    private var displayedState: InboxUiState? = null
+    private val screenFrames = InboxScreenFrames()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableAlphaEdgeToEdge()
+
+        agentTransport = AlphaAgentTransportFactory.create(applicationContext)
+        cloudProbe = AndroidPlatformCloudProbe(applicationContext)
+        contextPublisher = AlphaContextPublisher.create(applicationContext, "inbox")
+        cacheDb = AlphaInboxCacheDatabase(applicationContext)
+        store = InboxStore(
+            cloudClient = InboxCloudClient(cloudProbe),
+            cache = SqliteInboxCachePersistence(cacheDb),
+        )
+        handleIncomingIntent(intent)
+
+        setContent {
+            val activeThemeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
+            AlphaAppTheme(themeMode = activeThemeMode) {
+                val uiState = store.uiState.collectAsState().value
+                val contextSnapshot = remember(uiState) { InboxContextBuilder.fromState(uiState) }
+
+                LaunchedEffect(isActivityResumed, contextSnapshot) {
+                    if (isActivityResumed) {
+                        contextPublisher.publish(contextSnapshot)
+                    }
+                }
+
+                LaunchedEffect(uiState.pendingAuthUrl) {
+                    val authUrl = uiState.pendingAuthUrl
+                    if (!authUrl.isNullOrBlank()) {
+                        store.consumePendingAuthUrl()
+                        openSafeHttpsUrl(authUrl)
+                    }
+                }
+
+                BackHandler(enabled = uiState.composeDraft != null || uiState.selectedMessageId != null) {
+                    if (uiState.composeDraft != null) {
+                        store.closeCompose()
+                    } else {
+                        store.closeMessage()
+                    }
+                }
+
+                InboxScreen(
+                    uiState = uiState,
+                    onSearchChange = store::updateSearchQuery,
+                    onSearchSubmit = { lifecycleScope.launch { store.submitSearch() } },
+                    onSelectAccount = { id -> lifecycleScope.launch { store.selectAccount(id) } },
+                    onSelectFolder = { folder -> lifecycleScope.launch { store.selectFolder(folder) } },
+                    onToggleUnreadOnly = {
+                        store.toggleUnreadOnly()
+                        lifecycleScope.launch { store.refreshFolderList() }
+                    },
+                    onRefresh = { lifecycleScope.launch { store.refreshAll() } },
+                    onLoadMore = { lifecycleScope.launch { store.refreshFolderList(loadMore = true) } },
+                    onOpenMessage = { id -> lifecycleScope.launch { store.openMessage(id) } },
+                    onCloseMessage = store::closeMessage,
+                    onToggleStar = { id -> lifecycleScope.launch { store.toggleStar(id) } },
+                    onArchive = { id -> lifecycleScope.launch { store.archiveMessage(id) } },
+                    onTrash = { id -> lifecycleScope.launch { store.trashMessage(id) } },
+                    onMarkUnread = { id -> lifecycleScope.launch { store.markReadState(id, unread = true) } },
+                    onOpenCompose = { store.openCompose() },
+                    onOpenReply = { summary, all -> store.openReply(summary, replyAll = all) },
+                    onUpdateDraft = store::updateComposeDraft,
+                    onSendDraft = { lifecycleScope.launch { store.sendCurrentDraft() } },
+                    onCloseCompose = store::closeCompose,
+                    onConnectGoogle = {
+                        lifecycleScope.launch {
+                            val url = store.startGoogleConnect()
+                            if (url == null) {
+                                openAlphaSettings()
+                            }
+                        }
+                    },
+                    onOpenSettings = ::openAlphaSettings,
+                    onAskAlphaAboutMessage = { summary ->
+                        val sender = MailTextUtils.senderDisplayName(summary.from)
+                        AlphaCrossAppIntents.launchAskAlpha(
+                            context = this,
+                            initialPrompt = "Help me reply to \"$sender\" about \"${summary.subject}\"",
+                        )
+                    },
+                    onClearNotice = store::clearStatusNotice,
+                )
+
+                SideEffect {
+                    displayedState = uiState
+                    currentScreen()
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        agentTransport.connect()
+        contextPublisher.connect()
+        val bound = cloudProbe.connect(
+            onConnected = {
+                lifecycleScope.launch { store.refreshAll() }
+            },
+            onDisconnected = {},
+        )
+        if (!bound) {
+            lifecycleScope.launch { store.refreshAll() }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isActivityResumed = true
+        if (cloudProbe.isConnected) {
+            lifecycleScope.launch { store.refreshAll() }
+        }
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        contextPublisher.clear()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        contextPublisher.disconnect()
+        cloudProbe.disconnect()
+        agentTransport.disconnect()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        contextPublisher.close()
+        cacheDb.close()
+        super.onDestroy()
+    }
+
+    override fun currentScreen(): InboxScreenFrame? {
+        val state = displayedState?.takeIf { it === store.uiState.value }
+        return screenFrames.capture(state).also(::screenRendered)
+    }
+
+    override fun describeScreen(state: InboxScreenFrame) = store.inboxScreenSurface(state)
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            InboxAgentOpenHandler.apply(store, verified) { msgId ->
+                lifecycleScope.launch { store.openMessage(msgId) }
+            }
+            return
+        }
+        val uriStr = intent.dataString
+        if (!uriStr.isNullOrBlank()) {
+            MailtoIntentParser.parse(uriStr)?.let { draft ->
+                store.openCompose(draft)
+                return
+            }
+        }
+        if (intent.action == Intent.ACTION_SENDTO) {
+            val recipients = intent.getStringArrayExtra(Intent.EXTRA_EMAIL)?.joinToString(", ").orEmpty()
+            val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+            val body = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            if (recipients.isNotEmpty() || subject.isNotEmpty() || body.isNotEmpty()) {
+                store.openCompose(
+                    ComposeDraft(
+                        mode = ComposeMode.COMPOSE,
+                        toText = recipients,
+                        subject = subject,
+                        bodyText = body,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun openSafeHttpsUrl(url: String) {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        if (!"https".equals(uri.scheme, ignoreCase = true) || uri.host.isNullOrBlank()) return
+        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(viewIntent) }
+    }
+
+    private fun openAlphaSettings() {
+        val settingsIntent = Intent(AlphaBinderContract.ACTION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(settingsIntent) }
+    }
+}

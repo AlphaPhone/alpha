@@ -1636,16 +1636,19 @@ export function renderNativePartnerDefaultLayout(baseXml: string): string {
   }
   const assistant = NATIVE_SUITE_APKS.find((spec) => spec.moduleName === "AlphaAssistant");
   if (assistant !== undefined && assistant.launcherActivity !== null && !updated.includes(`packageName="${assistant.applicationId}"`)) {
-    const favoriteBlock = [
+    const pinnedHotseat = [
       "    <favorite",
       `        className="${assistant.launcherActivity}"`,
       `        packageName="${assistant.applicationId}"`,
-      '        screen="0"',
+      '        container="-101"',
+      '        screen="2"',
       '        x="2"',
-      '        y="4" />',
-      "</favorites>",
+      '        y="0" />',
     ].join("\n");
-    updated = updated.replace("</favorites>", favoriteBlock);
+    const messagesDockTag = /(<favorite\b[^>]*packageName="ai\.alphacompute\.native\.messages"[^>]*container="-101"[^>]*\/>)/;
+    updated = messagesDockTag.test(updated)
+      ? updated.replace(messagesDockTag, `$1\n${pinnedHotseat}`)
+      : updated.replace("</favorites>", `${pinnedHotseat}\n</favorites>`);
   }
   return updated;
 }

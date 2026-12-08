@@ -1,0 +1,1112 @@
+package ai.alphacompute.os.settings.account
+
+import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
+import ai.alphacompute.os.settings.bridge.SettingsJson
+import ai.alphacompute.os.settings.bridge.SettingsJsonValue
+import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class ResidentOwnerInfo(
+    val id: String,
+    val role: String,
+    val mode: String,
+)
+
+data class SignInAccountInfo(
+    val signedIn: Boolean = false,
+    val userId: String? = null,
+    val organizationId: String? = null,
+    val credentialId: String? = null,
+    val keyExpiresAtMs: Long? = null,
+    val emailEnabled: Boolean = true,
+    val smsEnabled: Boolean = true,
+    val googleEnabled: Boolean = true,
+)
+
+data class CloudUserProfile(
+    val id: String,
+    val name: String,
+    val email: String,
+    val phone: String,
+    val organizationId: String,
+    val organizationName: String,
+) {
+    val primaryContact: String
+        get() = email.ifBlank { phone }.ifBlank { id }
+}
+
+data class BillingPlanSummary(
+    val accountStatus: String,
+    val planKey: String,
+    val planSource: String,
+    val planDisplayName: String,
+    val balanceUsdMicros: Long,
+    val effectiveUntilMs: Long?,
+    val subscriptionId: String?,
+    val subscriptionStatus: String?,
+    val subscriptionRevision: Int,
+    val cancelAtPeriodEnd: Boolean,
+    val allowanceGrantedMicros: Long?,
+    val allowanceAvailableMicros: Long?,
+    val allowanceResetsAtMs: Long?,
+    val fundingInference: String,
+) {
+    val usagePercent: Int?
+        get() {
+            val granted = allowanceGrantedMicros ?: return null
+            val available = allowanceAvailableMicros ?: return null
+            if (granted <= 0L) return null
+            val used = (granted - available.coerceAtLeast(0L)).coerceAtLeast(0L)
+            return ((used.toDouble() / granted.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+        }
+
+    val formattedBalance: String
+        get() = formatUsdMicros(balanceUsdMicros)
+}
+
+data class PlanOfferItem(
+    val key: String,
+    val name: String,
+    val amountCents: Int,
+    val currency: String,
+    val interval: String,
+    val allowanceUsd: String,
+) {
+    val formattedPrice: String
+        get() = formatCents(amountCents, currency) + if (interval.isNotBlank()) " / $interval" else ""
+}
+
+data class BillingInvoiceItem(
+    val id: String,
+    val number: String,
+    val dateMs: Long,
+    val status: String,
+    val amountDueCents: Int,
+    val amountPaidCents: Int,
+    val currency: String,
+    val hostedInvoiceUrl: String?,
+) {
+    val formattedAmount: String
+        get() = formatCents(if (amountPaidCents > 0) amountPaidCents else amountDueCents, currency)
+}
+
+data class ReferralSummary(
+    val code: String,
+    val totalReferrals: Int,
+    val isActive: Boolean,
+)
+
+data class GoogleAccountLink(
+    val grantId: String,
+    val email: String,
+    val linkedAt: String,
+    val capabilities: List<String>,
+    val canReadMail: Boolean,
+    val canModifyMail: Boolean,
+    val canSendMail: Boolean,
+    val canUseCalendar: Boolean,
+)
+
+data class EmailSignInFlowState(
+    val active: Boolean = false,
+    val email: String = "",
+    val awaitingCode: Boolean = false,
+    val attemptId: Int? = null,
+    val busy: Boolean = false,
+    val feedback: String? = null,
+)
+
+data class AccountBillingUiState(
+    val loaded: Boolean = false,
+    val loading: Boolean = false,
+    val busyAction: String? = null,
+    val platformConnected: Boolean = false,
+    val agentConnected: Boolean = false,
+    val residentOwner: ResidentOwnerInfo? = null,
+    val signIn: SignInAccountInfo = SignInAccountInfo(),
+    val profile: CloudUserProfile? = null,
+    val plan: BillingPlanSummary? = null,
+    val offers: List<PlanOfferItem> = emptyList(),
+    val invoices: List<BillingInvoiceItem> = emptyList(),
+    val referral: ReferralSummary? = null,
+    val googleAccounts: List<GoogleAccountLink> = emptyList(),
+    val agentGmailChangesAllowed: Boolean = false,
+    val agentCalendarEditsAllowed: Boolean = false,
+    val cloudPolicyNotice: String? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val emailSignIn: EmailSignInFlowState = EmailSignInFlowState(),
+) {
+    val isSignedIn: Boolean
+        get() = signIn.signedIn || profile != null
+
+    val hubStatusPill: String
+        get() = when {
+            !loaded && loading -> "Checking"
+            !isSignedIn -> "Sign in"
+            plan != null -> plan.planDisplayName
+            else -> "Signed in"
+        }
+
+    val hubSummaryLine: String
+        get() = when {
+            profile != null && plan != null ->
+                "${profile.primaryContact} - ${plan.planDisplayName} (${plan.formattedBalance})"
+            profile != null ->
+                "${profile.primaryContact} - ${googleAccounts.size} Google account(s)"
+            signIn.signedIn ->
+                "Alpha Cloud signed in - Billing, referrals & Google"
+            else ->
+                "Sign in to Alpha Cloud, manage billing, referrals & Google"
+        }
+}
+
+class AccountBillingController(
+    private val bridge: SettingsPlatformBridge,
+    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val idempotencyKeyProvider: () -> String = { UUID.randomUUID().toString() },
+) {
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val _state = MutableStateFlow(AccountBillingUiState())
+    val state: StateFlow<AccountBillingUiState> = _state.asStateFlow()
+
+    private var refreshJob: Job? = null
+    private var actionJob: Job? = null
+    private var unsubscribeEvents: (() -> Unit)? = null
+
+    fun start() {
+        bridge.start()
+        if (unsubscribeEvents == null) {
+            unsubscribeEvents = bridge.observePlatformEvents { eventName, _ ->
+                if (eventName == "signInSettled" || eventName == "billingReturned") {
+                    refresh()
+                }
+            }
+        }
+        refresh()
+    }
+
+    fun close() {
+        refreshJob?.cancel()
+        actionJob?.cancel()
+        unsubscribeEvents?.invoke()
+        unsubscribeEvents = null
+        scope.cancel()
+    }
+
+    fun clearFeedback() {
+        _state.update { it.copy(statusMessage = null, errorMessage = null) }
+    }
+
+    fun refresh() {
+        if (refreshJob?.isActive == true) return
+        _state.update { current ->
+            current.copy(
+                loading = true,
+                errorMessage = null,
+            )
+        }
+        refreshJob = scope.launch {
+            val signInRaw = bridge.signInCall("status", PRODUCTION_ENV_JSON)
+                ?: bridge.corePluginCall("ElizaSignIn", "status", PRODUCTION_ENV_JSON).result?.let {
+                    SettingsJson.encode(it)
+                }
+            val signInInfo = parseSignInStatus(signInRaw)
+            val platformReachable = signInRaw != null || bridge.isPlatformConnected
+
+            val agentMeReply = bridge.agentRequest("GET", PATH_AUTH_ME)
+            val residentOwner = if (agentMeReply.isSuccess) {
+                parseResidentOwner(agentMeReply.body)
+            } else {
+                null
+            }
+            val agentReachable = agentMeReply.errorCode != "disconnected" || bridge.isAgentConnected
+
+            var profile: CloudUserProfile? = null
+            var plan: BillingPlanSummary? = null
+            var offers: List<PlanOfferItem> = emptyList()
+            var invoices: List<BillingInvoiceItem> = emptyList()
+            var referral: ReferralSummary? = null
+            var googleAccounts: List<GoogleAccountLink> = emptyList()
+            var policyNotice: String? = null
+            var cloudSignedOut = false
+
+            if (platformReachable) {
+                val userReply = bridge.cloudRequest(
+                    method = "GET",
+                    path = PATH_USER,
+                    expectedCredentialId = signInInfo.credentialId,
+                )
+                when {
+                    userReply.isSuccess -> {
+                        profile = parseCloudUser(userReply.body)
+                    }
+                    userReply.isPolicyDenied -> {
+                        policyNotice = CLOUD_POLICY_NOTICE
+                    }
+                    userReply.isUnauthorized -> {
+                        cloudSignedOut = true
+                    }
+                }
+
+                val shouldReadCloudDetails = (signInInfo.signedIn || profile != null) &&
+                    !cloudSignedOut &&
+                    policyNotice == null
+
+                if (shouldReadCloudDetails) {
+                    val limitsReply = bridge.cloudRequest(
+                        method = "GET",
+                        path = PATH_BILLING_LIMITS,
+                        expectedCredentialId = signInInfo.credentialId,
+                    )
+                    if (limitsReply.isSuccess) {
+                        plan = parseBillingSnapshot(limitsReply.body)
+                    } else if (limitsReply.isPolicyDenied) {
+                        policyNotice = CLOUD_POLICY_NOTICE
+                    }
+
+                    val plansReply = bridge.cloudRequest(
+                        method = "GET",
+                        path = PATH_SUBSCRIPTION_PLANS,
+                        expectedCredentialId = signInInfo.credentialId,
+                    )
+                    if (plansReply.isSuccess) {
+                        offers = parsePlanOffers(plansReply.body)
+                    }
+
+                    val invoicesReply = bridge.cloudRequest(
+                        method = "GET",
+                        path = PATH_BILLING_INVOICES,
+                        expectedCredentialId = signInInfo.credentialId,
+                    )
+                    if (invoicesReply.isSuccess) {
+                        invoices = parseInvoices(invoicesReply.body)
+                    }
+
+                    val referralsReply = bridge.cloudRequest(
+                        method = "GET",
+                        path = PATH_REFERRALS,
+                        expectedCredentialId = signInInfo.credentialId,
+                    )
+                    if (referralsReply.isSuccess) {
+                        referral = parseReferral(referralsReply.body)
+                    }
+
+                    val googleReply = bridge.cloudRequest(
+                        method = "GET",
+                        path = PATH_GOOGLE_ACCOUNTS,
+                        expectedCredentialId = signInInfo.credentialId,
+                    )
+                    googleAccounts = if (googleReply.isSuccess) {
+                        parseGoogleAccounts(googleReply.body)
+                    } else {
+                        val statusReply = bridge.cloudRequest(
+                            method = "GET",
+                            path = PATH_GOOGLE_STATUS,
+                            expectedCredentialId = signInInfo.credentialId,
+                        )
+                        if (statusReply.isSuccess) {
+                            parseGoogleSingleStatus(statusReply.body)
+                        } else {
+                            emptyList()
+                        }
+                    }
+                }
+            }
+
+            val resolvedSignIn = if (cloudSignedOut) {
+                signInInfo.copy(signedIn = false)
+            } else {
+                signInInfo
+            }
+
+            _state.update { current ->
+                current.copy(
+                    loaded = true,
+                    loading = false,
+                    platformConnected = platformReachable,
+                    agentConnected = agentReachable,
+                    residentOwner = residentOwner,
+                    signIn = resolvedSignIn,
+                    profile = if (cloudSignedOut) null else profile,
+                    plan = if (cloudSignedOut) null else plan,
+                    offers = if (cloudSignedOut) emptyList() else offers,
+                    invoices = if (cloudSignedOut) emptyList() else invoices,
+                    referral = if (cloudSignedOut) null else referral,
+                    googleAccounts = if (cloudSignedOut) emptyList() else googleAccounts,
+                    cloudPolicyNotice = policyNotice,
+                )
+            }
+        }
+    }
+
+    fun openSignIn() {
+        launchAction("sign-in") {
+            val reply = invokeSignInMethod("openSignIn", "{}")
+            if (reply != null && reply.bool("ok") != false && reply.str("error").isNullOrBlank()) {
+                _state.update { it.copy(statusMessage = "Opened Alpha Cloud sign-in.") }
+            } else {
+                _state.update {
+                    it.copy(
+                        errorMessage = reply?.str("message")
+                            ?: "Alpha Core sign-in is unavailable. Start Alpha Core and try again.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun startGoogleSignIn() {
+        launchAction("google-sign-in") {
+            val reply = invokeSignInMethod("startGoogle", PRODUCTION_ENV_JSON)
+            if (reply != null && reply.str("error").isNullOrBlank()) {
+                _state.update { it.copy(statusMessage = "Continue signing in with Google in your browser.") }
+                refresh()
+            } else {
+                _state.update {
+                    it.copy(
+                        errorMessage = reply?.str("message") ?: "Unable to start Google sign-in.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun openEmailSignInForm() {
+        _state.update {
+            it.copy(
+                emailSignIn = EmailSignInFlowState(active = true),
+                errorMessage = null,
+                statusMessage = null,
+            )
+        }
+    }
+
+    fun closeEmailSignInForm() {
+        val attempt = _state.value.emailSignIn.attemptId
+        _state.update { it.copy(emailSignIn = EmailSignInFlowState()) }
+        if (attempt != null) {
+            scope.launch {
+                invokeSignInMethod("cancelAttempt", SettingsJson.obj("attempt" to attempt.toString()))
+            }
+        }
+    }
+
+    fun startEmailSignIn(rawEmail: String) {
+        val email = rawEmail.trim()
+        if (!email.contains('@') || email.length < 5) {
+            _state.update {
+                it.copy(
+                    emailSignIn = it.emailSignIn.copy(feedback = "Enter a valid email address."),
+                )
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                emailSignIn = it.emailSignIn.copy(
+                    active = true,
+                    email = email,
+                    busy = true,
+                    feedback = null,
+                ),
+            )
+        }
+        scope.launch {
+            val payload = SettingsJson.obj(
+                "email" to SettingsJson.quote(email),
+                "environment" to SettingsJson.quote("production"),
+            )
+            val reply = invokeSignInMethod("startEmail", payload)
+            val err = reply?.str("error")
+            if (reply != null && err.isNullOrBlank()) {
+                val attempt = reply.int("attempt")
+                _state.update {
+                    it.copy(
+                        emailSignIn = EmailSignInFlowState(
+                            active = true,
+                            email = email,
+                            awaitingCode = true,
+                            attemptId = attempt,
+                            busy = false,
+                            feedback = "Verification code sent to $email.",
+                        ),
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        emailSignIn = it.emailSignIn.copy(
+                            busy = false,
+                            feedback = reply?.str("message") ?: "Could not send verification code.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun verifyEmailCode(rawCode: String) {
+        val code = rawCode.trim()
+        if (code.length < 4) {
+            _state.update {
+                it.copy(
+                    emailSignIn = it.emailSignIn.copy(feedback = "Enter the verification code from your email."),
+                )
+            }
+            return
+        }
+        val attempt = _state.value.emailSignIn.attemptId
+        _state.update {
+            it.copy(
+                emailSignIn = it.emailSignIn.copy(busy = true, feedback = null),
+            )
+        }
+        scope.launch {
+            val payload = SettingsJson.obj(
+                "code" to SettingsJson.quote(code),
+                "attempt" to attempt?.toString(),
+                "environment" to SettingsJson.quote("production"),
+            )
+            val reply = invokeSignInMethod("verifyCode", payload)
+            val err = reply?.str("error")
+            if (reply != null && err.isNullOrBlank()) {
+                _state.update {
+                    it.copy(
+                        emailSignIn = EmailSignInFlowState(),
+                        statusMessage = "Signed in to Alpha Cloud.",
+                        errorMessage = null,
+                    )
+                }
+                refresh()
+            } else {
+                _state.update {
+                    it.copy(
+                        emailSignIn = it.emailSignIn.copy(
+                            busy = false,
+                            feedback = reply?.str("message") ?: "Verification code was not accepted.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun signOut() {
+        launchAction("sign-out") {
+            val reply = invokeSignInMethod("signOut", PRODUCTION_ENV_JSON)
+            val err = reply?.str("error")
+            if (reply != null && err.isNullOrBlank()) {
+                _state.update {
+                    it.copy(
+                        signIn = it.signIn.copy(signedIn = false, userId = null, organizationId = null, credentialId = null),
+                        profile = null,
+                        plan = null,
+                        offers = emptyList(),
+                        invoices = emptyList(),
+                        referral = null,
+                        googleAccounts = emptyList(),
+                        statusMessage = "Signed out of Alpha Cloud.",
+                        errorMessage = null,
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(errorMessage = reply?.str("message") ?: "Sign-out could not be completed.")
+                }
+            }
+        }
+    }
+
+    fun startPlanCheckout(planKey: String) {
+        launchAction("checkout-$planKey") {
+            val key = idempotencyKeyProvider()
+            val body = SettingsJson.obj(
+                "planKey" to SettingsJson.quote(planKey),
+                "idempotencyKey" to SettingsJson.quote(key),
+                "presentation" to SettingsJson.quote("mobile"),
+            )
+            val headers = SettingsJson.obj("Idempotency-Key" to SettingsJson.quote(key))
+            val reply = bridge.cloudRequest(
+                method = "POST",
+                path = PATH_SUBSCRIPTION_CHECKOUT,
+                headersJson = headers,
+                bodyJson = body,
+                expectedCredentialId = _state.value.signIn.credentialId,
+            )
+            if (!reply.isSuccess) {
+                reportCloudFailure(reply, "Could not start subscription checkout.")
+                return@launchAction
+            }
+            val parsed = SettingsJson.parseObject(reply.body)
+            val status = parsed?.str("status").orEmpty()
+            val checkoutUrl = parsed?.str("checkoutUrl")
+            when {
+                status == "completed" -> {
+                    _state.update { it.copy(statusMessage = "Subscription updated.") }
+                    refresh()
+                }
+                !checkoutUrl.isNullOrBlank() -> {
+                    if (openVerifiedUrl(checkoutUrl)) {
+                        _state.update { it.copy(statusMessage = "Opened checkout in browser.") }
+                    } else {
+                        _state.update { it.copy(errorMessage = "Could not open checkout link.") }
+                    }
+                }
+                else -> {
+                    _state.update { it.copy(errorMessage = "Checkout session did not return a browser URL.") }
+                }
+            }
+        }
+    }
+
+    fun openBillingPortal() {
+        launchAction("portal") {
+            val reply = bridge.cloudRequest(
+                method = "POST",
+                path = PATH_SUBSCRIPTION_PORTAL,
+                bodyJson = "{}",
+                expectedCredentialId = _state.value.signIn.credentialId,
+            )
+            if (!reply.isSuccess) {
+                reportCloudFailure(reply, "Could not open billing portal.")
+                return@launchAction
+            }
+            val url = SettingsJson.parseObject(reply.body)?.str("url")
+            if (!url.isNullOrBlank() && openVerifiedUrl(url)) {
+                _state.update { it.copy(statusMessage = "Opened billing portal.") }
+            } else {
+                _state.update { it.copy(errorMessage = "Billing portal link is unavailable.") }
+            }
+        }
+    }
+
+    fun openInvoice(url: String) {
+        launchAction("invoice") {
+            if (openVerifiedUrl(url)) {
+                _state.update { it.copy(statusMessage = "Opened invoice in browser.") }
+            } else {
+                _state.update { it.copy(errorMessage = "Could not open invoice link.") }
+            }
+        }
+    }
+
+    fun cancelSubscription() {
+        val currentPlan = _state.value.plan
+        val subscriptionId = currentPlan?.subscriptionId
+        if (subscriptionId.isNullOrBlank()) {
+            _state.update { it.copy(errorMessage = "No active subscription found to cancel.") }
+            return
+        }
+        launchAction("cancel-subscription") {
+            val key = idempotencyKeyProvider()
+            val body = SettingsJson.obj(
+                "subscriptionId" to SettingsJson.quote(subscriptionId),
+                "expectedSubscriptionRevision" to currentPlan.subscriptionRevision.toString(),
+                "idempotencyKey" to SettingsJson.quote(key),
+            )
+            val reply = bridge.cloudRequest(
+                method = "POST",
+                path = PATH_SUBSCRIPTION_CANCEL,
+                bodyJson = body,
+                expectedCredentialId = _state.value.signIn.credentialId,
+            )
+            if (!reply.isSuccess) {
+                reportCloudFailure(reply, "Could not cancel subscription.")
+                return@launchAction
+            }
+            _state.update { it.copy(statusMessage = "Subscription will end at the close of the current period.") }
+            refresh()
+        }
+    }
+
+    fun keepSubscription() {
+        val currentPlan = _state.value.plan
+        val subscriptionId = currentPlan?.subscriptionId
+        if (subscriptionId.isNullOrBlank()) {
+            _state.update { it.copy(errorMessage = "No subscription found to resume.") }
+            return
+        }
+        launchAction("keep-subscription") {
+            val reviewReply = bridge.cloudRequest(
+                method = "GET",
+                path = PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW,
+                expectedCredentialId = _state.value.signIn.credentialId,
+            )
+            if (!reviewReply.isSuccess) {
+                reportCloudFailure(reviewReply, "Could not confirm renewal details.")
+                return@launchAction
+            }
+            val quoteId = SettingsJson.parseObject(reviewReply.body)?.str("quoteId")
+            if (quoteId.isNullOrBlank()) {
+                _state.update { it.copy(errorMessage = "Renewal quote missing from Alpha Cloud.") }
+                return@launchAction
+            }
+            val key = idempotencyKeyProvider()
+            val body = SettingsJson.obj(
+                "subscriptionId" to SettingsJson.quote(subscriptionId),
+                "expectedSubscriptionRevision" to currentPlan.subscriptionRevision.toString(),
+                "idempotencyKey" to SettingsJson.quote(key),
+                "quoteId" to SettingsJson.quote(quoteId),
+            )
+            val reply = bridge.cloudRequest(
+                method = "POST",
+                path = PATH_SUBSCRIPTION_CANCEL_UNDO,
+                bodyJson = body,
+                expectedCredentialId = _state.value.signIn.credentialId,
+            )
+            if (!reply.isSuccess) {
+                reportCloudFailure(reply, "Could not keep subscription active.")
+                return@launchAction
+            }
+            _state.update { it.copy(statusMessage = "Subscription renewal restored.") }
+            refresh()
+        }
+    }
+
+    fun redeemCode(rawCode: String) {
+        val normalized = normalizeCode(rawCode)
+        if (normalized.isEmpty()) {
+            _state.update { it.copy(errorMessage = "Enter a gift or promo code to redeem.") }
+            return
+        }
+        launchAction("redeem-code") {
+            val key = idempotencyKeyProvider()
+            val headers = SettingsJson.obj("Idempotency-Key" to SettingsJson.quote(key))
+            val body = SettingsJson.obj(
+                "code" to SettingsJson.quote(normalized),
+                "idempotencyKey" to SettingsJson.quote(key),
+            )
+            val reply = bridge.cloudRequest(
+                method = "POST",
+                path = PATH_SUBSCRIPTION_REDEEM,
+                headersJson = headers,
+                bodyJson = body,
+                expectedCredentialId = _state.value.signIn.credentialId,
+            )
+            if (!reply.isSuccess) {
+                reportCloudFailure(reply, "Code could not be redeemed.")
+                return@launchAction
+            }
+            _state.update { it.copy(statusMessage = "Code redeemed. Refreshing plan status.") }
+            refresh()
+        }
+    }
+
+    fun applyReferralCode(rawCode: String) {
+        val code = rawCode.trim()
+        if (code.isEmpty()) {
+            _state.update { it.copy(errorMessage = "Enter a friend's referral code.") }
+            return
+        }
+        launchAction("apply-referral") {
+            val body = SettingsJson.obj("code" to SettingsJson.quote(code))
+            val reply = bridge.cloudRequest(
+                method = "POST",
+                path = PATH_REFERRALS_APPLY,
+                bodyJson = body,
+                expectedCredentialId = _state.value.signIn.credentialId,
+            )
+            if (!reply.isSuccess) {
+                reportCloudFailure(reply, "Referral code could not be applied.")
+                return@launchAction
+            }
+            _state.update { it.copy(statusMessage = "Referral code applied.") }
+            refresh()
+        }
+    }
+
+    fun connectGoogleAccount() {
+        launchAction("connect-google") {
+            val body = SettingsJson.obj(
+                "capabilities" to SettingsJson.stringArray(DEFAULT_GOOGLE_CAPABILITIES),
+            )
+            val reply = bridge.cloudRequest(
+                method = "POST",
+                path = PATH_GOOGLE_CONNECT_INITIATE,
+                bodyJson = body,
+                expectedCredentialId = _state.value.signIn.credentialId,
+            )
+            if (!reply.isSuccess) {
+                reportCloudFailure(reply, "Could not start Google account connection.")
+                return@launchAction
+            }
+            val authUrl = SettingsJson.parseObject(reply.body)?.str("authUrl")
+            if (!authUrl.isNullOrBlank() && openVerifiedUrl(authUrl)) {
+                _state.update { it.copy(statusMessage = "Opened Google consent page. Return here after approving.") }
+            } else {
+                _state.update { it.copy(errorMessage = "Google authorization URL was missing or invalid.") }
+            }
+        }
+    }
+
+    fun disconnectGoogleAccount(grantId: String) {
+        if (grantId.isBlank()) return
+        launchAction("disconnect-google") {
+            val body = SettingsJson.obj("grantId" to SettingsJson.quote(grantId))
+            val reply = bridge.cloudRequest(
+                method = "POST",
+                path = PATH_GOOGLE_DISCONNECT,
+                bodyJson = body,
+                expectedCredentialId = _state.value.signIn.credentialId,
+            )
+            if (!reply.isSuccess) {
+                reportCloudFailure(reply, "Could not disconnect Google account.")
+                return@launchAction
+            }
+            _state.update { current ->
+                current.copy(
+                    googleAccounts = current.googleAccounts.filterNot { it.grantId == grantId },
+                    statusMessage = "Google account disconnected.",
+                )
+            }
+            refresh()
+        }
+    }
+
+    fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean) {
+        launchAction("google-consent") {
+            val saved = bridge.setAgentGoogleConsent(gmailChanges, calendarEdits)
+            if (saved) {
+                _state.update {
+                    it.copy(
+                        agentGmailChangesAllowed = gmailChanges,
+                        agentCalendarEditsAllowed = calendarEdits,
+                        statusMessage = "Updated Resident Agent Google write permissions.",
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(errorMessage = "Could not update Google write permissions via Alpha Core.")
+                }
+            }
+        }
+    }
+
+    private fun launchAction(actionName: String, block: suspend () -> Unit) {
+        if (actionJob?.isActive == true) return
+        _state.update { it.copy(busyAction = actionName, errorMessage = null, statusMessage = null) }
+        actionJob = scope.launch {
+            try {
+                block()
+            } finally {
+                _state.update { it.copy(busyAction = null) }
+            }
+        }
+    }
+
+    private suspend fun invokeSignInMethod(method: String, argsJson: String): SettingsJsonValue.Obj? {
+        val directRaw = bridge.signInCall(method, argsJson)
+        val direct = SettingsJson.parseObject(directRaw)
+        if (direct != null && direct.str("error") != "rejected") {
+            return direct
+        }
+        val pluginReply = bridge.corePluginCall("ElizaSignIn", method, argsJson)
+        if (pluginReply.ok) {
+            return pluginReply.result ?: SettingsJsonValue.Obj(mapOf("ok" to SettingsJsonValue.Bool(true)))
+        }
+        if (pluginReply.errorMessage != null) {
+            return SettingsJsonValue.Obj(
+                mapOf(
+                    "ok" to SettingsJsonValue.Bool(false),
+                    "error" to SettingsJsonValue.Str(pluginReply.errorCode ?: "error"),
+                    "message" to SettingsJsonValue.Str(pluginReply.errorMessage),
+                ),
+            )
+        }
+        return direct
+    }
+
+    private suspend fun openVerifiedUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+        val coreOpened = bridge.corePluginCall(
+            pluginName = "ElizaCloud",
+            method = "openExternal",
+            argsJson = SettingsJson.obj(
+                "url" to SettingsJson.quote(trimmed),
+                "environment" to SettingsJson.quote("production"),
+            ),
+        )
+        if (coreOpened.ok && coreOpened.result?.bool("opened") == true) {
+            return true
+        }
+        return bridge.openExternalUrl(trimmed)
+    }
+
+    private fun reportCloudFailure(reply: SettingsBrokerReply, fallback: String) {
+        val message = when {
+            reply.isPolicyDenied -> CLOUD_POLICY_NOTICE
+            reply.isUnauthorized -> "Your Alpha Cloud session expired. Sign in again to continue."
+            else -> extractCloudError(reply.body) ?: reply.errorMessage ?: fallback
+        }
+        _state.update { it.copy(errorMessage = message) }
+    }
+
+    companion object {
+        const val PATH_AUTH_ME = "/api/auth/me"
+        const val PATH_USER = "/api/v1/user"
+        const val PATH_BILLING_LIMITS = "/api/v1/billing/limits"
+        const val PATH_SUBSCRIPTION_PLANS = "/api/v1/subscriptions/plans"
+        const val PATH_BILLING_INVOICES = "/api/v1/billing/invoices"
+        const val PATH_SUBSCRIPTION_CHECKOUT = "/api/v1/subscriptions/checkout"
+        const val PATH_SUBSCRIPTION_PORTAL = "/api/v1/subscriptions/portal"
+        const val PATH_SUBSCRIPTION_CANCEL = "/api/v1/subscriptions/cancel"
+        const val PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW = "/api/v1/subscriptions/cancel/undo/review"
+        const val PATH_SUBSCRIPTION_CANCEL_UNDO = "/api/v1/subscriptions/cancel/undo"
+        const val PATH_SUBSCRIPTION_REDEEM = "/api/v1/subscription/redeem"
+        const val PATH_REFERRALS = "/api/v1/referrals"
+        const val PATH_REFERRALS_APPLY = "/api/v1/referrals/apply"
+        const val PATH_GOOGLE_ACCOUNTS = "/api/v1/eliza/google/accounts"
+        const val PATH_GOOGLE_STATUS = "/api/v1/eliza/google/status"
+        const val PATH_GOOGLE_CONNECT_INITIATE = "/api/v1/eliza/google/connect/initiate"
+        const val PATH_GOOGLE_DISCONNECT = "/api/v1/eliza/google/disconnect"
+
+        private const val PRODUCTION_ENV_JSON = """{"environment":"production"}"""
+        private const val CLOUD_POLICY_NOTICE =
+            "Alpha Core suite policy has not enabled Alpha Cloud proxy routes for Alpha OS Settings yet."
+
+        val DEFAULT_GOOGLE_CAPABILITIES: List<String> = listOf(
+            "google.basic_identity",
+            "google.calendar.read",
+            "google.calendar.write",
+            "google.gmail.triage",
+            "google.gmail.mailbox",
+            "google.gmail.manage",
+            "google.gmail.drafts",
+            "google.gmail.send",
+        )
+
+        fun normalizeCode(raw: String): String =
+            raw.trim().replace("-", "").replace(" ", "").uppercase(Locale.ROOT)
+
+        fun parseSignInStatus(raw: String?): SignInAccountInfo {
+            val root = SettingsJson.parseObject(raw) ?: return SignInAccountInfo()
+            val account = root.obj("account")
+            val signedIn = root.bool("signedIn") == true || account?.bool("signedIn") == true
+            return SignInAccountInfo(
+                signedIn = signedIn,
+                userId = account?.str("userId") ?: root.str("userId"),
+                organizationId = account?.str("organizationId") ?: root.str("organizationId"),
+                credentialId = account?.str("credentialId") ?: root.str("credentialId"),
+                keyExpiresAtMs = account?.long("keyExpiresAt") ?: root.long("keyExpiresAt"),
+                emailEnabled = root.bool("email") ?: true,
+                smsEnabled = root.bool("sms") ?: true,
+                googleEnabled = root.bool("google") ?: true,
+            )
+        }
+
+        fun parseResidentOwner(raw: String?): ResidentOwnerInfo? {
+            val root = SettingsJson.parseObject(raw) ?: return null
+            val identity = root.obj("identity") ?: return null
+            val id = identity.str("id")?.trim().orEmpty()
+            if (id.isEmpty()) return null
+            val access = root.obj("access")
+            return ResidentOwnerInfo(
+                id = id,
+                role = access?.str("role") ?: "OWNER",
+                mode = access?.str("mode") ?: "local",
+            )
+        }
+
+        fun parseCloudUser(raw: String?): CloudUserProfile? {
+            val root = SettingsJson.parseObject(raw) ?: return null
+            val data = root.obj("data") ?: root
+            val id = data.str("id")?.trim().orEmpty()
+            val email = data.str("email")?.trim().orEmpty()
+            val phone = data.str("phone")?.trim().orEmpty()
+            if (id.isEmpty() && email.isEmpty() && phone.isEmpty()) return null
+            val org = data.obj("organization")
+            return CloudUserProfile(
+                id = id,
+                name = data.str("name")?.trim().orEmpty().ifBlank { email.substringBefore('@') },
+                email = email,
+                phone = phone,
+                organizationId = data.str("organization_id") ?: org?.str("id").orEmpty(),
+                organizationName = org?.str("name").orEmpty(),
+            )
+        }
+
+        fun parseBillingSnapshot(raw: String?): BillingPlanSummary? {
+            val root = SettingsJson.parseObject(raw) ?: return null
+            val data = root.obj("data") ?: root
+            val accountStatus = data.obj("account")?.str("status") ?: "active"
+            val balanceMicros = data.obj("balance")?.long("usdMicros") ?: 0L
+            val planObj = data.obj("plan") ?: return null
+            val planKey = planObj.str("key") ?: "free"
+            val planSource = planObj.str("source") ?: "free"
+            val subscriptionObj = data.obj("subscription")
+            val grantObj = data.obj("grant")
+            val allowanceObj = data.obj("allowance")
+            val fundingObj = data.obj("funding")
+
+            val effectiveUntil = planObj.long("effectiveUntil")
+                ?: subscriptionObj?.long("periodEnd")
+                ?: grantObj?.long("effectiveUntil")
+
+            val displayName = when {
+                planKey == "pro_monthly" -> "Alpha Pro"
+                planKey == "plus_monthly" -> "Alpha Plus"
+                planSource == "grant" -> "Sponsored"
+                balanceMicros > 0L -> "Credits"
+                else -> "Free"
+            }
+
+            return BillingPlanSummary(
+                accountStatus = accountStatus,
+                planKey = planKey,
+                planSource = planSource,
+                planDisplayName = displayName,
+                balanceUsdMicros = balanceMicros,
+                effectiveUntilMs = effectiveUntil,
+                subscriptionId = subscriptionObj?.str("id"),
+                subscriptionStatus = subscriptionObj?.str("status"),
+                subscriptionRevision = subscriptionObj?.int("revision") ?: 1,
+                cancelAtPeriodEnd = subscriptionObj?.bool("cancelAtPeriodEnd") == true,
+                allowanceGrantedMicros = allowanceObj?.long("granted"),
+                allowanceAvailableMicros = allowanceObj?.long("available"),
+                allowanceResetsAtMs = allowanceObj?.long("resetsAt"),
+                fundingInference = fundingObj?.str("inference") ?: "unknown",
+            )
+        }
+
+        fun parsePlanOffers(raw: String?): List<PlanOfferItem> {
+            val root = SettingsJson.parseObject(raw) ?: return emptyList()
+            val plans = root.arr("plans") ?: root.arr("data") ?: return emptyList()
+            return plans.objects().mapNotNull { obj ->
+                val key = obj.str("key")?.trim().orEmpty()
+                val name = obj.str("name")?.trim().orEmpty()
+                if (key.isEmpty() || name.isEmpty()) return@mapNotNull null
+                PlanOfferItem(
+                    key = key,
+                    name = name,
+                    amountCents = obj.int("amountCents") ?: 0,
+                    currency = obj.str("currency") ?: "usd",
+                    interval = obj.str("interval") ?: "month",
+                    allowanceUsd = obj.obj("allowance")?.str("amountUsd") ?: "",
+                )
+            }.sortedBy { it.amountCents }
+        }
+
+        fun parseInvoices(raw: String?): List<BillingInvoiceItem> {
+            val root = SettingsJson.parseObject(raw) ?: return emptyList()
+            val items = root.arr("invoices") ?: root.arr("data") ?: return emptyList()
+            return items.objects().mapNotNull { obj ->
+                val id = obj.str("id")?.trim().orEmpty()
+                if (id.isEmpty()) return@mapNotNull null
+                BillingInvoiceItem(
+                    id = id,
+                    number = obj.str("number")?.takeIf { it.isNotBlank() } ?: id,
+                    dateMs = normalizeEpochMs(obj.long("date") ?: 0L),
+                    status = obj.str("status") ?: "unknown",
+                    amountDueCents = obj.int("amountDueCents") ?: 0,
+                    amountPaidCents = obj.int("amountPaidCents") ?: 0,
+                    currency = obj.str("currency") ?: "usd",
+                    hostedInvoiceUrl = obj.str("hostedInvoiceUrl")?.takeIf { it.startsWith("https://") },
+                )
+            }
+        }
+
+        fun parseReferral(raw: String?): ReferralSummary? {
+            val root = SettingsJson.parseObject(raw) ?: return null
+            val data = root.obj("data") ?: root
+            val code = data.str("code")?.trim().orEmpty()
+            if (code.isEmpty()) return null
+            return ReferralSummary(
+                code = code,
+                totalReferrals = data.int("total_referrals") ?: data.int("totalReferrals") ?: 0,
+                isActive = data.bool("is_active") ?: data.bool("isActive") ?: true,
+            )
+        }
+
+        fun parseGoogleAccounts(raw: String?): List<GoogleAccountLink> {
+            val parsed = SettingsJson.parse(raw) ?: return emptyList()
+            val array = when (parsed) {
+                is SettingsJsonValue.Arr -> parsed
+                is SettingsJsonValue.Obj -> parsed.arr("accounts") ?: parsed.arr("data")
+                else -> null
+            } ?: return emptyList()
+            return array.objects().mapNotNull(::parseGoogleEntry)
+        }
+
+        fun parseGoogleSingleStatus(raw: String?): List<GoogleAccountLink> {
+            val root = SettingsJson.parseObject(raw) ?: return emptyList()
+            val entry = parseGoogleEntry(root.obj("data") ?: root)
+            return listOfNotNull(entry)
+        }
+
+        private fun parseGoogleEntry(obj: SettingsJsonValue.Obj): GoogleAccountLink? {
+            if (obj.bool("connected") != true) return null
+            val email = obj.obj("identity")?.str("email")?.trim().orEmpty()
+                .ifBlank { obj.str("email")?.trim().orEmpty() }
+            val grantId = obj.str("connectionId")?.trim().orEmpty()
+                .ifBlank { obj.str("grantId")?.trim().orEmpty() }
+            if (email.isEmpty() && grantId.isEmpty()) return null
+            val caps = obj.arr("grantedCapabilities")?.strings().orEmpty()
+            val modify = caps.contains("google.gmail.manage") || caps.contains("google.gmail.drafts")
+            val read = modify || caps.contains("google.gmail.triage") || caps.contains("google.gmail.mailbox")
+            val send = caps.contains("google.gmail.send")
+            val calendar = caps.contains("google.calendar.read") || caps.contains("google.calendar.write")
+            return GoogleAccountLink(
+                grantId = grantId,
+                email = email.ifBlank { grantId },
+                linkedAt = obj.str("linkedAt").orEmpty(),
+                capabilities = caps,
+                canReadMail = read,
+                canModifyMail = modify,
+                canSendMail = send,
+                canUseCalendar = calendar,
+            )
+        }
+
+        private fun extractCloudError(body: String): String? {
+            val root = SettingsJson.parseObject(body) ?: return null
+            val nested = root.obj("error")
+            return nested?.str("message")
+                ?: nested?.str("code")
+                ?: root.str("message")
+                ?: root.str("error")
+        }
+    }
+}
+
+internal fun formatUsdMicros(micros: Long): String {
+    val negative = micros < 0L
+    val absMicros = if (negative) -micros else micros
+    val cents = (absMicros + 5_000L) / 10_000L
+    val dollars = cents / 100L
+    val remCents = cents % 100L
+    val sign = if (negative) "-" else ""
+    return String.format(Locale.US, "%s$%d.%02d", sign, dollars, remCents)
+}
+
+internal fun formatCents(cents: Int, currency: String): String {
+    val dollars = cents / 100
+    val rem = kotlin.math.abs(cents % 100)
+    val prefix = if (currency.equals("usd", ignoreCase = true)) "$" else "${currency.uppercase(Locale.ROOT)} "
+    return String.format(Locale.US, "%s%d.%02d", prefix, dollars, rem)
+}
+
+internal fun normalizeEpochMs(raw: Long): Long =
+    if (raw in 1L..9_999_999_999L) raw * 1000L else raw
+
+internal fun formatShortDate(epochMs: Long?): String {
+    if (epochMs == null || epochMs <= 0L) return ""
+    return runCatching {
+        DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.US).format(Date(normalizeEpochMs(epochMs)))
+    }.getOrDefault("")
+}

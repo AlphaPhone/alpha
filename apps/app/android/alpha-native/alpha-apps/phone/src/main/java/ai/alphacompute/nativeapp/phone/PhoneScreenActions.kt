@@ -18,7 +18,7 @@ internal val PhoneUiState.showsPhoneSearch: Boolean
     get() = selectedTab != PhoneTab.KEYPAD
 
 internal fun PhoneStore.phoneScreenSurface(state: PhoneUiState, detailDrawn: StateFlow<Long?>): ScreenSurface? {
-    if (state.activeCall != null) return null
+    if (state.activeCall != null || state.showBlockedNumbersSheet) return null
     val detail = state.contactDetail
     if (detail != null) {
         if (state.newContactDraft != null || detailDrawn.value != detail.visit) return null
@@ -44,6 +44,7 @@ internal fun PhoneStore.phoneScreenSurface(state: PhoneUiState, detailDrawn: Sta
         PhoneTab.RECENTS -> "phone-recents"
         PhoneTab.CONTACTS -> "phone-contacts"
         PhoneTab.KEYPAD -> "phone-keypad"
+        PhoneTab.VOICEMAIL -> "phone-voicemail"
     }
     val controls = buildList {
         if (state.showsPhoneSearch) {

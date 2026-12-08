@@ -10,14 +10,20 @@ import ai.alphacompute.nativeui.components.SettingsSectionHeader
 import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
 import ai.alphacompute.os.settings.SettingsHubSection
+import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.updates.SystemUpdatesUiState
+import ai.alphacompute.os.settings.vault.PasswordVaultUiState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.SettingsSuggest
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -35,6 +41,9 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun HubScreen(
     state: AlphaOsUiState,
+    accountState: AccountBillingUiState = AccountBillingUiState(),
+    updatesState: SystemUpdatesUiState = SystemUpdatesUiState(),
+    vaultState: PasswordVaultUiState = PasswordVaultUiState(),
     onNavigate: (SettingsHubSection) -> Unit,
     onSectionPlaced: (SettingsHubSection, LayoutCoordinates) -> Unit,
     onOpenLinuxTerminal: () -> Unit = {},
@@ -98,6 +107,88 @@ internal fun HubScreen(
                             StatusPill(
                                 label = state.agent.runtimeStatusLabel,
                                 tone = StatusTone.Ok,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        item(key = "account_security_header") {
+            SettingsSectionHeader(title = "Account, security & updates")
+        }
+
+        item(key = "account_security_group") {
+            val accountTone = when {
+                !accountState.loaded && accountState.loading -> StatusTone.Active
+                accountState.isSignedIn -> StatusTone.Ok
+                else -> StatusTone.Neutral
+            }
+            val vaultTone = when {
+                !vaultState.autofill.deviceSecure -> StatusTone.Warn
+                vaultState.autofill.autofillSelection == "this-app" ||
+                    (vaultState.protonPass.selection == "proton" && vaultState.protonPass.isVerifiedInstalled) -> StatusTone.Ok
+                else -> StatusTone.Neutral
+            }
+            val updatesTone = when {
+                updatesState.coordinatorState.pending || updatesState.availableOffer != null -> StatusTone.Active
+                updatesState.rebootRecommended -> StatusTone.Warn
+                else -> StatusTone.Ok
+            }
+            SettingsCardGroup {
+                item {
+                    SettingsActionRow(
+                        title = SettingsHubSection.ACCOUNT.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.ACCOUNT, it) },
+                        summary = accountState.hubSummaryLine,
+                        leadingIcon = Icons.Rounded.AccountCircle,
+                        useTonalIconBadge = true,
+                        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubSection.ACCOUNT) },
+                        trailingContent = {
+                            StatusPill(
+                                label = accountState.hubStatusPill,
+                                tone = accountTone,
+                            )
+                        },
+                    )
+                }
+                item {
+                    SettingsActionRow(
+                        title = SettingsHubSection.PASSWORDS.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.PASSWORDS, it) },
+                        summary = vaultState.hubSummaryLine,
+                        leadingIcon = Icons.Rounded.Key,
+                        useTonalIconBadge = true,
+                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubSection.PASSWORDS) },
+                        trailingContent = {
+                            StatusPill(
+                                label = vaultState.hubStatusPill,
+                                tone = vaultTone,
+                            )
+                        },
+                    )
+                }
+                item {
+                    SettingsActionRow(
+                        title = SettingsHubSection.UPDATES.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.UPDATES, it) },
+                        summary = updatesState.hubSummaryLine,
+                        leadingIcon = Icons.Rounded.SystemUpdate,
+                        useTonalIconBadge = true,
+                        iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubSection.UPDATES) },
+                        trailingContent = {
+                            StatusPill(
+                                label = updatesState.hubStatusPill,
+                                tone = updatesTone,
                             )
                         },
                     )
