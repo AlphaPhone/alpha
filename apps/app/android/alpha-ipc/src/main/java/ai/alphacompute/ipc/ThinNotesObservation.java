@@ -24,6 +24,8 @@ public final class ThinNotesObservation {
     private static final String SEARCHABLE_PDF = "files-scan-searchable-review";
     private static final String SCAN_CORRECTION = "files-scan-correction";
     private static final String SCANNED_LINKS = "files-scan-links";
+    private static final String FILES_AUDIO_PREVIEW = "files-preview-audio";
+    private static final String FILES_VIDEO_PREVIEW = "files-preview-video";
     private static final Pattern CORRECT_SCANNER_PAGE = Pattern.compile("Correct page (?:[1-9]|1[0-9]|20)");
     private static final Pattern READ_SCANNER_PAGE = Pattern.compile("Read text on page (?:[1-9]|1[0-9]|20)");
     private static final Pattern REVIEW_SCANNER_LINKS = Pattern.compile("Review links on page (?:[1-9]|1[0-9]|20)");
@@ -176,12 +178,54 @@ public final class ThinNotesObservation {
     }
 
     public static boolean startsMediaPlayback(Profile profile, String layer, String role, String label) {
+        if (filesMediaLayer(layer)) return filesPreviewPlayback(profile, layer, role, label)
+            && ("Play audio".equals(label) || "Play video".equals(label));
         if (profile != null && (profile.cameraCapture() || cameraCaptureLayer(layer))) {
             return cameraCaptureVideo(profile, layer) && "button".equals(role) && "Play video".equals(label);
         }
         return profile != null && "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "button".equals(role) && ("Play video".equals(label) || "Preview trim".equals(label))
             && playbackLayer(label).equals(layer);
+    }
+
+    private static boolean filesMediaLayer(String layer) {
+        return FILES_AUDIO_PREVIEW.equals(layer) || FILES_VIDEO_PREVIEW.equals(layer);
+    }
+
+    private static boolean filesMediaProfile(Profile profile) {
+        return profile != null && !profile.cameraCapture() && "files".equals(profile.app().id())
+            && "ai.alphacompute.files".equals(profile.app().applicationId()) && APP_ACTION.equals(profile.carrier());
+    }
+
+    private static boolean filesPreviewPlayback(Profile profile, String layer, String role, String label) {
+        if (!filesMediaProfile(profile) || !"button".equals(role)) return false;
+        if (FILES_AUDIO_PREVIEW.equals(layer)) return "Play audio".equals(label) || "Pause audio".equals(label);
+        return FILES_VIDEO_PREVIEW.equals(layer) && ("Play video".equals(label) || "Pause video".equals(label));
+    }
+
+    private static boolean filesPlaybackLabel(String label) {
+        return "Play audio".equalsIgnoreCase(label) || "Pause audio".equalsIgnoreCase(label)
+            || "Play video".equalsIgnoreCase(label) || "Pause video".equalsIgnoreCase(label);
+    }
+
+    private static Offer filesMediaOffer(Profile profile, long revision, String layer, JSONArray controls) {
+        if (!filesMediaProfile(profile) || controls.length() > 3) return null;
+        List<Control> allowed = new ArrayList<>(controls.length());
+        Set<String> labels = new HashSet<>();
+        Set<String> ids = new HashSet<>();
+        boolean playbackSeen = false;
+        for (int index = 0; index < controls.length(); index++) {
+            JSONObject control = controls.optJSONObject(index);
+            if (control == null || control.length() != 3 || !"button".equals(control.opt("role"))
+                || !(control.opt("label") instanceof String label) || !(control.opt(ID) instanceof String id)
+                || !validHandle(id) || !ids.add(id) || !labels.add(label)) return null;
+            if (filesPreviewPlayback(profile, layer, "button", label)) {
+                if (playbackSeen) return null;
+                playbackSeen = true;
+            } else if (!"Close".equals(label) && !"File actions".equals(label)) return null;
+            allowed.add(new Control(id, "button", label, null, false));
+        }
+        return new Offer(revision, layer, List.copyOf(allowed), FILES_AUDIO_PREVIEW.equals(layer) ? "Audio preview" : "Video preview");
     }
 
     private static boolean cameraCaptureLayer(String layer) {
@@ -430,6 +474,7 @@ public final class ThinNotesObservation {
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
             if (profile.cameraCapture() || cameraCaptureLayer(layer)) return cameraCaptureOffer(profile, revision.longValue(), layer, controls);
+            if (filesMediaLayer(layer)) return filesMediaOffer(profile, revision.longValue(), layer, controls);
             if ("calendar-reminder-draft".equals(layer)) {
                 return "calendar".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), "Calendar reminder draft") : null;
@@ -1011,6 +1056,7 @@ public final class ThinNotesObservation {
                     || (files && label != null && READ_SCANNER_PAGE.matcher(label).matches() && !readsScannerPage(layer, label))
                     || (files && label != null && REVIEW_SCANNER_LINKS.matcher(label).matches() && !reviewsScannerLinks(layer, label))
                     || (files && "Close links".equals(label) && !fileScannedLinks)
+                    || (files && filesPlaybackLabel(label))
                     || (files && scannerCorrectionButton(label) && !fileScanCorrection)
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
@@ -1353,6 +1399,7 @@ public final class ThinNotesObservation {
 
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
         if (profile == null) return false;
+        if (filesMediaLayer(layer)) return filesPreviewPlayback(profile, layer, role, label);
         if (profile.cameraCapture() || cameraCaptureLayer(layer)) {
             return cameraCaptureVideo(profile, layer) && cameraCapturePlayback(role, label);
         }

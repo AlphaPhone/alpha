@@ -1613,6 +1613,57 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(borrowed, wire.formatted(videoLayer, play).replace("\"view\":", "\"title\":\"private-name.mp4\",\"view\":")));
     }
 
+    @Test public void admitsOnlyFixedPlaybackAndNavigationInSignedFilesMediaPreviews() {
+        var policy = AlphaSuitePolicy.defaults();
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION);
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        String wire = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"files","layer":"%s","revision":8,"controls":[%s]}
+            """;
+        String playbackId = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String play = "{\"role\":\"button\",\"label\":\"Play %s\",\"id\":\"" + playbackId + "\"}";
+        String navigation = """
+            {"role":"button","label":"Close","id":"ec3e499e-8be7-43f9-bf11-fea89157951b"},
+            {"role":"button","label":"File actions","id":"95b2707a-a6c1-439a-bc3d-4d62dc0efa92"}
+            """;
+        for (String kind : List.of("audio", "video")) {
+            String layer = "files-preview-" + kind;
+            String title = "audio".equals(kind) ? "Audio preview" : "Video preview";
+            String start = play.formatted(kind);
+            String pause = start.replace("Play", "Pause");
+            var full = ThinNotesObservation.offer(files, wire.formatted(layer, navigation + "," + start));
+            assertNotNull(full);
+            assertEquals(title, full.publicTitle());
+            assertEquals(List.of("Close", "File actions", "Play " + kind),
+                full.controls().stream().map(ThinNotesObservation.Control::label).toList());
+            assertEquals(List.of(), ThinNotesObservation.offer(files, wire.formatted(layer, "")).controls());
+            assertEquals(playbackId, ThinNotesObservation.offer(files, wire.formatted(layer, pause)).controls().getFirst().id());
+            assertTrue(ThinNotesObservation.needsActionFocus(files, layer, "button", "Play " + kind));
+            assertTrue(ThinNotesObservation.needsActionFocus(files, layer, "button", "Pause " + kind));
+            assertTrue(ThinNotesObservation.startsMediaPlayback(files, layer, "button", "Play " + kind));
+            assertFalse(ThinNotesObservation.startsMediaPlayback(files, layer, "button", "Pause " + kind));
+            assertFalse(ThinNotesObservation.needsActionFocus(files, layer, "button", "Close"));
+            assertFalse(ThinNotesObservation.needsActionFocus(wrongCarrier, layer, "button", "Play " + kind));
+            assertFalse(ThinNotesObservation.startsMediaPlayback(photos, layer, "button", "Play " + kind));
+            assertFalse(ThinNotesObservation.startsMediaPlayback(files, layer, "field", "Play " + kind));
+
+            String wrongKind = "audio".equals(kind) ? "video" : "audio";
+            assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, play.formatted(wrongKind))));
+            assertNull(ThinNotesObservation.offer(files, wire.formatted("files-preview", start)));
+            assertNull(ThinNotesObservation.offer(wrongCarrier, wire.formatted(layer, start)));
+            assertNull(ThinNotesObservation.offer(photos, wire.formatted(layer, start).replace("\"view\":\"files\"", "\"view\":\"photos\"")));
+            assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, start + ","
+                + pause.replace(playbackId, "10493082-3527-41bb-b2c8-441ee7b6ab92"))));
+            assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, start.replace("\"button\"", "\"field\""))));
+            assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, start.replace("Play " + kind, "Rename private.mp4"))));
+            for (String extra : List.of("\"value\":\"private\"", "\"disabled\":false", "\"consequence\":\"outward\"", "\"src\":\"content://private\"")) {
+                assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, start.replace("\"id\":", extra + ",\"id\":"))));
+            }
+            assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, start).replace("\"view\":", "\"title\":\"private.mp4\",\"view\":")));
+        }
+    }
+
     @Test public void admitsFixedFileMenuTitlesAndTheirControls() {
         var policy = AlphaSuitePolicy.defaults();
         var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);

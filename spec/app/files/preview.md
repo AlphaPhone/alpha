@@ -223,6 +223,15 @@ pure def alwaysWhatWasReadIsOfTheViewerShowing(s: Preview): bool =
 
 ### The owner plays and pauses a recording or a video once it is read
 
+While a readable local file is open, the Launcher and the standalone Files
+app can describe its preview as Audio preview or Video preview. Ask Alpha
+can press Play audio or Play video and, during playback, Pause audio or
+Pause video. The offered button must be fully visible. The phone confirms
+only after the same mounted player and file show the corresponding
+playback state, with the decoded media playing or paused. Switching files
+or closing the preview retires the offer. The file name, location and
+media stay on the phone.
+
 ```quint
 pure def canPlay(s: Preview, by: Actor): bool = by == Owner and loaded(s) and s.kind == Media
 
