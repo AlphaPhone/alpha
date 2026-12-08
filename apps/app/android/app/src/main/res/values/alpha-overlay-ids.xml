@@ -13,4 +13,17 @@
     <item type="id" name="alpha_overlay_keyboard" />
     <item type="id" name="alpha_overlay_mute" />
     <item type="id" name="alpha_overlay_screen_chip" />
+    <item type="id" name="alpha_overlay_grabber" />
+    <item type="id" name="alpha_overlay_expand" />
+    <item type="id" name="alpha_overlay_minimize" />
+    <item type="id" name="alpha_overlay_privacy_badge" />
+    <item type="id" name="alpha_overlay_attach" />
+    <item type="id" name="alpha_overlay_attach_sheet" />
+    <item type="id" name="alpha_overlay_attachments_strip" />
+    <item type="id" name="alpha_overlay_quote_bar" />
+    <item type="id" name="alpha_overlay_voice_strip" />
+    <item type="id" name="alpha_overlay_voice_waveform" />
+    <item type="id" name="alpha_overlay_voice_mute" />
+    <item type="id" name="alpha_overlay_voice_pause" />
+    <item type="id" name="alpha_overlay_voice_stop" />
 </resources>

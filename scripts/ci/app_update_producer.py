@@ -859,7 +859,7 @@ def published_artifact_record(job, action, name, *, ref=r"[\w.-]+", upload_diges
 
 
 def pixel_receipt_artifact(directory, kind, attempt):
-    require(kind in ("delivery", "build", "sign") and positive_id(attempt), "Invalid Pixel receipt selection")
+    require(kind in ("delivery", "build", "sign", "suite") and positive_id(attempt), "Invalid Pixel receipt selection")
     job = decode((directory / "sign-job.json").read_bytes())
     pages = decode((directory / "artifacts.json").read_bytes())
     name = f"pixel-{kind}-{attempt}"
@@ -873,8 +873,9 @@ def pixel_receipt_artifact(directory, kind, attempt):
     require(len(candidates) == 1, f"Cannot identify the exact {name} from the successful signing job")
     item, = candidates
     subject = item["workflow_run"]
+    max_size = 2 * 1024**3 if kind == "suite" else 1048576
     require(item["expired"] is False and type(item["id"]) is int and item["id"] > 0 and
-            0 < item["size_in_bytes"] < 1048576 and re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"]) and
+            0 < item["size_in_bytes"] < max_size and re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"]) and
             subject["id"] == job["run_id"] and subject["head_sha"] == job["head_sha"] and
             subject["repository_id"] == subject["head_repository_id"] == REPOSITORY_ID and subject["head_branch"] == "main",
             f"Invalid or expired {name} from the admitted Pixel workflow")

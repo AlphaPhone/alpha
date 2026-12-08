@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.overlay;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.BuildConfig;
@@ -362,9 +363,10 @@ public final class AlphaOgOverlayDockTest {
             assertFalse(controller.isTurnInFlight());
             assertFalse(controller.isActiveAssistantShimmerActive());
             assertFalse(controller.isPillShimmerActive());
-            assertEquals("Send", send.getContentDescription());
+            assertEquals("Talk", send.getContentDescription());
 
             input.setText("Summarize my inbox");
+            assertEquals("Send", send.getContentDescription());
             send.performClick();
             assertTrue(controller.isTurnInFlight());
             assertTrue(controller.isActiveAssistantShimmerActive());
@@ -577,9 +579,118 @@ public final class AlphaOgOverlayDockTest {
             View root = controller.debugRootView();
             View screenChip = root.findViewById(R.id.alpha_overlay_screen_chip);
             View seeScreenHeader = root.findViewById(R.id.alpha_overlay_see_screen);
+            View privacyBadge = root.findViewById(R.id.alpha_overlay_privacy_badge);
             assertEquals(View.GONE, screenChip.getVisibility());
-            assertEquals(View.VISIBLE, seeScreenHeader.getVisibility());
+            assertNull(seeScreenHeader);
+            assertEquals(View.GONE, privacyBadge.getVisibility());
         } finally {
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void floatingOverlayAutoHidesOnFullScreenAssistantAndRestoresOnExit() {
+        assertTrue(AlphaFloatingOverlayController.isFullScreenAssistantSurface("ai.alphacompute.native.assistant"));
+        assertTrue(AlphaFloatingOverlayController.isFullScreenAssistantSurface(" AI.AlphaCompute.Native.Assistant "));
+        assertFalse(AlphaFloatingOverlayController.isFullScreenAssistantSurface("com.android.launcher3"));
+        assertFalse(AlphaFloatingOverlayController.isFullScreenAssistantSurface("ai.alphacompute.native.notes"));
+        assertFalse(AlphaFloatingOverlayController.isFullScreenAssistantSurface(""));
+        assertFalse(AlphaFloatingOverlayController.isFullScreenAssistantSurface(null));
+
+        assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPillForSurface(
+            true, false, true, false, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPillForSurface(
+            true, false, true, false, true, AlphaFloatingOverlayController.Mode.VOICE_ACTIVE
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPillForSurface(
+            true, false, true, true, false, AlphaFloatingOverlayController.Mode.CONTROL_ACTIVE
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPillForSurface(
+            true, false, true, false, false, AlphaFloatingOverlayController.Mode.LEASE_PROMPT
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPillForSurface(
+            true, false, true, false, false, AlphaFloatingOverlayController.Mode.SHEET
+        ));
+        assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPillForSurface(
+            true, false, false, false, false, AlphaFloatingOverlayController.Mode.PILL
+        ));
+
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            assertTrue(controller.isRootVisible());
+            assertFalse(controller.isSensitiveHidden());
+            assertFalse(controller.isAssistantForegroundHidden());
+
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+
+            controller.onForegroundWindowChanged(
+                "ai.alphacompute.native.assistant",
+                "ai.alphacompute.native.assistant.AssistantActivity",
+                false,
+                false
+            );
+            drainFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isAssistantForegroundHidden());
+            assertFalse(controller.isRootVisible());
+
+            controller.onVoiceState(true, "Listening...");
+            drainFrame();
+            assertTrue(controller.isAssistantForegroundHidden());
+            assertTrue(controller.isRootVisible());
+            assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
+
+            controller.onVoiceState(false, "");
+            drainFrame();
+            assertTrue(controller.isAssistantForegroundHidden());
+            assertFalse(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged(
+                "ai.alphacompute.native.notes",
+                "ai.alphacompute.native.notes.NotesActivity",
+                false,
+                false
+            );
+            drainFrame();
+            assertFalse(controller.isAssistantForegroundHidden());
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged(
+                "ai.alphacompute.native.assistant",
+                "ai.alphacompute.native.assistant.AssistantActivity",
+                false,
+                false
+            );
+            drainFrame();
+            assertTrue(controller.isAssistantForegroundHidden());
+            assertFalse(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            assertFalse(controller.isAssistantForegroundHidden());
+            assertTrue(controller.isRootVisible());
+        } finally {
+            controller.onVoiceState(false, "");
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
             controller.collapseToPill();
             controller.resetCustomPosition();
             controller.detachFallbackService(app);

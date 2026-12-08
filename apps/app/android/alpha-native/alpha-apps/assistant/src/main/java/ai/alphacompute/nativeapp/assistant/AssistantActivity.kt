@@ -9,11 +9,17 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.view.PixelCopy
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -21,7 +27,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -32,14 +43,92 @@ class AssistantActivity : ComponentActivity() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var database: AlphaAssistantDatabase
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
+    private lateinit var speechOutput: AndroidTextToSpeechOutput
     private lateinit var store: AssistantStore
     private var screenshotDecodeJob: Job? = null
+    private var activeSendJob: Job? = null
+    private var pendingCameraFile: File? = null
+    private var pendingCameraUri: Uri? = null
     private var isActivityResumed by mutableStateOf(false)
 
     private val audioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) {
-        openVoiceCaptureSheet()
+        openInlineVoiceMode()
+    }
+
+    private val photoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(AssistantScreenshotCodec.MAX_ATTACHMENTS),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            decodeAndAttachPickedUris(uris)
+        }
+    }
+
+    private val fallbackPhotoDocsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            decodeAndAttachPickedUris(uris)
+        }
+    }
+
+    private val filesPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            decodeAndAttachPickedUris(uris)
+        }
+    }
+
+    private val takePhotoLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { saved ->
+        val capturedUri = pendingCameraUri
+        val capturedFile = pendingCameraFile
+        pendingCameraUri = null
+        pendingCameraFile = null
+        if (!saved || capturedUri == null) {
+            capturedFile?.delete()
+            return@registerForActivityResult
+        }
+        screenshotDecodeJob?.cancel()
+        screenshotDecodeJob = lifecycleScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                try {
+                    AssistantScreenshotCodec.decodeFromContentUri(
+                        context = applicationContext,
+                        uri = capturedUri,
+                        fallbackIndex = 1,
+                        suggestedDisplayName = capturedFile?.name ?: "Photo.jpg",
+                    )
+                } finally {
+                    capturedFile?.delete()
+                }
+            }
+            if (decoded != null) {
+                store.attachScreenshots(listOf(decoded))
+            } else {
+                store.setAttachmentNotice("Could not attach captured photo.")
+            }
+        }
+    }
+
+    private val screenshotsPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data ?: return@registerForActivityResult
+        val collected = LinkedHashSet<Uri>()
+        data.data?.let { collected += it }
+        val clip = data.clipData
+        if (clip != null) {
+            for (index in 0 until clip.itemCount) {
+                clip.getItemAt(index)?.uri?.let { collected += it }
+            }
+        }
+        if (collected.isNotEmpty()) {
+            decodeAndAttachPickedUris(collected.toList())
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,10 +139,12 @@ class AssistantActivity : ComponentActivity() {
         contextPublisher = AlphaContextPublisher.create(applicationContext, "assistant")
         database = AlphaAssistantDatabase(applicationContext)
         voiceBridge = AndroidSpeechVoiceBridge(applicationContext)
+        speechOutput = AndroidTextToSpeechOutput(applicationContext)
         store = AssistantStore(
             transport = transport,
             persistence = SqliteAssistantPersistence(database),
             voiceBridge = voiceBridge,
+            speechOutput = speechOutput,
         )
         if (savedInstanceState == null) {
             AssistantOnboardingGate.launchWelcomeIfUnconfigured(
@@ -88,13 +179,30 @@ class AssistantActivity : ComponentActivity() {
                     onSelectThread = store::selectThread,
                     onNewThread = store::startNewThread,
                     onComposerChange = store::updateComposer,
-                    onSendPrompt = { lifecycleScope.launch { store.submitPrompt() } },
-                    onOpenVoice = { handleVoiceFabTap() },
+                    onSendPrompt = { submitActivePrompt() },
+                    onStopSending = { stopActiveSend() },
+                    onOpenVoice = { handleVoiceMicTap() },
                     onCloseVoice = store::closeVoiceSheet,
+                    onToggleVoiceMicMuted = store::toggleVoiceMicMuted,
+                    onToggleSpeakerMuted = store::toggleSpeakerMuted,
                     onVoiceTranscriptChange = store::updateVoiceTranscript,
                     onSubmitVoiceTranscript = { text ->
-                        lifecycleScope.launch { store.submitPrompt(explicitPrompt = text) }
+                        submitActivePrompt(explicitPrompt = text, fromVoice = true)
                     },
+                    onAttachSheetOpenChange = store::setAttachSheetOpen,
+                    onPickPhotoLibrary = { launchPhotoLibraryPicker() },
+                    onTakePhoto = { launchCameraCapture() },
+                    onPickFiles = { launchFilesPicker() },
+                    onCaptureScreenshot = { captureCurrentScreenshot() },
+                    onDismissAttachmentNotice = store::clearAttachmentNotice,
+                    onToggleTurnSelection = store::toggleTurnSelection,
+                    onClearTurnSelection = store::clearTurnSelection,
+                    onReplyToTurn = store::startReplyToTurn,
+                    onClearReplyQuote = store::clearReplyQuote,
+                    onEditTurn = store::startEditingTurn,
+                    onCancelEditing = store::cancelEditing,
+                    onForkFromTurn = { turnId -> store.forkConversationFromTurn(turnId) },
+                    onToggleReadAloud = store::toggleReadAloud,
                     onRuntimeSheetOpenChange = { open ->
                         store.setRuntimeSheetOpen(open)
                         if (open) {
@@ -102,7 +210,7 @@ class AssistantActivity : ComponentActivity() {
                         }
                     },
                     onRemoveScreenshot = store::removeScreenshot,
-                    onRetryLastPrompt = { lifecycleScope.launch { store.retryLastPrompt() } },
+                    onRetryLastPrompt = { retryActivePrompt() },
                 )
             }
         }
@@ -134,6 +242,7 @@ class AssistantActivity : ComponentActivity() {
     override fun onStop() {
         screenshotDecodeJob?.cancel()
         screenshotDecodeJob = null
+        store.stopReadAloud()
         val shouldHandoffVoice = shouldHandoffVoiceOnStop(
             isVoiceSheetOpen = store.uiState.value.isVoiceSheetOpen,
             isFinishing = isFinishing,
@@ -151,23 +260,242 @@ class AssistantActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        activeSendJob?.cancel()
+        activeSendJob = null
+        pendingCameraFile?.delete()
+        pendingCameraFile = null
+        pendingCameraUri = null
         contextPublisher.close()
         store.release()
         database.close()
         super.onDestroy()
     }
 
-    private fun handleVoiceFabTap() {
-        if (!voiceBridge.hasMicPermission() && voiceBridge.isRecognizerAvailable()) {
-            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        } else {
-            openVoiceCaptureSheet()
+    private fun submitActivePrompt(explicitPrompt: String? = null, fromVoice: Boolean = false) {
+        if (store.uiState.value.isSending) return
+        activeSendJob?.cancel()
+        activeSendJob = lifecycleScope.launch {
+            try {
+                store.submitPrompt(explicitPrompt = explicitPrompt, fromVoice = fromVoice)
+            } finally {
+                activeSendJob = null
+            }
         }
     }
 
-    private fun openVoiceCaptureSheet() {
+    private fun retryActivePrompt() {
+        if (store.uiState.value.isSending) return
+        activeSendJob?.cancel()
+        activeSendJob = lifecycleScope.launch {
+            try {
+                store.retryLastPrompt()
+            } finally {
+                activeSendJob = null
+            }
+        }
+    }
+
+    private fun stopActiveSend() {
+        activeSendJob?.cancel()
+        activeSendJob = null
+        store.cancelSending()
+    }
+
+    private fun handleVoiceMicTap() {
+        if (!voiceBridge.hasMicPermission() && voiceBridge.isRecognizerAvailable()) {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            openInlineVoiceMode()
+        }
+    }
+
+    private fun openInlineVoiceMode() {
         store.openVoiceSheet { finalSpoken ->
-            lifecycleScope.launch { store.submitPrompt(explicitPrompt = finalSpoken) }
+            submitActivePrompt(explicitPrompt = finalSpoken, fromVoice = true)
+        }
+    }
+
+    private fun launchPhotoLibraryPicker() {
+        store.setAttachSheetOpen(false)
+        if (store.uiState.value.remainingAttachmentSlots <= 0) {
+            store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
+            return
+        }
+        val launched = runCatching {
+            if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(this)) {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            } else {
+                fallbackPhotoDocsLauncher.launch(arrayOf("image/*"))
+            }
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            store.setAttachmentNotice("Photo library is unavailable on this device.")
+        }
+    }
+
+    private fun launchCameraCapture() {
+        store.setAttachSheetOpen(false)
+        if (store.uiState.value.remainingAttachmentSlots <= 0) {
+            store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
+            return
+        }
+        val captureDir = File(cacheDir, "assistant_captures").apply { mkdirs() }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val photoFile = File(captureDir, "Photo_$stamp.jpg")
+        val uri = runCatching {
+            FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
+        }.getOrNull()
+        if (uri == null) {
+            store.setAttachmentNotice("Could not prepare camera capture.")
+            return
+        }
+        pendingCameraFile = photoFile
+        pendingCameraUri = uri
+        val launched = runCatching {
+            takePhotoLauncher.launch(uri)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            pendingCameraFile = null
+            pendingCameraUri = null
+            photoFile.delete()
+            store.setAttachmentNotice("Camera app is unavailable on this device.")
+        }
+    }
+
+    private fun launchFilesPicker() {
+        store.setAttachSheetOpen(false)
+        if (store.uiState.value.remainingAttachmentSlots <= 0) {
+            store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
+            return
+        }
+        val launched = runCatching {
+            filesPickerLauncher.launch(AssistantScreenshotCodec.ACCEPTED_FILE_PICKER_MIMES)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            store.setAttachmentNotice("File picker is unavailable on this device.")
+        }
+    }
+
+    private fun captureCurrentScreenshot() {
+        store.setAttachSheetOpen(false)
+        if (store.uiState.value.remainingAttachmentSlots <= 0) {
+            store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
+            return
+        }
+        val decorView = window?.decorView
+        if (decorView == null || decorView.width <= 0 || decorView.height <= 0) {
+            launchScreenshotsFolderPicker()
+            return
+        }
+        decorView.postDelayed(
+            {
+                if (isFinishing || isDestroyed || decorView.width <= 0 || decorView.height <= 0) {
+                    return@postDelayed
+                }
+                val bitmap = runCatching {
+                    Bitmap.createBitmap(decorView.width, decorView.height, Bitmap.Config.ARGB_8888)
+                }.getOrNull()
+                if (bitmap == null) {
+                    launchScreenshotsFolderPicker()
+                    return@postDelayed
+                }
+                val requested = runCatching {
+                    PixelCopy.request(
+                        window,
+                        bitmap,
+                        { copyResult ->
+                            if (copyResult == PixelCopy.SUCCESS) {
+                                screenshotDecodeJob?.cancel()
+                                screenshotDecodeJob = lifecycleScope.launch {
+                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                                    val encoded = withContext(Dispatchers.IO) {
+                                        try {
+                                            AssistantScreenshotCodec.encodeBitmap(
+                                                bitmap = bitmap,
+                                                displayName = "Screenshot_$stamp.jpg",
+                                            )
+                                        } finally {
+                                            if (!bitmap.isRecycled) {
+                                                bitmap.recycle()
+                                            }
+                                        }
+                                    }
+                                    if (encoded != null) {
+                                        store.attachScreenshots(listOf(encoded))
+                                    } else {
+                                        store.setAttachmentNotice("Could not encode captured screenshot.")
+                                    }
+                                }
+                            } else {
+                                if (!bitmap.isRecycled) bitmap.recycle()
+                                launchScreenshotsFolderPicker()
+                            }
+                        },
+                        Handler(Looper.getMainLooper()),
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!requested) {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                    launchScreenshotsFolderPicker()
+                }
+            },
+            220L,
+        )
+    }
+
+    private fun launchScreenshotsFolderPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            putExtra(
+                DocumentsContract.EXTRA_INITIAL_URI,
+                Uri.parse("content://com.android.externalstorage.documents/document/primary%3APictures%2FScreenshots"),
+            )
+        }
+        val launched = runCatching {
+            screenshotsPickerLauncher.launch(intent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            store.setAttachmentNotice("Screenshot capture is unavailable on this device.")
+        }
+    }
+
+    private fun decodeAndAttachPickedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val remaining = store.uiState.value.remainingAttachmentSlots
+        if (remaining <= 0) {
+            store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
+            return
+        }
+        val cappedUris = uris.take(remaining)
+        val overflowed = uris.size > remaining
+        screenshotDecodeJob?.cancel()
+        screenshotDecodeJob = lifecycleScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                cappedUris.mapIndexedNotNull { index, uri ->
+                    AssistantScreenshotCodec.decodeAttachmentFromContentUri(
+                        context = applicationContext,
+                        uri = uri,
+                        fallbackIndex = index + 1,
+                    )
+                }
+            }
+            if (decoded.isNotEmpty()) {
+                store.attachScreenshots(decoded)
+            }
+            if (decoded.size < cappedUris.size) {
+                store.setAttachmentNotice("Some files could not be attached (unsupported type or over limit).")
+            } else if (overflowed) {
+                store.setAttachmentNotice("Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files can be attached.")
+            }
         }
     }
 
@@ -205,6 +533,21 @@ class AssistantActivity : ComponentActivity() {
             }
             return
         }
+        if (sharePayload != null && sharePayload.nonImageUris.isNotEmpty()) {
+            val supportedDocUris = sharePayload.nonImageUris.filter { uri ->
+                AssistantScreenshotCodec.isSupportedDocument(intent.type, uri)
+            }
+            if (supportedDocUris.isNotEmpty()) {
+                if (sharePayload.draftText.isNotEmpty()) {
+                    store.applySharedDraft(sharePayload.draftText)
+                }
+                decodeAndAttachScreenshots(
+                    rawUris = supportedDocUris,
+                    suggestedDisplayName = sharePayload.suggestedDisplayName,
+                )
+                return
+            }
+        }
         val draft = AssistantShareIntentParser.extractDraft(
             action = intent.action,
             mimeType = intent.type,
@@ -220,7 +563,7 @@ class AssistantActivity : ComponentActivity() {
         val startVoice = intent.getBooleanExtra(EXTRA_START_VOICE, false)
             || intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false)
         if (startVoice) {
-            handleVoiceFabTap()
+            handleVoiceMicTap()
         }
     }
 
@@ -237,7 +580,7 @@ class AssistantActivity : ComponentActivity() {
         screenshotDecodeJob = lifecycleScope.launch {
             val decoded = withContext(Dispatchers.IO) {
                 parsedUris.mapIndexedNotNull { index, uri ->
-                    AssistantScreenshotCodec.decodeFromContentUri(
+                    AssistantScreenshotCodec.decodeAttachmentFromContentUri(
                         context = applicationContext,
                         uri = uri,
                         fallbackIndex = index + 1,

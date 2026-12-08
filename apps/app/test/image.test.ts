@@ -174,7 +174,9 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));
     const production = await run("source-request", "--aosp-source", sourceRoot, "--factory-image", inputs.factory);
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
-      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" }, { name: "alpha-stallion-verified-boot" }] } });
+      boardConfiguration: board, vendorManifest: vendor,
+      patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
+        { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }] } });
   });
 
   it('pins alpha-shared-storage cleanly for Pixel images without overlapping secure camera or other reviewed patches (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
@@ -1056,13 +1058,18 @@ describe("Build a candidate and sign it (spec/release/index.md, \"Story: Build a
     const save = (state: Record<string, unknown>) => write(directory, "github.json", state);
     writeFileSync(join(directory, "gh"), `#!/usr/bin/env -S python3 -S
 import json,os,sys
-from pathlib import Path
-from urllib.parse import urlsplit
-file=Path(os.environ["GH_FIXTURE"])
-state=json.loads(file.read_text())
+file=os.environ["GH_FIXTURE"]
+with open(file) as source:
+    state=json.load(source)
 a=sys.argv[1:]
 def emit(x):
     print(json.dumps(x))
+def save():
+    with open(file,"w") as output:
+        json.dump(state,output)
+def emit_archive(path):
+    with open(path,"rb") as archive:
+        sys.stdout.buffer.write(archive.read())
 if a[:2]==["api","graphql"]:
     assert "orderBy: {field: CREATED_AT, direction: DESC}" in a[-1]
     tag=next(field.removeprefix("tag=") for field in a if field.startswith("tag="))
@@ -1081,6 +1088,7 @@ elif a[:4]==["api","--method","POST","https://uploads.github.com/repos/AlphaPhon
     assert any(r["id"]==77 and r["draft"] for r in state["releases"])
     state["marker"]=data.decode()
     state["assets"].append(dict(id=99,name="alpha-release-source.json",state="uploaded",size=len(data),digest="sha256:"+hashlib.sha256(data).hexdigest()))
+    save()
 elif a[:3]==["api","--method","POST"]:
     endpoint=next(arg.split("AlphaPhone/alpha/")[1] for arg in a[3:] if "AlphaPhone/alpha/" in arg)
     body=json.load(sys.stdin)
@@ -1095,6 +1103,7 @@ elif a[:3]==["api","--method","POST"]:
     else:
         assert endpoint=="actions/workflows/release.yml/dispatches" and body["ref"]=="main"
         state["dispatched"].append(body["inputs"])
+    save()
 elif a[:3]==["api","-H","Accept: application/vnd.github.raw+json"]:
     emit(dict(releaseConfig="bd3a"))
 elif a[:3]==["api","-H","Accept: application/octet-stream"]:
@@ -1105,7 +1114,7 @@ elif a[:3]==["api","-H","X-GitHub-Api-Version: 2026-03-10"]:
     assert a[3].endswith("/steps/13/logs")
     print(state["uploadLogs"][job])
 else:
-    endpoint=urlsplit(a[1].split("AlphaPhone/alpha/")[1]).path
+    endpoint,_,query=a[1].split("AlphaPhone/alpha/",1)[1].partition("#")[0].partition("?")
     if endpoint.startswith("actions/runs/20/attempts/"): emit(dict(state["ci"],run_attempt=int(endpoint.split("/")[-1])))
     elif endpoint=="actions/runs/22/attempts/1": emit(dict(state["ci"],id=22))
     elif endpoint=="actions/runs/21/attempts/1": emit(state["osCI"])
@@ -1132,9 +1141,11 @@ else:
     elif endpoint=="actions/workflows/release-pixel.yml/runs": emit(dict(total_count=len(state["pixelRuns"]), workflow_runs=state["pixelRuns"]))
     elif endpoint in ("actions/runs/60","actions/runs/61"):
         assert endpoint==f"actions/runs/{state['pixel']['id']}"
-        record=state["pixelReadbacks"].pop(0) if state.get("pixelReadbacks") else state["pixel"]
+        record=state["pixel"]
+        if state.get("pixelReadbacks"):
+            record=state["pixelReadbacks"].pop(0)
+            save()
         if record is None:
-            file.write_text(json.dumps(state))
             sys.stderr.write("gh: Not Found (HTTP 404)")
             sys.exit(1)
         emit(record)
@@ -1148,15 +1159,15 @@ else:
     elif endpoint=="actions/runs/40/artifacts": emit(dict(total_count=1,artifacts=[state["artifact"]]))
     elif endpoint=="actions/artifacts/88": emit(state["artifact"])
     elif endpoint=="actions/artifacts/88/zip":
-        sys.stdout.buffer.write(Path(os.environ["GH_ARCHIVE"]).read_bytes())
+        emit_archive(os.environ["GH_ARCHIVE"])
     elif endpoint in ("actions/artifacts/89","actions/artifacts/90"):
         assert endpoint==f"actions/artifacts/{state['publishedArtifact']['id']}"
         emit(state["publishedArtifact"])
-    elif endpoint in ("actions/artifacts/89/zip","actions/artifacts/90/zip"): sys.stdout.buffer.write((file.parent/"publication.zip").read_bytes())
+    elif endpoint in ("actions/artifacts/89/zip","actions/artifacts/90/zip"): emit_archive(os.path.join(os.path.dirname(file),"publication.zip"))
     elif endpoint=="actions/runs/50/attempts/1": emit(state["runs"][0])
     elif endpoint=="actions/workflows/ci.yml/runs": emit(dict(total_count=len(state["ciRuns"]),workflow_runs=state["ciRuns"]))
     elif endpoint.startswith("contents/"):
-        ref=urlsplit(a[1]).query.removeprefix("ref=")
+        ref=query.removeprefix("ref=")
         value=state.get("pixelInputs",{}).get(ref,{}).get(endpoint.removeprefix("contents/"),dict(sha=endpoint))
         if value is None:
             sys.stderr.write("gh: Not Found (HTTP 404)")
@@ -1164,7 +1175,6 @@ else:
         emit(value)
     elif endpoint=="actions/runs/50/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="deliver",conclusion="success")]))
     else: raise AssertionError(endpoint)
-file.write_text(json.dumps(state))
 `, { mode: 0o700 });
     const archive = join(directory, "candidate.zip");
     let buildAttempt = "1";

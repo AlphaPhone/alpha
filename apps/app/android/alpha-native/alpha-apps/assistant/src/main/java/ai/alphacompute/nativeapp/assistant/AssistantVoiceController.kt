@@ -5,9 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
@@ -15,6 +19,16 @@ enum class VoiceCaptureMode {
     IDLE,
     LISTENING_SPEECH_API,
     MANUAL_FALLBACK,
+}
+
+enum class VoiceUiPhase {
+    IDLE,
+    STARTING,
+    LISTENING,
+    TRANSCRIBING,
+    THINKING,
+    SPEAKING,
+    MUTED,
 }
 
 interface AssistantVoiceBridge {
@@ -25,6 +39,12 @@ interface AssistantVoiceBridge {
         onFinal: (String) -> Unit,
         onEnded: () -> Unit,
     ): VoiceCaptureMode
+    fun beginCaptureWithLevel(
+        onPartial: (String) -> Unit,
+        onFinal: (String) -> Unit,
+        onEnded: () -> Unit,
+        onRmsLevel: (Float) -> Unit,
+    ): VoiceCaptureMode = beginCapture(onPartial, onFinal, onEnded)
     fun endCapture()
     fun release()
 }
@@ -38,6 +58,28 @@ class NoOpVoiceBridge : AssistantVoiceBridge {
         onEnded: () -> Unit,
     ): VoiceCaptureMode = VoiceCaptureMode.MANUAL_FALLBACK
     override fun endCapture() = Unit
+    override fun release() = Unit
+}
+
+interface AssistantSpeechOutput {
+    fun speak(
+        utteranceId: String,
+        text: String,
+        onDone: () -> Unit = {},
+        onError: () -> Unit = {},
+    )
+    fun stop()
+    fun release()
+}
+
+class NoOpSpeechOutput : AssistantSpeechOutput {
+    override fun speak(
+        utteranceId: String,
+        text: String,
+        onDone: () -> Unit,
+        onError: () -> Unit,
+    ) = Unit
+    override fun stop() = Unit
     override fun release() = Unit
 }
 
@@ -64,6 +106,18 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
         onPartial: (String) -> Unit,
         onFinal: (String) -> Unit,
         onEnded: () -> Unit,
+    ): VoiceCaptureMode = beginCaptureWithLevel(
+        onPartial = onPartial,
+        onFinal = onFinal,
+        onEnded = onEnded,
+        onRmsLevel = {},
+    )
+
+    override fun beginCaptureWithLevel(
+        onPartial: (String) -> Unit,
+        onFinal: (String) -> Unit,
+        onEnded: () -> Unit,
+        onRmsLevel: (Float) -> Unit,
     ): VoiceCaptureMode {
         if (!hasMicPermission() || !isRecognizerAvailable()) {
             return VoiceCaptureMode.MANUAL_FALLBACK
@@ -76,6 +130,7 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
                     onPartial = onPartial,
                     onFinal = onFinal,
                     onEnded = onEnded,
+                    onRmsLevel = onRmsLevel,
                 ),
             )
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -106,10 +161,163 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
     }
 }
 
+class AndroidTextToSpeechOutput(context: Context) : AssistantSpeechOutput {
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var engine: TextToSpeech? = null
+    private var isReady = false
+    private var isReleased = false
+    private var pendingRequest: PendingSpeech? = null
+    private var activeRequest: PendingSpeech? = null
+
+    private data class PendingSpeech(
+        val utteranceId: String,
+        val text: String,
+        val onDone: () -> Unit,
+        val onError: () -> Unit,
+    )
+
+    override fun speak(
+        utteranceId: String,
+        text: String,
+        onDone: () -> Unit,
+        onError: () -> Unit,
+    ) {
+        if (isReleased) {
+            onError()
+            return
+        }
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) {
+            onDone()
+            return
+        }
+        val request = PendingSpeech(utteranceId, cleanText, onDone, onError)
+        val current = engine
+        if (current != null && isReady) {
+            dispatchSpeak(current, request)
+            return
+        }
+        pendingRequest = request
+        if (current == null) {
+            var created: TextToSpeech? = null
+            created = runCatching {
+                TextToSpeech(appContext) { status ->
+                    mainHandler.post {
+                        val tts = created ?: return@post
+                        if (isReleased) {
+                            runCatching { tts.shutdown() }
+                            return@post
+                        }
+                        if (status == TextToSpeech.SUCCESS) {
+                            runCatching { tts.language = Locale.getDefault() }
+                            tts.setOnUtteranceProgressListener(
+                                object : UtteranceProgressListener() {
+                                    override fun onStart(id: String?) = Unit
+
+                                    override fun onDone(id: String?) {
+                                        mainHandler.post {
+                                            if (isReleased) return@post
+                                            val active = activeRequest
+                                            if (active != null && active.utteranceId == id) {
+                                                activeRequest = null
+                                                active.onDone()
+                                            }
+                                        }
+                                    }
+
+                                    @Suppress("OVERRIDE_DEPRECATION")
+                                    @Deprecated("Deprecated in Java")
+                                    override fun onError(id: String?) {
+                                        mainHandler.post {
+                                            if (isReleased) return@post
+                                            val active = activeRequest
+                                            if (active != null && active.utteranceId == id) {
+                                                activeRequest = null
+                                                active.onError()
+                                            }
+                                        }
+                                    }
+
+                                    override fun onError(id: String?, errorCode: Int) {
+                                        mainHandler.post {
+                                            if (isReleased) return@post
+                                            val active = activeRequest
+                                            if (active != null && active.utteranceId == id) {
+                                                activeRequest = null
+                                                active.onError()
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                            isReady = true
+                            val next = pendingRequest
+                            pendingRequest = null
+                            if (next != null) {
+                                dispatchSpeak(tts, next)
+                            }
+                        } else {
+                            if (engine === tts) {
+                                engine = null
+                            }
+                            isReady = false
+                            runCatching { tts.shutdown() }
+                            val failed = pendingRequest
+                            pendingRequest = null
+                            failed?.onError?.invoke()
+                        }
+                    }
+                }
+            }.getOrNull()
+            if (created == null) {
+                val failed = pendingRequest
+                pendingRequest = null
+                failed?.onError?.invoke()
+            } else {
+                engine = created
+            }
+        }
+    }
+
+    private fun dispatchSpeak(tts: TextToSpeech, request: PendingSpeech) {
+        activeRequest = request
+        val status = runCatching {
+            tts.speak(request.text, TextToSpeech.QUEUE_FLUSH, null, request.utteranceId)
+        }.getOrDefault(TextToSpeech.ERROR)
+        if (status != TextToSpeech.SUCCESS) {
+            if (activeRequest?.utteranceId == request.utteranceId) {
+                activeRequest = null
+            }
+            request.onError()
+        }
+    }
+
+    override fun stop() {
+        pendingRequest = null
+        activeRequest = null
+        runCatching { engine?.stop() }
+    }
+
+    override fun release() {
+        isReleased = true
+        pendingRequest = null
+        activeRequest = null
+        val current = engine
+        engine = null
+        isReady = false
+        runCatching {
+            current?.stop()
+            current?.shutdown()
+        }
+    }
+}
+
 private class SpeechResultAdapter(
     private val onPartial: (String) -> Unit,
     private val onFinal: (String) -> Unit,
     private val onEnded: () -> Unit,
+    private val onRmsLevel: (Float) -> Unit,
 ) : RecognitionListener {
     override fun onPartialResults(bundle: Bundle?) {
         val text = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
@@ -122,13 +330,19 @@ private class SpeechResultAdapter(
     }
 
     override fun onError(errorCode: Int) {
+        onRmsLevel(0f)
         onEnded()
     }
 
     override fun onReadyForSpeech(params: Bundle?) = Unit
     override fun onBeginningOfSpeech() = Unit
-    override fun onRmsChanged(rmsdB: Float) = Unit
+    override fun onRmsChanged(rmsdB: Float) {
+        val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+        onRmsLevel(normalized)
+    }
     override fun onBufferReceived(buffer: ByteArray?) = Unit
-    override fun onEndOfSpeech() = Unit
+    override fun onEndOfSpeech() {
+        onRmsLevel(0f)
+    }
     override fun onEvent(eventType: Int, params: Bundle?) = Unit
 }

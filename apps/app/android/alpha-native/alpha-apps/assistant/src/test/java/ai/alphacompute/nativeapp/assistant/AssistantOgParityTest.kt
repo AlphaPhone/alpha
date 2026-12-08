@@ -1,0 +1,417 @@
+package ai.alphacompute.nativeapp.assistant
+
+import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
+import ai.alphacompute.nativeapp.common.ipc.AssistantAgentReply
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
+import ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment
+import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
+import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AssistantOgParityTest {
+
+    private class FakeSpeechOutput : AssistantSpeechOutput {
+        val spoken = mutableListOf<Pair<String, String>>()
+        var stopCalls = 0
+        var releaseCalls = 0
+        var lastOnDone: (() -> Unit)? = null
+        var lastOnError: (() -> Unit)? = null
+
+        override fun speak(
+            utteranceId: String,
+            text: String,
+            onDone: () -> Unit,
+            onError: () -> Unit,
+        ) {
+            spoken += utteranceId to text
+            lastOnDone = onDone
+            lastOnError = onError
+        }
+
+        override fun stop() {
+            stopCalls += 1
+        }
+
+        override fun release() {
+            releaseCalls += 1
+        }
+    }
+
+    private class LevelFakeVoiceBridge(
+        private val mode: VoiceCaptureMode = VoiceCaptureMode.LISTENING_SPEECH_API,
+    ) : AssistantVoiceBridge {
+        var partialCallback: ((String) -> Unit)? = null
+        var finalCallback: ((String) -> Unit)? = null
+        var endedCallback: (() -> Unit)? = null
+        var rmsCallback: ((Float) -> Unit)? = null
+        var beginCalls = 0
+        var endCalls = 0
+
+        override fun hasMicPermission(): Boolean = mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        override fun isRecognizerAvailable(): Boolean = mode == VoiceCaptureMode.LISTENING_SPEECH_API
+
+        override fun beginCapture(
+            onPartial: (String) -> Unit,
+            onFinal: (String) -> Unit,
+            onEnded: () -> Unit,
+        ): VoiceCaptureMode = beginCaptureWithLevel(onPartial, onFinal, onEnded, {})
+
+        override fun beginCaptureWithLevel(
+            onPartial: (String) -> Unit,
+            onFinal: (String) -> Unit,
+            onEnded: () -> Unit,
+            onRmsLevel: (Float) -> Unit,
+        ): VoiceCaptureMode {
+            beginCalls += 1
+            partialCallback = onPartial
+            finalCallback = onFinal
+            endedCallback = onEnded
+            rmsCallback = onRmsLevel
+            return mode
+        }
+
+        override fun endCapture() {
+            endCalls += 1
+        }
+
+        override fun release() = Unit
+    }
+
+    private class RecordingTransport(
+        private val replyProvider: suspend (String, List<ChatImageAttachment>) -> AssistantAgentReply = { prompt, _ ->
+            AssistantAgentReply(text = "Reply to: $prompt")
+        },
+    ) : AlphaAgentTransport {
+        val sentPrompts = mutableListOf<String>()
+        val sentImages = mutableListOf<List<ChatImageAttachment>>()
+
+        override val connectionState: StateFlow<AgentConnectionState> =
+            MutableStateFlow(AgentConnectionState(modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL))
+
+        override fun connect() = Unit
+        override fun disconnect() = Unit
+        override suspend fun refreshRuntimeStatus() = Unit
+
+        override suspend fun sendAssistantPrompt(prompt: String, threadId: String?): AssistantAgentReply {
+            sentPrompts.add(prompt)
+            sentImages.add(emptyList())
+            return replyProvider(prompt, emptyList())
+        }
+
+        override suspend fun sendAssistantPrompt(
+            prompt: String,
+            threadId: String?,
+            attachments: List<String>,
+            images: List<ChatImageAttachment>,
+        ): AssistantAgentReply {
+            sentPrompts.add(prompt)
+            sentImages.add(images)
+            return replyProvider(prompt, images)
+        }
+
+        override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? = null
+        override suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis =
+            NoteAgentAnalysis(summary = "ok", actionItems = emptyList())
+    }
+
+    @Test
+    fun documentAttachmentsValidateMimesLimitsAndWireFormat() = runTest {
+        assertEquals("application/pdf", AssistantScreenshotCodec.resolveSupportedDocumentMime("application/pdf", "spec.pdf"))
+        assertEquals("text/plain", AssistantScreenshotCodec.resolveSupportedDocumentMime("text/plain; charset=utf-8", "notes.txt"))
+        assertEquals("text/csv", AssistantScreenshotCodec.resolveSupportedDocumentMime("text/comma-separated-values", "table.csv"))
+        assertEquals("text/markdown", AssistantScreenshotCodec.resolveSupportedDocumentMime("application/octet-stream", "README.md"))
+        assertEquals("application/json", AssistantScreenshotCodec.resolveSupportedDocumentMime("application/octet-stream", "config.json"))
+        assertNull(AssistantScreenshotCodec.resolveSupportedDocumentMime("audio/mpeg", "song.mp3"))
+        assertNull(AssistantScreenshotCodec.resolveSupportedDocumentMime("video/mp4", "clip.mp4"))
+        assertNull(AssistantScreenshotCodec.resolveSupportedDocumentMime("application/octet-stream", "archive.zip"))
+
+        val doc = AssistantScreenshotCodec.createDocumentAttachment(
+            bytes = "{\"ok\":true}".toByteArray(),
+            mimeType = "application/json",
+            rawDisplayName = "report.json",
+            sourceUri = "content://com.android.providers.downloads/document/1",
+        )
+        assertNotNull(doc)
+        assertTrue(doc!!.isDocument)
+        assertEquals("application/json", doc.mimeType)
+        assertEquals("report.json", doc.displayName)
+        assertTrue(doc.dataUrl.startsWith("data:application/json;base64,"))
+
+        val oversizedImage = AssistantScreenshotAttachment(
+            id = "img-big",
+            displayName = "big.jpg",
+            mimeType = "image/jpeg",
+            base64Data = "A".repeat(AssistantScreenshotCodec.MAX_IMAGE_BASE64_CHARS + 1),
+            dataUrl = "data:image/jpeg;base64,A",
+            width = 2048,
+            height = 2048,
+            byteSize = 4_000_000,
+        )
+        assertFalse(AssistantScreenshotCodec.batchFits(emptyList(), oversizedImage))
+
+        val largeDoc = AssistantScreenshotAttachment(
+            id = "doc-large",
+            displayName = "book.pdf",
+            mimeType = "application/pdf",
+            base64Data = "A".repeat(AssistantScreenshotCodec.MAX_IMAGE_BASE64_CHARS + 1024),
+            dataUrl = "data:application/pdf;base64,A",
+            width = 0,
+            height = 0,
+            byteSize = 4_000_000,
+        )
+        assertTrue(AssistantScreenshotCodec.batchFits(emptyList(), largeDoc))
+
+        val frames = mutableListOf<BrokerRequestFrame>()
+        val probe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+                return true
+            }
+            override fun unbind() = Unit
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                frames += frame
+                return when {
+                    frame.method == "GET" && frame.path == AlphaBinderContract.PATH_CONVERSATIONS ->
+                        BrokerResponseFrame(frame.callId, 200, """{"conversations":[{"id":"conv-doc-1"}]}""")
+                    frame.method == "POST" && frame.path == "/api/conversations/conv-doc-1/messages" ->
+                        BrokerResponseFrame(frame.callId, 200, """{"fullText":"JSON parsed cleanly."}""")
+                    else -> BrokerResponseFrame(frame.callId, 404, """{"error":"not_found"}""")
+                }
+            }
+        }
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        transport.connect()
+        val store = AssistantStore(transport, InMemoryAssistantPersistence())
+        store.attachScreenshots(listOf(doc))
+        assertEquals(3, store.uiState.value.remainingAttachmentSlots)
+        assertEquals(ComposerRightAction.SEND, store.uiState.value.composerRightAction)
+        store.submitPrompt()
+
+        val msgBody = frames.last().bodyJson.orEmpty()
+        assertTrue(msgBody.contains("\"text\":\"${AssistantScreenshotCodec.DEFAULT_SINGLE_FILE_PROMPT}\""))
+        assertTrue(msgBody.contains("\"mimeType\":\"application/json\""))
+        assertTrue(msgBody.contains("\"name\":\"report.json\""))
+        assertEquals("JSON parsed cleanly.", store.uiState.value.activeThread!!.turns.last().text)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun dynamicComposerRightSlotSwitchesBetweenMicSendAndStopWithCancellation() = runTest {
+        val gate = CompletableDeferred<AssistantAgentReply>()
+        val transport = RecordingTransport { _, _ -> gate.await() }
+        val store = AssistantStore(transport, InMemoryAssistantPersistence())
+
+        assertEquals(ComposerRightAction.MIC, store.uiState.value.composerRightAction)
+
+        store.updateComposer("   ")
+        assertEquals(ComposerRightAction.MIC, store.uiState.value.composerRightAction)
+
+        store.updateComposer("Draft prompt")
+        assertEquals(ComposerRightAction.SEND, store.uiState.value.composerRightAction)
+
+        val job = launch { store.submitPrompt() }
+        advanceUntilIdle()
+        assertTrue(store.uiState.value.isSending)
+        assertEquals(ComposerRightAction.STOP, store.uiState.value.composerRightAction)
+
+        job.cancel()
+        advanceUntilIdle()
+        assertFalse(store.uiState.value.isSending)
+        assertEquals(ComposerRightAction.MIC, store.uiState.value.composerRightAction)
+    }
+
+    @Test
+    fun inlineVoiceControlsHandleMicMuteSpeakerMuteRmsAndSpeechFlow() = runTest {
+        val voice = LevelFakeVoiceBridge(VoiceCaptureMode.LISTENING_SPEECH_API)
+        val speech = FakeSpeechOutput()
+        val transport = RecordingTransport { _, _ -> AssistantAgentReply(text = "Spoken weather update.") }
+        val store = AssistantStore(
+            transport = transport,
+            persistence = InMemoryAssistantPersistence(),
+            voiceBridge = voice,
+            speechOutput = speech,
+        )
+
+        var spokenFinal: String? = null
+        store.openVoiceSheet { spokenFinal = it }
+        assertTrue(store.uiState.value.isVoiceSheetOpen)
+        assertEquals(VoiceUiPhase.LISTENING, store.uiState.value.voicePhase)
+        assertFalse(store.uiState.value.isVoiceMicMuted)
+        assertFalse(store.uiState.value.isSpeakerMuted)
+
+        voice.rmsCallback?.invoke(0.75f)
+        assertEquals(0.75f, store.uiState.value.voiceRmsLevel, 0.001f)
+
+        voice.partialCallback?.invoke("What is the weather")
+        assertEquals("What is the weather", store.uiState.value.voiceTranscript)
+
+        store.toggleVoiceMicMuted()
+        assertTrue(store.uiState.value.isVoiceMicMuted)
+        assertEquals(VoiceUiPhase.MUTED, store.uiState.value.voicePhase)
+        assertEquals(0f, store.uiState.value.voiceRmsLevel, 0.001f)
+
+        store.toggleVoiceMicMuted()
+        assertFalse(store.uiState.value.isVoiceMicMuted)
+        assertEquals(VoiceUiPhase.LISTENING, store.uiState.value.voicePhase)
+        assertEquals(2, voice.beginCalls)
+
+        voice.finalCallback?.invoke("What is the weather today")
+        assertEquals("What is the weather today", spokenFinal)
+
+        store.submitPrompt(explicitPrompt = spokenFinal, fromVoice = true)
+        assertTrue(store.uiState.value.isVoiceSheetOpen)
+        assertEquals(VoiceUiPhase.SPEAKING, store.uiState.value.voicePhase)
+        assertEquals(1, speech.spoken.size)
+        assertEquals("Spoken weather update.", speech.spoken.single().second)
+
+        store.toggleSpeakerMuted()
+        assertTrue(store.uiState.value.isSpeakerMuted)
+        assertTrue(speech.stopCalls >= 1)
+        assertEquals(VoiceUiPhase.LISTENING, store.uiState.value.voicePhase)
+        assertEquals(VoiceCaptureMode.LISTENING_SPEECH_API, store.uiState.value.voiceMode)
+        assertEquals(3, voice.beginCalls)
+
+        store.submitPrompt(explicitPrompt = "Second voice turn", fromVoice = true)
+        assertEquals(1, speech.spoken.size)
+
+        store.closeVoiceSheet()
+        assertFalse(store.uiState.value.isVoiceSheetOpen)
+        assertEquals(VoiceUiPhase.IDLE, store.uiState.value.voicePhase)
+    }
+
+    @Test
+    fun messageActionsSupportReplyQuoteEditResendForkAndReadAloudToggle() = runTest {
+        val persistence = InMemoryAssistantPersistence()
+        val transport = RecordingTransport()
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(
+            transport = transport,
+            persistence = persistence,
+            speechOutput = speech,
+        )
+
+        store.updateComposer("First question")
+        store.submitPrompt()
+        val initialTurns = store.uiState.value.activeThread!!.turns
+        assertEquals(2, initialTurns.size)
+        val firstUserTurn = initialTurns[0]
+        val firstAssistantTurn = initialTurns[1]
+
+        store.toggleTurnSelection(firstAssistantTurn.id)
+        assertEquals(firstAssistantTurn.id, store.uiState.value.selectedTurnId)
+        store.toggleTurnSelection(firstAssistantTurn.id)
+        assertNull(store.uiState.value.selectedTurnId)
+
+        store.toggleReadAloud(firstAssistantTurn.id)
+        assertEquals(firstAssistantTurn.id, store.uiState.value.readingAloudTurnId)
+        assertEquals(1, speech.spoken.size)
+        store.toggleReadAloud(firstAssistantTurn.id)
+        assertNull(store.uiState.value.readingAloudTurnId)
+        assertTrue(speech.stopCalls >= 1)
+
+        store.toggleReadAloud(firstAssistantTurn.id)
+        speech.lastOnDone?.invoke()
+        assertNull(store.uiState.value.readingAloudTurnId)
+
+        store.startReplyToTurn(firstAssistantTurn.id)
+        assertEquals(firstAssistantTurn.id, store.uiState.value.replyingToTurn?.id)
+        store.updateComposer("Tell me more")
+        store.submitPrompt()
+        assertNull(store.uiState.value.replyingToTurn)
+        val turnsAfterReply = store.uiState.value.activeThread!!.turns
+        assertEquals(4, turnsAfterReply.size)
+        assertEquals(firstAssistantTurn.text, turnsAfterReply[2].quotedText)
+        assertTrue(transport.sentPrompts.last().contains("Quoting:"))
+        assertTrue(transport.sentPrompts.last().contains("Tell me more"))
+
+        val originalThreadId = store.uiState.value.activeThreadId
+        val forkedThreadId = store.forkConversationFromTurn(firstAssistantTurn.id)
+        assertNotNull(forkedThreadId)
+        assertNotEquals(originalThreadId, forkedThreadId)
+        assertEquals(forkedThreadId, store.uiState.value.activeThreadId)
+        assertEquals(2, store.uiState.value.activeThread!!.turns.size)
+        assertEquals("First question", store.uiState.value.activeThread!!.turns[0].text)
+        assertNotEquals(firstUserTurn.id, store.uiState.value.activeThread!!.turns[0].id)
+
+        val persistedFork = persistence.loadThreads().first { it.id == forkedThreadId }
+        assertEquals(2, persistedFork.turns.size)
+
+        store.selectThread(originalThreadId)
+        val turnToEdit = store.uiState.value.activeThread!!.turns[2]
+        store.startEditingTurn(turnToEdit.id)
+        assertEquals(turnToEdit.id, store.uiState.value.editingTurn?.id)
+        assertEquals("Tell me more", store.uiState.value.composerText)
+
+        store.cancelEditing()
+        assertNull(store.uiState.value.editingTurn)
+        assertEquals("", store.uiState.value.composerText)
+        assertTrue(store.uiState.value.attachedScreenshots.isEmpty())
+
+        store.startEditingTurn(turnToEdit.id)
+        store.updateComposer("Edited follow-up question")
+        store.submitPrompt()
+        assertNull(store.uiState.value.editingTurn)
+        val turnsAfterEdit = store.uiState.value.activeThread!!.turns
+        assertEquals(4, turnsAfterEdit.size)
+        assertEquals("Edited follow-up question", turnsAfterEdit[2].text)
+        assertEquals("Reply to: Edited follow-up question", turnsAfterEdit[3].text)
+
+        val reloadedOriginal = persistence.loadThreads().first { it.id == originalThreadId }
+        assertEquals(4, reloadedOriginal.turns.size)
+        assertEquals("Edited follow-up question", reloadedOriginal.turns[2].text)
+        assertTrue(AssistantDbSchema.CREATE_TURNS_SQL.contains("quoted_text TEXT"))
+    }
+
+    @Test
+    fun attachmentBatchCapEnforcesFourFilesAndStopsReadAloudOnThreadSwitch() = runTest {
+        val speech = FakeSpeechOutput()
+        val store = AssistantStore(
+            transport = RecordingTransport(),
+            persistence = InMemoryAssistantPersistence(),
+            speechOutput = speech,
+        )
+        val docs = (1..5).map { idx ->
+            AssistantScreenshotCodec.createDocumentAttachment(
+                bytes = "line-$idx".toByteArray(),
+                mimeType = "text/plain",
+                rawDisplayName = "note-$idx.txt",
+                sourceUri = "content://docs/$idx",
+            )!!
+        }
+        store.attachScreenshots(docs)
+        assertEquals(4, store.uiState.value.attachedScreenshots.size)
+        assertEquals(0, store.uiState.value.remainingAttachmentSlots)
+        assertNotNull(store.uiState.value.attachmentNotice)
+
+        store.clearAttachmentNotice()
+        assertNull(store.uiState.value.attachmentNotice)
+
+        store.submitPrompt(explicitPrompt = "Read this answer")
+        val assistantTurnId = store.uiState.value.activeThread!!.turns.last().id
+        store.toggleReadAloud(assistantTurnId)
+        assertEquals(assistantTurnId, store.uiState.value.readingAloudTurnId)
+
+        store.startNewThread()
+        assertNull(store.uiState.value.readingAloudTurnId)
+        assertTrue(speech.stopCalls >= 1)
+    }
+}

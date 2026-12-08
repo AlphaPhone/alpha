@@ -21,6 +21,7 @@ export type PixelPublication = {
   readonly delivery: Readonly<Record<string, unknown>>;
   readonly build: Readonly<Record<string, unknown>>;
   readonly sign: Readonly<Record<string, unknown>>;
+  readonly suite?: Readonly<Record<string, unknown>>;
 };
 
 type Claim = { readonly schema: 1; readonly parent: string; readonly publication: PixelPublication };
@@ -59,7 +60,7 @@ function claimFor(value: unknown, parent: string): Claim {
   if (raw.schema !== 1 || raw.parent !== parent || (parent !== genesis && !digest.test(parent))) throw mismatch();
   const receipt = object(raw.publication);
   const publication = { pins: object(receipt.pins), delivery: object(receipt.delivery), build: object(receipt.build),
-    sign: object(receipt.sign), manifest: object(receipt.manifest) };
+    sign: object(receipt.sign), ...(receipt.suite === undefined ? {} : { suite: object(receipt.suite) }), manifest: object(receipt.manifest) };
   if (ota(publication) === parent) throw mismatch();
   return { schema: 1, parent, publication };
 }

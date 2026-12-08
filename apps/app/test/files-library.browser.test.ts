@@ -13,18 +13,12 @@ import { Documents } from "../src/platform/documents.vibe";
 import { Files } from "../src/platform/files.vibe";
 import { browserLibrary } from "../src/platform/library.vibe";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
+import { chooseFile, pickBrowserFile, reviewedDownload, withBrowserDownload } from "./browser-download.ts";
 import { holdHomeRole, scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
-
-function choose(input: HTMLInputElement, file: File): void {
-  const items = new DataTransfer();
-  items.items.add(file);
-  input.files = items.files;
-  input.dispatchEvent(new Event("change", { bubbles: true }));
-}
 
 async function scannedPage(width: number): Promise<Blob> {
   const canvas = new OffscreenCanvas(width, 50);
@@ -32,15 +26,6 @@ async function scannedPage(width: number): Promise<Blob> {
   if (!paint) throw new Error("The scan fixture has no canvas context");
   paint.fillRect(0, 0, width, 50);
   return canvas.convertToBlob({ type: "image/png" });
-}
-
-async function pick(file: File, runtime: ManagedRuntime.ManagedRuntime<Documents | Files, never>) {
-  const pending = runtime.runPromise(Effect.flatMap(Documents, (documents) => documents.pick()));
-  await expect.poll(() => document.querySelector("input[type=file]")).toBeInstanceOf(HTMLInputElement);
-  const chooser = document.querySelector<HTMLInputElement>("input[type=file]");
-  if (!chooser) throw new Error("no browser file chooser");
-  choose(chooser, file);
-  return Option.getOrThrow(await pending);
 }
 
 type FilesScene = ReturnType<typeof scene> & { phone: true; image: true };
@@ -151,7 +136,7 @@ it("imports a chosen file, opens its text, and finds it again in a new browser l
   const first = ManagedRuntime.make(browserLibrary);
   const reopened = ManagedRuntime.make(browserLibrary);
   try {
-    const chosen = await pick(new File([words], name, { type: "text/plain" }), first);
+    const chosen = await pickBrowserFile(new File([words], name, { type: "text/plain" }), first);
     const original = Option.getOrThrow(first.runSync(Effect.map(Documents, (documents) => documents.client)));
     expect(await original.read(chosen)).toMatchObject({ status: "read", text: words });
     await first.dispose();
@@ -166,14 +151,8 @@ it("imports a chosen file, opens its text, and finds it again in a new browser l
     const id = selection.selectionId as typeof chosen;
     expect(await documents.read(id)).toMatchObject({ status: "read", text: words });
 
-    const reviewed = await storage.storageReviewedIdentities({ paths: [path] });
-    expect(reviewed.reviewed).toHaveLength(1);
-    const trashed = await storage.storageTrash({ paths: [path], reviewed: reviewed.reviewed });
-    expect(trashed.outcomes).toEqual([expect.objectContaining({ path, status: "trashed" }) as unknown]);
-    const trash = await storage.storageTrashList();
-    const item = trash.items?.find((one) => one.unreadable !== true && one.origin === "Download" && one.name === name);
-    if (!item) throw new Error("the imported file did not reach Recently deleted");
-    await expect(storage.storageEmptyTrash({ ids: [item.id], confirmed: true })).resolves.toMatchObject({ status: "ready", count: 1 });
+    const remove = await reviewedDownload(storage, name);
+    await remove();
     expect(await documents.read(id)).toMatchObject({ status: "unavailable" });
   } finally {
     await first.dispose();
@@ -186,9 +165,7 @@ it("draws the selected PDF one page at a time", async () => {
   const images = await Promise.all([scannedPage(40), scannedPage(60)]);
   const bytes = await Effect.runPromise(createScanPdf({ title: "Files preview", creator: "Alpha" }, images));
   const file = new File([bytes], `alpha-pdf-${crypto.randomUUID()}.pdf`, { type: "application/pdf" });
-  const runtime = ManagedRuntime.make(browserLibrary);
-  try {
-    const id = await pick(file, runtime);
+  await withBrowserDownload(file, async ({ runtime, id }) => {
     const documents = Option.getOrThrow(runtime.runSync(Effect.map(Documents, (port) => port.client)));
     const first = await documents.pdf(id, 1);
     const second = await documents.pdf(id, 2);
@@ -200,9 +177,7 @@ it("draws the selected PDF one page at a time", async () => {
     expect(await documents.pdf(id, 3)).toMatchObject({ status: "failed" });
     await documents.forget(id);
     await expect(fetch(second.imageUri)).rejects.toThrow();
-  } finally {
-    await runtime.dispose();
-  }
+  });
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -484,7 +459,7 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
     if (!input) throw new Error("The scanner has no image picker");
     for (const width of [40, 60]) {
       const blob = await scannedPage(width);
-      choose(input, new File([blob], `scan-${width}.png`, { type: blob.type }));
+      chooseFile(input, new File([blob], `scan-${width}.png`, { type: blob.type }));
       await expect.element(image(width === 40 ? 1 : 2)).toBeVisible();
     }
     const first = image(1).element().getAttribute("src");
