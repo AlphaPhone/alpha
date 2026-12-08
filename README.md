@@ -263,6 +263,13 @@ Both modes drew without draft fields. **Set alarm** restored the original
 unsent label, and **Close Clock** returned to Add. Each press returned
 **Done.** Workflows stayed in the foreground without opening Android Clock.
 
+With signed Core and Workflows from `4280845b57` on Android 35, the owner
+opened **Filter workflows** and tentatively picked **Prompts**. Ask Alpha
+described the sheet and confirmed **Press Close filters**. The same list
+returned with its applied choices intact. Reopening the sheet showed
+**All types** selected. Both APKs use the layer to distinguish the
+**Reminders** filter from the workflow editor's **Reminders** operation.
+
 On Android 13 and later, standalone activities publish their current
 controls through the elected Assistant's Direct Actions session. The apps
 verify each other's signer and bind each offer to the foreground activity,
@@ -817,6 +824,12 @@ sort and filter choices. **Sort by Title** and **Sort by Due date** both
 returned **Done.** Reopening the menu confirmed each selection. The same
 list kept its priority filter and completed-item setting, with the original
 due-date sort restored.
+With signed Core from `4280845b57` and Reminders from `65ec6c0023`, Ask
+Alpha described **Sort and filter**, including **Sort by Due date** and
+**All priorities** as selected. It confirmed the change to **Sort by Title**
+and restored **Sort by Due date** on the same list with the original
+priority and completion preferences.
+
 On Android, a text-only manual Workflows run finished with its expected
 output. Ask Alpha described Run details and pressed Done to return to the
 same Run history. The standalone app's first-page Back left the task.
