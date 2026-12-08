@@ -128,6 +128,15 @@ returned to the same Photos activity. With the earlier Core from
 and returned to Photos when dismissed. That mixed-version test did not
 exercise the live Core handoff. The lab restored its original tiles.
 
+With signed Core from `6559db8f02`, the same tile opened the live elected
+Assistant over the Photos scan without replacing the foreground Photos
+activity. The scan came from a synthetic JPEG chosen in Android's picker.
+In one conversation, **Press Searchable PDF** and **Fill Page 1 line 1
+with Typed OCR fixture** both returned **Done.** Hiding Ask Alpha showed
+the exact text in the unsaved review. **Cancel searchable PDF** returned
+to the original OCR text. Gallery access remained denied and the lab
+restored its original tiles.
+
 The shared launcher composer can stay inside an ordinary menu, sheet,
 dialog or choice list that offers it. The browser journeys exercise Notes,
 Calendar, Workflows, World Clock, Reminders and an alarm's Snooze duration.
