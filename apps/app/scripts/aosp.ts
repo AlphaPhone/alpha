@@ -120,7 +120,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     partition: "product",
     privileged: false,
     overrides: ["QuickSearchBox"],
-    gradleAliases: ["alpha-assistant-release.apk", "alpha-assistant-debug.apk", "assistant-release.apk", "assistant-debug.apk"],
+    gradleAliases: ["alpha-native-assistant-release.apk", "alpha-native-assistant-debug.apk", "alpha-assistant-release.apk", "alpha-assistant-debug.apk", "assistant-release.apk", "assistant-debug.apk"],
     isolatedAliases: [],
     launcherActivity: "ai.alphacompute.nativeapp.assistant.AssistantActivity",
     replacesThinPackage: null,
@@ -144,7 +144,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     partition: "product",
     privileged: false,
     overrides: ["messaging"],
-    gradleAliases: ["alpha-messages-release.apk", "alpha-messages-debug.apk"],
+    gradleAliases: ["alpha-native-messages-release.apk", "alpha-native-messages-debug.apk", "alpha-messages-release.apk", "alpha-messages-debug.apk"],
     isolatedAliases: ["messages-release.apk", "messages-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.messages.MessagesActivity",
     replacesThinPackage: "ai.alphacompute.messages",
@@ -156,7 +156,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     partition: "product",
     privileged: false,
     overrides: [],
-    gradleAliases: ["alpha-notes-release.apk", "alpha-notes-debug.apk"],
+    gradleAliases: ["alpha-native-notes-release.apk", "alpha-native-notes-debug.apk", "alpha-notes-release.apk", "alpha-notes-debug.apk"],
     isolatedAliases: ["notes-release.apk", "notes-debug.apk"],
     launcherActivity: "ai.alphacompute.nativeapp.notes.NotesActivity",
     replacesThinPackage: "ai.alphacompute.notes",
@@ -1715,7 +1715,7 @@ function resolveStagedApkSource(apksDir: string, appId: string): string | undefi
       "alpha-core-debug.apk",
       "ai.alphacompute.alphaphone.apk",
     ]
-    : [`${appId}.apk`, `${appId}-debug.apk`, `${appId}-release.apk`, `ai.alphacompute.${appId}.apk`];
+    : [`${appId}.apk`, `${appId}-debug.apk`, `${appId}-release.apk`, `alpha-thin-${appId}-release.apk`, `alpha-thin-${appId}-debug.apk`, `ai.alphacompute.${appId}.apk`];
   for (const name of candidates) {
     const candidate = join(apksDir, name);
     if (existsSync(candidate)) return candidate;

@@ -135,11 +135,11 @@ start() {
     jq -e --arg id "$(plan .ubuntuId)" '.id == $id and .family == "ubuntu-2404-lts-amd64" and .architecture == "X86_64" and .status == "READY"' >/dev/null
   test "$(gcloud compute snapshots describe "$(plan .snapshot)" --project="$project" --format='value(id)')" = "$(plan .snapshotId)"
   emit machine "$name"
-  gcloud compute disks create "$input" "${where[@]}" --source-snapshot="$(plan .snapshot)" --type=pd-balanced \
+  gcloud compute disks create "$input" "${where[@]}" --source-snapshot="$(plan .snapshot)" --type=pd-ssd \
     --labels="alpha-pixel-bake=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
   test "$(gcloud compute disks describe "$input" "${where[@]}" --format='value(sourceSnapshotId)')" = "$(plan .snapshotId)"
   gcloud compute instances create "$name" "${where[@]}" --machine-type=n2-highmem-32 \
-    --image-project=ubuntu-os-cloud --image="$(plan .ubuntu)" --boot-disk-size=1500GB --boot-disk-type=pd-balanced \
+    --image-project=ubuntu-os-cloud --image="$(plan .ubuntu)" --boot-disk-size=1500GB --boot-disk-type=pd-ssd \
     --disk="name=$input,device-name=pixel-input,mode=ro,auto-delete=no" \
     --subnet=alpha-pixel-bake --no-address --no-service-account --no-scopes --shielded-secure-boot \
     --no-restart-on-failure --max-run-duration=12h --instance-termination-action=DELETE \

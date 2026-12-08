@@ -2708,4 +2708,52 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(releaseManifest.nativeApps).toHaveLength(6);
     expect(releaseManifest.nativeApps.every((row) => row.matchesCoreSigner && row.matchesReleaseSigner && row.certificateSha256 === releaseSignerSha256)).toBe(true);
   });
+
+  it("resolves release-suite-apks native and thin filenames in a single shared directory without collision", async () => {
+    const directory = scratch();
+    const sharedDir = join(directory, "suite-apks-signed");
+    mkdirSync(sharedDir, { recursive: true });
+    storedApk(sharedDir, "launcher-release.apk", { "lib/x86_64/libeliza_node.so": elf64(0x3e) });
+    const registry = JSON.parse(readFileSync(place("android/suite/apps.json"), "utf8")) as { apps: { id: string }[] };
+    for (const entry of registry.apps) {
+      if (entry.id === "core") continue;
+      storedApk(sharedDir, `alpha-thin-${entry.id}-release.apk`, entry.id === "camera"
+        ? { "lib/x86_64/libimage_processing_util_jni.so": elf64(0x3e), "META-INF/ORIGIN": Buffer.from(`thin-${entry.id}\n`) }
+        : { "META-INF/ORIGIN": Buffer.from(`thin-${entry.id}\n`) });
+    }
+    const releaseNativeFiles = new Map<string, string>([
+      ["AlphaOsSettings.apk", "alpha-os-settings-release.apk"],
+      ["AlphaOverlay.apk", "alpha-overlay-release.apk"],
+      ["AlphaAssistant.apk", "alpha-native-assistant-release.apk"],
+      ["AlphaNativePhone.apk", "alpha-native-phone-release.apk"],
+      ["AlphaMessages.apk", "alpha-native-messages-release.apk"],
+      ["AlphaNotes.apk", "alpha-native-notes-release.apk"],
+    ]);
+    for (const [stagedName, fileName] of releaseNativeFiles) {
+      storedApk(sharedDir, fileName, { "META-INF/ORIGIN": Buffer.from(`native-${stagedName}\n`) });
+    }
+    const releaseSignerSha256 = (JSON.parse(readFileSync(place("aosp/signing/release-signer.json"), "utf8")) as { signerSha256: string }).signerSha256;
+    const fakeAapt = writeFakeHeadlessCoreAapt(directory);
+    const releaseApksigner = join(directory, "release-apksigner");
+    writeFileSync(releaseApksigner, `#!${process.execPath}\nprocess.stdout.write("Signer #1 certificate SHA-256 digest: ${releaseSignerSha256}\\n");\n`, { mode: 0o755 });
+    const output = join(directory, "staged-shared-release");
+    const staged = await run(
+      "suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", sharedDir,
+      "--aosp-source", frameworksSource(directory), "--aapt", fakeAapt, "--apksigner", releaseApksigner,
+      "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui", "--require-release-signer",
+    );
+    expect(staged).toMatchObject({ ok: true });
+    for (const [stagedName, fileName] of releaseNativeFiles) {
+      expect(readFileSync(join(output, "native-suite/apks", stagedName))).toEqual(readFileSync(join(sharedDir, fileName)));
+    }
+    expect(readFileSync(join(output, "apks/browser.apk"))).toEqual(readFileSync(join(sharedDir, "alpha-thin-browser-release.apk")));
+    expect(readFileSync(join(output, "apks/camera.apk"))).toEqual(readFileSync(join(sharedDir, "alpha-thin-camera-release.apk")));
+    const manifest = JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as {
+      nativeApps: { matchesCoreSigner: boolean; matchesReleaseSigner: boolean; certificateSha256: string }[];
+      apps: { id: string }[];
+    };
+    expect(manifest.nativeApps).toHaveLength(6);
+    expect(manifest.nativeApps.every((row) => row.matchesCoreSigner && row.matchesReleaseSigner && row.certificateSha256 === releaseSignerSha256)).toBe(true);
+    expect(manifest.apps).toHaveLength(15);
+  });
 });
