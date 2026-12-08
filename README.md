@@ -846,6 +846,13 @@ field and a blank message body. **Back** returned to the same Messages list
 and Core confirmed it. The resident sent the terminal frame for Back
 73 seconds after it sent `reply_ready`. SMS and Contacts access remained
 denied throughout.
+With signed Core from `79ffbd889e` and Messages from `7f49a77f98`,
+**Fill To with 415-555-0139** put the exact synthetic query in the new
+draft without committing a recipient. Ask Alpha described the draft
+without revealing the number. The first **Press Back** closed the
+recipient picker and retained the query. The second returned to a
+fresh Messages list. Nothing was sent. The lab verified the synthetic
+draft was gone and restored Core's original SMS AppOps.
 With signed Core from `46b6267493` and Messages from `f9db2ede22`, Ask Alpha
 filled **Message** in a blank New message draft after the displayed review
 was approved. The mounted field showed the exact test text, **To** was
