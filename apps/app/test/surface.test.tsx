@@ -10,7 +10,9 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { TestClock } from "effect/testing";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Shell, type View } from "../gen/app__shell.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
+import { Views } from "../src/assistant/views.vibe";
 import { mounts } from "../src/areas.ts";
 import { Machine, type Overlay } from "../gen/app__control__overlay.effect.vibe";
 import { ControlBanner } from "../src/control/ControlBanner.tsx";
@@ -19,6 +21,7 @@ import { agentAt } from "../src/platform/agent.vibe";
 import {
   type AlphaIntentDetail,
   MAX_CONTEXT_SNAPSHOT_BYTES,
+  launchSiblingApp,
   publishForegroundContext,
   watchAppSurface,
   watchOverlaySurface,
@@ -43,7 +46,7 @@ import {
   parseSurface,
   parseView,
 } from "../src/surface.ts";
-import { button, closeAll, drawn, openOver, underAct } from "./alpha.tsx";
+import { button, closeAll, drawn, only, openOver, underAct } from "./alpha.tsx";
 import { cloudRoute, harbour } from "./fakes/maps.ts";
 import { plugIn } from "./fakes/phone.ts";
 import { scene } from "./fakes/scene.ts";
@@ -51,6 +54,30 @@ import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
+
+function recordingContextPlugin(replies: Array<Record<string, unknown>>) {
+  return {
+    AlphaContext: () => ({
+      publish: () => Promise.resolve({ published: true }),
+      clear: () => Promise.resolve({ cleared: true }),
+      replyAction: (reply: Record<string, unknown>) => {
+        replies.push(reply);
+        return Promise.resolve({ delivered: true });
+      },
+    }),
+  };
+}
+
+async function mountStandaloneView(view: View, nativePlugins?: NonNullable<Parameters<typeof fakeWorld>[1]>["nativePlugins"]) {
+  const surface = { mode: "app", view } as const;
+  const world = { ...scene(), phone: true };
+  const opened = await openOver(fakeWorld(world, nativePlugins === undefined ? undefined : { nativePlugins }), mountsFor(surface, mounts), { surface, world });
+  await expect.poll(async () => {
+    await drawn(() => undefined);
+    return document.querySelector(`[data-alpha-surface="app"][data-alpha-view="${view}"]`);
+  }, { timeout: 20_000 }).not.toBeNull();
+  return opened;
+}
 
 describe("Multi-surface parser, mount filtering, OCR gating, and lock scoping", () => {
   it('opens the assigned view from a compiled standalone web bundle (spec/app/shell/index.md, "Story: Move between Home and the apps")', async () => {
@@ -310,14 +337,8 @@ describe("Shared preference store split routing", () => {
     };
     try {
       expect(isStandaloneAppSurface()).toBe(true);
-      const calendarSurface = { mode: "app", view: "Calendar" } as const;
-      const world = { ...scene(), phone: true };
-      const opened = await openOver(fakeWorld(world, { nativePlugins }), mountsFor(calendarSurface, mounts), { surface: calendarSurface, world });
+      const opened = await mountStandaloneView("Calendar", nativePlugins);
       try {
-        await expect.poll(async () => {
-          await drawn(() => undefined);
-          return document.querySelector('[data-alpha-surface="app"][data-alpha-view="Calendar"]');
-        }, { timeout: 20_000 }).not.toBeNull();
         expect(prefReads).toContain("alpha.install");
         expect(prefWrites).toEqual([]);
         expect(button(/^Back/)).toBeUndefined();
@@ -337,10 +358,12 @@ describe("Shared preference store split routing", () => {
       vi.stubEnv("VITE_ALPHA_SURFACE", "app");
       vi.stubEnv("VITE_ALPHA_VIEW", "Settings");
       const settingsWrites: string[] = [];
+      const settingsReads: string[] = [];
       const settingsStored = new Map<string, string>();
       const settingsPlugins = {
         AlphaPreferences: () => ({
           get: (options: { readonly key: string }) => {
+            settingsReads.push(options.key);
             const value = settingsStored.get(options.key);
             return Promise.resolve({ found: value !== undefined, value: value ?? null });
           },
@@ -374,6 +397,8 @@ describe("Shared preference store split routing", () => {
         expect(settingsWrites).not.toContain("alpha.install");
         expect(settingsWrites).toContain("alpha.llmModeChosen");
         expect(settingsWrites).toContain("alpha.voiceModeChosen");
+        expect(settingsReads.filter((key) => key === "alpha.llmModeChosen").length).toBeLessThanOrEqual(1);
+        expect(settingsReads.filter((key) => key === "alpha.voiceModeChosen").length).toBeLessThanOrEqual(1);
       } finally {
         await settingsOpened.close();
       }
@@ -419,14 +444,7 @@ describe("Shared preference store split routing", () => {
 describe("Context bridge and system overlay touch passthrough", () => {
   it.each(["granted", "denied"] as const)('opens the exact pending directions in standalone Maps with location %s (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async (permission) => {
     const replies: Record<string, unknown>[] = [];
-    const nativePlugins = { AlphaContext: () => ({
-      publish: () => Promise.resolve({ published: true }),
-      clear: () => Promise.resolve({ cleared: true }),
-      replyAction: (reply: Record<string, unknown>) => {
-        replies.push(reply);
-        return Promise.resolve({ delivered: true });
-      },
-    }) };
+    const nativePlugins = recordingContextPlugin(replies);
     const world = { ...scene(), phone: true };
     const origin = { latitude: 43.73, longitude: 7.42 };
     world.maps.allowed = permission;
@@ -578,6 +596,47 @@ describe("Context bridge and system overlay touch passthrough", () => {
             return document.querySelector('[data-settings-page="Account"] [role="tab"][aria-selected="true"]')?.textContent;
           }, { timeout: 20_000 }).toMatch(selectedTab);
         }
+
+        await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", {
+          detail: { uri: "alpha://settings/", claimId: "display-claim", ticket: 20, nonce: "n-20", payloadJson: JSON.stringify({ section: "Display" }) },
+        })));
+        await expect.poll(async () => {
+          await drawn(() => undefined);
+          return replies.find((reply) => reply.claimId === "display-claim");
+        }, { timeout: 20_000 }).toMatchObject({
+          switched: true,
+          result: JSON.stringify({ view: "Settings", uri: "alpha://settings/", section: "Display" }),
+        });
+        await expect.poll(async () => {
+          await drawn(() => undefined);
+          return document.querySelector('[data-settings-page="Display"]');
+        }, { timeout: 20_000 }).not.toBeNull();
+
+        await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", {
+          detail: { uri: "alpha://settings/", claimId: "updates-claim", ticket: 21, nonce: "n-21", payloadJson: JSON.stringify({ updates: true }) },
+        })));
+        await expect.poll(async () => {
+          await drawn(() => undefined);
+          return replies.find((reply) => reply.claimId === "updates-claim");
+        }, { timeout: 20_000 }).toMatchObject({
+          switched: true,
+          result: JSON.stringify({ view: "Settings", uri: "alpha://settings/", updates: true }),
+        });
+        await expect.poll(async () => {
+          await drawn(() => undefined);
+          return document.querySelector('[data-settings-page="General"]');
+        }, { timeout: 20_000 }).not.toBeNull();
+
+        await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", {
+          detail: { uri: "alpha://settings/", claimId: "bad-section-claim", ticket: 22, nonce: "n-22", payloadJson: JSON.stringify({ section: "NotASection" }) },
+        })));
+        await expect.poll(async () => {
+          await drawn(() => undefined);
+          return replies.find((reply) => reply.claimId === "bad-section-claim");
+        }, { timeout: 20_000 }).toMatchObject({
+          switched: false,
+          errorCode: "SettingsSectionUnavailable",
+        });
       } finally {
         await close();
       }
@@ -724,6 +783,162 @@ describe('Overlay external control banner (spec/app/control/overlay.md, "Story: 
       await drawn(() => root.unmount());
       host.remove();
       await runtime.dispose();
+    }
+  });
+});
+
+describe("Thin-app sibling launch extras, theme pack polarity, and standalone Reminders/Files handoffs", () => {
+  it('forwards parsed extras alongside extrasJson when launching sibling thin apps (spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const unplug = plugIn({
+      AlphaDevice: () => ({
+        launchSiblingApp: (options: Record<string, unknown>) => {
+          calls.push(options);
+          return Promise.resolve({ launched: true });
+        },
+      }),
+    });
+    try {
+      const payload = JSON.stringify({ view: "Browser", action: "open_link", url: "https://example.com", from: "Inbox" });
+      expect(await Effect.runPromise(launchSiblingApp("Browser", "alpha://browser/open", payload))).toBe(true);
+      expect(await Effect.runPromise(launchSiblingApp("Files", "alpha://files/downloads", "not-json"))).toBe(true);
+      expect(calls).toEqual([
+        {
+          targetPackage: "Browser",
+          uri: "alpha://browser/open",
+          extras: { view: "Browser", action: "open_link", url: "https://example.com", from: "Inbox" },
+          extrasJson: payload,
+        },
+        {
+          targetPackage: "Files",
+          uri: "alpha://files/downloads",
+          extrasJson: "not-json",
+        },
+      ]);
+    } finally {
+      unplug();
+    }
+  });
+
+  it('preserves active curated OS theme pack polarity across preferences boot and restores preference polarity when cleared (spec/app/settings/preferences.md, "Story: Choose how Alpha looks")', async () => {
+    const root = document.documentElement;
+    root.dataset.alphaTheme = "tokyo-night";
+    root.style.colorScheme = "dark";
+    root.classList.toggle("dark", true);
+    root.classList.toggle("light", false);
+    const opened = await mountStandaloneView("Calendar");
+    try {
+      expect(root.classList.contains("dark")).toBe(true);
+      expect(root.classList.contains("light")).toBe(false);
+
+      delete root.dataset.alphaTheme;
+      root.style.removeProperty("color-scheme");
+      await drawn(() => window.dispatchEvent(new CustomEvent("alpha-theme-change", { detail: { themeId: null, isDark: false } })));
+      await expect.poll(() => root.classList.contains("light"), { timeout: 5_000 }).toBe(true);
+      expect(root.classList.contains("dark")).toBe(false);
+    } finally {
+      delete root.dataset.alphaTheme;
+      root.style.removeProperty("color-scheme");
+      await opened.close();
+    }
+  });
+
+  it('handles standalone Reminders new/lists intents and sibling Browser-to-Files downloads handoff (spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async () => {
+    const replies: Array<Record<string, unknown>> = [];
+    const nativePlugins = recordingContextPlugin(replies);
+    const remOpened = await mountStandaloneView("Reminders", nativePlugins);
+    try {
+      await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", {
+        detail: { uri: "alpha://reminders/", claimId: "rem-new", ticket: 1, nonce: "rn-1", payloadJson: JSON.stringify({ reminderForm: "new" }) },
+      })));
+      await expect.poll(() => replies.find((entry) => entry.claimId === "rem-new"), { timeout: 20_000 }).toMatchObject({
+        switched: true,
+        result: JSON.stringify({ view: "Reminders", uri: "alpha://reminders/", reminderForm: "new" }),
+      });
+      await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", {
+        detail: { uri: "alpha://reminders/", claimId: "rem-lists", ticket: 2, nonce: "rn-2", payloadJson: JSON.stringify({ reminderForm: "lists" }) },
+      })));
+      await expect.poll(() => replies.find((entry) => entry.claimId === "rem-lists"), { timeout: 20_000 }).toMatchObject({
+        switched: true,
+        result: JSON.stringify({ view: "Reminders", uri: "alpha://reminders/", reminderForm: "lists" }),
+      });
+    } finally {
+      await remOpened.close();
+    }
+
+    const filesOpened = await mountStandaloneView("Files", nativePlugins);
+    try {
+      await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", {
+        detail: { uri: "alpha://files/downloads", claimId: "dl-claim", ticket: 3, nonce: "dl-1", payloadJson: JSON.stringify({ view: "Files", section: "downloads" }) },
+      })));
+      await expect.poll(() => replies.find((entry) => entry.claimId === "dl-claim"), { timeout: 20_000 }).toMatchObject({
+        switched: true,
+        result: JSON.stringify({ filesPlace: "Downloads" }),
+      });
+    } finally {
+      await filesOpened.close();
+    }
+  });
+
+  it('forwards Settings sections, Updates, plain Settings, and Reminders lists from Ask Alpha overlay VIEWS handoffs and requires matching receipts (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about")', async () => {
+    const originalUrl = window.location.href;
+    window.history.replaceState(null, "", "?surface=overlay");
+    const intents: Array<{ readonly uri: string; readonly claimId: string; readonly payload: Record<string, unknown> }> = [];
+    const world = { ...scene(), phone: true };
+    const nativePlugins = {
+      AlphaOverlayHost: () => ({
+        setTouchableRegions: () => Promise.resolve(),
+        setFocusable: () => Promise.resolve(),
+        dismiss: () => Promise.resolve(),
+        openAppIntent: ({ uri, claimId, payloadJson }: { readonly uri: string; readonly claimId?: string; readonly payloadJson?: string }) => {
+          const parsed = JSON.parse(payloadJson ?? "{}") as Record<string, unknown>;
+          intents.push({ uri, claimId: claimId ?? "", payload: parsed });
+          const receipt = parsed.section !== undefined ? { section: parsed.section }
+            : parsed.updates === true ? { updates: true }
+            : parsed.reminderForm !== undefined ? { reminderForm: parsed.reminderForm }
+            : { view: parsed.view };
+          void Promise.resolve().then(() => {
+            window.dispatchEvent(new CustomEvent("alpha-action-result", {
+              detail: { claimId: claimId ?? "", switched: true, resultJson: JSON.stringify(receipt) },
+            }));
+          });
+          return Promise.resolve({ opened: true });
+        },
+      }),
+    };
+    const opened = await openOver(fakeWorld(world, { nativePlugins }), only("assistant"), { surface: { mode: "overlay" }, world });
+    try {
+      const chat = assistant.runtime(opened.alpha);
+      const clientId = await chat.runPromise(Effect.map(Views, (views) => views.clientId));
+      const cases = [
+        { viewId: "display", uri: "alpha://settings/", expected: { view: "Settings", section: "Display" } },
+        { viewId: "updates", uri: "alpha://settings/", expected: { view: "Settings", updates: true } },
+        { viewId: "settings", uri: "alpha://settings/", expected: { view: "Settings", plainSettings: true } },
+        { viewId: "reminders", uri: "alpha://reminders/", expected: { view: "Reminders", reminderForm: "lists" } },
+      ] as const;
+      for (const [index, entry] of cases.entries()) {
+        await chat.runPromise(Effect.flatMap(Views, (views) => Effect.gen(function* () {
+          const asked = yield* views.begin();
+          yield* views.spoken({
+            asked,
+            handoff: {
+              navigationBinding: {
+                requestId: `req-${index}`,
+                clientId,
+                viewId: entry.viewId,
+                viewType: "gui",
+                installationId: "install-test",
+              },
+            },
+          }, Effect.succeed(true), () => Effect.succeed(true));
+        })));
+        expect(intents.at(-1)?.uri).toBe(entry.uri);
+        expect(intents.at(-1)?.payload).toEqual(entry.expected);
+        expect(world.notes.views.filter((step) => step.path === "result").at(-1)?.body.success).toBe(true);
+      }
+    } finally {
+      window.history.replaceState(null, "", originalUrl);
+      await opened.close();
     }
   });
 });
