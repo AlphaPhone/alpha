@@ -671,6 +671,17 @@ const edits = started(effect {
   })
 }, "keeping scan pages")
 
+/** Sends the exact approved page move once and follows the existing draft save. */
+export effect function moveScreenScanPage(event: Extract<Scan.Event, { readonly type: "swapPages" }>,
+    current: (state: Scan.Scan) => boolean, kept: (state: Scan.Scan) => (boolean | undefined)): ("refused" | "uncertain" | "applied")!!Scan.Machine {
+  const machine = try Scan.Machine
+  if (!(try contained(machine.send(event, From.owner, current), "moving a scanned page"))) return "refused"
+  const states = Stream.concat(Stream.fromEffect(machine.get()), machine.changes)
+  const answer = Stream.filter(Stream.map(states, kept), (result) => result !== undefined)
+  const settled = try Effect.timeoutOption(Stream.runHead(answer), "3 seconds")
+  return Option.getOrUndefined(Option.flatten(settled)) === true ? "applied" : "uncertain"
+}
+
 /** A dialog's Back goes to the scan first, keeping the current draft. */
 export const scanBack = effect {
   const model = try Scan.Machine

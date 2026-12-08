@@ -1824,6 +1824,32 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, recognizePage.replace("page 20", "page 21")));
         assertNull(ThinNotesObservation.offer(files, recognizePage.replace("files-scan-document", "files-scan-text")));
         assertNull(ThinNotesObservation.offer(files, recognizePage.replace("\"button\"", "\"field\"")));
+        String reorder = scannerAction.replace("Searchable PDF", "Move page 2 earlier")
+            .replace("\"id\":", "\"consequence\":\"destructive\",\"id\":");
+        for (String label : List.of("Move page 2 earlier", "Move page 20 earlier", "Move page 1 later", "Move page 19 later")) {
+            var move = ThinNotesObservation.offer(files, reorder.replace("Move page 2 earlier", label));
+            assertNotNull(move);
+            assertEquals("Scan document", move.publicTitle());
+            assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", label, "destructive", false)), move.controls());
+            assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(files, move.layer(), "button", label));
+            assertTrue(ThinNotesObservation.handlesFilesScan(files, move.layer(), "button", label));
+        }
+        for (String label : List.of("Move page 1 earlier", "Move page 20 later", "Move page 21 earlier",
+            "Move page 0 later", "Move page 02 earlier", "move page 2 earlier", "Move page 2 up", "Remove page 2")) {
+            assertNull(ThinNotesObservation.offer(files, reorder.replace("Move page 2 earlier", label)));
+        }
+        var unreviewed = reorder.replace("\"consequence\":\"destructive\",", "");
+        assertNull(ThinNotesObservation.offer(files, unreviewed));
+        assertNull(ThinNotesObservation.offer(files, reorder.replace("destructive", "outward")));
+        assertNull(ThinNotesObservation.offer(files, reorder.replace("\"button\"", "\"toggle\"")));
+        assertNull(ThinNotesObservation.offer(files, reorder.replace("\"id\":", "\"disabled\":false,\"id\":")));
+        assertNull(ThinNotesObservation.offer(files, reorder.replace("\"id\":", "\"src\":\"data:image/private\",\"id\":")));
+        assertNull(ThinNotesObservation.offer(files, reorder.replace("files-scan-document", "files-scan-text")));
+        assertNull(ThinNotesObservation.offer(files, unreviewed.replace("files-scan-document", "files-preview")));
+        assertNull(ThinNotesObservation.offer(notes, reorder.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), reorder));
+        assertNull(ThinNotesObservation.ownerReviewConsequence(files, "files-scan-text", "button", "Move page 2 earlier"));
+        assertFalse(ThinNotesObservation.handlesFilesScan(files, "files-scan-document", "field", "Move page 2 earlier"));
         String correction = correctPage.replace("files-scan-document", "files-scan-correction").replace("Correct page 20", "Cancel correction");
         var correctionReview = ThinNotesObservation.offer(files, correction);
         assertNotNull(correctionReview);

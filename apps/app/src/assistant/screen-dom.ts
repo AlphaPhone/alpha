@@ -170,6 +170,15 @@ export function screenFullyVisible(element: Element): boolean {
   return element.isConnected && rendered(element) && inViewport(element, true);
 }
 
+/** The two adjacent positions named by a Files document scanner control. */
+export function scanPageMoveOf(label: string): { readonly from: number; readonly to: number } | undefined {
+  const words = /^Move page ([1-9][0-9]?) (earlier|later)$/u.exec(label);
+  if (words === null) return undefined;
+  const from = Number(words[1]);
+  const to = from + (words[2] === "earlier" ? -1 : 1);
+  return from <= 20 && to >= 1 && to <= 20 ? { from, to } : undefined;
+}
+
 /** Whether a mounted image or player has a drawn area in the current view. */
 export function screenMediaVisible(media: HTMLImageElement | HTMLVideoElement): boolean {
   const { width, height } = media.getBoundingClientRect();

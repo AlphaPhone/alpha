@@ -621,34 +621,40 @@ it('Fill a folder draft and review Create from its dialog (spec/app/files/index.
   }
 });
 
-it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arrange the pages")', async () => {
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (spec/app/files/scan.md, "Story: Arrange the pages")', async (surface) => {
   await page.viewport(412, 915);
-  const { alpha } = await open(scene(), only("home", "view:Files"));
-  await coverLifted(alpha);
+  const forward = "Move page 1 later";
+  const reverse = "Move page 2 earlier";
+  const launcher = surface === "Launcher" ? await openLauncherFiles("decline-moving-scan-page", { type: "screen_press", label: forward }) : undefined;
+  const world = launcher?.world ?? { ...scene(), phone: true, image: true };
+  const alpha = launcher?.alpha ?? (await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })).alpha;
+  await page.viewport(412, 915);
   try {
-    await page.getByRole("button", { name: "Files", exact: true }).click();
     const tools = page.getByRole("button", { name: "Files tools", exact: true });
     await expect.element(tools).toBeVisible();
-    document.documentElement.style.setProperty("--alpha-native-inset-top", "58px");
-    const main = document.querySelector("main");
-    const header = document.querySelector("section[aria-label=Files] header");
-    if (!main || !header) throw new Error("Files header did not mount");
-    await expect.poll(() => Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
-    main.setAttribute("data-alpha-launcher", "");
-    try {
-      expect(Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
-    } finally {
-      main.removeAttribute("data-alpha-launcher");
+    if (launcher) {
+      document.documentElement.style.setProperty("--alpha-native-inset-top", "58px");
+      const main = document.querySelector("main");
+      const header = document.querySelector("section[aria-label=Files] header");
+      if (!main || !header) throw new Error("Files header did not mount");
+      await expect.poll(() => Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
+      main.setAttribute("data-alpha-launcher", "");
+      try {
+        expect(Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
+      } finally {
+        main.removeAttribute("data-alpha-launcher");
+      }
+      document.documentElement.style.removeProperty("--alpha-native-inset-top");
     }
-    document.documentElement.style.removeProperty("--alpha-native-inset-top");
-    const trigger = tools.element();
-    if (!(trigger instanceof HTMLButtonElement)) throw new Error("Files tools is not a button");
-    trigger.focus();
-    await userEvent.keyboard("{ArrowDown}");
-    const menu = page.getByRole("dialog", { name: "Files tools", exact: true });
-    await menu.getByRole("menuitem", { name: "Scan document", exact: true }).click();
+    const openScanner = async () => {
+      await tools.click();
+      await page.getByRole("menuitem", { name: "Scan document", exact: true }).click();
+    };
+    await openScanner();
     const scanner = page.getByRole("dialog", { name: "Scan document", exact: true });
     await expect.element(scanner).toBeVisible();
+    const mounted = scanner.element();
     const image = (number: number) => scanner.getByRole("img", { name: `Document page ${number}`, exact: true });
     const input = document.querySelector<HTMLInputElement>('input[aria-label="Add page"]');
     if (!input) throw new Error("The scanner has no image picker");
@@ -661,9 +667,87 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
     const second = image(2).element().getAttribute("src");
     if (!first || !second || first === second) throw new Error("The scanner did not open two distinct pages");
     await later(alpha, 10_000);
-    await scanner.getByRole("button", { name: "Move page 1 later", exact: true }).click();
+    const stored = async () => {
+      const draft = await Effect.runPromise(readDraft());
+      return draft === undefined || draft === "damaged" ? undefined : { order: draft.pages.map(({ width }) => width), revision: draft.revision };
+    };
+    await expect.poll(stored).toMatchObject({ order: [40, 60] });
+    const before = await stored();
+    if (!before) throw new Error("The original order was not stored");
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const moveOffer = (label: string) => bridge?.read()?.offer?.controls.find((control) => control.label === label);
+    const dock = scanner.getByRole("region", { name: "Ask Alpha", exact: true });
+    const approve = dock.getByRole("button", { name: "Approve", exact: true });
+    const ask = async (label: string, operation: string) => {
+      const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
+      world.telephony.textReview = review;
+      const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+      if (open.query() !== null) await open.click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      world.ask.metadata = [];
+      world.ask.nextReplyChunks = ["Review this move."];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await expect.element(approve).toBeVisible();
+      const context = world.ask.metadata?.at(-1);
+      expect(context).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
+        expect.objectContaining({ label, consequence: "destructive" }),
+      ]) } });
+      expect(JSON.stringify(context)).not.toMatch(/scan-(40|60)|blob:|Document page|Message Alpha/u);
+      return review;
+    };
+    let stale: string | undefined;
+    if (launcher) {
+      await ask(forward, "decline-moving-scan-page");
+      await dock.getByRole("button", { name: "Decline", exact: true }).click();
+      await expect.element(approve).not.toBeInTheDocument();
+      await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+      await userEvent.keyboard("{Escape}");
+      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    } else {
+      await expect.poll(() => moveOffer(forward)).toMatchObject({ id: expect.any(String), consequence: "destructive" });
+      const unreviewed = moveOffer(forward)?.id;
+      if (unreviewed === undefined || bridge === undefined) throw new Error("Files did not offer the reviewed move");
+      expect(bridge.perform(unreviewed)).toBe("refused");
+      stale = moveOffer(forward)?.id;
+      if (stale === undefined) throw new Error("Files did not keep the offered move");
+    }
+    expect(await stored()).toEqual(before);
+    await scanner.getByRole("button", { name: forward, exact: true }).click();
     await expect.element(image(1)).toHaveAttribute("src", second);
     await expect.element(image(2)).toHaveAttribute("src", first);
+    await expect.poll(stored).toEqual({ order: [60, 40], revision: before.revision + 1 });
+    const operation = "restore-scan-page-order";
+    if (launcher) {
+      const review = await ask(reverse, operation);
+      await approve.click();
+      await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
+      await userEvent.keyboard("{Escape}");
+      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    } else if (bridge && stale !== undefined) {
+      expect(bridge.perform(stale, undefined, true)).toBe("refused");
+      await expect.poll(() => moveOffer(reverse)).toMatchObject({ id: expect.any(String), consequence: "destructive" });
+      const reviewed = moveOffer(reverse)?.id;
+      if (reviewed === undefined) throw new Error("Files did not offer the inverse move");
+      const result = bridge.perform(reviewed, undefined, true);
+      await expect.poll(() => result === "pending" ? bridge.status(reviewed) : result).toBe("applied");
+      expect(bridge.perform(reviewed, undefined, true)).toBe("refused");
+    }
+    await expect.element(image(1)).toHaveAttribute("src", first);
+    await expect.element(image(2)).toHaveAttribute("src", second);
+    expect(scanner.element()).toBe(mounted);
+    await expect.poll(stored).toEqual({ order: [40, 60], revision: before.revision + 2 });
+    const previousVisit = moveOffer(forward)?.id;
+    await scanner.getByRole("button", { name: "Close document", exact: true }).click();
+    await expect.element(scanner).not.toBeInTheDocument();
+    await openScanner();
+    await scanner.getByRole("button", { name: "Resume draft", exact: true }).click();
+    const imageWidths = () => [1, 2].map((at) => {
+      const page = image(at).query();
+      return page instanceof HTMLImageElement ? page.naturalWidth : 0;
+    });
+    await expect.poll(imageWidths).toEqual([40, 60]);
+    if (bridge && previousVisit !== undefined) expect(bridge.perform(previousVisit, undefined, true)).toBe("refused");
   } finally {
     document.documentElement.style.removeProperty("--alpha-native-inset-top");
     await closeAll();
@@ -673,7 +757,7 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
       removed.onerror = () => reject(new Error("Could not remove the test scan draft", { cause: removed.error }));
     });
   }
-});
+}, 45_000);
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/scan.md, "Story: Leave the scan and come back"
 it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] as const)('Scan and close from Files tools in %s (spec/app/files/scan.md, "Story: Leave the scan and come back")', async (surface) => {

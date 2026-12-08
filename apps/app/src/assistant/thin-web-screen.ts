@@ -3,7 +3,7 @@ import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
 import type { CameraCaptureDescriptor } from "../platform/camera.vibe";
-import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, scanPageMoveOf, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -214,6 +214,7 @@ function ownerDraftConsequence(view: string, layer: string, { role, label }: Scr
     if (role === "field" && (label === "Title" || label === "Note")) return "outward";
     if (role === "button" && label === "Back to notes") return "destructive";
   }
+  if (view === "files" && layer === "files-scan-document" && role === "button" && scanPageMoveOf(label) !== undefined) return "destructive";
   if (view === "maps" && layer === "maps-place-name" && role === "field" && label === "Place name") return "destructive";
   if (view === "messages" && (layer === "messages-conversation" || layer === "messages-new") && role === "field" && label === "Message") return "destructive";
   return undefined;

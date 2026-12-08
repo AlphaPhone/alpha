@@ -7,7 +7,7 @@ import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { performNativeScreenAction, type NativeScreenOffer } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { parseView } from "../surface.ts"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, pressWithScreenReceipt, scanPageMoveOf, screenCovered, screenObserveOnly, screenControlVisit, screenSpot, screenSubviews, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -306,6 +306,13 @@ export function screenSpotNow(operation: ScreenOperation, visit: ScreenVisit | u
 
 /** The words of the card that reviews a press or fill: the control as the screen labels it, what a fill types, and where the control stands. */
 export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { readonly title: string; readonly detail: string } {
+  if (operation.type === "screen_press" && visit?.view === "files" && visit.place.kind === "dom") {
+    const move = scanPageMoveOf(operation.label)
+    const found = move === undefined ? undefined : named(operation, visit)
+    if (move !== undefined && found?.target.element.getAttribute("data-alpha-thin-control") === "files-scan-document") {
+      return { title: `Press “${operation.label}”`, detail: `Move page ${move.from} to position ${move.to} and save this draft.` }
+    }
+  }
   const spot = screenSpotNow(operation, visit) ?? ""
   return operation.type === "screen_fill"
     ? { title: `Fill “${operation.label}”`, detail: [operation.value, spot].filter((line) => line !== "").join("\n\n") }

@@ -8,19 +8,20 @@ import { useMachine as useCorrection } from "../../gen/app__files__correction.re
 import { useMachine } from "../../gen/app__files__scan.react.ts";
 import { pageLimit } from "../../gen/app__files__scanDraft.ts";
 import type { Page } from "../../gen/app__files__scanDraft.ts";
-import { canAdd, canClose, canRecognize, canReviewLinks, canStartSearch, currentSearch, type Event, type Scan as Scanner } from "../../gen/app__files__scan.ts";
+import { canAdd, canClose, canRecognize, canReviewLinks, canStartSearch, canSwapPages, currentSearch, swappedPages, type Event, type Scan as Scanner } from "../../gen/app__files__scan.ts";
 import { Machine } from "../../gen/app__files__scan.effect.vibe";
-import { bindScreenControlVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, claimScreenPress, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { scanNoteLimit } from "./entries.vibe";
 import { ScanCorrection } from "./ScanCorrection.tsx";
 import { ScanSearchable } from "./ScanSearchable.tsx";
-import { ScanAssets, addScanImage, editScanLine, noteContent, reviewCalendarEvent, type scan } from "./scan.vibe";
+import { ScanAssets, addScanImage, editScanLine, moveScreenScanPage, noteContent, reviewCalendarEvent, type scan } from "./scan.vibe";
 import { photoScanTextLayer, photosSearchableReviewLayer, searchableReviewLayer, type ScanPhotosReturn, scanActions, scanButton, scanCorrectionLayer, scanDocumentLayer, scanPageVersions, scanPanel, scanPrimary, scanQuiet, scanText, scanTitle, type ScanCorrectionOrigin, type ScanLibraryReturn } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
 
 type Runtime = Layer.Success<typeof scan> | Resident;
+type ScanPageMove = Extract<Event, { readonly type: "swapPages" }>;
 const pageAction = "rounded-sm [&_svg]:size-5";
 const closeScanner = { type: "close" } as const;
 const closeLinks = { type: "closeLinks" } as const;
@@ -39,6 +40,14 @@ function showsEmptyDocument(state: Scanner): boolean {
     && state.keeping.loading.status === "Loaded" && !state.keeping.broken
     && state.keeping.draft.sync === "Kept" && !state.keeping.overwrite.showing && state.keeping.discard.outcome !== "Sent"
     && state.pdf.outcome !== "Recorded" && state.pdf.outcome !== "Sent" && state.search.stage === "SearchClosed";
+}
+
+function keptDocument(state: Scanner): boolean {
+  const { keeping, pdf, search } = state;
+  return state.open && state.origin === "Document" && keeping.loading.status === "Loaded"
+    && keeping.current && keeping.stored && !keeping.broken && keeping.draft.sync === "Kept"
+    && !keeping.overwrite.showing && keeping.discard.outcome !== "Sent"
+    && pdf.outcome !== "Recorded" && pdf.outcome !== "Sent" && search.stage === "SearchClosed";
 }
 
 function PickPage({ capture, children, replacing, selected, label, iconOnly = false }: {
@@ -122,6 +131,10 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
   const linksDialog = useRef<HTMLDivElement>(null);
   const linksOrigin = useRef<ScanLinksOrigin | undefined>(undefined);
   const pageVersions = state === undefined ? "" : scanPageVersions(state.pages);
+  const pendingMove = useRef<{ readonly button: HTMLButtonElement; readonly run: () => void } | undefined>(undefined);
+  const moveVisit = useMemo(() => ({ pageVersions, ticket: state?.keeping.loading.ticket,
+    base: state?.keeping.draft.base, edits: state?.keeping.draft.edits }),
+  [pageVersions, state?.keeping.loading.ticket, state?.keeping.draft.base, state?.keeping.draft.edits]);
   const searchVisit = useMemo(() => ({ pageVersions, ticket: state?.search.ticket, origin: state?.origin, images: state?.images,
     attempt: state?.pdf.id, outcome: state?.pdf.outcome, returnToPhotos }),
   [pageVersions, state?.search.ticket, state?.origin, state?.images, state?.pdf.id, state?.pdf.outcome, returnToPhotos]);
@@ -159,6 +172,74 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
   const searchable = allowed({ type: "startSearch" });
   const offersSearch = visibleToAgent && searchable;
   const readScan = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const offersMoves = documentScan && state.pages.length > 1 && keptDocument(state)
+    && scanPageVersions(state.keeping.saved) === pageVersions;
+  const captureMove = (button: HTMLButtonElement, event: ScanPageMove) => {
+    const scanner = scannerRef.current;
+    const pages = scanner?.querySelector("[data-alpha-scan-pages]");
+    if (!offersMoves || !scanner || !pages) return undefined;
+    const rows = Array.from(pages.children);
+    const first = rows[event.slot];
+    const second = rows[event.slot + 1];
+    if (!first || !second || (!first.contains(button) && !second.contains(button))) return undefined;
+    const front = () => scannerRef.current === scanner && scanner.contains(pages) && seeScreen(scanner.ownerDocument)?.root === scanner;
+    const sameScan = (latest: Scanner) => latest.open && latest.origin === "Document" && latest.keeping.loading.ticket === moveVisit.ticket;
+    const base = state.keeping.draft.base;
+    const edits = state.keeping.draft.edits;
+    const saves = state.keeping.saves;
+    const current = (latest: Scanner) => front() && sameScan(latest) && keptDocument(latest)
+      && latest.keeping.draft.base === base && latest.keeping.draft.edits === edits && latest.keeping.saves === saves
+      && scanPageVersions(latest.pages) === pageVersions && scanPageVersions(latest.keeping.saved) === pageVersions
+      && pages.children[event.slot] === first && pages.children[event.slot + 1] === second
+      && !button.disabled && screenFullyVisible(button) && canSwapPages(latest, event.slot, event.earlier, event.later, "Owner");
+    if (!current(readScan())) return undefined;
+    const expected = scanPageVersions(swappedPages(state.pages, event.slot));
+    const kept = (latest: Scanner) => {
+      const { keeping } = latest;
+      if (!sameScan(latest) || keeping.draft.edits !== edits + 1 || scanPageVersions(latest.pages) !== expected
+        || keeping.draft.sync === "Conflicted" || keeping.saves > saves + 1) return false;
+      if (keeping.draft.sync !== "Kept") return undefined;
+      return keptDocument(latest) && keeping.saves === saves + 1 && keeping.draft.base === base + 1
+        && keeping.draft.carried === edits + 1 && scanPageVersions(keeping.saved) === expected;
+    };
+    const arrived = () => front() && kept(readScan()) === true && pages.children.length === rows.length
+      && rows.every((row, at) => pages.children[at] === (at === event.slot ? second : at === event.slot + 1 ? first : row));
+    return { current, kept, arrived };
+  };
+  const movePage = (event: ScanPageMove, receipt: ReturnType<typeof captureMove>): Promise<false | (() => boolean)> =>
+    receipt === undefined ? Promise.resolve(false) : runtime.runPromiseExit(moveScreenScanPage(event, receipt.current, receipt.kept)).then((exit) => {
+      if (Exit.isFailure(exit)) return () => false;
+      if (exit.value === "refused") return false;
+      return exit.value === "applied" ? receipt.arrived : () => false;
+    });
+  const moveButton = (event: ScanPageMove, number: number, direction: "earlier" | "later") => {
+    const enabled = allowed(event);
+    const offered = enabled && offersMoves;
+    const bind = (button: HTMLButtonElement | null) => {
+      if (!button || !offered) return;
+      const release = bindScreenControlVisit(button, moveVisit);
+      const settlement = thinScreenDestination(button, () => {
+        const receipt = captureMove(button, event);
+        if (!receipt) return undefined;
+        let confirmed: false | (() => boolean) = false;
+        pendingMove.current = { button, run: () => { void movePage(event, receipt).then((outcome) => { confirmed = outcome; }); } };
+        return (anchor) => anchor === scannerRef.current && confirmed !== false && confirmed();
+      }, moveVisit, "local-draft");
+      return () => { release(); settlement(); };
+    };
+    return <Button ref={bind} variant="secondary" size="icon" className={pageAction} aria-label={`Move page ${number} ${direction}`}
+      disabled={!enabled} data-screen-withheld={offered ? undefined : ""} data-alpha-thin-control={offered ? scanDocumentLayer : undefined}
+      data-alpha-thin-row="" data-screen-viewport-only="" data-consequence={offered ? "destructive" : undefined}
+      data-screen-press-receipt={offered ? "" : undefined}
+      onClick={(press) => {
+        const button = press.currentTarget;
+        if (claimScreenPress(button, () => movePage(event, captureMove(button, event)))) return;
+        const pending = pendingMove.current;
+        pendingMove.current = undefined;
+        if (pending === undefined) fire(event);
+        else if (pending.button === button) pending.run();
+      }}>{direction === "earlier" ? <ArrowUp /> : <ArrowDown />}</Button>;
+  };
   const offersCorrection = documentScan && correction.state?.image === 0;
   const libraryReturn = showsEmptyDocument(state) && allowed(closeScanner) && returnToFiles?.current?.ticket === state.keeping.loading.ticket
     ? returnToFiles.current : undefined;
@@ -370,7 +451,7 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
     <Dialog open onOpenChange={(open) => { if (!open) fire(closeScanner); }}>
       <DialogContent ref={scannerRef} data-alpha-thin-layer={visibleToAgent ? scannerLayer : undefined} data-alpha-scan-ticket={state.keeping.loading.ticket}
         data-alpha-thin-describe="" data-screen-withheld={visibleToAgent ? undefined : ""} aria-describedby={undefined}
-        withAskAlpha={photoScan || offersSearch || libraryReturn !== undefined || (offersCorrection && state.pages.length > 0)
+        withAskAlpha={photoScan || offersSearch || libraryReturn !== undefined || offersMoves || (offersCorrection && state.pages.length > 0)
           || (documentScan && state.pages.some(({ image }) => allowed({ type: "reviewLinks", image }) || allowed({ type: "recognize", image })))}
         closeLabel={selectedImage ? "Cancel scan" : "Close document"} closeButtonProps={offersPhotoClose ? {
           ref: (button) => bindPress(button, photoVisit, capturePhotoClose), "data-alpha-thin-control": returnToPhotos.layer, "data-screen-press-receipt": "",
@@ -403,7 +484,7 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
             </div>
           )}
           {state.pages.length > 0 && (
-            <ol className="space-y-2" aria-label={`${state.pages.length} of ${pageLimit} scanned pages`}>
+            <ol className="space-y-2" data-alpha-scan-pages="" aria-label={`${state.pages.length} of ${pageLimit} scanned pages`}>
               {state.pages.map(({ image, text, blank, edits }, at) => {
                 const page = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.read(image)));
                 const words = text === 0 ? undefined : runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.words(image, edits)));
@@ -440,8 +521,8 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
                     {page !== undefined && <img data-screen-withheld="" src={page.uri} alt={selectedImage ? "Selected image" : `Document page ${number}`} className={selectedImage ? "h-40 w-full rounded-frame bg-secondary object-contain" : "h-32.5 w-full object-contain"} loading="lazy" />}
                     <div className="flex flex-wrap gap-1 empty:hidden">
                       {!selectedImage && <>
-                        <Button data-screen-withheld="" variant="secondary" size="icon" className={pageAction} aria-label={`Move page ${number} earlier`} disabled={!allowed(earlier)} onClick={() => fire(earlier)}><ArrowUp /></Button>
-                        <Button data-screen-withheld="" variant="secondary" size="icon" className={pageAction} aria-label={`Move page ${number} later`} disabled={!allowed(later)} onClick={() => fire(later)}><ArrowDown /></Button>
+                        {moveButton(earlier, number, "earlier")}
+                        {moveButton(later, number, "later")}
                       </>}
                       {!busy && replace && correction.can(begin, "Owner") && <Button variant="secondary" size="icon" className={pageAction}
                         aria-label={`Correct page ${number}`} data-alpha-thin-control={offersCorrection ? scanCorrectionLayer : undefined}

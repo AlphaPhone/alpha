@@ -29,6 +29,9 @@ public final class ThinNotesObservation {
     private static final Pattern CORRECT_SCANNER_PAGE = Pattern.compile("Correct page (?:[1-9]|1[0-9]|20)");
     private static final Pattern READ_SCANNER_PAGE = Pattern.compile("Read text on page (?:[1-9]|1[0-9]|20)");
     private static final Pattern REVIEW_SCANNER_LINKS = Pattern.compile("Review links on page (?:[1-9]|1[0-9]|20)");
+    private static final String SCAN_MOVE_PREFIX = "Move page ";
+    private static final Pattern SCAN_MOVE_LABEL = Pattern.compile(SCAN_MOVE_PREFIX
+        + "(?:(?:[2-9]|1[0-9]|20) earlier|(?:[1-9]|1[0-9]) later)");
     private static final Pattern ROTATE_SCANNER_PAGE = Pattern.compile("Rotate (?:0|90|180|270)°");
     private static final String PHOTO_SCAN_TEXT = "photos-scan-text";
     private static final String PHOTO_SCAN_RETURN = "photos-scan-return";
@@ -192,13 +195,13 @@ public final class ThinNotesObservation {
         return FILES_AUDIO_PREVIEW.equals(layer) || FILES_VIDEO_PREVIEW.equals(layer);
     }
 
-    private static boolean filesMediaProfile(Profile profile) {
+    private static boolean signedFilesApp(Profile profile) {
         return profile != null && !profile.cameraCapture() && "files".equals(profile.app().id())
             && "ai.alphacompute.files".equals(profile.app().applicationId()) && APP_ACTION.equals(profile.carrier());
     }
 
     private static boolean filesPreviewPlayback(Profile profile, String layer, String role, String label) {
-        if (!filesMediaProfile(profile) || !"button".equals(role)) return false;
+        if (!signedFilesApp(profile) || !"button".equals(role)) return false;
         if (FILES_AUDIO_PREVIEW.equals(layer)) return "Play audio".equals(label) || "Pause audio".equals(label);
         return FILES_VIDEO_PREVIEW.equals(layer) && ("Play video".equals(label) || "Pause video".equals(label));
     }
@@ -209,7 +212,7 @@ public final class ThinNotesObservation {
     }
 
     private static Offer filesMediaOffer(Profile profile, long revision, String layer, JSONArray controls) {
-        if (!filesMediaProfile(profile) || controls.length() > 3) return null;
+        if (!signedFilesApp(profile) || controls.length() > 3) return null;
         List<Control> allowed = new ArrayList<>(controls.length());
         Set<String> labels = new HashSet<>();
         Set<String> ids = new HashSet<>();
@@ -352,7 +355,7 @@ public final class ThinNotesObservation {
     }
 
     public static boolean handlesFilesScan(Profile profile, String layer, String role, String label) {
-        return navigatesFilesScanner(profile, layer, role, label)
+        return navigatesFilesScanner(profile, layer, role, label) || reviewsFilesScannerMove(profile, layer, role, label)
             || profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && (scannerLine(profile, layer, role, label) || "button".equals(role) && (correctsScannerPage(layer, label)
                 || readsScannerPage(layer, label)
@@ -373,6 +376,15 @@ public final class ThinNotesObservation {
 
     private static boolean readsScannerPage(String layer, String label) {
         return "files-scan-document".equals(layer) && label != null && READ_SCANNER_PAGE.matcher(label).matches();
+    }
+
+    public static boolean movesFilesScannerPage(String layer, String role, String label) {
+        return "files-scan-document".equals(layer) && "button".equals(role)
+            && label != null && SCAN_MOVE_LABEL.matcher(label).matches();
+    }
+
+    private static boolean reviewsFilesScannerMove(Profile profile, String layer, String role, String label) {
+        return signedFilesApp(profile) && movesFilesScannerPage(layer, role, label);
     }
 
     private static boolean rotatesScannerPage(String label) {
@@ -555,6 +567,7 @@ public final class ThinNotesObservation {
                 case "files-move-to" -> "Move to";
                 default -> null;
             };
+            boolean scanDocument = "files-scan-document".equals(layer);
             String scannerTitle = switch (layer) {
                 case "files-scan-document" -> "Scan document";
                 case "files-scan-text" -> "Scan text";
@@ -666,7 +679,7 @@ public final class ThinNotesObservation {
             if (fileDestinationFolderDraft && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 2)) return null;
             if ((scannerTitle != null || fileSearchableReview || fileScanCorrection) && (!files || !APP_ACTION.equals(profile.carrier())
                 || (fileSearchableReview ? controls.length() < 1 : fileScanCorrection ? controls.length() < 1 || controls.length() > 3
-                    : controls.length() > ("files-scan-document".equals(layer) ? 41 : 1)))) return null;
+                    : !scanDocument && controls.length() > 1))) return null;
             if (fileScannedLinks && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if (browserSwitcher && (!browser || controls.length() > 2)) return null;
@@ -831,6 +844,7 @@ public final class ThinNotesObservation {
             var singleRemindersRows = EnumSet.noneOf(RemindersMenuRow.class);
             var clockRows = clockTimers || clockAlarms ? new ClockRows() : null;
             boolean videoSoundSeen = false;
+            int scannerControls = 0;
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
@@ -934,6 +948,9 @@ public final class ThinNotesObservation {
                         || control.length() != 3 || id == null || disabled || consequence != null) return null;
                     hasCameraCapture = true;
                 }
+                boolean scannerMove = reviewsFilesScannerMove(profile, layer, role, label);
+                if (label.regionMatches(true, 0, SCAN_MOVE_PREFIX, 0, SCAN_MOVE_PREFIX.length()) && !scannerMove) return null;
+                if (scanDocument && !scannerMove && ++scannerControls > 41) return null;
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
                 boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;
@@ -1035,9 +1052,11 @@ public final class ThinNotesObservation {
                     || ((fileShare || files && "Close share".equals(label))
                         && (!fileShare || control.length() != 3 || id == null || disabled || consequence != null
                             || !"button".equals(role) || !"Close share".equals(label)))
-                    || (scannerTitle != null && (id == null || disabled || consequence != null || !"button".equals(role)
-                        || !("Searchable PDF".equals(label) || correctsScannerPage(layer, label) || reviewsScannerLinks(layer, label) || readsScannerPage(layer, label)
-                            || controls.length() == 1 && navigatesFilesScanner(profile, layer, role, label))))
+                    || (scannerTitle != null && (id == null || disabled || !"button".equals(role)
+                        || (scannerMove ? control.length() != 4 || !"destructive".equals(consequence)
+                            : consequence != null || !("Searchable PDF".equals(label) || correctsScannerPage(layer, label)
+                                || reviewsScannerLinks(layer, label) || readsScannerPage(layer, label)
+                                || controls.length() == 1 && navigatesFilesScanner(profile, layer, role, label)))))
                     || (fileScanCorrection && (id == null || disabled || consequence != null
                         || !"button".equals(role) || !scannerCorrectionButton(label)))
                     || (fileScannedLinks && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close links".equals(label)))
@@ -1215,6 +1234,7 @@ public final class ThinNotesObservation {
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
         if (messageDraftField(profile, layer, role, label)) return "destructive";
+        if (reviewsFilesScannerMove(profile, layer, role, label)) return "destructive";
         if (maps(profile) && "maps-place-name".equals(layer) && "field".equals(role) && "Place name".equals(label)) {
             return "destructive";
         }

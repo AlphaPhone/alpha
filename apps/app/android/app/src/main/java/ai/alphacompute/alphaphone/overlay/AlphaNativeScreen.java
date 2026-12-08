@@ -501,6 +501,11 @@ final class AlphaNativeScreen {
 
         String draftReviewDetail(String app, String layer) {
             if (value == null) {
+                if ("files".equals(app) && ThinNotesObservation.movesFilesScannerPage(layer, control.role(), control.label())) {
+                    int from = Integer.parseInt(control.label().split(" ")[2]);
+                    int to = from + (control.label().endsWith(" earlier") ? -1 : 1);
+                    return "Move page " + from + " to position " + to + " and save this draft.";
+                }
                 if ("notes".equals(app) && "notes-checklist-draft".equals(layer) && "Turn into text".equals(control.label())) {
                     return "Notes\n\nThis turns the checklist and pending item into text and can save the note automatically.";
                 }

@@ -237,6 +237,16 @@ Moving asks to swap the two named images at the places the owner saw. A
 pair that moved, was reversed or no longer shows there is refused. Both
 pages keep their image and reviewed text. The draft takes the new order.
 
+In the Launcher and standalone Files, Ask Alpha can ask the owner to
+approve **Move page N earlier** or **Move page N later** for a fully
+visible button in the current saved document draft. The review states the
+two positions and that the draft will save. It shares no image, text,
+filename or page identity. Changing the pages, editing the draft, or
+leaving the scanner retires the approval. The phone confirms only when the
+same open scanner shows the swapped pages and its ordinary autosave has
+stored exactly that order. A move that ran without that evidence remains
+unconfirmed.
+
 ```quint
 pure def canRemove(s: Scan, image: int, by: Actor): bool = by == Owner and editable(s) and has(s, image)
 
