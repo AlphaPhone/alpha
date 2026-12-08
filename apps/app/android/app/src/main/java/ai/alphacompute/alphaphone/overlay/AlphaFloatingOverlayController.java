@@ -77,6 +77,7 @@ public final class AlphaFloatingOverlayController implements
 
     private static final String TAG = "AlphaFloatingOverlay";
     static final String NATIVE_OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
+    static final String NATIVE_ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant";
     private static final String NATIVE_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     private static final Uri ACTIVE_THEME_URI = Uri.parse("content://ai.alphacompute.os.settings.theme/active");
     private static final String COLUMN_THEME_MODE = "active_theme_mode";
@@ -311,7 +312,7 @@ public final class AlphaFloatingOverlayController implements
         String pkg = packageName == null ? "" : packageName.trim().toLowerCase(Locale.ROOT);
         String act = activityName == null ? "" : activityName.trim().toLowerCase(Locale.ROOT);
         if (pkg.isEmpty()) return AppMode.STANDARD;
-        if ("ai.alphacompute.native.assistant".equals(pkg)) return AppMode.ASSISTANT;
+        if (NATIVE_ASSISTANT_PACKAGE.equals(pkg)) return AppMode.ASSISTANT;
         if (act.contains("incall") || act.contains("callactivity") || "com.android.dialer".equals(pkg)) {
             return AppMode.CALL;
         }
@@ -333,6 +334,11 @@ public final class AlphaFloatingOverlayController implements
 
     static boolean isPermissionController(String packageName) {
         return packageName != null && PERMISSION_CONTROLLERS.contains(packageName);
+    }
+
+    static boolean isFullScreenAssistantSurface(String packageName) {
+        if (packageName == null) return false;
+        return NATIVE_ASSISTANT_PACKAGE.equals(packageName.trim().toLowerCase(Locale.ROOT));
     }
 
     static boolean isOnboardingOrSetupSurface(String packageName, String activityName) {
@@ -391,12 +397,31 @@ public final class AlphaFloatingOverlayController implements
         boolean voiceActive,
         Mode mode
     ) {
+        return shouldHideAmbientPillForSurface(
+            overlayWindowReady,
+            sensitiveHidden,
+            false,
+            controlActive,
+            voiceActive,
+            mode
+        );
+    }
+
+    static boolean shouldHideAmbientPillForSurface(
+        boolean overlayWindowReady,
+        boolean sensitiveHidden,
+        boolean assistantForegroundHidden,
+        boolean controlActive,
+        boolean voiceActive,
+        Mode mode
+    ) {
         if (mode == Mode.SHEET) return false;
         if (mode == Mode.HIDDEN) return true;
         if (sensitiveHidden) return true;
         if (controlActive || voiceActive || mode == Mode.LEASE_PROMPT || mode == Mode.VOICE_ACTIVE || mode == Mode.CONTROL_ACTIVE) {
             return false;
         }
+        if (assistantForegroundHidden) return true;
         return !overlayWindowReady;
     }
 
@@ -526,6 +551,7 @@ public final class AlphaFloatingOverlayController implements
     private volatile boolean seeScreenEnabled = true;
     private boolean keyguardHidden;
     private boolean sensitiveHidden;
+    private boolean assistantForegroundHidden;
     private boolean foregroundConfirmed;
     private boolean pendingTransientSurface;
     private boolean dodging;
@@ -758,6 +784,10 @@ public final class AlphaFloatingOverlayController implements
         return sensitiveHidden;
     }
 
+    boolean isAssistantForegroundHidden() {
+        return assistantForegroundHidden;
+    }
+
     boolean isRootVisible() {
         return rootView != null && rootView.getVisibility() == View.VISIBLE;
     }
@@ -924,7 +954,11 @@ public final class AlphaFloatingOverlayController implements
                 || isOnboardingOrSetupSurface(foregroundPackage, foregroundActivity)) {
                 sensitiveHidden = true;
             }
-            if (rootView == null && !sensitiveHidden) {
+            String activePkg = currentPkg != null && !currentPkg.isBlank() ? currentPkg : foregroundPackage;
+            assistantForegroundHidden = isFullScreenAssistantSurface(activePkg);
+            if (rootView == null
+                && !sensitiveHidden
+                && (!assistantForegroundHidden || pendingExpand != null || controlActive || isVoiceSessionActive())) {
                 ensureWindowAttached(pendingExpand != null);
             } else {
                 applyVisibilityState();
@@ -964,6 +998,8 @@ public final class AlphaFloatingOverlayController implements
                 ? cleanAct
                 : (cleanPkg.equals(foregroundPackage) ? foregroundActivity : "");
             boolean shouldHide = baseShouldHide || isOnboardingOrSetupSurface(cleanPkg, effectiveAct);
+            boolean assistantHidden = isFullScreenAssistantSurface(cleanPkg);
+            boolean wasAssistantHidden = assistantForegroundHidden;
             AppMode nextAppMode = resolveAppMode(cleanPkg, effectiveAct);
             keyguardHidden = isDeviceLocked();
             foregroundConfirmed = hasPackage;
@@ -972,13 +1008,16 @@ public final class AlphaFloatingOverlayController implements
             foregroundAppMode = nextAppMode;
             chatClient.setForegroundAppMode(nextAppMode.wireName());
             sensitiveHidden = shouldHide;
+            assistantForegroundHidden = assistantHidden;
             if (shouldHide) {
                 stopVoiceForProtectedOrLockedState();
                 if (mode == Mode.SHEET) {
                     collapseSheet();
                 }
+            } else if (assistantHidden && !wasAssistantHidden && mode == Mode.SHEET) {
+                collapseSheet();
             }
-            if (rootView == null && !shouldHide) {
+            if (rootView == null && !shouldHide && (!assistantHidden || controlActive || isVoiceSessionActive())) {
                 ensureWindowAttached();
             } else {
                 updatePillAppearance();
@@ -1363,9 +1402,10 @@ public final class AlphaFloatingOverlayController implements
             return;
         }
         Mode initialMode = restingMode();
-        if (!forceAttach && shouldHideAmbientPill(
+        if (!forceAttach && shouldHideAmbientPillForSurface(
             isOverlayWindowReady() && !keyguardHidden,
             sensitiveHidden,
+            assistantForegroundHidden,
             controlActive,
             isVoiceSessionActive(),
             initialMode
@@ -2724,9 +2764,10 @@ public final class AlphaFloatingOverlayController implements
             mainHandler.removeCallbacks(keyguardPollTask);
             keyguardPollTask = null;
         }
-        boolean ambientHidden = shouldHideAmbientPill(
+        boolean ambientHidden = shouldHideAmbientPillForSurface(
             isOverlayWindowReady() && !keyguardHidden,
             sensitiveHidden,
+            assistantForegroundHidden,
             controlActive,
             isVoiceSessionActive(),
             mode
