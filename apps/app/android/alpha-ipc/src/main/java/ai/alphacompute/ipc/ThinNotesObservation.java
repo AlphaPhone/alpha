@@ -42,6 +42,9 @@ public final class ThinNotesObservation {
     private static final Pattern CLOCK_ROW_LABEL = Pattern.compile("(Pause timer|Resume timer|Edit alarm) in row ([1-9][0-9]?)");
     private static final String CLOCK_CITY_RESULT_PREFIX = "Add city in result position";
     private static final Pattern CLOCK_CITY_RESULT_LABEL = Pattern.compile(CLOCK_CITY_RESULT_PREFIX + " [1-9][0-9]{0,2}");
+    private static final String CLOCK_CITY_OPTIONS_PREFIX = "City options in position";
+    private static final Pattern CLOCK_CITY_OPTIONS_LABEL = Pattern.compile(CLOCK_CITY_OPTIONS_PREFIX + " (?:[1-9]|1[0-9]|2[0-4])");
+    private static final Set<String> CLOCK_CITY_MOVES = Set.of("Move up", "Move down");
     private static final String FILES_FOLDER_POSITION = "Open folder in position";
     private static final String FILES_PDF_POSITION = "Open PDF in position";
     private static final String FILES_ANCESTOR_POSITION = "Go to folder in path position";
@@ -510,7 +513,10 @@ public final class ThinNotesObservation {
             };
             boolean savedAlarm = "clock-alarm-edit".equals(layer);
             boolean alarmDraft = "clock-alarm-draft".equals(layer);
+            boolean clock = "clock".equals(profile.app().id());
+            boolean signedClock = clock && APP_ACTION.equals(profile.carrier());
             boolean cityPicker = "clock-add-city".equals(layer);
+            boolean cityOptionsMenu = "clock-city-options".equals(layer);
             boolean clockTimers = "clock-timers".equals(layer);
             boolean clockAlarms = "clock-alarms".equals(layer);
             boolean activity = "settings-activity".equals(layer);
@@ -584,9 +590,9 @@ public final class ThinNotesObservation {
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
-            if ((alarmDraft || savedAlarm || cityPicker || clockTimers || clockAlarms)
-                && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if ((alarmDraft || savedAlarm || cityPicker || cityOptionsMenu || clockTimers || clockAlarms) && !signedClock) return null;
             if (savedAlarm && controls.length() > 2) return null;
+            if (cityOptionsMenu && controls.length() > CLOCK_CITY_MOVES.size()) return null;
             if (clockTimers && controls.length() > 5 + MAX_CLOCK_TIMERS) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
@@ -599,7 +605,8 @@ public final class ThinNotesObservation {
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
             if (controls.length() == 0 && !fileActions && scannerTitle == null && !photoAlbum && !photoScanReturn && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
-                && !digestList && !digestDraft && !appPermissions && !notesChecklist && !notesFolderRename && !notesActionsMenu && !notesActiveRecorder && notesBack == null) return null;
+                && !digestList && !digestDraft && !appPermissions && !notesChecklist && !notesFolderRename && !notesActionsMenu && !notesActiveRecorder
+                && !cityOptionsMenu && notesBack == null) return null;
             String mediaInfoTitle = switch (layer) {
                 case "photos-photo-info" -> "Photo info";
                 case "photos-video-info" -> "Video info";
@@ -651,6 +658,7 @@ public final class ThinNotesObservation {
                 case "clock-alarm-edit" -> "Edit alarm";
                 case "clock-alarm-draft" -> "New alarm";
                 case "clock-add-city" -> "Add city";
+                case "clock-city-options" -> "City options";
                 case "clock-alarms" -> "Alarms";
                 case "clock-timers" -> "Timers";
                 case "phone-voicemail-playback" -> "Voicemail playback";
@@ -742,6 +750,11 @@ public final class ThinNotesObservation {
                 boolean cityResult = label.regionMatches(true, 0, CLOCK_CITY_RESULT_PREFIX, 0, CLOCK_CITY_RESULT_PREFIX.length());
                 if (cityResult && (!cityPicker || !"button".equals(role) || control.length() != 3 || id == null
                     || disabled || consequence != null || !CLOCK_CITY_RESULT_LABEL.matcher(label).matches())) return null;
+                boolean cityOptions = label.regionMatches(true, 0, CLOCK_CITY_OPTIONS_PREFIX, 0, CLOCK_CITY_OPTIONS_PREFIX.length());
+                if ((cityOptions || cityOptionsMenu) && (!"button".equals(role) || control.length() != 3 || id == null)) return null;
+                if (cityOptions && (!signedClock || !"clock-world".equals(layer) || !CLOCK_CITY_OPTIONS_LABEL.matcher(label).matches())) return null;
+                if (cityOptionsMenu ? !CLOCK_CITY_MOVES.contains(label)
+                    : clock && ("Move up".equalsIgnoreCase(label) || "Move down".equalsIgnoreCase(label) || "Remove".equalsIgnoreCase(label))) return null;
                 if (clockRows != null && !validClockTabControl(control, role, label, id, clockTimers, clockRows)) return null;
                 if (clockRows == null && CLOCK_ROW_LABEL.matcher(label).matches()) return null;
                 if ("Edit alarm".equals(label) && !clockAlarms) return null;

@@ -483,6 +483,35 @@ describe("Browser hit-test", () => {
     await expect.element(worldClock.getByRole("button", { name: "Osaka options", exact: true })).toBeVisible();
     await expect.element(worldClock.getByRole("button", { name: "Tokyo options", exact: true })).not.toBeInTheDocument();
     expect(worldClock.element()).toBe(pinnedPane);
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await page.getByRole("button", { name: "Add city", exact: true }).click();
+    await search.fill("Tokyo");
+    await sheet.getByRole("button", { name: /^Tokyo\b/ }).click();
+    await expect.element(sheet).not.toBeInTheDocument();
+    const cards = () => Array.from(pinnedPane.querySelectorAll("button[aria-label$=' options']"));
+    const [osaka, tokyo] = cards();
+    expect(cards().map((button) => button.getAttribute("aria-label"))).toEqual(["Osaka options", "Tokyo options"]);
+    const mainDock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    await mainDock.getByRole("button", { name: "Open conversation" }).click();
+    const pressFrom = async (from: typeof mainDock, id: string, label: string) => {
+      world.ask.nextReplyChunks = ["Working in World Clock."];
+      world.ask.nextActions = () => {
+        alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
+        return [directProposal(id)];
+      };
+      await from.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
+      await from.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    await pressFrom(mainDock, "launcher-world-city-options", "Tokyo options");
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-world-city-options" }));
+    const options = page.getByRole("dialog", { name: "Tokyo options", exact: true });
+    await expect.element(options.getByRole("menuitem", { name: "Move up", exact: true })).toBeVisible();
+    await pressFrom(options.getByRole("region", { name: "Ask Alpha", exact: true }), "launcher-world-move-city", "Move up");
+    await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-world-move-city" }));
+    await expect.element(options).not.toBeInTheDocument();
+    expect(cards()).toEqual([tokyo, osaka]);
   });
 
   // spec/app/home/index.md, "Story: What Alpha's agent may do on Home"
@@ -617,7 +646,7 @@ describe("Browser hit-test", () => {
     await expect.element(home.getByRole("button", { name: "Files", exact: true })).toBeVisible();
   });
 
-  it('Opens, fills, clears, and closes the city search in the packaged Clock view (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
+  it('Tracks pinned cities in packaged Clock (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     const pinned = [
@@ -742,6 +771,55 @@ describe("Browser hit-test", () => {
     await actThin("Close add city");
     await expect.element(sheet).not.toBeInTheDocument();
     expect(worldButtons()).toEqual(["Rome options", "Paris options", "Tokyo options"]);
+
+    const cards = () => Array.from(retainedWorld.querySelectorAll("[data-alpha-clock-city]"));
+    const originalCards = cards();
+    const persisted = () => world.clock.world.map(({ id, order }) => [id, order]);
+    const originalOrder = [["city-54", 0], ["city-45", 1], ["city-118", 2]];
+    const paris = worldClock.getByRole("button", { name: "Paris options", exact: true });
+    const menu = page.getByRole("menu", { name: "Paris options", exact: true });
+    const moveUp = menu.getByRole("menuitem", { name: "Move up", exact: true });
+    await actThin("City options in position 2");
+    await expect.element(menu).toBeVisible();
+    await expect.element(moveUp).toBeVisible();
+    await expect.element(menu.getByRole("menuitem", { name: "Remove", exact: true })).toBeVisible();
+    const menuOffer = thinOffer();
+    expect(menuOffer).toMatchObject({ view: "clock", layer: "clock-city-options", controls: [
+      { role: "button", label: "Move up", id: expect.any(String) as unknown },
+      { role: "button", label: "Move down", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(menuOffer)).not.toMatch(/Rome|Paris|Tokyo|Remove/u);
+    const staleMove = menuOffer?.controls.find(({ label }) => label === "Move up")?.id ?? "";
+    expect(staleMove).not.toBe("");
+    const originalMenu = menu.element();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    await paris.click();
+    await expect.element(moveUp).toBeVisible();
+    expect(menu.element()).not.toBe(originalMenu);
+    expect(thinBridge()?.perform(staleMove)).toBe("refused");
+    expect([worldButtons(), persisted()]).toEqual([["Rome options", "Paris options", "Tokyo options"], originalOrder]);
+
+    await actThin("Move up");
+    await expect.element(menu).not.toBeInTheDocument();
+    expect(worldClock.element()).toBe(retainedWorld);
+    expect(worldButtons()).toEqual(["Paris options", "Rome options", "Tokyo options"]);
+    const reorderedCards = [originalCards[1], originalCards[0], originalCards[2]];
+    expect(cards().map((card, index) => card === reorderedCards[index])).toEqual([true, true, true]);
+    await expect.poll(persisted).toEqual([["city-45", 0], ["city-54", 1], ["city-118", 2]]);
+
+    await actThin("City options in position 1");
+    await expect.element(menu).toBeVisible();
+    await expect.element(moveUp).toHaveAttribute("aria-disabled", "true");
+    expect(thinOffer()).toMatchObject({ layer: "clock-city-options", controls: [
+      { role: "button", label: "Move down", id: expect.any(String) as unknown },
+    ] });
+    await actThin("Move down");
+    await expect.element(menu).not.toBeInTheDocument();
+    expect(worldClock.element()).toBe(retainedWorld);
+    expect(worldButtons()).toEqual(["Rome options", "Paris options", "Tokyo options"]);
+    expect(cards().map((card, index) => card === originalCards[index])).toEqual([true, true, true]);
+    await expect.poll(persisted).toEqual(originalOrder);
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

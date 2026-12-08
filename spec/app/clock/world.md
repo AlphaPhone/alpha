@@ -64,6 +64,14 @@ pure def removeCity(s: WorldClock, cityId: int): WorldClock =
 
 ### Moving a city places it immediately before or after another pinned city without changing the set of cities
 
+Ask Alpha can open the options of a fully visible pinned card. Standalone
+Clock names each opener **City options in position N** and describes the
+open menu without the city name. **Move up** and **Move down** are offered
+when the matching neighbor exists. A move expires when the menu visit or
+pinned order changes. Confirmation waits for the same World Clock to show
+the same city cards in the new order. The standalone menu leaves **Remove**
+to the owner.
+
 ```quint
 pure def placedCity(cities: List[int], cityId: int, onto: int, behind: bool): List[int] =
   cities.foldl(List(), (acc, c) => acc.concat(

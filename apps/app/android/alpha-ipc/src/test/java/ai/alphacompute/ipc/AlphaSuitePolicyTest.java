@@ -1103,6 +1103,68 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(clock, onlyResult.replace("Add city", "add city")));
     }
 
+    @Test public void admitsOnlyPinnedCityOptionsAndMovesOnTheSignedClock() {
+        var policy = AlphaSuitePolicy.defaults();
+        var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(clock.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String template = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":3,"controls":[%s]}
+            """;
+        String firstCity = """
+            {"role":"button","label":"City options in position 1","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}
+            """.strip();
+        String lastCity = firstCity.replace("position 1", "position 24")
+            .replace("c54c40df-7eb4-4cfe-ad11-6095294b63c2", "21d7c33a-9d67-4247-9ec7-b3ec42cad453");
+        String world = template.formatted("clock", "clock-world", "{\"role\":\"tab\",\"label\":\"World\"}," + firstCity + "," + lastCity);
+        var options = ThinNotesObservation.offer(clock, world);
+        assertNotNull(options);
+        assertEquals(List.of("World", "City options in position 1", "City options in position 24"),
+            options.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        String opener = template.formatted("clock", "clock-world", firstCity);
+        assertNull(ThinNotesObservation.offer(otherCarrier, opener));
+        assertNull(ThinNotesObservation.offer(files, template.formatted("files", "files-library", firstCity)));
+        assertNull(ThinNotesObservation.offer(clock, opener.replace("clock-world", "clock-city-options")));
+        assertNull(ThinNotesObservation.offer(clock, opener.replace("clock-world", "clock-stopwatch")));
+        assertNull(ThinNotesObservation.offer(clock, opener.replace("City options", "city options")));
+        for (String malformed : List.of("0", "01", "25", "1 Rome")) {
+            assertNull(ThinNotesObservation.offer(clock, opener.replace("position 1", "position " + malformed)));
+        }
+
+        String up = firstCity.replace("City options in position 1", "Move up");
+        String down = lastCity.replace("City options in position 24", "Move down");
+        String menuLayer = "clock-city-options";
+        String menu = template.formatted("clock", menuLayer, up + "," + down);
+        var moves = ThinNotesObservation.offer(clock, menu);
+        assertNotNull(moves);
+        assertEquals("City options", moves.publicTitle());
+        assertEquals(List.of("Move up", "Move down"), moves.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNotNull(ThinNotesObservation.offer(clock, template.formatted("clock", menuLayer, down)));
+        String emptyMenu = template.formatted("clock", menuLayer, "");
+        var description = ThinNotesObservation.offer(clock, emptyMenu);
+        assertNotNull(description);
+        assertEquals("City options", description.publicTitle());
+        assertTrue(description.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(otherCarrier, emptyMenu));
+        assertNull(ThinNotesObservation.offer(files, template.formatted("files", menuLayer, "")));
+        assertNull(ThinNotesObservation.offer(files, template.formatted("files", menuLayer, up)));
+        assertNotNull(ThinNotesObservation.offer(files, template.formatted("files", "files-library", up)));
+        assertNull(ThinNotesObservation.offer(clock, menu.replace(menuLayer, "clock-world")));
+        assertNull(ThinNotesObservation.offer(clock, menu.replace("Move up", "move up")));
+        assertNull(ThinNotesObservation.offer(clock, menu.replace("Move up", "Move down")));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted("clock", menuLayer, up + "," + down + "," + lastCity)));
+        assertNull(ThinNotesObservation.offer(clock, menu.replace("Move up", "Remove")));
+        assertNull(ThinNotesObservation.offer(clock, opener.replace("City options in position 1", "Remove")));
+        for (String encoded : List.of(opener, template.formatted("clock", menuLayer, up))) {
+            assertNull(ThinNotesObservation.offer(clock, encoded.replace("\"button\"", "\"field\"")));
+            assertNull(ThinNotesObservation.offer(clock, encoded.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
+            assertNull(ThinNotesObservation.offer(clock, encoded.replace("c54c40df-7eb4-4cfe-ad11-6095294b63c2", "Rome")));
+            for (String extra : List.of("\"value\":\"Rome\"", "\"consequence\":\"destructive\"", "\"disabled\":false", "\"city\":\"Rome\"")) {
+                assertNull(ThinNotesObservation.offer(clock, encoded.replace("\"id\":", extra + ",\"id\":")));
+            }
+        }
+    }
+
     @Test public void admitsOnlyTheFixedTimerActionsAlongsideClockNavigation() {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
