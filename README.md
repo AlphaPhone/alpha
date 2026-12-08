@@ -627,6 +627,12 @@ from **New alarm** let Ask Alpha press **Vibrate**. Core confirmed the
 press and the switch turned off in the same open draft. The owner used
 **Cancel** and the Alarms tab still showed **No alarms**.
 
+With signed Core from `5ce54d23f7` and Clock from `67c1e67701`, Ask Alpha
+pressed **Vibrate** in a saved alarm's open edit draft. Core reported
+**Done.** The same draft showed Vibrate off and retained its label. The
+owner canceled, reopened the alarm, and saw its saved Vibrate setting still
+on. The synthetic alarm was disabled for the test and removed afterward.
+
 With signed Core from `a606ac81de` and Browser from `fc99d6c0d2`, Ask Alpha
 opened Edit address on an existing blank tab, filled the Address field, and
 cleared it through the visible controls. It named the open panel and its
@@ -801,6 +807,14 @@ the app window. Android UI Automator provides cross-app instrumentation
 for device tests. Alpha's named actions use fresh Direct Actions offers.
 [Android Assist session](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#onHandleAssist(android.service.voice.VoiceInteractionSession.AssistState)) ·
 [Android UI Automator](https://developer.android.com/training/testing/other-components/ui-automator)
+
+Android requires owner consent for each MediaProjection capture session.
+Secure windows suppress screenshots. A captured frame supplies pixels.
+Custom controls need accessible names and actions for dependable presses
+and fills.
+[MediaProjection consent](https://developer.android.com/media/grow/media-projection#user-consent) ·
+[Secure windows](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE) ·
+[Custom view accessibility](https://developer.android.com/guide/topics/ui/accessibility/views/custom-views)
 
 On the optional AOSP Launcher3 Home, the foreground-action prototype uses
 Android's Assistant gesture. Open the workspace menu, ask Ask Alpha to press
