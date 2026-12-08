@@ -461,12 +461,28 @@ class NativeSuitePlanTest(unittest.TestCase):
                 self.assertIn("android.provider.Telephony.WAP_PUSH_DELIVER", manifest_text)
                 self.assertIn("android.intent.action.RESPOND_VIA_MESSAGE", manifest_text)
 
+        webview_rendering_host_allowlist = {
+            (
+                NATIVE_GRADLE_ROOT
+                / "alpha-apps"
+                / "browser"
+                / "src"
+                / "main"
+                / "java"
+                / "ai"
+                / "alphacompute"
+                / "nativeapp"
+                / "browser"
+                / "BrowserWebViewHost.kt"
+            ).resolve(),
+        }
         for kt_file in NATIVE_GRADLE_ROOT.rglob("*.kt"):
             normalized = kt_file.as_posix()
             if "/build/" in normalized or "/test/" in normalized:
                 continue
             src = kt_file.read_text()
-            self.assertNotIn("android.webkit.WebView", src, f"WebView import forbidden in {kt_file}")
+            if kt_file.resolve() not in webview_rendering_host_allowlist:
+                self.assertNotIn("android.webkit.WebView", src, f"WebView import forbidden in {kt_file}")
             self.assertNotIn("com.getcapacitor", src, f"Capacitor import forbidden in {kt_file}")
 
     def test_privapp_permissions_blueprint_partition_matches_privileged_modules(self):

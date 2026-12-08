@@ -42,6 +42,9 @@ include(
     ":alpha-apps:telegram",
     ":alpha-apps:slack",
     ":alpha-apps:signal",
+    ":alpha-apps:browser",
+    ":alpha-apps:maps",
+    ":alpha-apps:wallet",
 )
 
 // Phase 1 pure Android OS bridges & Settings APK (auto-included once Control v2 + Phase 1
