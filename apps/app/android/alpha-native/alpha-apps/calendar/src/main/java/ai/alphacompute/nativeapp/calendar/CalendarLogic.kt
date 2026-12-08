@@ -1,0 +1,959 @@
+package ai.alphacompute.nativeapp.calendar
+
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+enum class CalendarViewMode(val label: String) {
+    MONTH("Month"),
+    AGENDA("Agenda"),
+    DAY("Day"),
+}
+
+enum class CalendarSource(val label: String) {
+    DEVICE("Device"),
+    AGENT("Alpha Agent"),
+    GOOGLE_CLOUD("Google Cloud"),
+}
+
+enum class CalendarDataSource {
+    PERMISSION_REQUIRED,
+    READY,
+}
+
+data class CalendarAccount(
+    val id: String,
+    val displayName: String,
+    val accountName: String,
+    val source: CalendarSource,
+    val writable: Boolean,
+    val isPrimary: Boolean = false,
+)
+
+data class CalendarEvent(
+    val id: String,
+    val eventId: String,
+    val calendarId: String,
+    val calendarName: String,
+    val source: CalendarSource,
+    val title: String,
+    val description: String = "",
+    val location: String = "",
+    val startEpochMs: Long,
+    val endEpochMs: Long,
+    val isAllDay: Boolean = false,
+    val recurrenceRule: String? = null,
+    val editable: Boolean = true,
+) {
+    val numericEventId: Long?
+        get() = eventId.removePrefix("dev-").toLongOrNull()
+}
+
+data class CalendarPermissionsSnapshot(
+    val readCalendar: Boolean = false,
+    val writeCalendar: Boolean = false,
+)
+
+data class CalendarDraft(
+    val visit: Long,
+    val editingEvent: CalendarEvent? = null,
+    val title: String = "",
+    val location: String = "",
+    val description: String = "",
+    val startDate: LocalDate,
+    val startHour: Int = 9,
+    val startMinute: Int = 0,
+    val endDate: LocalDate,
+    val endHour: Int = 10,
+    val endMinute: Int = 0,
+    val isAllDay: Boolean = false,
+    val targetCalendarId: String? = null,
+    val targetSource: CalendarSource = CalendarSource.DEVICE,
+    val errorMessage: String? = null,
+) {
+    val isEditing: Boolean
+        get() = editingEvent != null
+
+    val canSave: Boolean
+        get() = title.trim().isNotEmpty()
+}
+
+enum class CalendarDraftField(val label: String) {
+    TITLE("Title"),
+    LOCATION("Location"),
+    NOTES("Notes"),
+}
+
+data class CalendarSyncStatus(
+    val agentConnected: Boolean = false,
+    val cloudConnected: Boolean = false,
+    val cloudAccountEmail: String? = null,
+    val isSyncing: Boolean = false,
+    val lastSyncedLabel: String? = null,
+)
+
+data class CalendarUiState(
+    val viewMode: CalendarViewMode = CalendarViewMode.MONTH,
+    val selectedDate: LocalDate = LocalDate.now(),
+    val visibleMonth: YearMonth = YearMonth.now(),
+    val calendars: List<CalendarAccount> = emptyList(),
+    val events: List<CalendarEvent> = emptyList(),
+    val selectedEventId: String? = null,
+    val draft: CalendarDraft? = null,
+    val pendingDeleteEventId: String? = null,
+    val permissions: CalendarPermissionsSnapshot = CalendarPermissionsSnapshot(),
+    val dataSource: CalendarDataSource = CalendarDataSource.PERMISSION_REQUIRED,
+    val syncStatus: CalendarSyncStatus = CalendarSyncStatus(),
+    val statusBanner: String? = null,
+) {
+    val selectedEvent: CalendarEvent?
+        get() = selectedEventId?.let { id -> events.firstOrNull { it.id == id } }
+
+    val pendingDeleteEvent: CalendarEvent?
+        get() = pendingDeleteEventId?.let { id -> events.firstOrNull { it.id == id } }
+
+    val writableCalendars: List<CalendarAccount>
+        get() = calendars.filter { it.writable }
+}
+
+interface DayWidgetBroadcaster {
+    fun notifyDayChanged()
+}
+
+object NoOpDayWidgetBroadcaster : DayWidgetBroadcaster {
+    override fun notifyDayChanged() = Unit
+}
+
+object CalendarDateMath {
+    private val monthTitleFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
+    private val dayHeaderFormatter = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US)
+    private val shortDateFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
+    private val timeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+
+    fun monthTitle(month: YearMonth): String = month.format(monthTitleFormatter)
+
+    fun dayHeader(date: LocalDate, today: LocalDate): String {
+        val formatted = date.format(dayHeaderFormatter)
+        return when (date) {
+            today -> "Today - $formatted"
+            today.plusDays(1) -> "Tomorrow - $formatted"
+            today.minusDays(1) -> "Yesterday - $formatted"
+            else -> formatted
+        }
+    }
+
+    fun shortDate(date: LocalDate): String = date.format(shortDateFormatter)
+
+    fun formatTime(epochMs: Long, zone: ZoneId): String {
+        return Instant.ofEpochMilli(epochMs).atZone(zone).toLocalTime().format(timeFormatter)
+    }
+
+    fun formatHourMinute(hour: Int, minute: Int): String {
+        val safeHour = hour.coerceIn(0, 23)
+        val safeMinute = minute.coerceIn(0, 59)
+        return LocalTime.of(safeHour, safeMinute).format(timeFormatter)
+    }
+
+    fun formatEventTimeRange(event: CalendarEvent, zone: ZoneId): String {
+        if (event.isAllDay) return "All day"
+        val start = formatTime(event.startEpochMs, zone)
+        val end = formatTime(event.endEpochMs, zone)
+        return "$start - $end"
+    }
+
+    fun buildMonthGrid(month: YearMonth): List<LocalDate> {
+        val firstOfMonth = month.atDay(1)
+        val leadingDays = firstOfMonth.dayOfWeek.value % 7
+        val gridStart = firstOfMonth.minusDays(leadingDays.toLong())
+        return (0 until 42).map { offset -> gridStart.plusDays(offset.toLong()) }
+    }
+
+    fun queryWindowForMonth(month: YearMonth, zone: ZoneId): Pair<Long, Long> {
+        val start = month.minusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = month.plusMonths(2).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        return start to end
+    }
+
+    fun eventOccursOnDate(event: CalendarEvent, date: LocalDate, zone: ZoneId): Boolean {
+        return if (event.isAllDay) {
+            val startDate = Instant.ofEpochMilli(event.startEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
+            val rawEndDate = Instant.ofEpochMilli(event.endEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
+            val exclusiveEnd = if (rawEndDate.isAfter(startDate)) rawEndDate else startDate.plusDays(1)
+            !date.isBefore(startDate) && date.isBefore(exclusiveEnd)
+        } else {
+            val dayStart = date.atStartOfDay(zone).toInstant().toEpochMilli()
+            val dayEnd = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val effectiveEnd = maxOf(event.endEpochMs, event.startEpochMs + 1L)
+            event.startEpochMs < dayEnd && effectiveEnd > dayStart
+        }
+    }
+
+    fun eventsOnDate(events: List<CalendarEvent>, date: LocalDate, zone: ZoneId): List<CalendarEvent> {
+        return events
+            .filter { eventOccursOnDate(it, date, zone) }
+            .sortedWith(
+                compareByDescending<CalendarEvent> { it.isAllDay }
+                    .thenBy { it.startEpochMs }
+                    .thenBy { it.title.lowercase(Locale.ROOT) },
+            )
+    }
+
+    fun datesWithEventsInMonth(
+        events: List<CalendarEvent>,
+        month: YearMonth,
+        zone: ZoneId,
+    ): Set<LocalDate> {
+        val result = HashSet<LocalDate>()
+        val days = buildMonthGrid(month)
+        for (day in days) {
+            if (events.any { eventOccursOnDate(it, day, zone) }) {
+                result += day
+            }
+        }
+        return result
+    }
+
+    fun groupAgendaEvents(
+        events: List<CalendarEvent>,
+        startDate: LocalDate,
+        dayCount: Int,
+        zone: ZoneId,
+    ): List<Pair<LocalDate, List<CalendarEvent>>> {
+        val result = mutableListOf<Pair<LocalDate, List<CalendarEvent>>>()
+        for (offset in 0 until dayCount) {
+            val date = startDate.plusDays(offset.toLong())
+            val matching = eventsOnDate(events, date, zone)
+            if (matching.isNotEmpty()) {
+                result += date to matching
+            }
+        }
+        return result
+    }
+
+    fun computeDraftEpochRange(draft: CalendarDraft, zone: ZoneId): Pair<Long, Long> {
+        if (draft.isAllDay) {
+            val startUtc = draft.startDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            val endDay = if (draft.endDate.isBefore(draft.startDate)) draft.startDate else draft.endDate
+            val endUtc = endDay.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            return startUtc to endUtc
+        }
+        val startDt = LocalDateTime.of(
+            draft.startDate,
+            LocalTime.of(draft.startHour.coerceIn(0, 23), draft.startMinute.coerceIn(0, 59)),
+        )
+        val rawEndDt = LocalDateTime.of(
+            draft.endDate,
+            LocalTime.of(draft.endHour.coerceIn(0, 23), draft.endMinute.coerceIn(0, 59)),
+        )
+        val startMs = startDt.atZone(zone).toInstant().toEpochMilli()
+        val rawEndMs = rawEndDt.atZone(zone).toInstant().toEpochMilli()
+        val endMs = if (rawEndMs > startMs) rawEndMs else startMs + 3_600_000L
+        return startMs to endMs
+    }
+
+    fun mergeEvents(
+        deviceEvents: List<CalendarEvent>,
+        remoteEvents: List<CalendarEvent>,
+    ): List<CalendarEvent> {
+        val merged = LinkedHashMap<String, CalendarEvent>()
+        val signatures = HashSet<String>()
+        for (ev in deviceEvents) {
+            merged[ev.id] = ev
+            signatures += dedupeSignature(ev)
+        }
+        for (ev in remoteEvents) {
+            val sig = dedupeSignature(ev)
+            if (!merged.containsKey(ev.id) && !signatures.contains(sig)) {
+                merged[ev.id] = ev
+                signatures += sig
+            }
+        }
+        return merged.values.sortedWith(
+            compareBy<CalendarEvent> { it.startEpochMs }
+                .thenByDescending { it.isAllDay }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
+    }
+
+    private fun dedupeSignature(event: CalendarEvent): String {
+        val startBucket = event.startEpochMs / 60_000L
+        return "${event.title.trim().lowercase(Locale.ROOT)}|$startBucket|${event.isAllDay}"
+    }
+}
+
+data class ParsedCalendarIntent(
+    val mode: Mode,
+    val epochMs: Long? = null,
+    val title: String = "",
+    val location: String = "",
+    val description: String = "",
+    val endEpochMs: Long? = null,
+    val isAllDay: Boolean = false,
+) {
+    enum class Mode {
+        VIEW_DATE,
+        INSERT_EVENT,
+    }
+}
+
+object CalendarIntentParser {
+    const val ACTION_VIEW = "android.intent.action.VIEW"
+    const val ACTION_INSERT = "android.intent.action.INSERT"
+
+    fun parse(
+        action: String?,
+        dataUri: String?,
+        beginTimeExtra: Long?,
+        endTimeExtra: Long?,
+        titleExtra: String?,
+        locationExtra: String?,
+        descriptionExtra: String?,
+        allDayExtra: Boolean,
+    ): ParsedCalendarIntent? {
+        return when (action) {
+            ACTION_INSERT -> ParsedCalendarIntent(
+                mode = ParsedCalendarIntent.Mode.INSERT_EVENT,
+                epochMs = beginTimeExtra?.takeIf { it > 0L },
+                endEpochMs = endTimeExtra?.takeIf { it > 0L },
+                title = titleExtra?.trim().orEmpty(),
+                location = locationExtra?.trim().orEmpty(),
+                description = descriptionExtra?.trim().orEmpty(),
+                isAllDay = allDayExtra,
+            )
+            ACTION_VIEW -> {
+                val fromUri = extractEpochFromUri(dataUri)
+                val targetMs = fromUri ?: beginTimeExtra?.takeIf { it > 0L }
+                if (targetMs != null) {
+                    ParsedCalendarIntent(
+                        mode = ParsedCalendarIntent.Mode.VIEW_DATE,
+                        epochMs = targetMs,
+                    )
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+    }
+
+    fun extractEpochFromUri(rawUri: String?): Long? {
+        val cleaned = rawUri?.trim().orEmpty()
+        if (cleaned.isEmpty()) return null
+        val segments = cleaned.substringBefore('?').substringBefore('#').split('/').filter { it.isNotEmpty() }
+        val last = segments.lastOrNull() ?: return null
+        return last.toLongOrNull()?.takeIf { it > 0L }
+    }
+}
+
+class CalendarStore(
+    private val systemProvider: CalendarSystemProvider = NoOpCalendarSystemProvider(),
+    private val remoteSyncClient: CalendarRemoteSyncClient = NoOpCalendarRemoteSyncClient,
+    private val widgetBroadcaster: DayWidgetBroadcaster = NoOpDayWidgetBroadcaster,
+    private val zoneProvider: () -> ZoneId = { ZoneId.systemDefault() },
+    private val todayProvider: () -> LocalDate = { LocalDate.now(zoneProvider()) },
+) {
+    private val initialDate = todayProvider()
+    private val _uiState = MutableStateFlow(
+        CalendarUiState(
+            selectedDate = initialDate,
+            visibleMonth = YearMonth.from(initialDate),
+        ),
+    )
+    val uiState: StateFlow<CalendarUiState> = _uiState.asStateFlow()
+
+    private var deviceEventsCache: List<CalendarEvent> = emptyList()
+    private var remoteEventsCache: List<CalendarEvent> = emptyList()
+    private var deviceCalendarsCache: List<CalendarAccount> = emptyList()
+    private var remoteCalendarsCache: List<CalendarAccount> = emptyList()
+    private var nextDraftVisit = 1L
+    private var nextLocalEventId = 1
+
+    fun refreshLocalCalendar() {
+        val zone = zoneProvider()
+        val perms = systemProvider.permissionsSnapshot()
+        if (!perms.readCalendar) {
+            _uiState.update { state ->
+                state.copy(
+                    permissions = perms,
+                    dataSource = if (remoteEventsCache.isNotEmpty()) CalendarDataSource.READY else CalendarDataSource.PERMISSION_REQUIRED,
+                    calendars = remoteCalendarsCache,
+                    events = remoteEventsCache,
+                )
+            }
+            return
+        }
+        val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
+        deviceCalendarsCache = systemProvider.readCalendars().orEmpty()
+        deviceEventsCache = systemProvider.readEvents(windowStart, windowEnd).orEmpty()
+        val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
+        val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
+        _uiState.update { state ->
+            val keepSelected = state.selectedEventId?.takeIf { id -> combinedEvents.any { it.id == id } }
+            state.copy(
+                permissions = perms,
+                dataSource = CalendarDataSource.READY,
+                calendars = combinedCalendars,
+                events = combinedEvents,
+                selectedEventId = keepSelected,
+            )
+        }
+    }
+
+    suspend fun syncRemoteSources() {
+        val zone = zoneProvider()
+        val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
+        _uiState.update { it.copy(syncStatus = it.syncStatus.copy(isSyncing = true)) }
+        val result = runCatching {
+            remoteSyncClient.fetchRemoteSnapshot(windowStart, windowEnd, zone)
+        }.getOrNull()
+        if (result == null) {
+            _uiState.update { it.copy(syncStatus = it.syncStatus.copy(isSyncing = false)) }
+            return
+        }
+        remoteCalendarsCache = result.calendars
+        remoteEventsCache = result.events
+        val combinedCalendars = deviceCalendarsCache + remoteCalendarsCache
+        val combinedEvents = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
+        val perms = systemProvider.permissionsSnapshot()
+        _uiState.update { state ->
+            val keepSelected = state.selectedEventId?.takeIf { id -> combinedEvents.any { it.id == id } }
+            state.copy(
+                calendars = combinedCalendars,
+                events = combinedEvents,
+                selectedEventId = keepSelected,
+                dataSource = if (perms.readCalendar || combinedEvents.isNotEmpty() || result.agentConnected || result.cloudConnected) {
+                    CalendarDataSource.READY
+                } else {
+                    CalendarDataSource.PERMISSION_REQUIRED
+                },
+                syncStatus = CalendarSyncStatus(
+                    agentConnected = result.agentConnected,
+                    cloudConnected = result.cloudConnected,
+                    cloudAccountEmail = result.cloudAccountEmail,
+                    isSyncing = false,
+                    lastSyncedLabel = when {
+                        result.agentConnected && result.cloudConnected -> "Device + Agent + Google synced"
+                        result.agentConnected -> "Device + Alpha Agent synced"
+                        result.cloudConnected -> "Device + Google Cloud synced"
+                        else -> "On-device Calendar"
+                    },
+                ),
+            )
+        }
+    }
+
+    fun selectViewMode(mode: CalendarViewMode) {
+        _uiState.update { it.copy(viewMode = mode, statusBanner = null) }
+    }
+
+    fun selectDate(date: LocalDate) {
+        val targetMonth = YearMonth.from(date)
+        val monthChanged = targetMonth != _uiState.value.visibleMonth
+        _uiState.update {
+            it.copy(
+                selectedDate = date,
+                visibleMonth = targetMonth,
+                statusBanner = null,
+            )
+        }
+        if (monthChanged) {
+            refreshLocalCalendar()
+        }
+    }
+
+    fun jumpToToday() {
+        selectDate(todayProvider())
+    }
+
+    fun navigatePeriod(delta: Int) {
+        val current = _uiState.value
+        val nextDate = when (current.viewMode) {
+            CalendarViewMode.MONTH -> current.selectedDate.plusMonths(delta.toLong())
+            CalendarViewMode.AGENDA -> current.selectedDate.plusWeeks(delta.toLong())
+            CalendarViewMode.DAY -> current.selectedDate.plusDays(delta.toLong())
+        }
+        selectDate(nextDate)
+    }
+
+    fun openEvent(eventId: String): Boolean {
+        if (_uiState.value.events.none { it.id == eventId }) return false
+        _uiState.update {
+            it.copy(
+                selectedEventId = eventId,
+                draft = null,
+                pendingDeleteEventId = null,
+            )
+        }
+        return true
+    }
+
+    fun closeEventDetail() {
+        _uiState.update { it.copy(selectedEventId = null, pendingDeleteEventId = null) }
+    }
+
+    fun openNewEventDraft(
+        date: LocalDate = _uiState.value.selectedDate,
+        startHour: Int = 9,
+        startMinute: Int = 0,
+        endDate: LocalDate = date,
+        endHour: Int = (startHour + 1).coerceAtMost(23),
+        endMinute: Int = startMinute,
+        prefillTitle: String = "",
+        prefillLocation: String = "",
+        prefillDescription: String = "",
+        isAllDay: Boolean = false,
+    ): Long {
+        val visit = nextDraftVisit++
+        val preferredCal = _uiState.value.writableCalendars.firstOrNull { it.isPrimary }
+            ?: _uiState.value.writableCalendars.firstOrNull()
+        _uiState.update {
+            it.copy(
+                draft = CalendarDraft(
+                    visit = visit,
+                    title = prefillTitle,
+                    location = prefillLocation,
+                    description = prefillDescription,
+                    startDate = date,
+                    startHour = startHour.coerceIn(0, 23),
+                    startMinute = startMinute.coerceIn(0, 59),
+                    endDate = if (endDate.isBefore(date)) date else endDate,
+                    endHour = endHour.coerceIn(0, 23),
+                    endMinute = endMinute.coerceIn(0, 59),
+                    isAllDay = isAllDay,
+                    targetCalendarId = preferredCal?.id,
+                    targetSource = preferredCal?.source ?: CalendarSource.DEVICE,
+                ),
+                pendingDeleteEventId = null,
+                statusBanner = null,
+            )
+        }
+        return visit
+    }
+
+    fun openEditEventDraft(eventId: String): Long? {
+        val event = _uiState.value.events.firstOrNull { it.id == eventId } ?: return null
+        val zone = zoneProvider()
+        val visit = nextDraftVisit++
+        val startDate: LocalDate
+        val endDate: LocalDate
+        val startHour: Int
+        val startMinute: Int
+        val endHour: Int
+        val endMinute: Int
+        if (event.isAllDay) {
+            startDate = Instant.ofEpochMilli(event.startEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
+            val exclusiveEnd = Instant.ofEpochMilli(event.endEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
+            endDate = if (exclusiveEnd.isAfter(startDate)) exclusiveEnd.minusDays(1) else startDate
+            startHour = 9
+            startMinute = 0
+            endHour = 10
+            endMinute = 0
+        } else {
+            val s = Instant.ofEpochMilli(event.startEpochMs).atZone(zone)
+            val e = Instant.ofEpochMilli(event.endEpochMs).atZone(zone)
+            startDate = s.toLocalDate()
+            endDate = e.toLocalDate()
+            startHour = s.hour
+            startMinute = s.minute
+            endHour = e.hour
+            endMinute = e.minute
+        }
+        _uiState.update {
+            it.copy(
+                draft = CalendarDraft(
+                    visit = visit,
+                    editingEvent = event,
+                    title = event.title,
+                    location = event.location,
+                    description = event.description,
+                    startDate = startDate,
+                    startHour = startHour,
+                    startMinute = startMinute,
+                    endDate = endDate,
+                    endHour = endHour,
+                    endMinute = endMinute,
+                    isAllDay = event.isAllDay,
+                    targetCalendarId = event.calendarId,
+                    targetSource = event.source,
+                ),
+                pendingDeleteEventId = null,
+                statusBanner = null,
+            )
+        }
+        return visit
+    }
+
+    fun updateDraftField(visit: Long, field: CalendarDraftField, value: String): Boolean {
+        val current = _uiState.value.draft ?: return false
+        if (current.visit != visit) return false
+        val updated = when (field) {
+            CalendarDraftField.TITLE -> current.copy(title = value, errorMessage = null)
+            CalendarDraftField.LOCATION -> current.copy(location = value, errorMessage = null)
+            CalendarDraftField.NOTES -> current.copy(description = value, errorMessage = null)
+        }
+        _uiState.update { it.copy(draft = updated) }
+        return true
+    }
+
+    fun setDraftAllDay(visit: Long, allDay: Boolean): Boolean {
+        val current = _uiState.value.draft ?: return false
+        if (current.visit != visit) return false
+        _uiState.update { it.copy(draft = current.copy(isAllDay = allDay)) }
+        return true
+    }
+
+    fun shiftDraftStartDate(visit: Long, deltaDays: Long): Boolean {
+        val current = _uiState.value.draft ?: return false
+        if (current.visit != visit) return false
+        val newStart = current.startDate.plusDays(deltaDays)
+        val newEnd = current.endDate.plusDays(deltaDays)
+        _uiState.update { it.copy(draft = current.copy(startDate = newStart, endDate = newEnd)) }
+        return true
+    }
+
+    fun adjustDraftStartTime(visit: Long, deltaMinutes: Int): Boolean {
+        val current = _uiState.value.draft ?: return false
+        if (current.visit != visit) return false
+        val startTotal = (current.startHour * 60 + current.startMinute + deltaMinutes).mod(1440)
+        val duration = ((current.endHour * 60 + current.endMinute) - (current.startHour * 60 + current.startMinute))
+            .let { if (it in 15..720) it else 60 }
+        val endTotal = (startTotal + duration).coerceAtMost(23 * 60 + 45)
+        _uiState.update {
+            it.copy(
+                draft = current.copy(
+                    startHour = startTotal / 60,
+                    startMinute = startTotal % 60,
+                    endHour = endTotal / 60,
+                    endMinute = endTotal % 60,
+                ),
+            )
+        }
+        return true
+    }
+
+    fun adjustDraftDuration(visit: Long, deltaMinutes: Int): Boolean {
+        val current = _uiState.value.draft ?: return false
+        if (current.visit != visit) return false
+        val startTotal = current.startHour * 60 + current.startMinute
+        val currentEnd = current.endHour * 60 + current.endMinute
+        val nextEnd = (currentEnd + deltaMinutes).coerceIn(startTotal + 15, 23 * 60 + 45)
+        _uiState.update {
+            it.copy(
+                draft = current.copy(
+                    endHour = nextEnd / 60,
+                    endMinute = nextEnd % 60,
+                ),
+            )
+        }
+        return true
+    }
+
+    fun selectDraftCalendar(visit: Long, calendar: CalendarAccount): Boolean {
+        val current = _uiState.value.draft ?: return false
+        if (current.visit != visit || !calendar.writable) return false
+        _uiState.update {
+            it.copy(
+                draft = current.copy(
+                    targetCalendarId = calendar.id,
+                    targetSource = calendar.source,
+                ),
+            )
+        }
+        return true
+    }
+
+    fun closeDraft(visit: Long? = null): Boolean {
+        val current = _uiState.value.draft ?: return false
+        if (visit != null && current.visit != visit) return false
+        _uiState.update { it.copy(draft = null) }
+        return true
+    }
+
+    suspend fun saveDraft(visit: Long): CalendarEvent? {
+        val current = _uiState.value.draft ?: return null
+        if (current.visit != visit) return null
+        if (!current.canSave) {
+            _uiState.update {
+                it.copy(draft = current.copy(errorMessage = "Enter an event title."))
+            }
+            return null
+        }
+
+        val zone = zoneProvider()
+        val (startMs, endMs) = CalendarDateMath.computeDraftEpochRange(current, zone)
+        val editing = current.editingEvent
+        val selectedAccount = _uiState.value.calendars.firstOrNull { it.id == current.targetCalendarId }
+        val calId = current.targetCalendarId ?: selectedAccount?.id ?: "local-primary"
+        val calName = selectedAccount?.displayName ?: editing?.calendarName ?: "Device Calendar"
+
+        val candidate = CalendarEvent(
+            id = editing?.id ?: "local-ev-${nextLocalEventId++}",
+            eventId = editing?.eventId ?: "local-${nextLocalEventId}",
+            calendarId = calId,
+            calendarName = calName,
+            source = current.targetSource,
+            title = current.title.trim(),
+            description = current.description.trim(),
+            location = current.location.trim(),
+            startEpochMs = startMs,
+            endEpochMs = endMs,
+            isAllDay = current.isAllDay,
+            recurrenceRule = editing?.recurrenceRule,
+            editable = true,
+        )
+
+        var persistedEvent: CalendarEvent? = null
+        if (current.targetSource == CalendarSource.AGENT) {
+            val remoteSaved = if (editing != null) {
+                remoteSyncClient.updateAgentEvent(candidate, zone)
+            } else {
+                remoteSyncClient.createAgentEvent(candidate, zone)
+            }
+            if (remoteSaved != null) {
+                persistedEvent = remoteSaved
+                remoteEventsCache = if (editing != null) {
+                    remoteEventsCache.map { if (it.id == editing.id) remoteSaved else it }
+                } else {
+                    remoteEventsCache + remoteSaved
+                }
+            }
+        } else if (systemProvider.permissionsSnapshot().writeCalendar) {
+            if (editing != null) {
+                if (systemProvider.updateEvent(candidate, zone)) {
+                    persistedEvent = candidate
+                }
+            } else {
+                val createdId = systemProvider.insertEvent(candidate, zone)
+                if (createdId != null) {
+                    persistedEvent = candidate.copy(id = "dev-$createdId", eventId = createdId)
+                }
+            }
+        }
+
+        val finalEvent = persistedEvent ?: candidate
+        if (current.targetSource == CalendarSource.DEVICE) {
+            val perms = systemProvider.permissionsSnapshot()
+            if (perms.readCalendar && persistedEvent != null) {
+                val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
+                deviceEventsCache = systemProvider.readEvents(windowStart, windowEnd)
+                    ?.takeIf { list -> list.any { it.id == finalEvent.id || it.title == finalEvent.title } }
+                    ?: replaceOrAppend(deviceEventsCache, editing?.id, finalEvent)
+            } else {
+                deviceEventsCache = replaceOrAppend(deviceEventsCache, editing?.id, finalEvent)
+            }
+        } else if (persistedEvent == null) {
+            remoteEventsCache = replaceOrAppend(remoteEventsCache, editing?.id, finalEvent)
+        }
+
+        val merged = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
+        _uiState.update { state ->
+            state.copy(
+                events = merged,
+                selectedDate = current.startDate,
+                visibleMonth = YearMonth.from(current.startDate),
+                selectedEventId = finalEvent.id,
+                draft = null,
+                dataSource = CalendarDataSource.READY,
+                statusBanner = if (editing != null) "Event updated" else "Event created",
+            )
+        }
+        widgetBroadcaster.notifyDayChanged()
+        return finalEvent
+    }
+
+    fun requestDeleteEvent(eventId: String): Boolean {
+        if (_uiState.value.events.none { it.id == eventId }) return false
+        _uiState.update { it.copy(pendingDeleteEventId = eventId) }
+        return true
+    }
+
+    fun cancelDeleteEvent() {
+        _uiState.update { it.copy(pendingDeleteEventId = null) }
+    }
+
+    suspend fun confirmDeleteEvent(eventId: String): Boolean {
+        val target = _uiState.value.events.firstOrNull { it.id == eventId } ?: return false
+        when (target.source) {
+            CalendarSource.AGENT -> {
+                remoteSyncClient.deleteAgentEvent(target.eventId)
+                remoteEventsCache = remoteEventsCache.filterNot { it.id == eventId }
+            }
+            CalendarSource.GOOGLE_CLOUD -> {
+                remoteEventsCache = remoteEventsCache.filterNot { it.id == eventId }
+            }
+            CalendarSource.DEVICE -> {
+                if (systemProvider.permissionsSnapshot().writeCalendar) {
+                    systemProvider.deleteEvent(target.eventId)
+                }
+                deviceEventsCache = deviceEventsCache.filterNot { it.id == eventId }
+            }
+        }
+        val merged = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
+        _uiState.update { state ->
+            state.copy(
+                events = merged,
+                selectedEventId = if (state.selectedEventId == eventId) null else state.selectedEventId,
+                pendingDeleteEventId = null,
+                statusBanner = "Deleted ${target.title}",
+            )
+        }
+        widgetBroadcaster.notifyDayChanged()
+        return true
+    }
+
+    fun clearStatusBanner() {
+        _uiState.update { it.copy(statusBanner = null) }
+    }
+
+    private fun replaceOrAppend(
+        list: List<CalendarEvent>,
+        replaceId: String?,
+        item: CalendarEvent,
+    ): List<CalendarEvent> {
+        return if (replaceId != null) {
+            list.map { if (it.id == replaceId) item else it }
+        } else {
+            list + item
+        }
+    }
+}
+
+object CalendarContextBuilder {
+    fun fromState(state: CalendarUiState, zone: ZoneId = ZoneId.systemDefault()): ForegroundContextSnapshot {
+        val draft = state.draft
+        val selected = state.selectedEvent
+        val dayEvents = CalendarDateMath.eventsOnDate(state.events, state.selectedDate, zone)
+        return when {
+            draft != null -> ForegroundContextSnapshot(
+                view = "calendar",
+                route = if (draft.isEditing) "alpha://calendar/edit" else "alpha://calendar/new",
+                screen = if (draft.isEditing) "edit_event" else "new_event",
+                focusedEntityId = draft.editingEvent?.id,
+                summary = if (draft.isEditing) "Editing calendar event" else "Creating calendar event on ${draft.startDate}",
+                sensitive = false,
+                metadata = mapOf(
+                    "date" to draft.startDate.toString(),
+                    "allDay" to draft.isAllDay.toString(),
+                ),
+            )
+            selected != null -> ForegroundContextSnapshot(
+                view = "calendar",
+                route = "alpha://calendar/event/${selected.id}",
+                screen = "event_detail",
+                focusedEntityId = selected.id,
+                summary = "${selected.title} (${CalendarDateMath.formatEventTimeRange(selected, zone)})",
+                sensitive = false,
+                metadata = mapOf(
+                    "source" to selected.source.name.lowercase(Locale.ROOT),
+                    "allDay" to selected.isAllDay.toString(),
+                    "date" to state.selectedDate.toString(),
+                ),
+            )
+            else -> ForegroundContextSnapshot(
+                view = "calendar",
+                route = "alpha://calendar/${state.viewMode.name.lowercase(Locale.ROOT)}?date=${state.selectedDate}",
+                screen = state.viewMode.name.lowercase(Locale.ROOT),
+                summary = "${state.selectedDate}: ${dayEvents.size} event(s)",
+                sensitive = false,
+                metadata = mapOf(
+                    "viewMode" to state.viewMode.name.lowercase(Locale.ROOT),
+                    "selectedDate" to state.selectedDate.toString(),
+                    "dayEventCount" to dayEvents.size.toString(),
+                    "agentSynced" to state.syncStatus.agentConnected.toString(),
+                    "cloudSynced" to state.syncStatus.cloudConnected.toString(),
+                ),
+            )
+        }
+    }
+}
+
+object CalendarAgentOpenHandler {
+    fun apply(
+        store: CalendarStore,
+        verified: VerifiedAgentOpen,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "calendar")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val segment = target.firstSegment()?.lowercase(Locale.ROOT)
+        val parsedDate = target.queryOrPayload("date")?.let { raw ->
+            runCatching { LocalDate.parse(raw) }.getOrNull()
+        }
+        val handled = when (segment) {
+            null, "", "month" -> {
+                store.closeEventDetail()
+                store.closeDraft()
+                store.selectViewMode(CalendarViewMode.MONTH)
+                parsedDate?.let(store::selectDate)
+                true
+            }
+            "agenda" -> {
+                store.closeEventDetail()
+                store.closeDraft()
+                store.selectViewMode(CalendarViewMode.AGENDA)
+                parsedDate?.let(store::selectDate)
+                true
+            }
+            "day", "today" -> {
+                store.closeEventDetail()
+                store.closeDraft()
+                store.selectViewMode(CalendarViewMode.DAY)
+                if (segment == "today") {
+                    store.jumpToToday()
+                } else {
+                    parsedDate?.let(store::selectDate)
+                }
+                true
+            }
+            "new", "create" -> {
+                val startMs = target.queryOrPayload("startMs", "begin")?.toLongOrNull()
+                val endMs = target.queryOrPayload("endMs", "end")?.toLongOrNull()
+                val startZoned = startMs?.let { Instant.ofEpochMilli(it).atZone(zone) }
+                val endZoned = endMs?.let { Instant.ofEpochMilli(it).atZone(zone) }
+                val date = parsedDate ?: startZoned?.toLocalDate() ?: store.uiState.value.selectedDate
+                store.openNewEventDraft(
+                    date = date,
+                    startHour = startZoned?.hour ?: 9,
+                    startMinute = startZoned?.minute ?: 0,
+                    endDate = endZoned?.toLocalDate() ?: date,
+                    endHour = endZoned?.hour ?: ((startZoned?.hour ?: 9) + 1).coerceAtMost(23),
+                    endMinute = endZoned?.minute ?: (startZoned?.minute ?: 0),
+                    prefillTitle = target.queryOrPayload("title").orEmpty(),
+                    prefillLocation = target.queryOrPayload("location", "place").orEmpty(),
+                    prefillDescription = target.queryOrPayload("description", "notes").orEmpty(),
+                )
+                true
+            }
+            "event", "view" -> {
+                val id = target.secondSegment() ?: target.queryOrPayload("id", "eventId")
+                if (id != null) store.openEvent(id) else false
+            }
+            else -> false
+        }
+        if (handled) {
+            val resultJson = """{"view":"calendar","route":"${BinderJsonCodec.escape(verified.uri)}"}"""
+            verified.reply(true, resultJson, null)
+        } else {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+        }
+        return handled
+    }
+}

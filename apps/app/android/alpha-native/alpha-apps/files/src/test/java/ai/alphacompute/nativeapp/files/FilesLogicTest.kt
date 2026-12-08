@@ -1,0 +1,300 @@
+package ai.alphacompute.nativeapp.files
+
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FilesLogicTest {
+    private val sampleEntries = listOf(
+        FileEntry(
+            id = "dir:docs",
+            name = "Projects",
+            path = "/storage/emulated/0/Documents/Projects",
+            uriString = null,
+            isDirectory = true,
+            sizeBytes = 0L,
+            lastModifiedMs = 1_796_600_000_000L,
+            mimeType = "inode/directory",
+            childCount = 4,
+        ),
+        FileEntry(
+            id = "file:spec",
+            name = "architecture.pdf",
+            path = "/storage/emulated/0/Documents/architecture.pdf",
+            uriString = null,
+            isDirectory = false,
+            sizeBytes = 1_500_000L,
+            lastModifiedMs = 1_796_640_000_000L,
+            mimeType = "application/pdf",
+        ),
+        FileEntry(
+            id = "file:notes",
+            name = "readme.md",
+            path = "/storage/emulated/0/Documents/readme.md",
+            uriString = null,
+            isDirectory = false,
+            sizeBytes = 4_200L,
+            lastModifiedMs = 1_796_620_000_000L,
+            mimeType = "text/plain",
+        ),
+        FileEntry(
+            id = "file:photo",
+            name = "diagram.png",
+            path = "/storage/emulated/0/Documents/diagram.png",
+            uriString = null,
+            isDirectory = false,
+            sizeBytes = 640_000L,
+            lastModifiedMs = 1_796_630_000_000L,
+            mimeType = "image/png",
+        ),
+    )
+
+    @Test
+    fun sortKeepsDirectoriesFirstAndReversesOnRepeatSelection() {
+        val store = FilesStore()
+        store.replaceEntries(sampleEntries)
+
+        assertEquals("Projects", store.uiState.value.visibleEntries.first().name)
+        assertEquals("architecture.pdf", store.uiState.value.visibleEntries[1].name)
+
+        store.selectSort(FileSortField.NAME)
+        assertEquals(SortDirection.ASC, store.uiState.value.sortDirection)
+        assertEquals("Projects", store.uiState.value.visibleEntries.first().name)
+        assertEquals("architecture.pdf", store.uiState.value.visibleEntries[1].name)
+        assertEquals("diagram.png", store.uiState.value.visibleEntries[2].name)
+        assertEquals("readme.md", store.uiState.value.visibleEntries[3].name)
+
+        store.selectSort(FileSortField.NAME)
+        assertEquals(SortDirection.DESC, store.uiState.value.sortDirection)
+        assertEquals("Projects", store.uiState.value.visibleEntries.first().name)
+        assertEquals("readme.md", store.uiState.value.visibleEntries[1].name)
+
+        store.selectSort(FileSortField.SIZE)
+        assertEquals("architecture.pdf", store.uiState.value.visibleEntries[1].name)
+    }
+
+    @Test
+    fun breadcrumbsAndParentNavigationHandleNestedDirectories() {
+        val store = FilesStore()
+        store.setRootPath("/storage/emulated/0")
+        store.navigateToDirectory("/storage/emulated/0/Documents/Alpha/Specs")
+
+        assertTrue(store.uiState.value.canNavigateUp)
+        val crumbs = store.uiState.value.breadcrumbs
+        assertEquals(4, crumbs.size)
+        assertEquals("Internal storage", crumbs[0].label)
+        assertEquals("Documents", crumbs[1].label)
+        assertEquals("Alpha", crumbs[2].label)
+        assertEquals("Specs", crumbs[3].label)
+
+        assertTrue(store.navigateUp())
+        assertEquals("/storage/emulated/0/Documents/Alpha", store.uiState.value.currentDirectoryPath)
+        assertTrue(store.navigateUp())
+        assertEquals("/storage/emulated/0/Documents", store.uiState.value.currentDirectoryPath)
+        assertTrue(store.navigateUp())
+        assertEquals("/storage/emulated/0", store.uiState.value.currentDirectoryPath)
+        assertFalse(store.uiState.value.canNavigateUp)
+        assertFalse(store.navigateUp())
+    }
+
+    @Test
+    fun fileClassificationMimeInferenceAndValidationAreStrict() {
+        assertEquals(FileKind.PDF, FilesOrganizer.classifyKind("report.PDF", "application/octet-stream", false))
+        assertEquals(FileKind.TEXT, FilesOrganizer.classifyKind("App.kt", "application/octet-stream", false))
+        assertEquals(FileKind.IMAGE, FilesOrganizer.classifyKind("shot.webp", "application/octet-stream", false))
+        assertEquals(FileKind.ARCHIVE, FilesOrganizer.classifyKind("backup.tar.gz", "application/octet-stream", false))
+        assertEquals("application/pdf", FilesOrganizer.inferMimeType("contract.pdf"))
+        assertEquals("text/plain", FilesOrganizer.inferMimeType("notes.md"))
+
+        assertTrue(FilesOrganizer.supportsBuiltInPreview(sampleEntries[1]))
+        assertTrue(FilesOrganizer.supportsBuiltInPreview(sampleEntries[2]))
+        assertTrue(FilesOrganizer.supportsBuiltInPreview(sampleEntries[3]))
+        assertFalse(FilesOrganizer.supportsBuiltInPreview(sampleEntries[0]))
+
+        assertNull(FilesOrganizer.validateFileName("Q4_Budget_2026.pdf"))
+        assertNotNull(FilesOrganizer.validateFileName(""))
+        assertNotNull(FilesOrganizer.validateFileName(".."))
+        assertNotNull(FilesOrganizer.validateFileName("foo/bar.txt"))
+        assertNotNull(FilesOrganizer.validateFileName("bad\u0000name.txt"))
+    }
+
+    @Test
+    fun intentParserAndRenameDeleteStateTransitionsWork() {
+        val pdfView = FilesIntentParser.parse(
+            FilesIntentParser.ACTION_VIEW,
+            "content://provider/doc/9",
+            "application/pdf",
+        ) as? ParsedFilesIntent.ViewDocument
+        assertNotNull(pdfView)
+        assertEquals("application/pdf", pdfView!!.mimeType)
+
+        val openDoc = FilesIntentParser.parse(FilesIntentParser.ACTION_OPEN_DOCUMENT, null, "*/*")
+        assertTrue(openDoc is ParsedFilesIntent.OpenDocumentPicker)
+
+        val store = FilesStore()
+        store.replaceEntries(sampleEntries)
+        val renamed = sampleEntries[2].copy(id = "file:guide", name = "guide.md")
+        store.applyRenamedEntry("file:notes", renamed)
+        assertTrue(store.uiState.value.entries.any { it.name == "guide.md" })
+        assertFalse(store.uiState.value.entries.any { it.name == "readme.md" })
+
+        store.removeEntry("file:guide")
+        assertFalse(store.uiState.value.entries.any { it.id == "file:guide" })
+    }
+
+    @Test
+    fun agentOpenAndContextSnapshotReflectActiveFilesState() {
+        val store = FilesStore()
+        store.replaceEntries(sampleEntries)
+
+        var switchedResult = false
+        val verified = VerifiedAgentOpen(
+            uri = "alpha://files/documents?search=pdf&sort=size",
+            claimId = "f1",
+            ticket = 1,
+            nonce = "n1",
+            payload = null,
+            replySink = { _, switched, _, _ -> switchedResult = switched },
+        )
+        assertTrue(FilesAgentOpenHandler.apply(store, verified))
+        assertTrue(switchedResult)
+        assertEquals(FilesSection.DOCUMENTS, store.uiState.value.section)
+        assertEquals("pdf", store.uiState.value.searchQuery)
+        assertEquals(FileSortField.SIZE, store.uiState.value.sortField)
+
+        val ctx = FilesContextBuilder.fromState(store.uiState.value)
+        assertEquals("files", ctx.view)
+        assertEquals("documents", ctx.screen)
+        assertEquals("1", ctx.metadata["itemCount"])
+
+        var refusedErr: String? = null
+        val rejected = VerifiedAgentOpen(
+            uri = "alpha://camera/photo",
+            claimId = "f2",
+            ticket = 2,
+            nonce = "n2",
+            payload = null,
+            replySink = { _, _, _, err -> refusedErr = err },
+        )
+        assertFalse(FilesAgentOpenHandler.apply(store, rejected))
+        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, refusedErr)
+    }
+
+    @Test
+    fun screenActionsControlSearchSectionsPreviewAndPdfPaging() = runTest {
+        val store = FilesStore()
+        store.replaceEntries(sampleEntries)
+        var pagedDelta = 0
+
+        val actions = ScreenActions<String, FilesUiState> { state ->
+            store.filesScreenSurface(
+                state = state,
+                onOpenSafPicker = { true },
+                onOpenExternal = { true },
+                onShare = { true },
+                onPreview = { true },
+                onPdfPageStep = { delta ->
+                    pagedDelta = delta
+                    true
+                },
+                onSelectSection = { section ->
+                    store.selectSection(section)
+                    true
+                },
+                onNavigateUp = { store.navigateUp() },
+            )
+        }
+
+        val listOffer = actions.offer("caller", store.uiState.value)!!
+        val searchField = listOffer.targets.first { it.label == FILES_SEARCH_LABEL }
+        assertEquals(
+            true,
+            actions.perform("caller", store.uiState.value, searchField.id, ScreenInput.Fill("readme")),
+        )
+        assertEquals("readme", store.uiState.value.searchQuery)
+        assertEquals(1, store.uiState.value.visibleEntries.size)
+
+        store.setPreviewState(
+            QuickPreviewState.Pdf(
+                entry = sampleEntries[1],
+                pageIndex = 0,
+                pageCount = 5,
+            ),
+        )
+        val previewOffer = actions.offer("caller", store.uiState.value)!!
+        val nextBtn = previewOffer.targets.first { it.label == FILES_NEXT_PAGE_LABEL }
+        assertEquals(true, actions.perform("caller", store.uiState.value, nextBtn.id, ScreenInput.Press))
+        assertEquals(1, pagedDelta)
+
+        val closeOffer = actions.offer("caller", store.uiState.value)!!
+        val closeBtn = closeOffer.targets.first { it.label == FILES_CLOSE_PREVIEW_LABEL }
+        assertEquals(true, actions.perform("caller", store.uiState.value, closeBtn.id, ScreenInput.Press))
+        assertNull(store.uiState.value.previewState)
+    }
+
+    @Test
+    fun storageSummaryAndSizeFormattingComputeAccurately() {
+        val summary = StorageSummary(totalBytes = 100_000_000_000L, availableBytes = 25_000_000_000L)
+        assertEquals(75_000_000_000L, summary.usedBytes)
+        assertEquals(0.75f, summary.usedFraction, 0.001f)
+        assertEquals("512 B", FilesOrganizer.formatSize(512L))
+        assertEquals("2.0 KB", FilesOrganizer.formatSize(2_048L))
+        assertEquals("1.5 MB", FilesOrganizer.formatSize(1_572_864L))
+    }
+
+    @Test
+    fun scanDocumentActionAndAgentOpenRouteInvokeScanner() = runTest {
+        val store = FilesStore()
+        var scanLaunchedCount = 0
+
+        val verified = VerifiedAgentOpen(
+            uri = "alpha://files/scan",
+            claimId = "scan-doc",
+            ticket = 1,
+            nonce = "n1",
+            payload = null,
+        )
+        assertTrue(
+            FilesAgentOpenHandler.apply(
+                store = store,
+                verified = verified,
+                onLaunchDocumentScan = {
+                    scanLaunchedCount++
+                    true
+                },
+            ),
+        )
+        assertEquals(1, scanLaunchedCount)
+        assertEquals("ai.alphacompute.action.SCAN_DOCUMENT", FilesScanContract.ACTION_SCAN_DOCUMENT)
+        assertEquals("ai.alphacompute.native.camera", FilesScanContract.NATIVE_CAMERA_PACKAGE)
+
+        val actions = ScreenActions<String, FilesUiState> { state ->
+            store.filesScreenSurface(
+                state = state,
+                onScanDocument = {
+                    scanLaunchedCount++
+                    true
+                },
+                onOpenSafPicker = { true },
+                onOpenExternal = { true },
+                onShare = { true },
+                onPreview = { true },
+                onPdfPageStep = { true },
+                onSelectSection = { true },
+                onNavigateUp = { false },
+            )
+        }
+        val offer = actions.offer("caller", store.uiState.value)!!
+        val scanBtn = offer.targets.first { it.label == FILES_SCAN_DOCUMENT_LABEL }
+        assertEquals(true, actions.perform("caller", store.uiState.value, scanBtn.id, ScreenInput.Press))
+        assertEquals(2, scanLaunchedCount)
+    }
+}

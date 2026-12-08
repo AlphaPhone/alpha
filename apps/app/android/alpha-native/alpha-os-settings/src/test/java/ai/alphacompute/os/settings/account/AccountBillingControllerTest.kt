@@ -1,0 +1,795 @@
+package ai.alphacompute.os.settings.account
+
+import ai.alphacompute.os.settings.bridge.CorePluginReply
+import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
+import ai.alphacompute.os.settings.bridge.SettingsJson
+import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AccountBillingControllerTest {
+    private class FakeSettingsPlatformBridge : SettingsPlatformBridge {
+        override var isPlatformConnected: Boolean = true
+        override var isAgentConnected: Boolean = true
+
+        var signInHandler: (String, String) -> String? = { _, _ -> null }
+        var agentHandler: (String, String, String?) -> SettingsBrokerReply = { _, _, _ ->
+            SettingsBrokerReply(status = 404, body = "{}")
+        }
+        var cloudHandler: (String, String, String, String, String?) -> SettingsBrokerReply = { _, _, _, _, _ ->
+            SettingsBrokerReply(status = 404, body = "{}")
+        }
+        var corePluginHandler: (String, String, String) -> CorePluginReply = { _, _, _ ->
+            CorePluginReply(ok = false, errorCode = "UNIMPLEMENTED", errorMessage = "unimplemented")
+        }
+        var googleConsentResult: Boolean = true
+        var lifecycleHandler: (String) -> SettingsBrokerReply = {
+            SettingsBrokerReply(status = 200, body = """{"state":"running"}""")
+        }
+        var agentStatusHandler: () -> String? = { """{"state":"running"}""" }
+        val recordedCloudCalls = mutableListOf<Triple<String, String, String?>>()
+        val recordedCloudCreds = mutableListOf<String?>()
+        val recordedAgentCalls = mutableListOf<Pair<String, String>>()
+        val recordedLifecycleCalls = mutableListOf<String>()
+        val recordedConsentCalls = mutableListOf<Pair<Boolean, Boolean>>()
+        val openedUrls = mutableListOf<String>()
+        var reconnectAgentCount: Int = 0
+        private val platformListeners = mutableListOf<(String, String) -> Unit>()
+
+        fun emitPlatformEvent(name: String, payloadJson: String = "{}") {
+            platformListeners.toList().forEach { it(name, payloadJson) }
+        }
+
+        override fun start() {}
+
+        override fun close() {}
+
+        override suspend fun agentRequest(
+            method: String,
+            path: String,
+            bodyJson: String?,
+            timeoutMs: Long,
+        ): SettingsBrokerReply {
+            recordedAgentCalls.add(method to path)
+            return agentHandler(method, path, bodyJson)
+        }
+
+        override suspend fun agentLifecycle(command: String): SettingsBrokerReply {
+            recordedLifecycleCalls.add(command)
+            return lifecycleHandler(command)
+        }
+
+        override suspend fun agentStatusJson(): String? = agentStatusHandler()
+
+        override fun reconnectAgent() {
+            reconnectAgentCount += 1
+        }
+
+        override suspend fun cloudRequest(
+            method: String,
+            path: String,
+            queryJson: String,
+            headersJson: String,
+            bodyJson: String?,
+            expectedCredentialId: String?,
+            timeoutMs: Long,
+        ): SettingsBrokerReply {
+            recordedCloudCalls.add(Triple(method, path, bodyJson))
+            recordedCloudCreds.add(expectedCredentialId)
+            return cloudHandler(method, path, queryJson, headersJson, bodyJson)
+        }
+
+        override suspend fun signInCall(method: String, argsJson: String): String? =
+            signInHandler(method, argsJson)
+
+        override suspend fun corePluginCall(pluginName: String, method: String, argsJson: String): CorePluginReply =
+            corePluginHandler(pluginName, method, argsJson)
+
+        override suspend fun setAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean): Boolean {
+            recordedConsentCalls.add(gmailChanges to calendarEdits)
+            return googleConsentResult
+        }
+
+        override suspend fun diagnosticsFactsJson(): String? = null
+
+        override fun openExternalUrl(url: String): Boolean {
+            openedUrls.add(url)
+            return true
+        }
+
+        override fun observePlatformEvents(listener: (String, String) -> Unit): () -> Unit {
+            platformListeners.add(listener)
+            return { platformListeners.remove(listener) }
+        }
+    }
+
+    @Test
+    fun refreshLoadsProfileBillingPlansInvoicesReferralsGoogleAndResidentOwner() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                if (method == "status") {
+                    """{"ok":true,"signedIn":true,"credentialId":"cred-1","account":{"signedIn":true,"userId":"user-1","organizationId":"org-1","credentialId":"cred-1","keyExpiresAt":1900000000000}}"""
+                } else {
+                    null
+                }
+            }
+            agentHandler = { method, path, _ ->
+                if (method == "GET" && path == "/api/auth/me") {
+                    SettingsBrokerReply(
+                        status = 200,
+                        body = """{"identity":{"kind":"owner","id":"owner-local-1"},"access":{"role":"OWNER","mode":"local"}}""",
+                    )
+                } else {
+                    SettingsBrokerReply(status = 404, body = "{}")
+                }
+            }
+            cloudHandler = { method, path, _, _, _ ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"success":true,"data":{"id":"user-1","email":"owner@alpha.test","name":"Alpha Owner","organization_id":"org-1","organization":{"id":"org-1","name":"Alpha Org"}}}""",
+                    )
+                    "GET" to "/api/v1/billing/limits" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":12500000},"plan":{"key":"plus_monthly","source":"subscription","effectiveUntil":1800000000000},"subscription":{"id":"sub-1","planKey":"plus_monthly","status":"active","periodEnd":1800000000000,"cancelAtPeriodEnd":false,"revision":3},"allowance":{"state":"open","granted":20000000,"available":8000000,"resetsAt":1800000000000},"funding":{"inference":"allowanceThenCredits"}}}""",
+                    )
+                    "GET" to "/api/v1/subscriptions/plans" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"plans":[{"key":"pro_monthly","name":"Alpha Pro","amountCents":6000,"currency":"usd","interval":"month","allowance":{"amountUsd":"80"}},{"key":"plus_monthly","name":"Alpha Plus","amountCents":2000,"currency":"usd","interval":"month","allowance":{"amountUsd":"20"}}]}""",
+                    )
+                    "GET" to "/api/v1/billing/invoices" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"invoices":[{"id":"inv-1","number":"INV-001","date":1700000000000,"status":"paid","amountDueCents":2000,"amountPaidCents":2000,"currency":"usd","hostedInvoiceUrl":"https://billing.stripe.test/inv/1"}]}""",
+                    )
+                    "GET" to "/api/v1/referrals" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"code":"ALPHA-REF-7","total_referrals":4,"is_active":true}""",
+                    )
+                    "GET" to "/api/v1/eliza/google/accounts" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """[{"connected":true,"identity":{"email":"owner@gmail.com"},"grantedCapabilities":["google.basic_identity","google.gmail.triage","google.gmail.manage","google.gmail.send","google.calendar.write"],"connectionId":"grant-9","linkedAt":"2026-12-01T00:00:00Z"}]""",
+                    )
+                    else -> SettingsBrokerReply(status = 404, body = "{}")
+                }
+            }
+        }
+
+        val controller = AccountBillingController(
+            bridge = bridge,
+            dispatcher = dispatcher,
+            idempotencyKeyProvider = { "idem-1" },
+        )
+        controller.refresh()
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertTrue(state.loaded)
+        assertTrue(state.isSignedIn)
+        assertEquals("owner-local-1", state.residentOwner?.id)
+        assertEquals("Alpha Owner", state.profile?.name)
+        assertEquals("owner@alpha.test", state.profile?.email)
+        assertEquals("Alpha Plus", state.plan?.planDisplayName)
+        assertEquals("$12.50", state.plan?.formattedBalance)
+        assertEquals(60, state.plan?.usagePercent)
+        assertEquals(listOf("plus_monthly", "pro_monthly"), state.offers.map { it.key })
+        assertEquals(1, state.invoices.size)
+        assertEquals("$20.00", state.invoices.first().formattedAmount)
+        assertEquals("ALPHA-REF-7", state.referral?.code)
+        assertEquals(4, state.referral?.totalReferrals)
+        assertEquals(1, state.googleAccounts.size)
+        assertEquals("owner@gmail.com", state.googleAccounts.first().email)
+        assertTrue(state.googleAccounts.first().canSendMail)
+        assertTrue(state.googleAccounts.first().canUseCalendar)
+        controller.close()
+    }
+
+    @Test
+    fun signedOutStateAndEmailOtpFlowSignInCleanly() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var signedIn = false
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, args ->
+                when (method) {
+                    "status" -> if (signedIn) {
+                        """{"ok":true,"signedIn":true,"credentialId":"cred-2","account":{"signedIn":true,"userId":"u2","organizationId":"o2","credentialId":"cred-2","keyExpiresAt":1900000000000}}"""
+                    } else {
+                        """{"ok":true,"signedIn":false,"email":true,"google":true,"account":{"signedIn":false}}"""
+                    }
+                    "startEmail" -> {
+                        val parsed = SettingsJson.parseObject(args)
+                        assertEquals("nubs@alpha.test", parsed?.str("email"))
+                        """{"ok":true,"attempt":7,"verdict":"code-on-its-way"}"""
+                    }
+                    "verifyCode" -> {
+                        val parsed = SettingsJson.parseObject(args)
+                        assertEquals("123456", parsed?.str("code"))
+                        assertEquals(7, parsed?.int("attempt"))
+                        signedIn = true
+                        """{"ok":true,"verdict":"signed-in-as"}"""
+                    }
+                    else -> null
+                }
+            }
+            cloudHandler = { _, path, _, _, _ ->
+                if (!signedIn) {
+                    SettingsBrokerReply(status = 401, body = """{"error":{"code":"credential_invalid"}}""")
+                } else if (path == "/api/v1/user") {
+                    SettingsBrokerReply(
+                        status = 200,
+                        body = """{"success":true,"data":{"id":"u2","email":"nubs@alpha.test","name":"Nubs","organization_id":"o2"}}""",
+                    )
+                } else {
+                    SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        val controller = AccountBillingController(bridge, dispatcher)
+        controller.refresh()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.isSignedIn)
+        assertNull(controller.state.value.profile)
+
+        controller.openEmailSignInForm()
+        controller.startEmailSignIn("nubs@alpha.test")
+        advanceUntilIdle()
+        assertTrue(controller.state.value.emailSignIn.awaitingCode)
+        assertEquals(7, controller.state.value.emailSignIn.attemptId)
+
+        controller.verifyEmailCode("123456")
+        advanceUntilIdle()
+        assertTrue(controller.state.value.isSignedIn)
+        assertEquals("nubs@alpha.test", controller.state.value.profile?.email)
+        controller.close()
+    }
+
+    @Test
+    fun checkoutPortalCancelKeepRedeemReferralGoogleConnectDisconnectAndConsentWork() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var cancelAtPeriodEnd = false
+        var googleConnected = true
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                if (method == "status") {
+                    """{"ok":true,"signedIn":true,"credentialId":"cred-1","account":{"signedIn":true,"userId":"u1","organizationId":"o1","credentialId":"cred-1"}}"""
+                } else {
+                    """{"ok":true}"""
+                }
+            }
+            corePluginHandler = { plugin, method, args ->
+                if (plugin == "ElizaCloud" && method == "openExternal") {
+                    val url = SettingsJson.parseObject(args)?.str("url")
+                    if (url != null) openedUrls.add(url)
+                    CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"opened":true}"""))
+                } else {
+                    CorePluginReply(ok = false)
+                }
+            }
+            cloudHandler = { method, path, _, _, body ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u1","email":"u@alpha.test","name":"U","organization_id":"o1"}}""",
+                    )
+                    "GET" to "/api/v1/billing/limits" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":0},"plan":{"key":"plus_monthly","source":"subscription"},"subscription":{"id":"sub-1","planKey":"plus_monthly","status":"active","cancelAtPeriodEnd":$cancelAtPeriodEnd,"revision":2}}}""",
+                    )
+                    "POST" to "/api/v1/subscriptions/checkout" -> {
+                        val req = SettingsJson.parseObject(body)
+                        assertEquals("pro_monthly", req?.str("planKey"))
+                        assertEquals("mobile", req?.str("presentation"))
+                        SettingsBrokerReply(
+                            status = 200,
+                            body = """{"status":"open","sessionId":"cs_1","checkoutUrl":"https://checkout.stripe.test/cs_1"}""",
+                        )
+                    }
+                    "POST" to "/api/v1/subscriptions/portal" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"url":"https://billing.stripe.test/portal"}""",
+                    )
+                    "POST" to "/api/v1/subscriptions/cancel" -> {
+                        cancelAtPeriodEnd = true
+                        SettingsBrokerReply(status = 200, body = """{"status":"succeeded"}""")
+                    }
+                    "GET" to "/api/v1/subscriptions/cancel/undo/review" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"quoteId":"quote-undo-9"}""",
+                    )
+                    "POST" to "/api/v1/subscriptions/cancel/undo" -> {
+                        val req = SettingsJson.parseObject(body)
+                        assertEquals("quote-undo-9", req?.str("quoteId"))
+                        cancelAtPeriodEnd = false
+                        SettingsBrokerReply(status = 200, body = """{"status":"succeeded"}""")
+                    }
+                    "POST" to "/api/v1/subscription/redeem" -> {
+                        val req = SettingsJson.parseObject(body)
+                        assertEquals("ABCD2345EFGH", req?.str("code"))
+                        SettingsBrokerReply(status = 200, body = """{"replayed":false}""")
+                    }
+                    "POST" to "/api/v1/referrals/apply" -> {
+                        val req = SettingsJson.parseObject(body)
+                        assertEquals("FRIEND-CODE", req?.str("code"))
+                        SettingsBrokerReply(status = 200, body = """{"success":true}""")
+                    }
+                    "GET" to "/api/v1/eliza/google/accounts" -> SettingsBrokerReply(status = 404, body = "{}")
+                    "GET" to "/api/v1/eliza/google/status" -> SettingsBrokerReply(
+                        status = 200,
+                        body = if (googleConnected) {
+                            """{"connected":true,"identity":{"email":"fallback@gmail.com"},"grantedCapabilities":["google.gmail.mailbox"],"connectionId":"grant-fallback","linkedAt":"2026-12-01"}"""
+                        } else {
+                            """{"connected":false}"""
+                        },
+                    )
+                    "POST" to "/api/v1/eliza/google/connect/initiate" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"authUrl":"https://accounts.google.com/o/oauth2/v2/auth?state=ok"}""",
+                    )
+                    "POST" to "/api/v1/eliza/google/disconnect" -> {
+                        googleConnected = false
+                        SettingsBrokerReply(status = 200, body = """{"ok":true}""")
+                    }
+                    else -> SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        val controller = AccountBillingController(
+            bridge = bridge,
+            dispatcher = dispatcher,
+            idempotencyKeyProvider = { "idem-key" },
+        )
+        controller.refresh()
+        advanceUntilIdle()
+
+        assertEquals(1, controller.state.value.googleAccounts.size)
+        assertEquals("fallback@gmail.com", controller.state.value.googleAccounts.first().email)
+
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        controller.openBillingPortal()
+        advanceUntilIdle()
+        controller.cancelSubscription()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.plan?.cancelAtPeriodEnd == true)
+
+        controller.keepSubscription()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.plan?.cancelAtPeriodEnd == true)
+
+        controller.redeemCode("abcd-2345 efgh")
+        advanceUntilIdle()
+        controller.applyReferralCode("FRIEND-CODE")
+        advanceUntilIdle()
+
+        controller.connectGoogleAccount()
+        advanceUntilIdle()
+        controller.disconnectGoogleAccount("grant-fallback")
+        advanceUntilIdle()
+        assertTrue(controller.state.value.googleAccounts.isEmpty())
+
+        controller.updateAgentGoogleConsent(gmailChanges = true, calendarEdits = true)
+        advanceUntilIdle()
+        assertTrue(controller.state.value.agentGmailChangesAllowed)
+        assertTrue(controller.state.value.agentCalendarEditsAllowed)
+        assertEquals(listOf(true to true), bridge.recordedConsentCalls)
+        assertEquals(
+            listOf(
+                "https://checkout.stripe.test/cs_1",
+                "https://billing.stripe.test/portal",
+                "https://accounts.google.com/o/oauth2/v2/auth?state=ok",
+            ),
+            bridge.openedUrls,
+        )
+        assertNotNull(controller.state.value.statusMessage)
+        controller.close()
+    }
+
+    @Test
+    fun multipleGoogleAccountsConnectRedirectResumeLeaseUpgradeAndPerAccountDisconnectWork() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val serverAccounts = mutableListOf(
+            """{"connected":true,"identity":{"email":"personal@gmail.com"},"grantedCapabilities":["google.gmail.mailbox","google.calendar.read"],"connectionId":"grant-1","linkedAt":"2026-12-01T00:00:00Z"}""",
+            """{"connected":true,"identity":{"email":"work@company.com"},"grantedCapabilities":["google.gmail.manage","google.gmail.send","google.calendar.write"],"connectionId":"grant-2","linkedAt":"2026-12-02T00:00:00Z"}""",
+            """{"connected":true,"identity":{"email":"work@company.com"},"grantedCapabilities":["google.gmail.manage"],"connectionId":"grant-2","linkedAt":"2026-12-02T00:00:00Z"}""",
+            """{"connected":false,"identity":{"email":"revoked@gmail.com"},"grantedCapabilities":[],"connectionId":"grant-revoked"}""",
+        )
+        var requireMailLease = false
+        var leaseUpgraded = false
+        var capturedRedirectUrl: String? = null
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                when (method) {
+                    "status" -> """{"ok":true,"signedIn":true,"credentialId":"cred-multi","account":{"signedIn":true,"userId":"u1","organizationId":"o1","credentialId":"cred-multi"}}"""
+                    "upgradeMailLease" -> {
+                        requireMailLease = false
+                        leaseUpgraded = true
+                        """{"ok":true,"verdict":"signed-in-as"}"""
+                    }
+                    else -> """{"ok":true}"""
+                }
+            }
+            cloudHandler = { method, path, _, _, body ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u1","email":"owner@alpha.test","name":"Owner"}}""",
+                    )
+                    "GET" to "/api/v1/eliza/google/accounts" -> if (requireMailLease) {
+                        SettingsBrokerReply(status = 403, errorCode = "mail-lease-required", body = """{"error":"mail lease required"}""")
+                    } else {
+                        SettingsBrokerReply(status = 200, body = "[${serverAccounts.joinToString(",")}]")
+                    }
+                    "POST" to "/api/v1/eliza/google/connect/initiate" -> {
+                        capturedRedirectUrl = SettingsJson.parseObject(body)?.str("redirectUrl")
+                        SettingsBrokerReply(
+                            status = 200,
+                            body = """{"authUrl":"https://accounts.google.com/o/oauth2/v2/auth?client_id=alpha&state=s1"}""",
+                        )
+                    }
+                    "POST" to "/api/v1/eliza/google/disconnect" -> {
+                        val grantId = SettingsJson.parseObject(body)?.str("grantId")
+                        serverAccounts.removeAll { it.contains(""""connectionId":"$grantId"""") }
+                        SettingsBrokerReply(status = 200, body = """{"ok":true}""")
+                    }
+                    else -> SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        assertNull(AccountBillingController.parseGoogleAuthUrl("https://evil.example/o/oauth2/v2/auth"))
+        assertNull(AccountBillingController.parseGoogleAuthUrl("https://user:pass@accounts.google.com/o/oauth2/v2/auth"))
+        assertNull(AccountBillingController.parseGoogleAuthUrl("https://@accounts.google.com/o/oauth2/v2/auth"))
+        assertNull(AccountBillingController.parseGoogleAuthUrl("https://accounts.google.com:8443/o/oauth2/v2/auth"))
+        assertNull(AccountBillingController.parseGoogleAuthUrl("http://accounts.google.com/o/oauth2/v2/auth"))
+        assertNotNull(AccountBillingController.parseGoogleAuthUrl("https://accounts.google.com/o/oauth2/v2/auth?state=1"))
+        assertNotNull(AccountBillingController.parseGoogleAuthUrl("https://accounts.google.com:443/o/oauth2/v2/auth?state=1"))
+
+        val controller = AccountBillingController(
+            bridge = bridge,
+            dispatcher = dispatcher,
+            idempotencyKeyProvider = { "idem-google" },
+            retryDelayMs = 0L,
+        )
+        controller.refresh()
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("personal@gmail.com", "work@company.com"),
+            controller.state.value.googleAccounts.map { it.email },
+        )
+
+        controller.connectGoogleAccount()
+        advanceUntilIdle()
+        assertEquals(
+            "https://cloud.alphaphone.dev/alphaphone/connect/return?state=idem-google",
+            capturedRedirectUrl,
+        )
+        assertTrue(controller.state.value.awaitingGoogleReturn)
+
+        serverAccounts.add(
+            """{"identity":{"email":"extra@domain.org"},"grantedCapabilities":["google.gmail.triage","google.calendar.write"],"id":"grant-3","linkedAt":"2026-12-08T00:00:00Z"}""",
+        )
+        controller.onActivityResumed()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.awaitingGoogleReturn)
+        assertEquals(
+            listOf("personal@gmail.com", "work@company.com", "extra@domain.org"),
+            controller.state.value.googleAccounts.map { it.email },
+        )
+
+        controller.disconnectGoogleAccount("grant-2")
+        advanceUntilIdle()
+        assertEquals(
+            listOf("personal@gmail.com", "extra@domain.org"),
+            controller.state.value.googleAccounts.map { it.email },
+        )
+
+        requireMailLease = true
+        controller.refresh(force = true)
+        advanceUntilIdle()
+        assertTrue(controller.state.value.googleLeaseUpgradeNeeded)
+        assertTrue(controller.state.value.googleAccounts.isEmpty())
+
+        controller.upgradeGoogleMailLease()
+        advanceUntilIdle()
+        assertTrue(leaseUpgraded)
+        assertFalse(controller.state.value.googleLeaseUpgradeNeeded)
+        assertEquals(2, controller.state.value.googleAccounts.size)
+        controller.close()
+    }
+
+    @Test
+    fun signOutStopsAgentClearsSessionAndReLoginRehandshakesResidentAgent() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var signedIn = true
+        var activeCred = "cred-a"
+        var activeEmail = "first@alpha.test"
+        var activeOwner = "owner-a"
+        var meProbeCountAfterLogin = 0
+        var signOutCallbackCount = 0
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, args ->
+                when (method) {
+                    "status" -> if (signedIn) {
+                        """{"ok":true,"signedIn":true,"credentialId":"$activeCred","account":{"signedIn":true,"userId":"$activeOwner","organizationId":"org-1","credentialId":"$activeCred"}}"""
+                    } else {
+                        """{"ok":true,"signedIn":false,"account":{"signedIn":false}}"""
+                    }
+                    "signOut" -> {
+                        signedIn = false
+                        activeCred = ""
+                        """{"ok":true,"kind":"signedOut","signedIn":false}"""
+                    }
+                    "startEmail" -> """{"ok":true,"attempt":12}"""
+                    "verifyCode" -> {
+                        assertEquals("654321", SettingsJson.parseObject(args)?.str("code"))
+                        signedIn = true
+                        activeCred = "cred-b"
+                        activeEmail = "second@alpha.test"
+                        activeOwner = "owner-b"
+                        meProbeCountAfterLogin = 0
+                        """{"ok":true,"verdict":"signed-in-as"}"""
+                    }
+                    else -> """{"ok":true}"""
+                }
+            }
+            agentHandler = { method, path, _ ->
+                if (method == "GET" && path == "/api/auth/me") {
+                    if (!signedIn) {
+                        SettingsBrokerReply(status = 0, errorCode = "disconnected", errorMessage = "stopped")
+                    } else if (activeCred == "cred-b" && meProbeCountAfterLogin++ == 0) {
+                        SettingsBrokerReply(status = 0, errorCode = "disconnected", errorMessage = "starting")
+                    } else {
+                        SettingsBrokerReply(
+                            status = 200,
+                            body = """{"identity":{"id":"$activeOwner"},"access":{"role":"OWNER","mode":"cloud"}}""",
+                        )
+                    }
+                } else {
+                    SettingsBrokerReply(status = 200, body = """{"ok":true}""")
+                }
+            }
+            cloudHandler = { method, path, _, _, _ ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> if (signedIn) {
+                        SettingsBrokerReply(
+                            status = 200,
+                            body = """{"data":{"id":"$activeOwner","email":"$activeEmail","name":"User"}}""",
+                        )
+                    } else {
+                        SettingsBrokerReply(status = 401, body = """{"error":"unauthenticated"}""")
+                    }
+                    "GET" to "/api/v1/eliza/google/accounts" -> if (activeCred == "cred-a") {
+                        SettingsBrokerReply(
+                            status = 200,
+                            body = """[{"connected":true,"identity":{"email":"old@gmail.com"},"connectionId":"g-old","grantedCapabilities":["google.gmail.mailbox"]}]""",
+                        )
+                    } else {
+                        SettingsBrokerReply(
+                            status = 200,
+                            body = """[{"connected":true,"identity":{"email":"new@gmail.com"},"connectionId":"g-new","grantedCapabilities":["google.gmail.mailbox"]}]""",
+                        )
+                    }
+                    else -> SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        val controller = AccountBillingController(
+            bridge = bridge,
+            dispatcher = dispatcher,
+            onSignOutCompleted = { signOutCallbackCount += 1 },
+            retryDelayMs = 0L,
+        )
+        controller.start()
+        advanceUntilIdle()
+        assertEquals("owner-a", controller.state.value.residentOwner?.id)
+        assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
+        assertEquals(listOf("old@gmail.com"), controller.state.value.googleAccounts.map { it.email })
+
+        controller.updateAgentGoogleConsent(gmailChanges = true, calendarEdits = true)
+        advanceUntilIdle()
+        assertTrue(controller.state.value.agentGmailChangesAllowed)
+
+        controller.signOut()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.isSignedIn)
+        assertNull(controller.state.value.profile)
+        assertNull(controller.state.value.residentOwner)
+        assertNull(controller.state.value.signIn.credentialId)
+        assertTrue(controller.state.value.googleAccounts.isEmpty())
+        assertFalse(controller.state.value.agentGmailChangesAllowed)
+        assertFalse(controller.state.value.agentCalendarEditsAllowed)
+        assertEquals(AgentRecoveryStatus.SIGNED_OUT, controller.state.value.agentRecoveryStatus)
+        assertEquals(1, signOutCallbackCount)
+        assertTrue(bridge.recordedLifecycleCalls.contains("stop"))
+        assertEquals(false to false, bridge.recordedConsentCalls.last())
+        assertTrue(bridge.reconnectAgentCount >= 1)
+
+        controller.openEmailSignInForm()
+        controller.startEmailSignIn("second@alpha.test")
+        advanceUntilIdle()
+        controller.verifyEmailCode("654321")
+        advanceUntilIdle()
+
+        assertTrue(controller.state.value.isSignedIn)
+        assertEquals("cred-b", controller.state.value.signIn.credentialId)
+        assertEquals("second@alpha.test", controller.state.value.profile?.email)
+        assertEquals("owner-b", controller.state.value.residentOwner?.id)
+        assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
+        assertEquals(listOf("new@gmail.com"), controller.state.value.googleAccounts.map { it.email })
+        assertTrue(bridge.recordedLifecycleCalls.contains("restart"))
+        assertTrue(bridge.recordedCloudCreds.last() == "cred-b")
+        controller.close()
+    }
+
+    @Test
+    fun failedSignOutReleasesHeldAgentAndSignInSettledRecoversNewSession() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var signOutShouldFail = true
+        var activeCred = "cred-1"
+        var activeOwner = "owner-1"
+        var agentOffline = false
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                when (method) {
+                    "status" -> """{"ok":true,"signedIn":true,"credentialId":"$activeCred","account":{"signedIn":true,"userId":"$activeOwner","organizationId":"org-1","credentialId":"$activeCred"}}"""
+                    "signOut" -> if (signOutShouldFail) {
+                        """{"ok":false,"error":"unavailable","message":"Network unavailable"}"""
+                    } else {
+                        """{"ok":true,"kind":"signedOut","signedIn":false}"""
+                    }
+                    else -> """{"ok":true}"""
+                }
+            }
+            agentHandler = { method, path, _ ->
+                if (agentOffline) {
+                    SettingsBrokerReply(status = 0, errorCode = "disconnected", errorMessage = "offline")
+                } else if (method == "GET" && path == "/api/auth/me") {
+                    SettingsBrokerReply(
+                        status = 200,
+                        body = """{"identity":{"id":"$activeOwner"},"access":{"role":"OWNER","mode":"cloud"}}""",
+                    )
+                } else {
+                    SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+            agentStatusHandler = { if (agentOffline) null else """{"state":"running"}""" }
+            cloudHandler = { method, path, _, _, _ ->
+                if (method == "GET" && path == "/api/v1/user") {
+                    SettingsBrokerReply(status = 200, body = """{"data":{"id":"$activeOwner","email":"$activeOwner@alpha.test","name":"Owner"}}""")
+                } else {
+                    SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        val controller = AccountBillingController(
+            bridge = bridge,
+            dispatcher = dispatcher,
+            retryDelayMs = 0L,
+        )
+        controller.start()
+        advanceUntilIdle()
+
+        controller.signOut()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.isSignedIn)
+        assertEquals(listOf("stop", "start"), bridge.recordedLifecycleCalls)
+        assertTrue(bridge.recordedConsentCalls.isEmpty())
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("Network unavailable"))
+
+        assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":false}""")))
+        assertFalse(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":true,"kind":"signedIn"}""")))
+        assertTrue(AccountBillingController.isSignOutConfirmed(SettingsJson.parseObject("""{"ok":true,"kind":"signedOut","signedIn":false}""")))
+
+        activeCred = "cred-2"
+        activeOwner = "owner-2"
+        bridge.emitPlatformEvent("signInSettled", """{"verdict":"signed-in-as","credentialId":"cred-2"}""")
+        advanceUntilIdle()
+        assertEquals("cred-2", controller.state.value.signIn.credentialId)
+        assertEquals("owner-2", controller.state.value.residentOwner?.id)
+        assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
+        assertEquals("restart", bridge.recordedLifecycleCalls.last())
+
+        agentOffline = true
+        bridge.isAgentConnected = false
+        controller.reconnectResidentAgent()
+        advanceUntilIdle()
+        assertEquals(AgentRecoveryStatus.NEEDS_RETRY, controller.state.value.agentRecoveryStatus)
+
+        agentOffline = false
+        bridge.isAgentConnected = true
+        controller.reconnectResidentAgent()
+        advanceUntilIdle()
+        assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
+        assertEquals("owner-2", controller.state.value.residentOwner?.id)
+        controller.close()
+    }
+
+    @Test
+    fun stoppedDaemonWithBoundCoreBinderReportsNeedsRetryAndOpenSignInRefreshesOnResume() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var signedIn = false
+        var daemonRunning = false
+        val bridge = FakeSettingsPlatformBridge().apply {
+            isAgentConnected = true
+            signInHandler = { method, _ ->
+                when (method) {
+                    "status" -> if (signedIn) {
+                        """{"ok":true,"signedIn":true,"credentialId":"cred-resumed","account":{"signedIn":true,"userId":"u-resumed","organizationId":"org-1","credentialId":"cred-resumed"}}"""
+                    } else {
+                        """{"ok":true,"signedIn":false,"account":{"signedIn":false}}"""
+                    }
+                    "openSignIn" -> """{"ok":true,"opened":true}"""
+                    else -> """{"ok":true}"""
+                }
+            }
+            agentHandler = { method, path, _ ->
+                if (!daemonRunning) {
+                    SettingsBrokerReply(status = 0, errorCode = "NotReady", errorMessage = "NotReady")
+                } else if (method == "GET" && path == "/api/auth/me") {
+                    SettingsBrokerReply(
+                        status = 200,
+                        body = """{"identity":{"id":"owner-resumed"},"access":{"role":"OWNER","mode":"cloud"}}""",
+                    )
+                } else {
+                    SettingsBrokerReply(status = 200, body = """{"ok":true}""")
+                }
+            }
+            agentStatusHandler = {
+                if (daemonRunning) """{"available":true,"state":"running"}""" else """{"available":true,"state":"stopped"}"""
+            }
+            cloudHandler = { method, path, _, _, _ ->
+                if (signedIn && method == "GET" && path == "/api/v1/user") {
+                    SettingsBrokerReply(status = 200, body = """{"data":{"id":"u-resumed","email":"resumed@alpha.test","name":"Resumed"}}""")
+                } else {
+                    SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        val controller = AccountBillingController(
+            bridge = bridge,
+            dispatcher = dispatcher,
+            retryDelayMs = 0L,
+        )
+        controller.start()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.isSignedIn)
+
+        controller.openSignIn()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.awaitingSignInReturn)
+
+        signedIn = true
+        daemonRunning = false
+        controller.onActivityResumed()
+        advanceUntilIdle()
+
+        assertFalse(controller.state.value.awaitingSignInReturn)
+        assertTrue(controller.state.value.isSignedIn)
+        assertFalse(controller.state.value.agentConnected)
+        assertEquals(AgentRecoveryStatus.NEEDS_RETRY, controller.state.value.agentRecoveryStatus)
+        assertTrue(bridge.recordedLifecycleCalls.contains("restart"))
+
+        daemonRunning = true
+        controller.reconnectResidentAgent()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.agentConnected)
+        assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
+        assertEquals("owner-resumed", controller.state.value.residentOwner?.id)
+        controller.close()
+    }
+}

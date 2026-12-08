@@ -4,23 +4,33 @@ import ai.alphacompute.alphaphone.R;
 import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.widget.RemoteViews;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
- * Resolves curated OKLCH Home widget palettes from Core-signed {@code AlphaThemeProvider}
- * and routes widget taps to native-UI companions (Overlay, Assistant, Calendar) before
- * falling back to the legacy Core overlay path.
+ * Resolves curated OKLCH Home widget palettes from Core-signed {@code AlphaThemeProvider},
+ * routes widget taps to trusted Alpha companions before falling back to the legacy Core overlay,
+ * and provides shared bounded cache and refresh helpers across all native Home widgets.
  */
 public final class AlphaWidgetTheme {
+    public static final String CACHE_PREFS = "alpha-widget-cache";
+    public static final int MAX_HEADLINE_CHARS = 120;
+    public static final int MAX_DETAIL_CHARS = 160;
+    public static final int MAX_STATUS_CHARS = 48;
+
     public static final String SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     public static final String THEME_AUTHORITY = "ai.alphacompute.os.settings.theme";
     public static final Uri ACTIVE_THEME_URI = Uri.parse("content://" + THEME_AUTHORITY + "/active");
@@ -33,7 +43,37 @@ public final class AlphaWidgetTheme {
     public static final String NATIVE_ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant";
     public static final String NATIVE_ASSISTANT_ACTIVITY = "ai.alphacompute.nativeapp.assistant.AssistantActivity";
 
+    public static final String NATIVE_MESSAGES_PACKAGE = "ai.alphacompute.native.messages";
+    public static final String NATIVE_MESSAGES_ACTIVITY = "ai.alphacompute.nativeapp.messages.MessagesActivity";
+
+    public static final String NATIVE_PHONE_PACKAGE = "ai.alphacompute.native.phone";
+    public static final String NATIVE_PHONE_ACTIVITY = "ai.alphacompute.nativeapp.phone.PhoneActivity";
+
+    public static final String NATIVE_NOTES_PACKAGE = "ai.alphacompute.native.notes";
+    public static final String NATIVE_NOTES_ACTIVITY = "ai.alphacompute.nativeapp.notes.NotesActivity";
+
+    public static final String NATIVE_CALENDAR_PACKAGE = "ai.alphacompute.native.calendar";
+    public static final String NATIVE_CALENDAR_ACTIVITY = "ai.alphacompute.nativeapp.calendar.CalendarActivity";
+
+    public static final String NATIVE_INBOX_PACKAGE = "ai.alphacompute.native.inbox";
+    public static final String NATIVE_INBOX_ACTIVITY = "ai.alphacompute.nativeapp.inbox.InboxActivity";
+
+    public static final String NATIVE_CLOCK_PACKAGE = "ai.alphacompute.native.clock";
+    public static final String NATIVE_CLOCK_ACTIVITY = "ai.alphacompute.nativeapp.clock.ClockActivity";
+
+    public static final String NATIVE_WORKFLOWS_PACKAGE = "ai.alphacompute.native.workflows";
+    public static final String NATIVE_WORKFLOWS_ACTIVITY = "ai.alphacompute.nativeapp.workflows.WorkflowsActivity";
+
+    public static final String NATIVE_REMINDERS_PACKAGE = "ai.alphacompute.native.reminders";
+    public static final String NATIVE_REMINDERS_ACTIVITY = "ai.alphacompute.nativeapp.reminders.RemindersActivity";
+
     public static final String THIN_CALENDAR_PACKAGE = "ai.alphacompute.calendar";
+    public static final String THIN_MESSAGES_PACKAGE = "ai.alphacompute.messages";
+    public static final String THIN_INBOX_PACKAGE = "ai.alphacompute.inbox";
+    public static final String THIN_CLOCK_PACKAGE = "ai.alphacompute.clock";
+    public static final String THIN_WORKFLOWS_PACKAGE = "ai.alphacompute.workflows";
+    public static final String THIN_NOTES_PACKAGE = "ai.alphacompute.notes";
+    public static final String THIN_REMINDERS_PACKAGE = "ai.alphacompute.reminders";
     public static final String THIN_APP_ACTIVITY = "ai.alphacompute.thinapp.ThinAppActivity";
 
     public static final String EXTRA_LAUNCH_SOURCE = "launch_source";
@@ -139,7 +179,7 @@ public final class AlphaWidgetTheme {
         R.drawable.alpha_day_widget_bg,
         R.drawable.alpha_search_widget_bg,
         0xFFFFFFFF,
-        0xFF909090,
+        0xFF8F8F8F,
         0xFF8A93FF
     );
 
@@ -154,7 +194,7 @@ public final class AlphaWidgetTheme {
 
     private AlphaWidgetTheme() {}
 
-    /** Resolves a curated pack palette or falls back cleanly to system dark/light dynamic styling. */
+    /** Resolves a curated pack palette or falls back cleanly to Ink Dark / Crisp Light dynamic styling. */
     public static WidgetPalette resolvePalette(String rawThemeId, boolean systemNightMode) {
         if (rawThemeId != null) {
             String normalized = rawThemeId.trim().toLowerCase(Locale.ROOT);
@@ -195,57 +235,77 @@ public final class AlphaWidgetTheme {
 
     /** Resolves the preferred native launch target for the Ask Alpha search widget. */
     public static LaunchTarget resolveSearchTarget(boolean startVoice, Predicate<String> isTrustedInstalled) {
-        if (isTrustedInstalled != null && isTrustedInstalled.test(NATIVE_OVERLAY_PACKAGE)) {
-            return new LaunchTarget(
-                NATIVE_OVERLAY_PACKAGE,
-                NATIVE_OVERLAY_ACTIVITY,
-                ACTION_OVERLAY_ASK_ALPHA,
-                "search-widget",
-                startVoice
-            );
-        }
-        if (isTrustedInstalled != null && isTrustedInstalled.test(NATIVE_ASSISTANT_PACKAGE)) {
-            return new LaunchTarget(
-                NATIVE_ASSISTANT_PACKAGE,
-                NATIVE_ASSISTANT_ACTIVITY,
-                Intent.ACTION_MAIN,
-                "search-widget",
-                startVoice
-            );
-        }
-        return null;
+        return resolveOverlayOrAssistant("search-widget", startVoice, isTrustedInstalled);
     }
 
     /** Resolves the preferred native launch target for the Alpha Day widget. */
     public static LaunchTarget resolveDayTarget(Predicate<String> isTrustedInstalled) {
-        if (isTrustedInstalled != null && isTrustedInstalled.test(THIN_CALENDAR_PACKAGE)) {
-            return new LaunchTarget(
-                THIN_CALENDAR_PACKAGE,
-                THIN_APP_ACTIVITY,
-                Intent.ACTION_MAIN,
-                "day-widget",
-                false
-            );
+        if (isInstalled(isTrustedInstalled, NATIVE_CALENDAR_PACKAGE)) {
+            return mainTarget(NATIVE_CALENDAR_PACKAGE, NATIVE_CALENDAR_ACTIVITY, "day-widget");
         }
-        if (isTrustedInstalled != null && isTrustedInstalled.test(NATIVE_OVERLAY_PACKAGE)) {
-            return new LaunchTarget(
-                NATIVE_OVERLAY_PACKAGE,
-                NATIVE_OVERLAY_ACTIVITY,
-                ACTION_OVERLAY_ASK_ALPHA,
-                "day-widget",
-                false
-            );
+        if (isInstalled(isTrustedInstalled, THIN_CALENDAR_PACKAGE)) {
+            return mainTarget(THIN_CALENDAR_PACKAGE, THIN_APP_ACTIVITY, "day-widget");
         }
-        if (isTrustedInstalled != null && isTrustedInstalled.test(NATIVE_ASSISTANT_PACKAGE)) {
-            return new LaunchTarget(
-                NATIVE_ASSISTANT_PACKAGE,
-                NATIVE_ASSISTANT_ACTIVITY,
-                Intent.ACTION_MAIN,
-                "day-widget",
-                false
-            );
+        return resolveOverlayOrAssistant("day-widget", false, isTrustedInstalled);
+    }
+
+    /** Resolves the preferred native launch target for the Alpha Comms widget. */
+    public static LaunchTarget resolveCommsTarget(Predicate<String> isTrustedInstalled) {
+        if (isInstalled(isTrustedInstalled, NATIVE_MESSAGES_PACKAGE)) {
+            return mainTarget(NATIVE_MESSAGES_PACKAGE, NATIVE_MESSAGES_ACTIVITY, "comms-widget");
         }
-        return null;
+        if (isInstalled(isTrustedInstalled, THIN_MESSAGES_PACKAGE)) {
+            return mainTarget(THIN_MESSAGES_PACKAGE, THIN_APP_ACTIVITY, "comms-widget");
+        }
+        if (isInstalled(isTrustedInstalled, NATIVE_PHONE_PACKAGE)) {
+            return mainTarget(NATIVE_PHONE_PACKAGE, NATIVE_PHONE_ACTIVITY, "comms-widget");
+        }
+        return resolveOverlayOrAssistant("comms-widget", false, isTrustedInstalled);
+    }
+
+    /** Resolves the preferred native launch target for the Alpha Inbox widget. */
+    public static LaunchTarget resolveMailTarget(Predicate<String> isTrustedInstalled) {
+        if (isInstalled(isTrustedInstalled, NATIVE_INBOX_PACKAGE)) {
+            return mainTarget(NATIVE_INBOX_PACKAGE, NATIVE_INBOX_ACTIVITY, "mail-widget");
+        }
+        if (isInstalled(isTrustedInstalled, THIN_INBOX_PACKAGE)) {
+            return mainTarget(THIN_INBOX_PACKAGE, THIN_APP_ACTIVITY, "mail-widget");
+        }
+        return resolveOverlayOrAssistant("mail-widget", false, isTrustedInstalled);
+    }
+
+    /** Resolves the preferred native launch target for the Alpha Clock widget. */
+    public static LaunchTarget resolveClockTarget(Predicate<String> isTrustedInstalled) {
+        if (isInstalled(isTrustedInstalled, NATIVE_CLOCK_PACKAGE)) {
+            return mainTarget(NATIVE_CLOCK_PACKAGE, NATIVE_CLOCK_ACTIVITY, "clock-widget");
+        }
+        if (isInstalled(isTrustedInstalled, THIN_CLOCK_PACKAGE)) {
+            return mainTarget(THIN_CLOCK_PACKAGE, THIN_APP_ACTIVITY, "clock-widget");
+        }
+        return resolveOverlayOrAssistant("clock-widget", false, isTrustedInstalled);
+    }
+
+    /** Resolves the preferred native launch target for the Alpha Brief widget. */
+    public static LaunchTarget resolveBriefTarget(Predicate<String> isTrustedInstalled) {
+        if (isInstalled(isTrustedInstalled, NATIVE_NOTES_PACKAGE)) {
+            return mainTarget(NATIVE_NOTES_PACKAGE, NATIVE_NOTES_ACTIVITY, "brief-widget");
+        }
+        if (isInstalled(isTrustedInstalled, NATIVE_WORKFLOWS_PACKAGE)) {
+            return mainTarget(NATIVE_WORKFLOWS_PACKAGE, NATIVE_WORKFLOWS_ACTIVITY, "brief-widget");
+        }
+        if (isInstalled(isTrustedInstalled, NATIVE_REMINDERS_PACKAGE)) {
+            return mainTarget(NATIVE_REMINDERS_PACKAGE, NATIVE_REMINDERS_ACTIVITY, "brief-widget");
+        }
+        if (isInstalled(isTrustedInstalled, THIN_WORKFLOWS_PACKAGE)) {
+            return mainTarget(THIN_WORKFLOWS_PACKAGE, THIN_APP_ACTIVITY, "brief-widget");
+        }
+        if (isInstalled(isTrustedInstalled, THIN_NOTES_PACKAGE)) {
+            return mainTarget(THIN_NOTES_PACKAGE, THIN_APP_ACTIVITY, "brief-widget");
+        }
+        if (isInstalled(isTrustedInstalled, THIN_REMINDERS_PACKAGE)) {
+            return mainTarget(THIN_REMINDERS_PACKAGE, THIN_APP_ACTIVITY, "brief-widget");
+        }
+        return resolveOverlayOrAssistant("brief-widget", false, isTrustedInstalled);
     }
 
     /** Materializes an explicit new-task Activity intent for {@code target}. */
@@ -309,6 +369,108 @@ public final class AlphaWidgetTheme {
         } catch (RuntimeException unavailable) {
             return false;
         }
+    }
+
+    /** Re-renders every placed instance of all six native Alpha Home screen widgets. */
+    public static void refreshAllWidgets(Context context) {
+        if (context == null) return;
+        AlphaDayWidgetProvider.refreshAll(context);
+        AlphaSearchWidgetProvider.refreshAll(context);
+        AlphaCommsWidgetProvider.refreshAll(context);
+        AlphaMailWidgetProvider.refreshAll(context);
+        AlphaClockWidgetProvider.refreshAll(context);
+        AlphaBriefWidgetProvider.refreshAll(context);
+    }
+
+    /** Re-renders all placed instances of a single {@link AppWidgetProvider}. */
+    static void refreshProvider(
+        Context context,
+        Class<? extends AppWidgetProvider> providerClass,
+        Function<Context, RemoteViews> viewBuilder
+    ) {
+        if (context == null || providerClass == null || viewBuilder == null) return;
+        AppWidgetManager manager = AppWidgetManager.getInstance(context);
+        if (manager == null) return;
+        int[] ids = manager.getAppWidgetIds(new ComponentName(context, providerClass));
+        if (ids == null || ids.length == 0) return;
+        RemoteViews views = viewBuilder.apply(context);
+        for (int widgetId : ids) {
+            manager.updateAppWidget(widgetId, views);
+        }
+    }
+
+    /** Formats an unread count badge capped at {@code 99+}, or empty string when zero or negative. */
+    public static String formatUnreadBadge(int count) {
+        if (count <= 0) return "";
+        return count > 99 ? "99+" : Integer.toString(count);
+    }
+
+    /** Trims and bounds cached widget summary text so RemoteViews IPC payloads stay small and single-line safe. */
+    static String sanitizeText(String raw, int maxLength) {
+        if (raw == null || maxLength <= 0) return null;
+        String collapsed = raw.replace('\r', ' ').replace('\n', ' ').trim();
+        if (collapsed.isEmpty()) return null;
+        if (collapsed.length() <= maxLength) return collapsed;
+        return collapsed.substring(0, maxLength).trim();
+    }
+
+    /** Writes or clears a bounded string entry in the shared Alpha widget cache. */
+    static void writeBoundedPref(SharedPreferences.Editor editor, String key, String value, int maxLength) {
+        String clean = sanitizeText(value, maxLength);
+        if (clean == null) editor.remove(key);
+        else editor.putString(key, clean);
+    }
+
+    /** Reads a non-blank cached preference string or returns {@code fallback}. */
+    static String readOrDefault(SharedPreferences prefs, String key, String fallback) {
+        String value = prefs.getString(key, null);
+        return value != null && !value.isBlank() ? value : fallback;
+    }
+
+    /** Resolves an Android string resource or returns {@code fallback} when resources are unavailable. */
+    static String stringOrFallback(Context context, int resId, String fallback, Object... formatArgs) {
+        if (context == null) return fallback;
+        try {
+            return formatArgs != null && formatArgs.length > 0
+                ? context.getString(resId, formatArgs)
+                : context.getString(resId);
+        } catch (RuntimeException unavailable) {
+            return fallback;
+        }
+    }
+
+    private static boolean isInstalled(Predicate<String> isTrustedInstalled, String packageName) {
+        return isTrustedInstalled != null && isTrustedInstalled.test(packageName);
+    }
+
+    private static LaunchTarget mainTarget(String packageName, String className, String launchSource) {
+        return new LaunchTarget(packageName, className, Intent.ACTION_MAIN, launchSource, false);
+    }
+
+    private static LaunchTarget resolveOverlayOrAssistant(
+        String launchSource,
+        boolean startVoice,
+        Predicate<String> isTrustedInstalled
+    ) {
+        if (isInstalled(isTrustedInstalled, NATIVE_OVERLAY_PACKAGE)) {
+            return new LaunchTarget(
+                NATIVE_OVERLAY_PACKAGE,
+                NATIVE_OVERLAY_ACTIVITY,
+                ACTION_OVERLAY_ASK_ALPHA,
+                launchSource,
+                startVoice
+            );
+        }
+        if (isInstalled(isTrustedInstalled, NATIVE_ASSISTANT_PACKAGE)) {
+            return new LaunchTarget(
+                NATIVE_ASSISTANT_PACKAGE,
+                NATIVE_ASSISTANT_ACTIVITY,
+                Intent.ACTION_MAIN,
+                launchSource,
+                startVoice
+            );
+        }
+        return null;
     }
 
     private static boolean isSystemNightMode(Context context) {

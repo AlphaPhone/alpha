@@ -7,6 +7,12 @@ import path from "node:path";
 /** Canonical signed Headless Core APK filename shared with release-suite-apks.yml. */
 export const HEADLESS_CORE_APK_NAME = "alpha-core-headless-release.apk";
 
+/** Canonical repo-relative source path for the Alpha NEXT default OLED wallpaper PNG. */
+export const ALPHA_NEXT_WALLPAPER_SOURCE = "apps/app/aosp/wallpaper/alpha-next-wallpaper.png";
+
+/** Staged AlphaFrameworkOverlay drawable path providing Android's boot default_wallpaper. */
+export const FRAMEWORK_DEFAULT_WALLPAPER_REL = "branding/overlay/frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png";
+
 /** Pure-native Alpha NEXT APK descriptor for production Pixel 10a suite staging. */
 export interface NativeSuiteEntry {
   readonly moduleName: string;
@@ -51,17 +57,46 @@ export interface PixelNativeSuiteStageResult {
   readonly thinApkCount: number;
   readonly skippedThinIds: readonly string[];
   readonly screenshotActionPatch: "applied" | "already-applied" | "skipped";
+  readonly wallpaperSha256: string;
   readonly suiteManifestFile: string;
   readonly suiteManifestSha256: string;
 }
 
+/** Verified dimensions and digest for a staged AOSP default_wallpaper PNG asset. */
+export interface StagedDefaultWallpaper {
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 const CORE_PACKAGE = "ai.alphacompute.alphaphone";
 const SCREENSHOT_ACTION_MANIFEST = "apps/app/aosp/branding/screenshot-action/manifest.json";
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const SAFE_APK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.apk$/;
 const SAFE_SO_NAME_RE = /^lib[A-Za-z0-9_.+-]+\.so$/;
 const EXECUTABLE_LIBS = new Set(["libeliza_node.so", "libnode.so"]);
-const REPLACED_THIN_IDS = new Set(["phone", "messages", "notes", "settings"]);
+const REPLACED_THIN_IDS = new Set([
+  "phone",
+  "messages",
+  "contacts",
+  "browser",
+  "inbox",
+  "telegram",
+  "slack",
+  "calendar",
+  "clock",
+  "reminders",
+  "camera",
+  "photos",
+  "maps",
+  "notes",
+  "files",
+  "workflows",
+  "wallet",
+  "settings",
+]);
 const PRIVILEGED_PERMS = new Set([
   "android.permission.INSTALL_SELF_UPDATES",
   "android.permission.READ_PRIVILEGED_PHONE_STATE",
@@ -76,7 +111,7 @@ const THIN_STOCK_OVERRIDES: Readonly<Record<string, readonly string[]>> = {
   browser: ["Browser2"],
 };
 
-/** The 6 pure-native Kotlin/Compose APKs shipped in normal-AOSP Alpha NEXT builds. */
+/** All 21 pure-native Kotlin/Compose APKs shipped in normal-AOSP Alpha NEXT builds. */
 export const PIXEL_NATIVE_SUITE_ENTRIES: readonly NativeSuiteEntry[] = [
   {
     moduleName: "AlphaOsSettings",
@@ -112,7 +147,7 @@ export const PIXEL_NATIVE_SUITE_ENTRIES: readonly NativeSuiteEntry[] = [
     applicationId: "ai.alphacompute.native.phone",
     launcherActivity: "ai.alphacompute.nativeapp.phone.PhoneActivity",
     replacesThinPackage: "ai.alphacompute.phone",
-    stockOverrides: ["Dialer", "Contacts"],
+    stockOverrides: ["Dialer"],
   },
   {
     moduleName: "AlphaMessages",
@@ -130,6 +165,141 @@ export const PIXEL_NATIVE_SUITE_ENTRIES: readonly NativeSuiteEntry[] = [
     applicationId: "ai.alphacompute.native.notes",
     launcherActivity: "ai.alphacompute.nativeapp.notes.NotesActivity",
     replacesThinPackage: "ai.alphacompute.notes",
+    stockOverrides: [],
+  },
+  {
+    moduleName: "AlphaContacts",
+    apkName: "AlphaContacts.apk",
+    signedAsset: "alpha-native-contacts-release.apk",
+    applicationId: "ai.alphacompute.native.contacts",
+    launcherActivity: "ai.alphacompute.nativeapp.contacts.ContactsActivity",
+    replacesThinPackage: "ai.alphacompute.contacts",
+    stockOverrides: ["Contacts"],
+  },
+  {
+    moduleName: "AlphaBrowser",
+    apkName: "AlphaBrowser.apk",
+    signedAsset: "alpha-native-browser-release.apk",
+    applicationId: "ai.alphacompute.native.browser",
+    launcherActivity: "ai.alphacompute.nativeapp.browser.BrowserActivity",
+    replacesThinPackage: "ai.alphacompute.browser",
+    stockOverrides: ["Browser2"],
+  },
+  {
+    moduleName: "AlphaInbox",
+    apkName: "AlphaInbox.apk",
+    signedAsset: "alpha-native-inbox-release.apk",
+    applicationId: "ai.alphacompute.native.inbox",
+    launcherActivity: "ai.alphacompute.nativeapp.inbox.InboxActivity",
+    replacesThinPackage: "ai.alphacompute.inbox",
+    stockOverrides: [],
+  },
+  {
+    moduleName: "AlphaTelegram",
+    apkName: "AlphaTelegram.apk",
+    signedAsset: "alpha-native-telegram-release.apk",
+    applicationId: "ai.alphacompute.native.telegram",
+    launcherActivity: "ai.alphacompute.nativeapp.telegram.TelegramActivity",
+    replacesThinPackage: "ai.alphacompute.telegram",
+    stockOverrides: [],
+  },
+  {
+    moduleName: "AlphaSlack",
+    apkName: "AlphaSlack.apk",
+    signedAsset: "alpha-native-slack-release.apk",
+    applicationId: "ai.alphacompute.native.slack",
+    launcherActivity: "ai.alphacompute.nativeapp.slack.SlackActivity",
+    replacesThinPackage: "ai.alphacompute.slack",
+    stockOverrides: [],
+  },
+  {
+    moduleName: "AlphaSignal",
+    apkName: "AlphaSignal.apk",
+    signedAsset: "alpha-native-signal-release.apk",
+    applicationId: "ai.alphacompute.native.signal",
+    launcherActivity: "ai.alphacompute.nativeapp.signal.SignalActivity",
+    replacesThinPackage: null,
+    stockOverrides: [],
+  },
+  {
+    moduleName: "AlphaCalendar",
+    apkName: "AlphaCalendar.apk",
+    signedAsset: "alpha-native-calendar-release.apk",
+    applicationId: "ai.alphacompute.native.calendar",
+    launcherActivity: "ai.alphacompute.nativeapp.calendar.CalendarActivity",
+    replacesThinPackage: "ai.alphacompute.calendar",
+    stockOverrides: ["Calendar"],
+  },
+  {
+    moduleName: "AlphaClock",
+    apkName: "AlphaClock.apk",
+    signedAsset: "alpha-native-clock-release.apk",
+    applicationId: "ai.alphacompute.native.clock",
+    launcherActivity: "ai.alphacompute.nativeapp.clock.ClockActivity",
+    replacesThinPackage: "ai.alphacompute.clock",
+    stockOverrides: ["DeskClock"],
+  },
+  {
+    moduleName: "AlphaReminders",
+    apkName: "AlphaReminders.apk",
+    signedAsset: "alpha-native-reminders-release.apk",
+    applicationId: "ai.alphacompute.native.reminders",
+    launcherActivity: "ai.alphacompute.nativeapp.reminders.RemindersActivity",
+    replacesThinPackage: "ai.alphacompute.reminders",
+    stockOverrides: [],
+  },
+  {
+    moduleName: "AlphaCamera",
+    apkName: "AlphaCamera.apk",
+    signedAsset: "alpha-native-camera-release.apk",
+    applicationId: "ai.alphacompute.native.camera",
+    launcherActivity: "ai.alphacompute.nativeapp.camera.CameraActivity",
+    replacesThinPackage: "ai.alphacompute.camera",
+    stockOverrides: ["Camera2"],
+  },
+  {
+    moduleName: "AlphaPhotos",
+    apkName: "AlphaPhotos.apk",
+    signedAsset: "alpha-native-photos-release.apk",
+    applicationId: "ai.alphacompute.native.photos",
+    launcherActivity: "ai.alphacompute.nativeapp.photos.PhotosActivity",
+    replacesThinPackage: "ai.alphacompute.photos",
+    stockOverrides: ["Gallery2"],
+  },
+  {
+    moduleName: "AlphaMaps",
+    apkName: "AlphaMaps.apk",
+    signedAsset: "alpha-native-maps-release.apk",
+    applicationId: "ai.alphacompute.native.maps",
+    launcherActivity: "ai.alphacompute.nativeapp.maps.MapsActivity",
+    replacesThinPackage: "ai.alphacompute.maps",
+    stockOverrides: [],
+  },
+  {
+    moduleName: "AlphaFiles",
+    apkName: "AlphaFiles.apk",
+    signedAsset: "alpha-native-files-release.apk",
+    applicationId: "ai.alphacompute.native.files",
+    launcherActivity: "ai.alphacompute.nativeapp.files.FilesActivity",
+    replacesThinPackage: "ai.alphacompute.files",
+    stockOverrides: [],
+  },
+  {
+    moduleName: "AlphaWorkflows",
+    apkName: "AlphaWorkflows.apk",
+    signedAsset: "alpha-native-workflows-release.apk",
+    applicationId: "ai.alphacompute.native.workflows",
+    launcherActivity: "ai.alphacompute.nativeapp.workflows.WorkflowsActivity",
+    replacesThinPackage: "ai.alphacompute.workflows",
+    stockOverrides: [],
+  },
+  {
+    moduleName: "AlphaWallet",
+    apkName: "AlphaWallet.apk",
+    signedAsset: "alpha-native-wallet-release.apk",
+    applicationId: "ai.alphacompute.native.wallet",
+    launcherActivity: "ai.alphacompute.nativeapp.wallet.WalletActivity",
+    replacesThinPackage: "ai.alphacompute.wallet",
     stockOverrides: [],
   },
 ];
@@ -241,7 +411,7 @@ export function resolveSignedThinApk(suiteDir: string, appId: string): string {
   throw new Error(`Missing signed thin-suite APK alpha-thin-${appId}-release.apk in ${suiteDir}`);
 }
 
-/** Rewrites Launcher3 partner_default_layout.xml favorites for the pure-native apps and AlphaAssistant. */
+/** Rewrites Launcher3 partner_default_layout.xml favorites for the pure-native apps and pins AlphaAssistant in the hotseat dock. */
 export function rewritePartnerLayoutForNative(xml: string): string {
   let rendered = xml;
   for (const entry of PIXEL_NATIVE_SUITE_ENTRIES) {
@@ -255,18 +425,44 @@ export function rewritePartnerLayoutForNative(xml: string): string {
   }
   const assistant = PIXEL_NATIVE_SUITE_ENTRIES.find((entry) => entry.moduleName === "AlphaAssistant");
   if (assistant !== undefined && assistant.launcherActivity !== null && !rendered.includes(`packageName="${assistant.applicationId}"`)) {
-    const block = [
+    const assistantEntry = [
       "    <favorite",
       `        className="${assistant.launcherActivity}"`,
       `        packageName="${assistant.applicationId}"`,
-      '        screen="0"',
+      '        container="-101"',
+      '        screen="2"',
       '        x="2"',
-      '        y="4" />',
-      "</favorites>",
+      '        y="0" />',
     ].join("\n");
-    rendered = rendered.replace("</favorites>", block);
+    const hotseatSlot1Anchor = /(<favorite\b[^>]*packageName="ai\.alphacompute\.native\.messages"[^>]*container="-101"[^>]*\/>)/;
+    if (hotseatSlot1Anchor.test(rendered)) {
+      rendered = rendered.replace(hotseatSlot1Anchor, `$1\n${assistantEntry}`);
+    } else {
+      rendered = rendered.replace("</favorites>", `${assistantEntry}\n</favorites>`);
+    }
   }
   return rendered;
+}
+
+/** Validates the canonical Alpha OLED wallpaper PNG and stages it as AlphaFrameworkOverlay's default_wallpaper drawable. */
+export function stageDefaultWallpaper(repoRoot: string, suiteOut: string): StagedDefaultWallpaper {
+  const sourcePath = path.join(repoRoot, ALPHA_NEXT_WALLPAPER_SOURCE);
+  if (!existsSync(sourcePath) || !lstatSync(sourcePath).isFile()) {
+    throw new Error(`Missing Alpha NEXT default wallpaper PNG: ${sourcePath}`);
+  }
+  const bytes = readFileSync(sourcePath);
+  if (bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE) || bytes.subarray(12, 16).toString("ascii") !== "IHDR") {
+    throw new Error(`Invalid PNG header in Alpha NEXT default wallpaper: ${sourcePath}`);
+  }
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  if (width === 0 || height === 0) {
+    throw new Error(`Invalid PNG dimensions (${width}x${height}) in Alpha NEXT default wallpaper: ${sourcePath}`);
+  }
+  const destination = path.join(suiteOut, FRAMEWORK_DEFAULT_WALLPAPER_REL);
+  mkdirSync(path.dirname(destination), { recursive: true });
+  writeFileSync(destination, bytes);
+  return { sha256: sha256Bytes(bytes), bytes: bytes.length, width, height };
 }
 
 /** Extracts arm64-v8a shared libraries from an APK into destinationDir and returns their digests. */
@@ -326,7 +522,6 @@ function readThinSuiteApps(repoRoot: string): { readonly active: readonly ThinSu
     }
     active.push({ id, applicationId, permissions });
   }
-  if (active.length === 0) throw new Error("Expected at least one non-overlapping thin suite app");
   return { active, skippedIds };
 }
 
@@ -544,7 +739,7 @@ function writeRolesOverlay(suiteOut: string): void {
   writeFileSync(path.join(rolesDir, "res/values/config.xml"), [
     '<?xml version="1.0" encoding="utf-8"?>',
     "<resources>",
-    '    <string name="config_defaultBrowser" translatable="false">ai.alphacompute.browser</string>',
+    '    <string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>',
     '    <string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>',
     "</resources>",
     "",
@@ -626,7 +821,7 @@ export function applyVerifiedSourcePatch(
   return "applied";
 }
 
-/** Stages verified Headless Core, Launcher3, 6 pure-native APKs, 14 thin APKs, and SystemUI branding onto Pixel 10a. */
+/** Stages verified Headless Core, Launcher3, all 21 pure-native APKs, and SystemUI branding onto Pixel 10a. */
 export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): PixelNativeSuiteStageResult {
   const signerFile = path.join(options.repoRoot, "apps/app/aosp/signing/release-signer.json");
   const expectedSigner = readJsonRecord(signerFile, "release-signer.json").signerSha256;
@@ -676,6 +871,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   rmSync(suiteOut, { recursive: true, force: true });
   mkdirSync(suiteOut, { recursive: true });
   copyTreeClean(path.join(options.repoRoot, "apps/app/aosp/branding"), path.join(suiteOut, "branding"));
+  const wallpaper = stageDefaultWallpaper(options.repoRoot, suiteOut);
   copyTreeClean(path.join(options.repoRoot, "apps/app/aosp/launcher3"), path.join(suiteOut, "launcher3"));
   const partnerLayout = path.join(suiteOut, "launcher3/partner/res/xml/partner_default_layout.xml");
   if (existsSync(partnerLayout)) {
@@ -717,6 +913,14 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     schemaVersion: 1,
     signerSha256,
     screenshotActionPatch,
+    wallpaper: {
+      source: ALPHA_NEXT_WALLPAPER_SOURCE,
+      overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,
+      sha256: wallpaper.sha256,
+      bytes: wallpaper.bytes,
+      width: wallpaper.width,
+      height: wallpaper.height,
+    },
     headlessCore: { filename: HEADLESS_CORE_APK_NAME, sha256: headlessCoreSha256 },
     nativeApks: nativeSources.map(({ entry, filename }) => ({
       moduleName: entry.moduleName,
@@ -741,6 +945,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     thinApkCount: thinSources.length,
     skippedThinIds: skippedIds,
     screenshotActionPatch,
+    wallpaperSha256: wallpaper.sha256,
     suiteManifestFile: manifestFile,
     suiteManifestSha256: sha256File(manifestFile),
   };

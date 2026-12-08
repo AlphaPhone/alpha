@@ -5,8 +5,12 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <queries>
+        <package android:name="ai.alphacompute.os.settings" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="ai.alphacompute.os.settings.ACTION_WELCOME_SETUP" />
         </intent>
     </queries>
 

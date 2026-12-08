@@ -26,8 +26,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class AlphaRecognitionService extends RecognitionService {
     private static final int SAMPLE_RATE_HZ = 16_000;
     private static final int MAX_CAPTURE_SAMPLES = SAMPLE_RATE_HZ * 30;
-    private static final int SILENCE_STOP_WINDOWS = 25;
-    private static final float SPEECH_RMS_THRESHOLD = 0.015f;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "AlphaRecognitionWorker");
@@ -118,8 +116,7 @@ public final class AlphaRecognitionService extends RecognitionService {
         }
 
         ByteArrayOutputStream pcmBytes = new ByteArrayOutputStream(SAMPLE_RATE_HZ * 4);
-        boolean speechStarted = false;
-        int silentWindowsAfterSpeech = 0;
+        AlphaVoiceNoiseGate.PcmSpeechGate noiseGate = new AlphaVoiceNoiseGate.PcmSpeechGate();
         int capturedSamples = 0;
         short[] chunk = new short[1024];
 
@@ -133,29 +130,20 @@ public final class AlphaRecognitionService extends RecognitionService {
                     return;
                 }
                 if (read == 0) continue;
-                double sumSq = 0.0d;
                 for (int i = 0; i < read; i++) {
                     short sample = chunk[i];
                     pcmBytes.write(sample & 0xFF);
                     pcmBytes.write((sample >>> 8) & 0xFF);
-                    double normalized = sample / 32768.0d;
-                    sumSq += normalized * normalized;
                 }
                 capturedSamples += read;
-                float rms = (float) Math.sqrt(sumSq / read);
-                float rmsDb = rms > 1e-6f ? (float) (20.0d * Math.log10(rms)) : -60.0f;
+                AlphaVoiceNoiseGate.PcmSpeechGate.FrameDecision decision = noiseGate.processFrame(chunk, read, false);
+                float rmsDb = decision.fullRms() > 1e-6f ? (float) (20.0d * Math.log10(decision.fullRms())) : -60.0f;
                 deliverRmsChanged(session.listener, rmsDb);
-                if (rms >= SPEECH_RMS_THRESHOLD) {
-                    if (!speechStarted) {
-                        speechStarted = true;
-                        deliverBeginningOfSpeech(session.listener);
-                    }
-                    silentWindowsAfterSpeech = 0;
-                } else if (speechStarted) {
-                    silentWindowsAfterSpeech++;
-                    if (silentWindowsAfterSpeech >= SILENCE_STOP_WINDOWS) {
-                        break;
-                    }
+                if (decision.speechJustStarted()) {
+                    deliverBeginningOfSpeech(session.listener);
+                }
+                if (decision.shouldEndSpeech()) {
+                    break;
                 }
             }
         } catch (RuntimeException audioFailed) {

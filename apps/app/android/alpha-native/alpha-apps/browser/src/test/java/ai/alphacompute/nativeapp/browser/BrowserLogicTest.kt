@@ -1,0 +1,244 @@
+package ai.alphacompute.nativeapp.browser
+
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BrowserLogicTest {
+
+    private fun createStore(
+        persistence: BrowserPersistence = InMemoryBrowserPersistence(),
+        clock: () -> Long = { 1_764_700_000_000L },
+    ): BrowserStore {
+        val probe = object : BinderBrokerProbe {
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
+            override fun unbind() = Unit
+        }
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        transport.connect()
+        return BrowserStore(transport = transport, persistence = persistence, nowMs = clock)
+    }
+
+    @Test
+    fun omniboxResolvesUrlsSearchQueriesAndBlocksUnsafeSchemes() {
+        val explicitHttps = BrowserUrlEngine.resolveOmniboxInput("https://alphacompute.ai/docs")
+        assertTrue(explicitHttps is OmniboxResolution.Navigate)
+        assertEquals("https://alphacompute.ai/docs", (explicitHttps as OmniboxResolution.Navigate).url)
+        assertFalse(explicitHttps.isSearch)
+
+        val bareDomain = BrowserUrlEngine.resolveOmniboxInput("example.com/news")
+        assertTrue(bareDomain is OmniboxResolution.Navigate)
+        assertEquals("https://example.com/news", (bareDomain as OmniboxResolution.Navigate).url)
+        assertFalse(bareDomain.isSearch)
+
+        val search = BrowserUrlEngine.resolveOmniboxInput("alpha os release notes", BrowserSearchEngine.DUCKDUCKGO)
+        assertTrue(search is OmniboxResolution.Navigate)
+        assertTrue((search as OmniboxResolution.Navigate).isSearch)
+        assertTrue(search.url.startsWith("https://duckduckgo.com/?q="))
+
+        assertTrue(BrowserUrlEngine.resolveOmniboxInput("file:///etc/passwd") is OmniboxResolution.Rejected)
+        assertTrue(BrowserUrlEngine.resolveOmniboxInput("javascript:alert(1)") is OmniboxResolution.Rejected)
+        assertTrue(BrowserUrlEngine.resolveOmniboxInput("content://media/external/images/1") is OmniboxResolution.Rejected)
+        assertTrue(BrowserUrlEngine.resolveOmniboxInput("https://user:secret@example.com/") is OmniboxResolution.Rejected)
+        assertTrue(BrowserUrlEngine.resolveOmniboxInput("   ") is OmniboxResolution.Rejected)
+    }
+
+    @Test
+    fun navigationPolicyDistinguishesWebExternalAndBlockedSchemes() {
+        assertEquals(WebNavigationPolicy.ALLOW_IN_WEBVIEW, BrowserUrlEngine.classifyNavigationUrl("https://news.ycombinator.com"))
+        assertEquals(WebNavigationPolicy.ALLOW_IN_WEBVIEW, BrowserUrlEngine.classifyNavigationUrl("http://localhost:8080"))
+        assertEquals(WebNavigationPolicy.EXTERNAL_HANDOFF, BrowserUrlEngine.classifyNavigationUrl("mailto:team@alphacompute.ai"))
+        assertEquals(WebNavigationPolicy.EXTERNAL_HANDOFF, BrowserUrlEngine.classifyNavigationUrl("tel:+14155550100"))
+        assertEquals(WebNavigationPolicy.BLOCK, BrowserUrlEngine.classifyNavigationUrl("file:///sdcard/secret.txt"))
+        assertEquals(WebNavigationPolicy.BLOCK, BrowserUrlEngine.classifyNavigationUrl("intent://scan/#Intent;end"))
+        assertEquals(WebNavigationPolicy.BLOCK, BrowserUrlEngine.classifyNavigationUrl("javascript:void(0)"))
+    }
+
+    @Test
+    fun privateTabsDoNotRecordHistoryOrPersistAcrossRestartAndTriggerCookieWipe() {
+        var now = 1_764_700_000_000L
+        val sharedDb = InMemoryBrowserPersistence()
+        val store = createStore(persistence = sharedDb, clock = { now += 1_000L; now })
+
+        assertTrue(store.navigateActiveTab("https://developer.android.com/compose"))
+        val normalTabId = store.uiState.value.activeTabId
+        store.onWebPageFinished(normalTabId, "https://developer.android.com/compose", "Compose Docs", true, false)
+
+        val privateId = store.openNewTab(isPrivate = true)
+        assertTrue(store.navigateActiveTab("https://private.example.org/account"))
+        store.onWebPageFinished(privateId, "https://private.example.org/account", "Private Account", false, false)
+
+        assertEquals(1, store.uiState.value.history.size)
+        assertEquals("https://developer.android.com/compose", store.uiState.value.history.single().url)
+        assertEquals(1, sharedDb.loadTabs().size)
+
+        val privateContext = BrowserContextBuilder.fromState(store.uiState.value)
+        assertTrue(privateContext.sensitive)
+        assertFalse(privateContext.toBoundedSnapshotJson().contains("private.example.org"))
+
+        val beforeNonce = store.uiState.value.privateDataClearNonce
+        store.closeAllPrivateTabs()
+        assertEquals(beforeNonce + 1, store.uiState.value.privateDataClearNonce)
+        assertTrue(store.uiState.value.privateTabs.isEmpty())
+
+        val relaunched = createStore(persistence = sharedDb)
+        assertEquals(1, relaunched.uiState.value.tabs.size)
+        assertEquals("https://developer.android.com/compose", relaunched.uiState.value.tabs.single().url)
+        assertEquals(1, relaunched.uiState.value.history.size)
+    }
+
+    @Test
+    fun bookmarksPersistToggleAndClearDataWipesHistory() {
+        val sharedDb = InMemoryBrowserPersistence()
+        val store = createStore(persistence = sharedDb)
+
+        assertTrue(store.bookmarksIsEmpty(store.uiState.value))
+        assertTrue(store.navigateActiveTab("https://kotlinlang.org"))
+        val tabId = store.uiState.value.activeTabId
+        store.onWebPageFinished(tabId, "https://kotlinlang.org", "Kotlin", false, false)
+
+        assertTrue(store.toggleBookmarkForActiveTab())
+        assertTrue(store.uiState.value.isCurrentPageBookmarked)
+        assertEquals(1, sharedDb.loadBookmarks().size)
+
+        assertFalse(store.toggleBookmarkForActiveTab())
+        assertFalse(store.uiState.value.isCurrentPageBookmarked)
+        assertTrue(sharedDb.loadBookmarks().isEmpty())
+
+        val clearBefore = store.uiState.value.allDataClearNonce
+        store.clearAllBrowsingData()
+        assertEquals(clearBefore + 1, store.uiState.value.allDataClearNonce)
+        assertTrue(store.uiState.value.history.isEmpty())
+    }
+
+    @Test
+    fun screenActionsWithholdPrivateTabAndAllowOmniboxNavigationOnNormalTab() = runTest {
+        val store = createStore()
+        val assistant = Any()
+        var askAlphaTriggered = false
+        val frames = BrowserScreenFrames()
+        val actions = ScreenActions<Any, BrowserScreenFrame> { frame ->
+            store.browserScreenSurface(frame) {
+                askAlphaTriggered = true
+                true
+            }
+        }
+
+        val initialOffer = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
+        val addressId = initialOffer.targets.single { it.label == BROWSER_OMNIBOX_LABEL }.id
+        assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), addressId, ScreenInput.Fill("alphacompute.ai")))
+        assertEquals("https://alphacompute.ai", store.uiState.value.activeTab?.url)
+
+        val pageOffer = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value)))
+        val askId = pageOffer.targets.single { it.label == "Ask Alpha" }.id
+        assertEquals(true, actions.perform(assistant, frames.capture(store.uiState.value), askId, ScreenInput.Press))
+        assertTrue(askAlphaTriggered)
+
+        store.openNewTab(isPrivate = true)
+        assertNull(actions.offer(assistant, frames.capture(store.uiState.value)))
+    }
+
+    @Test
+    fun intentParserAndAgentOpenHandleViewWebSearchAndDeepLinks() = runTest {
+        val viewIntent = requireNotNull(BrowserIntentParser.parse(BrowserIntentParser.ACTION_VIEW, "https://alpha.dev/os", null))
+        assertEquals("https://alpha.dev/os", viewIntent.url)
+        assertNull(BrowserIntentParser.parse(BrowserIntentParser.ACTION_VIEW, "file:///etc/hosts", null))
+
+        val searchIntent = requireNotNull(BrowserIntentParser.parse(BrowserIntentParser.ACTION_WEB_SEARCH, null, "compose multiplatform"))
+        assertTrue(searchIntent.url!!.contains("compose+multiplatform"))
+
+        val store = createStore()
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val openUrl = VerifiedAgentOpen(
+            uri = "alpha://browser/open?url=https%3A%2F%2Falphacompute.ai",
+            claimId = "b-1",
+            ticket = 1,
+            nonce = "n-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertTrue(BrowserAgentOpenHandler.apply(store, openUrl))
+        assertEquals("https://alphacompute.ai", store.uiState.value.activeTab?.url)
+        assertEquals(true to null, replies.last())
+
+        val rejected = VerifiedAgentOpen(
+            uri = "alpha://browser/open?url=file%3A%2F%2F%2Fetc%2Fpasswd",
+            claimId = "b-2",
+            ticket = 2,
+            nonce = "n-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertFalse(BrowserAgentOpenHandler.apply(store, rejected))
+        assertEquals(false to "RouteRefused", replies.last())
+
+        val prompt = requireNotNull(store.buildAskAlphaPromptForActivePage())
+        assertTrue(prompt.contains("https://alphacompute.ai"))
+
+        store.runAskAlphaFallbackForActivePage()
+        assertNotNull(store.uiState.value.askAlphaReply)
+        assertFalse(store.uiState.value.askAlphaLoading)
+    }
+
+    @Test
+    fun sqliteSchemaDeclaresBookmarksHistoryAndTabsTables() {
+        assertTrue(BrowserDbSchema.CREATE_BOOKMARKS_TABLE_SQL.contains("CREATE TABLE IF NOT EXISTS bookmarks"))
+        assertTrue(BrowserDbSchema.CREATE_HISTORY_TABLE_SQL.contains("CREATE TABLE IF NOT EXISTS history"))
+        assertTrue(BrowserDbSchema.CREATE_TABS_TABLE_SQL.contains("CREATE TABLE IF NOT EXISTS tabs"))
+    }
+
+    @Test
+    fun desktopModePersistsAndFindInPageUpdatesAndClearsState() {
+        val db = InMemoryBrowserPersistence()
+        val store = createStore(persistence = db)
+        assertTrue(store.navigateActiveTab("https://developer.android.com"))
+        assertFalse(store.uiState.value.activeTab!!.isDesktopMode)
+
+        store.toggleDesktopMode()
+        assertTrue(store.uiState.value.activeTab!!.isDesktopMode)
+        assertTrue(db.loadTabs().single().isDesktopMode)
+
+        store.openFindInPage()
+        assertTrue(store.uiState.value.findState.active)
+        store.updateFindQuery("compose")
+        assertEquals("compose", store.uiState.value.findState.query)
+        store.onFindMatchesUpdated(2, 7)
+        assertEquals(2, store.uiState.value.findState.activeMatchOrdinal)
+        assertEquals(7, store.uiState.value.findState.numberOfMatches)
+        store.closeFindInPage()
+        assertFalse(store.uiState.value.findState.active)
+        assertEquals("", store.uiState.value.findState.query)
+    }
+
+    @Test
+    fun closingLastTabOpensFreshBlankTabAndClosingLastPrivateTriggersClear() {
+        val store = createStore()
+        val firstId = store.uiState.value.activeTabId
+        val secondId = store.openNewTab(isPrivate = false)
+        assertEquals(2, store.uiState.value.normalTabs.size)
+
+        store.closeTab(secondId)
+        assertEquals(firstId, store.uiState.value.activeTabId)
+        store.closeTab(firstId)
+        assertEquals(1, store.uiState.value.tabs.size)
+        assertTrue(store.uiState.value.activeTab!!.isBlank)
+
+        val privId = store.openNewTab(isPrivate = true)
+        val beforeClear = store.uiState.value.privateDataClearNonce
+        store.closeTab(privId)
+        assertEquals(beforeClear + 1, store.uiState.value.privateDataClearNonce)
+        assertTrue(store.uiState.value.privateTabs.isEmpty())
+    }
+
+    private fun BrowserStore.bookmarksIsEmpty(state: BrowserUiState): Boolean = state.bookmarks.isEmpty()
+}

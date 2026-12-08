@@ -21,12 +21,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
+    private lateinit var voicemailPlayer: VoicemailAudioPlayer
     private lateinit var store: PhoneStore
     private var renderedContactDraft: View? = null
     private val contactDetailDrawn = MutableStateFlow<Long?>(null)
@@ -44,9 +47,11 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "phone")
+        voicemailPlayer = VoicemailAudioPlayer(applicationContext)
         store = PhoneStore(
             transport = transport,
             systemProvider = AndroidPhoneSystemProvider(applicationContext),
+            blockedNumbersStore = AndroidBlockedNumbersStore(applicationContext),
         )
         store.refreshFromSystemProviders()
         handleIntent(intent)
@@ -65,6 +70,15 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
                     if (isActivityResumed) {
                         contextPublisher.publish(contextSnapshot)
+                    }
+                }
+
+                LaunchedEffect(uiState.voicemailPlayback.voicemailId, uiState.voicemailPlayback.isPlaying) {
+                    while (isActive && uiState.voicemailPlayback.isPlaying) {
+                        val polled = voicemailPlayer.pollState()
+                        store.updateVoicemailPlayback(polled)
+                        if (!polled.isPlaying) break
+                        delay(150L)
                     }
                 }
 
@@ -97,7 +111,11 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
                     onDialChar = store::appendDialChar,
                     onDialBackspace = store::backspaceDial,
                     onDialClear = store::clearDial,
-                    onStartCall = store::startCall,
+                    onStartCall = { phoneNumber, displayName ->
+                        voicemailPlayer.stop()
+                        store.updateVoicemailPlayback(voicemailPlayer.pollState())
+                        store.startCall(phoneNumber, displayName)
+                    },
                     onToggleMute = store::toggleMute,
                     onToggleSpeaker = store::toggleSpeaker,
                     onAnswerCall = store::answerCall,
@@ -112,6 +130,38 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
                             ),
                         )
                     },
+                    onTogglePlayVoicemail = { vm ->
+                        if (!vm.isRead) {
+                            store.markVoicemailRead(vm.id)
+                        }
+                        val nextPlayback = voicemailPlayer.togglePlay(
+                            voicemailId = vm.id,
+                            contentUri = vm.contentUri,
+                            fallbackDurationSec = vm.durationSec,
+                        )
+                        store.updateVoicemailPlayback(nextPlayback)
+                    },
+                    onSeekVoicemail = { vmId, positionMs ->
+                        val nextPlayback = voicemailPlayer.seekTo(vmId, positionMs)
+                        if (nextPlayback.voicemailId == vmId) {
+                            store.updateVoicemailPlayback(nextPlayback)
+                        }
+                    },
+                    onToggleVoicemailSpeaker = {
+                        store.updateVoicemailPlayback(voicemailPlayer.toggleSpeaker())
+                    },
+                    onDeleteVoicemail = { vmId ->
+                        if (store.uiState.value.voicemailPlayback.voicemailId == vmId) {
+                            voicemailPlayer.stop()
+                        }
+                        store.deleteVoicemail(vmId)
+                    },
+                    onOpenBlockedNumbers = store::openBlockedNumbersSheet,
+                    onCloseBlockedNumbers = store::closeBlockedNumbersSheet,
+                    onBlockedInputChange = store::updateBlockedInput,
+                    onBlockNumber = { number, label -> store.blockNumber(number, label) },
+                    onUnblockNumber = { number -> store.unblockNumber(number) },
+                    onDismissStatusMessage = store::clearStatusMessage,
                 )
                 SideEffect {
                     if (uiState.newContactDraft == null || liveTelecomCall != null) {
@@ -143,6 +193,10 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
 
     override fun onPause() {
         isActivityResumed = false
+        if (store.uiState.value.voicemailPlayback.isPlaying) {
+            voicemailPlayer.stop()
+            store.updateVoicemailPlayback(voicemailPlayer.pollState())
+        }
         contextPublisher.clear()
         super.onPause()
     }
@@ -154,6 +208,7 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
     }
 
     override fun onDestroy() {
+        voicemailPlayer.release()
         contextPublisher.close()
         super.onDestroy()
     }
@@ -175,8 +230,13 @@ class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
         intent.getStringExtra(EXTRA_TAB)?.let { store.selectTabByName(it) }
         if (intent.action == Intent.ACTION_DIAL || intent.action == Intent.ACTION_VIEW) {
             val rawNumber = intent.data?.encodedSchemeSpecificPart ?: intent.data?.schemeSpecificPart
-            if (!rawNumber.isNullOrBlank()) {
-                store.prefillDialFromIntent(rawNumber)
+            val dialable = PhoneDialUriParser.extractDialableFromIntent(
+                action = intent.action,
+                scheme = intent.data?.scheme,
+                rawSchemeSpecificPart = rawNumber,
+            )
+            if (dialable.isNotEmpty()) {
+                store.prefillDialFromIntent(dialable)
             } else if (intent.action == Intent.ACTION_DIAL) {
                 store.selectTab(PhoneTab.KEYPAD)
             }

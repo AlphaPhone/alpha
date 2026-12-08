@@ -6,11 +6,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  ALPHA_NEXT_WALLPAPER_SOURCE,
+  FRAMEWORK_DEFAULT_WALLPAPER_REL,
   HEADLESS_CORE_APK_NAME,
   PIXEL_NATIVE_SUITE_ENTRIES,
   applyVerifiedSourcePatch,
   parseSuiteChecksums,
   rewritePartnerLayoutForNative,
+  stageDefaultWallpaper,
   stagePixelNativeSuite,
 } from "../src/commands/pixel-native-suite.ts";
 import { pixelReleaseCommand } from "../src/commands/pixel-release.ts";
@@ -23,7 +26,7 @@ const releaseSigner = (JSON.parse(
 const registryApps = (JSON.parse(
   readFileSync(path.join(repoRoot, "apps/app/android/suite/apps.json"), "utf8"),
 ) as { readonly apps: readonly { readonly id: string }[] }).apps;
-const replacedThinIds = new Set(["phone", "messages", "notes", "settings"]);
+const replacedThinIds = new Set(registryApps.map((entry) => entry.id).filter((id) => id !== "core"));
 const activeThinIds = registryApps.map((entry) => entry.id).filter((id) => id !== "core" && !replacedThinIds.has(id));
 
 const scratchDirs: string[] = [];
@@ -199,7 +202,7 @@ async function runPixelReleaseCli(argv: readonly string[]): Promise<{ readonly c
 }
 
 describe("pixel-native-suite", () => {
-  it("stages verified Headless Core, Launcher3, 6 pure-native APKs, and 14 thin APKs onto Pixel 10a", () => {
+  it("stages verified Headless Core, Launcher3, and all 21 pure-native APKs with zero thin APKs onto Pixel 10a", () => {
     const { stagedDir, suiteDir, digests, tools } = prepareStageFixture("alpha-native-stage-");
 
     const result = stagePixelNativeSuite({
@@ -211,10 +214,10 @@ describe("pixel-native-suite", () => {
     });
 
     expect(result.headlessCoreSha256).toBe(digests.get(HEADLESS_CORE_APK_NAME));
-    expect(result.nativeApkCount).toBe(6);
-    expect(result.thinApkCount).toBe(activeThinIds.length);
+    expect(result.nativeApkCount).toBe(21);
+    expect(result.thinApkCount).toBe(0);
     expect(result.screenshotActionPatch).toBe("skipped");
-    expect([...result.skippedThinIds].sort()).toEqual(["messages", "notes", "phone", "settings"]);
+    expect([...result.skippedThinIds].sort()).toEqual([...replacedThinIds].sort());
     expect(existsSync(path.join(stagedDir, "provisioning/preferred-apps/launcher-home.xml"))).toBe(false);
     expect(readFileSync(path.join(stagedDir, "product.mk"), "utf8")).not.toContain("launcher-home.xml");
     expect(existsSync(path.join(stagedDir, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml"))).toBe(true);
@@ -238,13 +241,180 @@ describe("pixel-native-suite", () => {
     expect(suiteMk).not.toContain("overlay/config/config.xml");
     expect(existsSync(path.join(stagedDir, "alpha-next-suite/overlay-config/config.xml"))).toBe(false);
 
+    const rolesConfig = readFileSync(path.join(stagedDir, "alpha-next-suite/roles/res/values/config.xml"), "utf8");
+    expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
+    expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
+
     const layout = readFileSync(path.join(stagedDir, "alpha-next-suite/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
     expect(layout).toContain("ai.alphacompute.native.assistant");
     expect(layout).toContain("ai.alphacompute.native.phone");
     expect(layout).toContain("ai.alphacompute.native.messages");
     expect(layout).toContain("ai.alphacompute.native.notes");
+    expect(layout).toContain("ai.alphacompute.native.signal");
+    expect(layout).toContain("ai.alphacompute.native.browser");
     expect(layout).toContain("ai.alphacompute.os.settings");
     expect(layout).not.toContain('packageName="ai.alphacompute.phone"');
+    expect(layout).not.toContain("ThinAppActivity");
+    expect((layout.match(/container="-101"/g) ?? []).length).toBe(4);
+    expect((layout.match(/<appwidget\b/g) ?? []).length).toBe(5);
+    expect(layout).not.toContain("AlphaSearchWidgetProvider");
+
+    const sourceWallpaper = readFileSync(path.join(repoRoot, ALPHA_NEXT_WALLPAPER_SOURCE));
+    const stagedWallpaper = readFileSync(path.join(stagedDir, "alpha-next-suite", FRAMEWORK_DEFAULT_WALLPAPER_REL));
+    const repoOverlayWallpaper = readFileSync(path.join(repoRoot, "apps/app/aosp", FRAMEWORK_DEFAULT_WALLPAPER_REL));
+    const expectedWallpaperSha = createHash("sha256").update(sourceWallpaper).digest("hex");
+    expect(stagedWallpaper.equals(sourceWallpaper)).toBe(true);
+    expect(repoOverlayWallpaper.equals(sourceWallpaper)).toBe(true);
+    expect(result.wallpaperSha256).toBe(expectedWallpaperSha);
+
+    const suiteManifest = JSON.parse(readFileSync(result.suiteManifestFile, "utf8")) as {
+      readonly wallpaper: {
+        readonly source: string;
+        readonly overlayDrawable: string;
+        readonly sha256: string;
+        readonly width: number;
+        readonly height: number;
+      };
+    };
+    expect(suiteManifest.wallpaper).toMatchObject({
+      source: ALPHA_NEXT_WALLPAPER_SOURCE,
+      overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,
+      sha256: expectedWallpaperSha,
+      width: 1080,
+      height: 2424,
+    });
+  });
+
+  it("curates the 4-column Launcher3 hotseat, pre-placed native widgets, QSB-clear top row, and Ink Dark framework defaults", () => {
+    const baseXml = readFileSync(path.join(repoRoot, "apps/app/aosp/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
+    const rewritten = rewritePartnerLayoutForNative(baseXml);
+    const parseAttrs = (tag: string): Readonly<Record<string, string>> => {
+      const attrs: Record<string, string> = {};
+      for (const match of tag.matchAll(/(\w+)="([^"]*)"/g)) {
+        const key = match[1];
+        const value = match[2];
+        if (key !== undefined && value !== undefined) attrs[key] = value;
+      }
+      return attrs;
+    };
+    const favorites = [...rewritten.matchAll(/<favorite\b[^>]*\/>/g)].map((m) => parseAttrs(m[0]));
+    const widgets = [...rewritten.matchAll(/<appwidget\b[^>]*\/>/g)].map((m) => parseAttrs(m[0]));
+
+    expect(favorites).toHaveLength(18);
+    expect(widgets).toHaveLength(5);
+
+    const hotseat = favorites
+      .filter((entry) => entry.container === "-101")
+      .sort((a, b) => Number(a.screen) - Number(b.screen));
+    expect(hotseat.map((entry) => [entry.screen, entry.x, entry.y, entry.packageName])).toEqual([
+      ["0", "0", "0", "ai.alphacompute.native.phone"],
+      ["1", "1", "0", "ai.alphacompute.native.messages"],
+      ["2", "2", "0", "ai.alphacompute.native.assistant"],
+      ["3", "3", "0", "ai.alphacompute.native.camera"],
+    ]);
+
+    expect(widgets.map((entry) => [entry.screen, entry.x, entry.y, entry.spanX, entry.spanY, entry.className])).toEqual([
+      ["0", "0", "1", "4", "2", "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
+      ["1", "0", "0", "4", "2", "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"],
+      ["1", "0", "2", "4", "2", "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider"],
+      ["2", "0", "0", "4", "2", "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider"],
+      ["2", "0", "2", "4", "2", "ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider"],
+    ]);
+
+    const occupied = new Set<string>();
+    for (const widget of widgets) {
+      const s = Number(widget.screen);
+      const x0 = Number(widget.x);
+      const y0 = Number(widget.y);
+      const sx = Number(widget.spanX);
+      const sy = Number(widget.spanY);
+      expect(x0 + sx).toBeLessThanOrEqual(4);
+      expect(y0 + sy).toBeLessThanOrEqual(5);
+      for (let dx = 0; dx < sx; dx += 1) {
+        for (let dy = 0; dy < sy; dy += 1) {
+          const cell = `${s}:${x0 + dx}:${y0 + dy}`;
+          expect(occupied.has(cell)).toBe(false);
+          occupied.add(cell);
+        }
+      }
+    }
+    for (const fav of favorites.filter((entry) => entry.container !== "-101")) {
+      const cell = `${fav.screen}:${fav.x}:${fav.y}`;
+      expect(occupied.has(cell)).toBe(false);
+      occupied.add(cell);
+    }
+    for (let col = 0; col < 4; col += 1) {
+      expect(occupied.has(`0:${col}:0`)).toBe(false);
+    }
+
+    const page0Apps = favorites
+      .filter((entry) => entry.container !== "-101" && entry.screen === "0")
+      .map((entry) => [entry.y, entry.x, entry.packageName]);
+    expect(page0Apps).toEqual([
+      ["3", "0", "ai.alphacompute.native.notes"],
+      ["3", "1", "ai.alphacompute.native.calendar"],
+      ["3", "2", "ai.alphacompute.native.inbox"],
+      ["3", "3", "ai.alphacompute.native.maps"],
+      ["4", "0", "ai.alphacompute.native.telegram"],
+      ["4", "1", "ai.alphacompute.native.slack"],
+      ["4", "2", "ai.alphacompute.native.signal"],
+      ["4", "3", "ai.alphacompute.os.settings"],
+    ]);
+
+    const page1Apps = favorites
+      .filter((entry) => entry.container !== "-101" && entry.screen === "1")
+      .map((entry) => [entry.y, entry.x, entry.packageName]);
+    expect(page1Apps).toEqual([
+      ["4", "0", "ai.alphacompute.native.browser"],
+      ["4", "1", "ai.alphacompute.native.clock"],
+      ["4", "2", "ai.alphacompute.native.reminders"],
+    ]);
+
+    const page2Apps = favorites
+      .filter((entry) => entry.container !== "-101" && entry.screen === "2")
+      .map((entry) => [entry.y, entry.x, entry.packageName]);
+    expect(page2Apps).toEqual([
+      ["4", "0", "ai.alphacompute.native.files"],
+      ["4", "1", "ai.alphacompute.native.photos"],
+      ["4", "2", "ai.alphacompute.native.workflows"],
+    ]);
+
+    const launcherOverlayConfig = readFileSync(
+      path.join(repoRoot, "apps/app/aosp/launcher3/overlay/res/values/config.xml"),
+      "utf8",
+    );
+    expect(launcherOverlayConfig).toContain('<bool name="config_alpha_qsb_ask_bar">false</bool>');
+
+    const frameworkConfig = readFileSync(
+      path.join(repoRoot, "apps/app/aosp/branding/overlay/frameworks/base/core/res/res/values/config.xml"),
+      "utf8",
+    );
+    expect(frameworkConfig).toContain('<string name="default_wallpaper_component" translatable="false">@null</string>');
+
+    const frameworkColors = readFileSync(
+      path.join(repoRoot, "apps/app/aosp/branding/overlay/frameworks/base/core/res/res/values/colors.xml"),
+      "utf8",
+    );
+    expect(frameworkColors).toContain('<color name="background_device_default_dark">#000000</color>');
+    expect(frameworkColors).toContain('<color name="surface_dark">#0B0B0B</color>');
+    expect(frameworkColors).toContain('<color name="surface_header_dark">#151515</color>');
+    expect(frameworkColors).toContain('<color name="surface_variant_dark">#262626</color>');
+    expect(frameworkColors).toContain('<color name="accent_device_default_dark">#8A93FF</color>');
+    expect(frameworkColors).not.toContain("#121218");
+    expect(frameworkColors).not.toContain("#16161E");
+    expect(frameworkColors).not.toContain("#24242E");
+  });
+
+  it("refuses missing or corrupted default wallpaper PNGs when staging", () => {
+    const missingRoot = makeTemp("alpha-wallpaper-missing-");
+    const outDir = makeTemp("alpha-wallpaper-out-");
+    expect(() => stageDefaultWallpaper(missingRoot, outDir)).toThrow(/Missing Alpha NEXT default wallpaper PNG/);
+
+    const corruptRoot = makeTemp("alpha-wallpaper-corrupt-");
+    const corruptFile = path.join(corruptRoot, ALPHA_NEXT_WALLPAPER_SOURCE);
+    mkdirSync(path.dirname(corruptFile), { recursive: true });
+    writeFileSync(corruptFile, "not-a-valid-png");
+    expect(() => stageDefaultWallpaper(corruptRoot, outDir)).toThrow(/Invalid PNG header/);
   });
 
   it("refuses a Headless Core APK that declares CATEGORY_HOME", () => {

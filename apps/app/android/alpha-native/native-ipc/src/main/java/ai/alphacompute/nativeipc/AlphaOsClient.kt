@@ -220,26 +220,49 @@ class AlphaOsClient(
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            agentBroker = null
-            activeLinuxBridgeToken = null
-            _state.update { current ->
-                current.copy(
-                    agent = current.agent.copy(
-                        connectedViaBinder = false,
-                        runtimeStatusLabel = "Local standby",
-                    ),
-                    linuxBridge = current.linuxBridge.copy(
-                        brokerConnected = false,
-                        running = false,
-                        port = 0,
-                        baseUrl = null,
-                        hasSessionToken = false,
-                        busy = false,
-                        errorMessage = "Resident agent service disconnected.",
-                    ),
-                )
-            }
+            applyAgentDisconnected("Resident agent service disconnected.")
         }
+
+        override fun onBindingDied(name: ComponentName?) {
+            unbindAgentBroker()
+            applyAgentDisconnected("Resident agent service binding ended.")
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            unbindAgentBroker()
+            applyAgentDisconnected("Alpha Core declined resident agent binding.")
+        }
+    }
+
+    private fun applyAgentDisconnected(message: String) {
+        agentBroker = null
+        activeLinuxBridgeToken = null
+        _state.update { current ->
+            current.copy(
+                agent = current.agent.copy(
+                    connectedViaBinder = false,
+                    runtimeStatusLabel = "Local standby",
+                ),
+                linuxBridge = current.linuxBridge.copy(
+                    brokerConnected = false,
+                    running = false,
+                    port = 0,
+                    baseUrl = null,
+                    hasSessionToken = false,
+                    busy = false,
+                    errorMessage = message,
+                ),
+            )
+        }
+    }
+
+    private fun unbindAgentBroker() {
+        agentBroker = null
+        val ctx = context?.applicationContext
+        if (ctx != null && agentServiceBound) {
+            runCatching { ctx.unbindService(agentConnection) }
+        }
+        agentServiceBound = false
     }
 
     private val _state = MutableStateFlow(buildInitialState())
@@ -329,11 +352,7 @@ class AlphaOsClient(
         activeLinuxBridgeToken = null
         runCatching { virtualDisplaySessionManager.stopSession("client_closed") }
         unbindPlatformBroker()
-        val ctx = context?.applicationContext
-        if (ctx != null && agentServiceBound) {
-            runCatching { ctx.unbindService(agentConnection) }
-            agentServiceBound = false
-        }
+        unbindAgentBroker()
         runCatching { controlBridgeClient?.disconnect() }
         scope.cancel()
     }
@@ -1414,6 +1433,11 @@ class AlphaOsClient(
     }
 
     private fun bindAgentBroker(ctx: Context) {
+        if (agentServiceBound && agentBroker != null) return
+        if (agentServiceBound && agentBroker == null) {
+            unbindAgentBroker()
+        }
+        if (!AlphaIpcContract.hasCoreSignature(ctx, AlphaIpcContract.CORE_PACKAGE)) return
         val intent = Intent(AlphaIpcContract.ACTION_AGENT_BROKER).apply {
             setPackage(AlphaIpcContract.CORE_PACKAGE)
         }

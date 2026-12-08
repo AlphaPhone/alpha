@@ -52,7 +52,7 @@ export const signedIn = started(effect {
   try read
   try Stream.runForEach(
     Stream.mergeAll([
-      Stream.as(Stream.filter(device.visible, (shown) => shown), undefined),
+      ...(Option.isSome(session) ? [] : [Stream.as(Stream.filter(device.visible, (shown) => shown), undefined)]),
       bridge.signIns,
       voiceModeChanges,
       sessionChanges,

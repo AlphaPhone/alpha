@@ -370,6 +370,47 @@ function parseIntentPayload(raw: string): Record<string, unknown> {
   }
 }
 
+async function handleSettingsViewIntent(
+  alpha: Alpha,
+  detail: AlphaIntentDetail,
+  payload: Record<string, unknown>,
+): Promise<AlphaIntentResult> {
+  if (payload.chats === true) {
+    const [{ default: assistant }, { listedChats }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/views.vibe")]);
+    const listed = await assistant.runtime(alpha).runPromise(listedChats());
+    return { switched: listed, result: { view: "Settings", uri: detail.uri, chats: listed } };
+  }
+  if (payload.updates === true) {
+    const [{ settingsSection }, { checkFromAgent }] = await Promise.all([import("./assistant/views.vibe"), import("./update/agent.vibe")]);
+    const opened = await alpha.runtime.runPromise(Effect.andThen(settingsSection(undefined), checkFromAgent()));
+    return opened
+      ? { switched: true, result: { view: "Settings", uri: detail.uri, updates: true } }
+      : { switched: false, errorCode: "UpdatesUnavailable" };
+  }
+  const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;
+  const accountSection = accountView === undefined ? undefined : accountSections.get(accountView);
+  if (accountSection !== undefined) {
+    const [{ accountRuntime }, { showSection }] = await Promise.all([import("./account/index.tsx"), import("./account/agent.vibe")]);
+    const opened = await accountRuntime(alpha).runPromise(showSection(accountSection));
+    return { switched: opened, result: { view: "Settings", uri: detail.uri, opened, accountView } };
+  }
+  const section = typeof payload.section === "string" ? payload.section : undefined;
+  if (section !== undefined && section.length > 0) {
+    const parsed = Pages.parseEvent({ type: "openSection", page: section });
+    if (parsed?.type !== "openSection") return { switched: false, errorCode: "SettingsSectionUnavailable" };
+    const { settingsSection } = await import("./assistant/views.vibe");
+    const opened = await alpha.runtime.runPromise(settingsSection(parsed.page));
+    return opened
+      ? { switched: true, result: { view: "Settings", uri: detail.uri, section: parsed.page } }
+      : { switched: false, errorCode: "SettingsSectionUnavailable" };
+  }
+  if (payload.plainSettings === true) {
+    const { settingsSection } = await import("./assistant/views.vibe");
+    await alpha.runtime.runPromise(settingsSection(undefined));
+  }
+  return { switched: true, result: { view: "Settings", uri: detail.uri } };
+}
+
 async function handleAppViewIntent(
   alpha: Alpha,
   view: View,
@@ -383,12 +424,14 @@ async function handleAppViewIntent(
     }
     return { switched: false, errorCode: "ClockTabUnavailable" };
   }
-  if (view === "Reminders" && payload.reminderForm === "new") {
-    const { agentNewReminder } = await import("./reminders/agent.vibe");
-    if (await alpha.runtime.runPromise(agentNewReminder())) {
-      return { switched: true, result: { view, uri: detail.uri, reminderForm: "new" } };
+  if (view === "Reminders" && (payload.reminderForm === "new" || payload.reminderForm === "lists")) {
+    const { agentNewReminder, agentReminderLists } = await import("./reminders/agent.vibe");
+    const reminderForm = payload.reminderForm;
+    const opened = await alpha.runtime.runPromise(reminderForm === "new" ? agentNewReminder() : agentReminderLists());
+    if (opened) {
+      return { switched: true, result: { view, uri: detail.uri, reminderForm } };
     }
-    return { switched: false, errorCode: "ReminderFormUnavailable" };
+    return { switched: false, errorCode: reminderForm === "new" ? "ReminderFormUnavailable" : "ReminderListsUnavailable" };
   }
   if (view === "Notes") {
     const target = typeof payload.target === "object" && payload.target !== null
@@ -467,6 +510,12 @@ async function handleAppViewIntent(
     );
     return shown ? { switched: true, result: { filesPlace: place } } : { switched: false, errorCode: "FilesPlaceUnavailable" };
   }
+  if (view === "Files" && detail.uri === "alpha://files/downloads" && payload.section === "downloads") {
+    const shown = await alpha.runtime.runPromise(
+      Effect.flatMap(FilesPlaces, (files) => files.show("Downloads", Effect.succeed(true))),
+    );
+    return shown ? { switched: true, result: { filesPlace: "Downloads" } } : { switched: false, errorCode: "FilesPlaceUnavailable" };
+  }
   if (view === "Maps" && Object.hasOwn(payload, "mapsDirections")) {
     const directions = parseMapsDirections(payload.mapsDirections);
     if (payload.view !== view || detail.uri !== "alpha://maps/" || detail.claimId.length === 0 || detail.nonce.length === 0 || directions === undefined) {
@@ -480,27 +529,7 @@ async function handleAppViewIntent(
     }
     return { switched: false, errorCode: "MapsDirectionsUnavailable" };
   }
-  if (view === "Settings" && payload.chats === true) {
-    const [{ default: assistant }, { listedChats }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/views.vibe")]);
-    const listed = await assistant.runtime(alpha).runPromise(listedChats());
-    return { switched: listed, result: { view, uri: detail.uri, chats: listed } };
-  }
-  if (view === "Settings") {
-    const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;
-    const accountSection = accountView === undefined ? undefined : accountSections.get(accountView);
-    if (accountSection !== undefined) {
-      const [{ accountRuntime }, { showSection }] = await Promise.all([import("./account/index.tsx"), import("./account/agent.vibe")]);
-      const opened = await accountRuntime(alpha).runPromise(showSection(accountSection));
-      return { switched: opened, result: { view, uri: detail.uri, opened, accountView } };
-    }
-    const section = typeof payload.section === "string" ? payload.section : undefined;
-    if (section !== undefined && section.length > 0) {
-      const parsed = Pages.parseEvent({ type: "openSection", page: section });
-      if (parsed?.type === "openSection") {
-        await alpha.runtime.runPromiseExit(Effect.flatMap(Pages.Machine, (pages) => pages.send(parsed)));
-      }
-    }
-  }
+  if (view === "Settings") return handleSettingsViewIntent(alpha, detail, payload);
   return { switched: true, result: { view, uri: detail.uri } };
 }
 

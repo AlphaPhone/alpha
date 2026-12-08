@@ -154,7 +154,13 @@ class PhoneLogicTest {
         val search = "Search contacts & places"
         assertEquals("phone-recents", recents.layer)
         assertEquals(
-            setOf(search to "field", "Recents" to "button", "Contacts" to "button", "Keypad" to "button"),
+            setOf(
+                search to "field",
+                "Recents" to "button",
+                "Contacts" to "button",
+                "Keypad" to "button",
+                "Voicemail" to "button",
+            ),
             recents.targets.map { it.label to it.role }.toSet(),
         )
         assertEquals(false, actions.perform(Any(), store.uiState.value, recents.id(search), ScreenInput.Fill("Maya")))
@@ -232,7 +238,7 @@ class PhoneLogicTest {
 
         assertTrue(perform(requireNotNull(offer()).id("Keypad"), ScreenInput.Press))
         val keypad = requireNotNull(offer())
-        val tabs = setOf("Recents", "Contacts", "Keypad")
+        val tabs = setOf("Recents", "Contacts", "Keypad", "Voicemail")
         val keys = ('0'..'9').map(Char::toString).toSet() + setOf("*", "#")
         assertEquals("phone-keypad", keypad.layer)
         assertEquals((tabs + keys).map { it to "button" }.toSet(), keypad.targets.map { it.label to it.role }.toSet())
@@ -533,5 +539,49 @@ class PhoneLogicTest {
         assertTrue(store.uiState.value.activeCall!!.isSpeakerOn)
         store.endCall()
         assertNull(store.uiState.value.activeCall)
+    }
+
+    @Test
+    fun dialUriIntentExtractorRejectsNonTelViewSchemesAndPreservesTelNumbers() {
+        assertEquals(
+            "+14155550142",
+            PhoneDialUriParser.extractDialableFromIntent(
+                action = "android.intent.action.VIEW",
+                scheme = "TEL",
+                rawSchemeSpecificPart = "%2B1-415-555-0142;isub=9",
+            ),
+        )
+        assertEquals(
+            "",
+            PhoneDialUriParser.extractDialableFromIntent(
+                action = "android.intent.action.VIEW",
+                scheme = "content",
+                rawSchemeSpecificPart = "//com.android.contacts/contacts/42",
+            ),
+        )
+        assertEquals(
+            "",
+            PhoneDialUriParser.extractDialableFromIntent(
+                action = "android.intent.action.VIEW",
+                scheme = "https",
+                rawSchemeSpecificPart = "//example.com/1234567",
+            ),
+        )
+        assertEquals(
+            "4155550188",
+            PhoneDialUriParser.extractDialableFromIntent(
+                action = "android.intent.action.DIAL",
+                scheme = null,
+                rawSchemeSpecificPart = "415-555-0188",
+            ),
+        )
+        assertEquals(
+            "",
+            PhoneDialUriParser.extractDialableFromIntent(
+                action = "android.intent.action.DIAL",
+                scheme = "https",
+                rawSchemeSpecificPart = "//example.com/4155550188",
+            ),
+        )
     }
 }

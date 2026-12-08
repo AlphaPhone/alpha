@@ -1,0 +1,581 @@
+package ai.alphacompute.alphaphone.overlay;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
+
+import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.R;
+import android.app.Application;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.EditText;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.junit.Assume;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowChoreographer;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowSettings;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35)
+public final class AlphaOgOverlayDockTest {
+    private Application app;
+
+    private static final class VoiceStateRecorder implements AlphaOverlayChatClient.Listener {
+        final List<Boolean> listeningStates = new ArrayList<>();
+        final List<Boolean> pausedStates = new ArrayList<>();
+        final List<Boolean> playbackStates = new ArrayList<>();
+        final List<String> statuses = new ArrayList<>();
+
+        @Override public void onAssistantDelta(String accumulatedText) {}
+        @Override public void onAssistantDone(String finalText, boolean spoken) {}
+        @Override public void onAssistantError(String message) {}
+        @Override public void onVoiceState(boolean listening, String statusText) {
+            listeningStates.add(listening);
+            statuses.add(statusText);
+        }
+        @Override public void onVoicePausedChanged(boolean paused) {
+            pausedStates.add(paused);
+        }
+        @Override public void onVoicePlaybackState(boolean speaking) {
+            playbackStates.add(speaking);
+        }
+        @Override public void onVoiceTranscript(String transcript) {}
+        @Override public void onLeaseRequested(String packageName, String appLabel) {}
+        @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
+    }
+
+    @Before
+    public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+        AlphaDockLayoutPolicy.save(app, AlphaDockLayoutPolicy.PersistedPosition.DEFAULT);
+        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+    }
+
+    @Test
+    public void inkDarkAndCrispLightPalettesRemoveSlateNavyTint() {
+        AlphaFloatingOverlayController.OverlayPalette inkDark =
+            AlphaFloatingOverlayController.resolvePalette("ink-dark", true);
+        assertTrue(inkDark.isDark());
+        assertEquals(0xFF111114, inkDark.surface());
+        assertEquals(0xFF0B0B0B, inkDark.sheetSurface());
+        assertEquals(0xFF151515, inkDark.subtle());
+        assertEquals(0xFF262626, inkDark.border());
+        assertEquals(0xFFFFFFFF, inkDark.ink());
+        assertEquals(0xFF8F8F8F, inkDark.secondary());
+        assertEquals(0xFF0000FF, inkDark.alphaBlue());
+        assertEquals(0xFF8A93FF, inkDark.accent());
+        assertEquals(0xFF4F4FC1, inkDark.voicePaused());
+        assertEquals(0xFF4747FF, inkDark.voiceProcessing());
+        assertEquals(0xFF0719FF, inkDark.voiceSpeaking());
+        assertNotEquals(0xFF181A20, inkDark.surface());
+
+        AlphaFloatingOverlayController.OverlayPalette crispLight =
+            AlphaFloatingOverlayController.resolvePalette("crisp-light", false);
+        assertFalse(crispLight.isDark());
+        assertEquals(0xFFFFFFFF, crispLight.surface());
+        assertEquals(0xFFFFFFFF, crispLight.sheetSurface());
+        assertEquals(0xFFF3F3F3, crispLight.subtle());
+        assertEquals(0xFFE3E3E3, crispLight.border());
+        assertEquals(0xFF000000, crispLight.ink());
+        assertEquals(0xFF666666, crispLight.secondary());
+        assertEquals(0xFF0000FF, crispLight.alphaBlue());
+        assertEquals(0xFF3B3BAE, crispLight.voicePaused());
+        assertEquals(0xFF0000B8, crispLight.voiceProcessing());
+
+        AlphaFloatingOverlayController.OverlayPalette tokyoNight =
+            AlphaFloatingOverlayController.resolvePalette("tokyo-night", true);
+        assertEquals(0xFF1C2131, tokyoNight.surface());
+    }
+
+    @Test
+    public void layoutPolicyRoutesCameraTopRightBottomNavAppsEdgeTuckedAndHomeWideBar() {
+        assertEquals(
+            AlphaFloatingOverlayController.AppMode.CAMERA,
+            AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.native.camera", "CameraActivity")
+        );
+        assertEquals(
+            AlphaFloatingOverlayController.AppMode.NAVIGATION,
+            AlphaFloatingOverlayController.resolveAppMode("ai.alphacompute.native.maps", "MapsActivity")
+        );
+
+        AlphaDockLayoutPolicy.ResolvedPlacement cameraPlacement = AlphaDockLayoutPolicy.resolvePlacement(
+            AlphaFloatingOverlayController.AppMode.CAMERA,
+            "ai.alphacompute.native.camera",
+            false,
+            AlphaDockLayoutPolicy.PersistedPosition.DEFAULT
+        );
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.TOP_RIGHT_CAMERA_BUBBLE, cameraPlacement.placement());
+        assertEquals(Gravity.TOP | Gravity.END, cameraPlacement.gravity());
+        assertEquals(AlphaDockLayoutPolicy.CAMERA_TOP_MARGIN_DP, cameraPlacement.yMarginDp());
+        assertEquals(76, cameraPlacement.yMarginDp());
+        assertTrue(cameraPlacement.cameraBubble());
+        assertFalse(cameraPlacement.wideBar());
+
+        for (String bottomNavPkg : List.of(
+            "ai.alphacompute.native.clock",
+            "ai.alphacompute.native.photos",
+            "ai.alphacompute.native.browser",
+            "ai.alphacompute.native.phone",
+            "ai.alphacompute.native.messages"
+        )) {
+            assertTrue(AlphaDockLayoutPolicy.hasBottomNavBar(bottomNavPkg));
+            AlphaDockLayoutPolicy.ResolvedPlacement tucked = AlphaDockLayoutPolicy.resolvePlacement(
+                AlphaFloatingOverlayController.AppMode.NATIVE_APP,
+                bottomNavPkg,
+                false,
+                AlphaDockLayoutPolicy.PersistedPosition.DEFAULT
+            );
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL, tucked.placement());
+            assertEquals(Gravity.BOTTOM | Gravity.END, tucked.gravity());
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, tucked.yMarginDp());
+            assertTrue(tucked.compactPill());
+        }
+
+        AlphaDockLayoutPolicy.ResolvedPlacement homeBar = AlphaDockLayoutPolicy.resolvePlacement(
+            AlphaFloatingOverlayController.AppMode.STANDARD,
+            "com.android.launcher3",
+            false,
+            AlphaDockLayoutPolicy.PersistedPosition.DEFAULT
+        );
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, homeBar.placement());
+        assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, homeBar.gravity());
+        assertTrue(homeBar.wideBar());
+
+        AlphaDockLayoutPolicy.ResolvedPlacement activeVoiceInCamera = AlphaDockLayoutPolicy.resolvePlacement(
+            AlphaFloatingOverlayController.AppMode.CAMERA,
+            "ai.alphacompute.native.camera",
+            true,
+            AlphaDockLayoutPolicy.PersistedPosition.DEFAULT
+        );
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, activeVoiceInCamera.placement());
+        assertTrue(activeVoiceInCamera.wideBar());
+
+        AlphaDockLayoutPolicy.PersistedPosition dragged =
+            new AlphaDockLayoutPolicy.PersistedPosition(true, AlphaDockLayoutPolicy.SnappedEdge.START, 140);
+        AlphaDockLayoutPolicy.save(app, dragged);
+        AlphaDockLayoutPolicy.PersistedPosition reloaded = AlphaDockLayoutPolicy.load(app);
+        assertTrue(reloaded.hasCustom());
+        assertEquals(AlphaDockLayoutPolicy.SnappedEdge.START, reloaded.edge());
+        assertEquals(140, reloaded.yOffsetDp());
+
+        AlphaDockLayoutPolicy.ResolvedPlacement customResolved = AlphaDockLayoutPolicy.resolvePlacement(
+            AlphaFloatingOverlayController.AppMode.STANDARD,
+            "com.android.launcher3",
+            false,
+            reloaded
+        );
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.USER_DRAGGED_EDGE, customResolved.placement());
+        assertEquals(Gravity.BOTTOM | Gravity.START, customResolved.gravity());
+        assertEquals(140, customResolved.yMarginDp());
+
+        assertEquals(AlphaDockLayoutPolicy.SnappedEdge.BOTTOM_CENTER, AlphaDockLayoutPolicy.resolveSnappedEdge(540f, 1080, 20));
+        assertEquals(AlphaDockLayoutPolicy.SnappedEdge.START, AlphaDockLayoutPolicy.resolveSnappedEdge(180f, 1080, 120));
+        assertEquals(AlphaDockLayoutPolicy.SnappedEdge.END, AlphaDockLayoutPolicy.resolveSnappedEdge(900f, 1080, 120));
+
+        assertTrue(AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(6f, -90f, 72f));
+        assertFalse(AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(120f, -80f, 72f));
+        assertFalse(AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(0f, 80f, 72f));
+    }
+
+    @Test
+    public void motionAndWaveformRespectAnimatorDurationScaleReducedMotion() {
+        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+        assertTrue(AlphaOverlayMotion.isReducedMotion(app));
+        assertEquals(0L, AlphaOverlayMotion.resolveDuration(app, AlphaOverlayMotion.DURATION_RISE_MS));
+        assertEquals(
+            0.32f,
+            AlphaDockWaveformView.computeBarScale(AlphaDockWaveformView.Phase.LISTENING, 2, 0.4f, 0.9f, true),
+            0.001f
+        );
+        assertEquals(0.65f, AlphaShimmerLabelView.computeBlinkDotAlpha(1, 0.3f, true), 0.001f);
+
+        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        assertFalse(AlphaOverlayMotion.isReducedMotion(app));
+        assertEquals(460L, AlphaOverlayMotion.resolveDuration(app, AlphaOverlayMotion.DURATION_RISE_MS));
+        float quiet = AlphaDockWaveformView.computeBarScale(AlphaDockWaveformView.Phase.LISTENING, 2, 0.25f, 0f, false);
+        float loud = AlphaDockWaveformView.computeBarScale(AlphaDockWaveformView.Phase.LISTENING, 2, 0.25f, 1f, false);
+        assertTrue(loud > quiet);
+    }
+
+    @Test
+    public void voiceClientSupportsPauseResumeSpeakerMuteAndBargeInInterrupt() {
+        List<String> calls = new ArrayList<>();
+        VoiceStateRecorder listener = new VoiceStateRecorder();
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            calls.add(method);
+            if ("startRecording".equals(method)) {
+                try {
+                    resolve.accept(new JSONObject().put("recordingId", "rec-pause"));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+            }
+            if ("synthesizeLocal".equals(method)) {
+                try {
+                    resolve.accept(new JSONObject().put("playbackId", "play-1"));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+            }
+            return true;
+        });
+
+        try {
+            client.toggleVoiceInput();
+            assertTrue(client.isVoiceActivityActive());
+            assertFalse(client.isVoicePaused());
+
+            client.pauseVoiceCapture();
+            assertTrue(client.isVoicePaused());
+            assertTrue(client.isVoiceActivityActive());
+            assertTrue(listener.pausedStates.contains(true));
+            assertTrue(calls.contains("cancelRecording"));
+
+            client.resumeVoiceCapture();
+            assertFalse(client.isVoicePaused());
+            assertTrue(client.isVoiceActivityActive());
+
+            client.stopActiveVoiceSession();
+            assertFalse(client.isVoiceActivityActive());
+
+            client.speakText("Reading the forecast.");
+            assertTrue(client.isVoiceActivityActive());
+
+            client.interruptSpeechAndListen();
+            assertTrue(calls.contains("stopPlayback"));
+            assertTrue(client.isVoiceActivityActive());
+            assertFalse(client.isVoicePaused());
+
+            client.stopActiveVoiceSession();
+            assertTrue(client.toggleSpeakerMuted());
+            int synthBeforeMuted = calls.size();
+            client.speakText("Muted reply should not synthesize");
+            assertEquals(synthBeforeMuted, calls.size());
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    public void floatingOverlayControllerAdaptsGravityAndWaveformAcrossStates() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+
+            controller.onForegroundWindowChanged("ai.alphacompute.native.camera", "CameraActivity", false, false);
+            drainFrame();
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.TOP_RIGHT_CAMERA_BUBBLE, controller.currentPlacement().placement());
+            assertEquals(Gravity.TOP | Gravity.END, controller.currentWindowGravity());
+
+            controller.onForegroundWindowChanged("ai.alphacompute.native.clock", "ClockActivity", false, false);
+            drainFrame();
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL, controller.currentPlacement().placement());
+            assertEquals(Gravity.BOTTOM | Gravity.END, controller.currentWindowGravity());
+
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+            assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
+
+            controller.onVoiceState(true, "Listening...");
+            drainFrame();
+            assertEquals(AlphaDockWaveformView.Phase.LISTENING, controller.currentWaveformPhase());
+
+            controller.onVoicePausedChanged(true);
+            controller.onVoiceState(false, "Paused");
+            drainFrame();
+            assertTrue(controller.isVoicePaused());
+            assertEquals(AlphaDockWaveformView.Phase.PAUSED, controller.currentWaveformPhase());
+
+            controller.onVoicePausedChanged(false);
+            controller.onVoiceState(false, "Transcribing...");
+            drainFrame();
+            assertEquals(AlphaDockWaveformView.Phase.TRANSCRIBING, controller.currentWaveformPhase());
+
+            controller.onVoiceState(false, "");
+            controller.onVoicePlaybackState(true);
+            drainFrame();
+            assertEquals(AlphaDockWaveformView.Phase.SPEAKING, controller.currentWaveformPhase());
+
+            controller.onVoicePlaybackState(false);
+            drainFrame();
+            assertEquals(AlphaDockWaveformView.Phase.IDLE, controller.currentWaveformPhase());
+        } finally {
+            controller.onVoicePlaybackState(false);
+            controller.onVoicePausedChanged(false);
+            controller.onVoiceState(false, "");
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void dockAndSheetStopButtonsCancelThinkingTurnAndClearShimmer() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+
+            controller.expandFromAssist("launcher", "Check my schedule", false);
+            drainFrame();
+            View root = controller.debugRootView();
+            EditText input = root.findViewById(R.id.alpha_overlay_input);
+            View send = root.findViewById(R.id.alpha_overlay_send);
+            View dockCancel = root.findViewById(R.id.alpha_overlay_cancel_control);
+
+            send.performClick();
+            assertTrue(controller.isTurnInFlight());
+            assertTrue(controller.isActiveAssistantShimmerActive());
+            assertTrue(controller.isPillShimmerActive());
+            assertEquals("Stop", send.getContentDescription());
+
+            send.performClick();
+            assertFalse(controller.isTurnInFlight());
+            assertFalse(controller.isActiveAssistantShimmerActive());
+            assertFalse(controller.isPillShimmerActive());
+            assertEquals("Send", send.getContentDescription());
+
+            input.setText("Summarize my inbox");
+            send.performClick();
+            assertTrue(controller.isTurnInFlight());
+            assertTrue(controller.isActiveAssistantShimmerActive());
+
+            controller.collapseSheet();
+            assertEquals(View.VISIBLE, dockCancel.getVisibility());
+            assertTrue(controller.isTurnInFlight());
+            assertTrue(controller.isPillShimmerActive());
+
+            dockCancel.performClick();
+            assertFalse(controller.isTurnInFlight());
+            assertFalse(controller.isActiveAssistantShimmerActive());
+            assertFalse(controller.isPillShimmerActive());
+            assertEquals(AlphaDockWaveformView.Phase.IDLE, controller.currentWaveformPhase());
+            assertEquals(View.GONE, dockCancel.getVisibility());
+        } finally {
+            controller.onAssistantDone("", false);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void breathingRingCancelsWhenSheetOpensOrOverlayBecomesHiddenOrProtected() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+
+            controller.onVoiceState(true, "Listening...");
+            drainFrame();
+            assertTrue(controller.isBreathingRingRunning());
+
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertFalse(controller.isBreathingRingRunning());
+
+            controller.collapseToPill();
+            drainFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
+            assertTrue(controller.isBreathingRingRunning());
+
+            controller.onForegroundWindowChanged("com.android.packageinstaller", "InstallActivity", false, false);
+            drainFrame();
+            assertFalse(controller.isBreathingRingRunning());
+
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.onVoiceState(true, "Listening...");
+            drainFrame();
+            assertTrue(controller.isBreathingRingRunning());
+
+            controller.onForegroundWindowChanged("ai.alphacompute.native.notes", "NotesActivity", true, false);
+            drainFrame();
+            assertFalse(controller.isBreathingRingRunning());
+
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.onVoiceState(true, "Listening...");
+            drainFrame();
+            assertTrue(controller.isBreathingRingRunning());
+
+            int[] loc = new int[2];
+            controller.debugRootView().getLocationOnScreen(loc);
+            controller.onDodgeCoordinates(loc[0], loc[1], 250L);
+            drainFrame();
+            assertFalse(controller.isBreathingRingRunning());
+
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(300));
+            assertTrue(controller.isBreathingRingRunning());
+        } finally {
+            controller.onVoiceState(false, "");
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void floatingOverlayAutoHidesOnWelcomeActivityAndSetupWizardAndRestoresOnExit() {
+        assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "ai.alphacompute.os.settings",
+            "ai.alphacompute.os.settings.AlphaWelcomeActivity"
+        ));
+        assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "ai.alphacompute.os.settings",
+            ".AlphaWelcomeActivity"
+        ));
+        assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "com.google.android.setupwizard",
+            "SetupWizardActivity"
+        ));
+        assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "com.android.provision",
+            "DefaultActivity"
+        ));
+        assertFalse(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "ai.alphacompute.os.settings",
+            "ai.alphacompute.os.settings.AlphaSettingsHubActivity"
+        ));
+        assertFalse(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "com.android.launcher3",
+            "Launcher"
+        ));
+
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged(
+                "ai.alphacompute.os.settings",
+                "ai.alphacompute.os.settings.AlphaWelcomeActivity",
+                false,
+                false
+            );
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged(
+                "ai.alphacompute.os.settings",
+                "ai.alphacompute.os.settings.AlphaSettingsHubActivity",
+                false,
+                false
+            );
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged(
+                "com.google.android.setupwizard",
+                "com.google.android.setupwizard.SetupWizardActivity",
+                false,
+                false
+            );
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+        } finally {
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void expandedSheetHasNoAutoChipAboveComposer() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            View root = controller.debugRootView();
+            View screenChip = root.findViewById(R.id.alpha_overlay_screen_chip);
+            View seeScreenHeader = root.findViewById(R.id.alpha_overlay_see_screen);
+            assertEquals(View.GONE, screenChip.getVisibility());
+            assertEquals(View.VISIBLE, seeScreenHeader.getVisibility());
+        } finally {
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    private static void drainFrame() {
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+    }
+}

@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -50,6 +51,67 @@ data class AlphaOverlayStatusColors(
     val scrim: Color,
 )
 
+/**
+ * Canonical OG Alpha dock and voice tokens derived from packages/design-system/tokens.json.
+ * Guarantees true Ink Dark (#0B0B0B / #111114, #262626 hairline, #FFFFFF ink, #8F8F8F muted,
+ * #0000FF Alpha Blue identity fill, #8A93FF dark-surface accent) and Crisp Light parity.
+ */
+@Immutable
+data class AlphaOverlayDockTokens(
+    val dockSurface: Color,
+    val sheetSurface: Color,
+    val composerSurface: Color,
+    val border: Color,
+    val ink: Color,
+    val muted: Color,
+    val alphaBlue: Color,
+    val onAlphaBlue: Color,
+    val accent: Color,
+    val voicePaused: Color,
+    val voiceProcessing: Color,
+    val voiceSpeaking: Color,
+    val voiceListeningRing: Color,
+    val dockRadius: Dp = 31.dp,
+    val dockCompactRadius: Dp = 30.dp,
+    val chatSheetRadius: Dp = 30.dp,
+    val composerRadius: Dp = 28.dp,
+)
+
+val AlphaBlue = Color(0xFF0000FF)
+val AlphaDarkAccent = Color(0xFF8A93FF)
+
+private val DarkDockTokens = AlphaOverlayDockTokens(
+    dockSurface = Color(0xFF111114),
+    sheetSurface = Color(0xFF0B0B0B),
+    composerSurface = Color(0xFF151515),
+    border = Color(0xFF262626),
+    ink = Color(0xFFFFFFFF),
+    muted = Color(0xFF8F8F8F),
+    alphaBlue = AlphaBlue,
+    onAlphaBlue = Color(0xFFFFFFFF),
+    accent = AlphaDarkAccent,
+    voicePaused = Color(0xFF4F4FC1),
+    voiceProcessing = Color(0xFF4747FF),
+    voiceSpeaking = Color(0xFF0719FF),
+    voiceListeningRing = AlphaBlue,
+)
+
+private val LightDockTokens = AlphaOverlayDockTokens(
+    dockSurface = Color(0xFFFFFFFF),
+    sheetSurface = Color(0xFFFFFFFF),
+    composerSurface = Color(0xFFF3F3F3),
+    border = Color(0xFFE3E3E3),
+    ink = Color(0xFF000000),
+    muted = Color(0xFF666666),
+    alphaBlue = AlphaBlue,
+    onAlphaBlue = Color(0xFFFFFFFF),
+    accent = AlphaBlue,
+    voicePaused = Color(0xFF3B3BAE),
+    voiceProcessing = Color(0xFF0000B8),
+    voiceSpeaking = Color(0xFF0719FF),
+    voiceListeningRing = AlphaBlue,
+)
+
 private val DarkStatusColors = AlphaOverlayStatusColors(
     verified = Color(0xFF4ADE80),
     verifiedContainer = Color(0xFF132E1E),
@@ -58,7 +120,7 @@ private val DarkStatusColors = AlphaOverlayStatusColors(
     cautionContainer = Color(0xFF33260D),
     onCautionContainer = Color(0xFFFDE68A),
     liveDot = Color(0xFF4ADE80),
-    scrim = Color(0x5C000000),
+    scrim = Color(0x80000000),
 )
 
 private val LightStatusColors = AlphaOverlayStatusColors(
@@ -69,72 +131,73 @@ private val LightStatusColors = AlphaOverlayStatusColors(
     cautionContainer = Color(0xFFFEF3C7),
     onCautionContainer = Color(0xFF78350F),
     liveDot = Color(0xFF16A34A),
-    scrim = Color(0x52000000),
+    scrim = Color(0x26000000),
 )
 
 val LocalAlphaOverlayStatusColors = staticCompositionLocalOf { DarkStatusColors }
+val LocalAlphaOverlayDockTokens = staticCompositionLocalOf { DarkDockTokens }
 
 private val AlphaFallbackDarkColorScheme: ColorScheme = darkColorScheme(
-    primary = Color(0xFF8CA4FF),
-    onPrimary = Color(0xFF001945),
-    primaryContainer = Color(0xFF1E3366),
-    onPrimaryContainer = Color(0xFFD9E2FF),
-    secondary = Color(0xFFBBC5E2),
-    onSecondary = Color(0xFF253048),
-    secondaryContainer = Color(0xFF3B4660),
-    onSecondaryContainer = Color(0xFFD7E2FF),
-    tertiary = Color(0xFFE0B8F5),
-    onTertiary = Color(0xFF412355),
-    tertiaryContainer = Color(0xFF59396E),
-    onTertiaryContainer = Color(0xFFF6D9FF),
-    background = Color(0xFF0D0F14),
-    onBackground = Color(0xFFE4E6ED),
-    surface = Color(0xFF111319),
-    onSurface = Color(0xFFE4E6ED),
-    surfaceVariant = Color(0xFF232733),
-    onSurfaceVariant = Color(0xFFBFC4D4),
-    surfaceContainerLowest = Color(0xFF0A0C10),
-    surfaceContainerLow = Color(0xFF161921),
-    surfaceContainer = Color(0xFF1B1F29),
-    surfaceContainerHigh = Color(0xFF242936),
-    surfaceContainerHighest = Color(0xFF2E3444),
-    outline = Color(0xFF898F9F),
-    outlineVariant = Color(0xFF383E4F),
-    error = Color(0xFFFFB4AB),
-    onError = Color(0xFF690005),
-    errorContainer = Color(0xFF93000A),
+    primary = AlphaDarkAccent,
+    onPrimary = Color(0xFF000000),
+    primaryContainer = Color(0xFF171929),
+    onPrimaryContainer = Color(0xFFE3E6FF),
+    secondary = Color(0xFFCCCCCC),
+    onSecondary = Color(0xFF000000),
+    secondaryContainer = Color(0xFF1A1A1D),
+    onSecondaryContainer = Color(0xFFFFFFFF),
+    tertiary = Color(0xFF4747FF),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFF161630),
+    onTertiaryContainer = Color(0xFFDBE0FF),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFFFFFFF),
+    surface = Color(0xFF0B0B0B),
+    onSurface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFF151515),
+    onSurfaceVariant = Color(0xFF8F8F8F),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF0B0B0B),
+    surfaceContainer = Color(0xFF111114),
+    surfaceContainerHigh = Color(0xFF151515),
+    surfaceContainerHighest = Color(0xFF1F1F22),
+    outline = Color(0xFF6B6B6B),
+    outlineVariant = Color(0xFF262626),
+    error = Color(0xFFFF6B60),
+    onError = Color(0xFF000000),
+    errorContainer = Color(0xFF2B1414),
     onErrorContainer = Color(0xFFFFDAD6),
 )
 
 private val AlphaFallbackLightColorScheme: ColorScheme = lightColorScheme(
-    primary = Color(0xFF2952CC),
+    primary = AlphaBlue,
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFDCE4FF),
-    onPrimaryContainer = Color(0xFF00174B),
-    secondary = Color(0xFF535E7A),
+    primaryContainer = Color(0xFFEEF0FF),
+    onPrimaryContainer = Color(0xFF000066),
+    secondary = Color(0xFF444444),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFD8E2FF),
-    onSecondaryContainer = Color(0xFF101B34),
-    tertiary = Color(0xFF704C87),
+    secondaryContainer = Color(0xFFF3F3F3),
+    onSecondaryContainer = Color(0xFF000000),
+    tertiary = Color(0xFF0000B8),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFF5D9FF),
-    onTertiaryContainer = Color(0xFF2A0940),
-    background = Color(0xFFFBFBFF),
-    onBackground = Color(0xFF191B23),
-    surface = Color(0xFFFBFBFF),
-    onSurface = Color(0xFF191B23),
-    surfaceVariant = Color(0xFFE1E4F0),
-    onSurfaceVariant = Color(0xFF454A59),
+    tertiaryContainer = Color(0xFFE6E8FF),
+    onTertiaryContainer = Color(0xFF000066),
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF000000),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF000000),
+    surfaceVariant = Color(0xFFF3F3F3),
+    onSurfaceVariant = Color(0xFF666666),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF4F6FC),
-    surfaceContainer = Color(0xFFEDF0F8),
-    surfaceContainerHigh = Color(0xFFE6EAF3),
-    surfaceContainerHighest = Color(0xFFDFE4EE),
-    outline = Color(0xFF757A8A),
-    outlineVariant = Color(0xFFC5C9D7),
-    error = Color(0xFFBA1A1A),
+    surfaceContainerLow = Color(0xFFFFFFFF),
+    surfaceContainer = Color(0xFFFAFAFA),
+    surfaceContainerHigh = Color(0xFFF3F3F3),
+    surfaceContainerHighest = Color(0xFFEAEAEA),
+    outline = Color(0xFF8C8C8C),
+    outlineVariant = Color(0xFFE3E3E3),
+    error = Color(0xFFC5221F),
     onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFFDAD6),
+    errorContainer = Color(0xFFFEF2F2),
     onErrorContainer = Color(0xFF410002),
 )
 
@@ -158,14 +221,14 @@ private val AlphaOverlayTypography = Typography(
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 22.sp,
-        letterSpacing = 0.15.sp,
+        letterSpacing = 0.1.sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
-        letterSpacing = 0.15.sp,
+        letterSpacing = 0.1.sp,
     ),
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -186,28 +249,29 @@ private val AlphaOverlayTypography = Typography(
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.25.sp,
+        letterSpacing = 0.2.sp,
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        letterSpacing = 0.3.sp,
+        letterSpacing = 0.25.sp,
     ),
 )
 
 private val AlphaOverlayShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(20.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(24.dp),
+    large = RoundedCornerShape(30.dp),
+    extraLarge = RoundedCornerShape(31.dp),
 )
 
 data class ResolvedAlphaOverlayTheme(
     val isDark: Boolean,
     val colorScheme: ColorScheme,
     val statusColors: AlphaOverlayStatusColors,
+    val dockTokens: AlphaOverlayDockTokens,
 )
 
 fun AlphaThemePalette.toOverlayStatusColors(): AlphaOverlayStatusColors {
@@ -229,6 +293,29 @@ fun AlphaThemePalette.toOverlayStatusColors(): AlphaOverlayStatusColors {
     )
 }
 
+fun AlphaThemePalette.toOverlayDockTokens(): AlphaOverlayDockTokens {
+    if (mode == AlphaThemeMode.InkDark) return DarkDockTokens
+    if (mode == AlphaThemeMode.CrispLight) return LightDockTokens
+    val sheet = hexColor(cardHex)
+    val composer = hexColor(secondaryHex)
+    val dock = if (isDark) lerp(sheet, composer, 0.35f) else hexColor(backgroundHex)
+    return AlphaOverlayDockTokens(
+        dockSurface = dock,
+        sheetSurface = sheet,
+        composerSurface = composer,
+        border = hexColor(borderHex),
+        ink = hexColor(foregroundHex),
+        muted = hexColor(mutedForegroundHex),
+        alphaBlue = AlphaBlue,
+        onAlphaBlue = Color.White,
+        accent = hexColor(primaryHex),
+        voicePaused = if (isDark) DarkDockTokens.voicePaused else LightDockTokens.voicePaused,
+        voiceProcessing = if (isDark) DarkDockTokens.voiceProcessing else LightDockTokens.voiceProcessing,
+        voiceSpeaking = Color(0xFF0719FF),
+        voiceListeningRing = AlphaBlue,
+    )
+}
+
 fun resolveAlphaOverlayTheme(
     themeMode: AlphaThemeMode,
     systemDarkTheme: Boolean,
@@ -244,10 +331,12 @@ fun resolveAlphaOverlayTheme(
             AlphaFallbackLightColorScheme
         }
         val statusColors = if (isDark) DarkStatusColors else LightStatusColors
+        val dockTokens = if (isDark) DarkDockTokens else LightDockTokens
         return ResolvedAlphaOverlayTheme(
             isDark = isDark,
             colorScheme = colorScheme,
             statusColors = statusColors,
+            dockTokens = dockTokens,
         )
     }
 
@@ -256,6 +345,7 @@ fun resolveAlphaOverlayTheme(
         isDark = palette.isDark,
         colorScheme = palette.toMaterial3ColorScheme(),
         statusColors = palette.toOverlayStatusColors(),
+        dockTokens = palette.toOverlayDockTokens(),
     )
 }
 
@@ -283,6 +373,7 @@ fun AlphaOverlayTheme(
 
     CompositionLocalProvider(
         LocalAlphaOverlayStatusColors provides resolved.statusColors,
+        LocalAlphaOverlayDockTokens provides resolved.dockTokens,
         LocalAlphaColors provides semanticColors,
         LocalAlphaDarkTheme provides resolved.isDark,
     ) {

@@ -208,6 +208,9 @@ object AlphaOverlayBrokerProtocol {
             if (activeContext.appName.isNotBlank()) {
                 metadata.put("contextLabel", activeContext.appName)
             }
+            if (!activeContext.webUri.isNullOrBlank()) {
+                metadata.put("webUri", activeContext.webUri)
+            }
         }
         val safeRefs = sharedAttachments
             .map { it.trim() }
@@ -263,6 +266,9 @@ object AlphaOverlayBrokerProtocol {
             }
             if (activeContext.appName.isNotBlank()) {
                 root.put("contextLabel", activeContext.appName)
+            }
+            if (!activeContext.webUri.isNullOrBlank()) {
+                root.put("webUri", activeContext.webUri)
             }
         }
         val cleanAttachments = sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }
@@ -841,6 +847,7 @@ object AlphaOverlayBrokerProtocol {
                     pillLabel = "Reading page - $host",
                     availableAppFunctions = availableAppFunctions,
                     usesAppFunctions = availableAppFunctions > 0,
+                    webUri = cleanUri,
                 )
             }
         }

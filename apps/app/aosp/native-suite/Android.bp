@@ -62,7 +62,6 @@ android_app_import {
     product_specific: true,
     overrides: [
         "Dialer",
-        "Contacts",
     ],
     dex_preopt: {
         enabled: false,
@@ -86,6 +85,189 @@ android_app_import {
 android_app_import {
     name: "AlphaNotes",
     apk: "apks/AlphaNotes.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaContacts",
+    apk: "apks/AlphaContacts.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    overrides: [
+        "Contacts",
+    ],
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaBrowser",
+    apk: "apks/AlphaBrowser.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    overrides: [
+        "Browser2",
+    ],
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaInbox",
+    apk: "apks/AlphaInbox.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaTelegram",
+    apk: "apks/AlphaTelegram.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaSlack",
+    apk: "apks/AlphaSlack.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaSignal",
+    apk: "apks/AlphaSignal.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaCalendar",
+    apk: "apks/AlphaCalendar.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    overrides: [
+        "Calendar",
+    ],
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaClock",
+    apk: "apks/AlphaClock.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    overrides: [
+        "DeskClock",
+    ],
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaReminders",
+    apk: "apks/AlphaReminders.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaCamera",
+    apk: "apks/AlphaCamera.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    overrides: [
+        "Camera2",
+    ],
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaPhotos",
+    apk: "apks/AlphaPhotos.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    overrides: [
+        "Gallery2",
+    ],
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaMaps",
+    apk: "apks/AlphaMaps.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaFiles",
+    apk: "apks/AlphaFiles.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaWorkflows",
+    apk: "apks/AlphaWorkflows.apk",
+    presigned: true,
+    preprocessed: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+}
+
+android_app_import {
+    name: "AlphaWallet",
+    apk: "apks/AlphaWallet.apk",
     presigned: true,
     preprocessed: true,
     product_specific: true,

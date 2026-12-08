@@ -14,6 +14,7 @@ ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 TOOLS_NS = "{http://schemas.android.com/tools}"
 TARGET_API_LEVEL = 36
 PROTECTION_FLAG_PRIVILEGED = 0x10
+PROTECTION_FLAG_APPOP = 0x40
 
 EXPECTED_MODULES = {
     "AlphaOsSettings": {
@@ -25,6 +26,7 @@ EXPECTED_MODULES = {
         "gradle_project": ":alpha-os-settings",
         "manifest_rel": "alpha-os-settings/src/main/AndroidManifest.xml",
         "launcher_activity": ".AlphaSettingsHubActivity",
+        "launcher_class": "ai.alphacompute.os.settings.AlphaSettingsHubActivity",
         "replaces_thin_package": "ai.alphacompute.settings",
     },
     "AlphaOverlay": {
@@ -36,6 +38,7 @@ EXPECTED_MODULES = {
         "gradle_project": ":alpha-overlay",
         "manifest_rel": "alpha-overlay/src/main/AndroidManifest.xml",
         "launcher_activity": None,
+        "launcher_class": None,
         "replaces_thin_package": None,
     },
     "AlphaAssistant": {
@@ -47,17 +50,19 @@ EXPECTED_MODULES = {
         "gradle_project": ":alpha-apps:assistant",
         "manifest_rel": "alpha-apps/assistant/src/main/AndroidManifest.xml",
         "launcher_activity": ".AssistantActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.assistant.AssistantActivity",
         "replaces_thin_package": None,
     },
     "AlphaNativePhone": {
         "apk": "apks/AlphaNativePhone.apk",
         "partition": "product_specific",
         "privileged": False,
-        "overrides": ["Dialer", "Contacts"],
+        "overrides": ["Dialer"],
         "application_id": "ai.alphacompute.native.phone",
         "gradle_project": ":alpha-apps:phone",
         "manifest_rel": "alpha-apps/phone/src/main/AndroidManifest.xml",
         "launcher_activity": ".PhoneActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.phone.PhoneActivity",
         "replaces_thin_package": "ai.alphacompute.phone",
     },
     "AlphaMessages": {
@@ -69,6 +74,7 @@ EXPECTED_MODULES = {
         "gradle_project": ":alpha-apps:messages",
         "manifest_rel": "alpha-apps/messages/src/main/AndroidManifest.xml",
         "launcher_activity": ".MessagesActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.messages.MessagesActivity",
         "replaces_thin_package": "ai.alphacompute.messages",
     },
     "AlphaNotes": {
@@ -80,7 +86,188 @@ EXPECTED_MODULES = {
         "gradle_project": ":alpha-apps:notes",
         "manifest_rel": "alpha-apps/notes/src/main/AndroidManifest.xml",
         "launcher_activity": ".NotesActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.notes.NotesActivity",
         "replaces_thin_package": "ai.alphacompute.notes",
+    },
+    "AlphaContacts": {
+        "apk": "apks/AlphaContacts.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": ["Contacts"],
+        "application_id": "ai.alphacompute.native.contacts",
+        "gradle_project": ":alpha-apps:contacts",
+        "manifest_rel": "alpha-apps/contacts/src/main/AndroidManifest.xml",
+        "launcher_activity": ".ContactsActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.contacts.ContactsActivity",
+        "replaces_thin_package": "ai.alphacompute.contacts",
+    },
+    "AlphaBrowser": {
+        "apk": "apks/AlphaBrowser.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": ["Browser2"],
+        "application_id": "ai.alphacompute.native.browser",
+        "gradle_project": ":alpha-apps:browser",
+        "manifest_rel": "alpha-apps/browser/src/main/AndroidManifest.xml",
+        "launcher_activity": ".BrowserActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.browser.BrowserActivity",
+        "replaces_thin_package": "ai.alphacompute.browser",
+    },
+    "AlphaInbox": {
+        "apk": "apks/AlphaInbox.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": [],
+        "application_id": "ai.alphacompute.native.inbox",
+        "gradle_project": ":alpha-apps:inbox",
+        "manifest_rel": "alpha-apps/inbox/src/main/AndroidManifest.xml",
+        "launcher_activity": ".InboxActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.inbox.InboxActivity",
+        "replaces_thin_package": "ai.alphacompute.inbox",
+    },
+    "AlphaTelegram": {
+        "apk": "apks/AlphaTelegram.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": [],
+        "application_id": "ai.alphacompute.native.telegram",
+        "gradle_project": ":alpha-apps:telegram",
+        "manifest_rel": "alpha-apps/telegram/src/main/AndroidManifest.xml",
+        "launcher_activity": ".TelegramActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.telegram.TelegramActivity",
+        "replaces_thin_package": "ai.alphacompute.telegram",
+    },
+    "AlphaSlack": {
+        "apk": "apks/AlphaSlack.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": [],
+        "application_id": "ai.alphacompute.native.slack",
+        "gradle_project": ":alpha-apps:slack",
+        "manifest_rel": "alpha-apps/slack/src/main/AndroidManifest.xml",
+        "launcher_activity": ".SlackActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.slack.SlackActivity",
+        "replaces_thin_package": "ai.alphacompute.slack",
+    },
+    "AlphaSignal": {
+        "apk": "apks/AlphaSignal.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": [],
+        "application_id": "ai.alphacompute.native.signal",
+        "gradle_project": ":alpha-apps:signal",
+        "manifest_rel": "alpha-apps/signal/src/main/AndroidManifest.xml",
+        "launcher_activity": ".SignalActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.signal.SignalActivity",
+        "replaces_thin_package": None,
+    },
+    "AlphaCalendar": {
+        "apk": "apks/AlphaCalendar.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": ["Calendar"],
+        "application_id": "ai.alphacompute.native.calendar",
+        "gradle_project": ":alpha-apps:calendar",
+        "manifest_rel": "alpha-apps/calendar/src/main/AndroidManifest.xml",
+        "launcher_activity": ".CalendarActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.calendar.CalendarActivity",
+        "replaces_thin_package": "ai.alphacompute.calendar",
+    },
+    "AlphaClock": {
+        "apk": "apks/AlphaClock.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": ["DeskClock"],
+        "application_id": "ai.alphacompute.native.clock",
+        "gradle_project": ":alpha-apps:clock",
+        "manifest_rel": "alpha-apps/clock/src/main/AndroidManifest.xml",
+        "launcher_activity": ".ClockActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.clock.ClockActivity",
+        "replaces_thin_package": "ai.alphacompute.clock",
+    },
+    "AlphaReminders": {
+        "apk": "apks/AlphaReminders.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": [],
+        "application_id": "ai.alphacompute.native.reminders",
+        "gradle_project": ":alpha-apps:reminders",
+        "manifest_rel": "alpha-apps/reminders/src/main/AndroidManifest.xml",
+        "launcher_activity": ".RemindersActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.reminders.RemindersActivity",
+        "replaces_thin_package": "ai.alphacompute.reminders",
+    },
+    "AlphaCamera": {
+        "apk": "apks/AlphaCamera.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": ["Camera2"],
+        "application_id": "ai.alphacompute.native.camera",
+        "gradle_project": ":alpha-apps:camera",
+        "manifest_rel": "alpha-apps/camera/src/main/AndroidManifest.xml",
+        "launcher_activity": ".CameraActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.camera.CameraActivity",
+        "replaces_thin_package": "ai.alphacompute.camera",
+    },
+    "AlphaPhotos": {
+        "apk": "apks/AlphaPhotos.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": ["Gallery2"],
+        "application_id": "ai.alphacompute.native.photos",
+        "gradle_project": ":alpha-apps:photos",
+        "manifest_rel": "alpha-apps/photos/src/main/AndroidManifest.xml",
+        "launcher_activity": ".PhotosActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.photos.PhotosActivity",
+        "replaces_thin_package": "ai.alphacompute.photos",
+    },
+    "AlphaMaps": {
+        "apk": "apks/AlphaMaps.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": [],
+        "application_id": "ai.alphacompute.native.maps",
+        "gradle_project": ":alpha-apps:maps",
+        "manifest_rel": "alpha-apps/maps/src/main/AndroidManifest.xml",
+        "launcher_activity": ".MapsActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.maps.MapsActivity",
+        "replaces_thin_package": "ai.alphacompute.maps",
+    },
+    "AlphaFiles": {
+        "apk": "apks/AlphaFiles.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": [],
+        "application_id": "ai.alphacompute.native.files",
+        "gradle_project": ":alpha-apps:files",
+        "manifest_rel": "alpha-apps/files/src/main/AndroidManifest.xml",
+        "launcher_activity": ".FilesActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.files.FilesActivity",
+        "replaces_thin_package": "ai.alphacompute.files",
+    },
+    "AlphaWorkflows": {
+        "apk": "apks/AlphaWorkflows.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": [],
+        "application_id": "ai.alphacompute.native.workflows",
+        "gradle_project": ":alpha-apps:workflows",
+        "manifest_rel": "alpha-apps/workflows/src/main/AndroidManifest.xml",
+        "launcher_activity": ".WorkflowsActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.workflows.WorkflowsActivity",
+        "replaces_thin_package": "ai.alphacompute.workflows",
+    },
+    "AlphaWallet": {
+        "apk": "apks/AlphaWallet.apk",
+        "partition": "product_specific",
+        "privileged": False,
+        "overrides": [],
+        "application_id": "ai.alphacompute.native.wallet",
+        "gradle_project": ":alpha-apps:wallet",
+        "manifest_rel": "alpha-apps/wallet/src/main/AndroidManifest.xml",
+        "launcher_activity": ".WalletActivity",
+        "launcher_class": "ai.alphacompute.nativeapp.wallet.WalletActivity",
+        "replaces_thin_package": "ai.alphacompute.wallet",
     },
 }
 
@@ -132,7 +319,6 @@ KNOWN_PRIVILEGED_PERMISSIONS = {
     "android.permission.REBOOT",
     "android.permission.RECOVERY",
     "android.permission.REVOKE_RUNTIME_PERMISSIONS",
-    "android.permission.SCHEDULE_EXACT_ALARM",
     "android.permission.SEND_RESPOND_VIA_MESSAGE",
     "android.permission.SET_TIME",
     "android.permission.SET_TIME_ZONE",
@@ -150,15 +336,25 @@ KNOWN_PRIVILEGED_PERMISSIONS = {
 }
 
 KNOWN_NON_PRIVILEGED_PERMISSIONS = {
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.ACCESS_NOTIFICATION_POLICY",
     "android.permission.CALL_PHONE",
+    "android.permission.CAMERA",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.INTERNET",
+    "android.permission.MANAGE_EXTERNAL_STORAGE",
     "android.permission.MANAGE_OWN_CALLS",
     "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_CALENDAR",
     "android.permission.READ_CALL_LOG",
     "android.permission.READ_CONTACTS",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.READ_MEDIA_AUDIO",
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VIDEO",
+    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
     "android.permission.READ_PHONE_NUMBERS",
     "android.permission.READ_PHONE_STATE",
     "android.permission.READ_SMS",
@@ -167,6 +363,7 @@ KNOWN_NON_PRIVILEGED_PERMISSIONS = {
     "android.permission.RECEIVE_SMS",
     "android.permission.RECEIVE_WAP_PUSH",
     "android.permission.RECORD_AUDIO",
+    "android.permission.SCHEDULE_EXACT_ALARM",
     "android.permission.SEND_SMS",
     "android.permission.SYSTEM_ALERT_WINDOW",
     "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
@@ -175,7 +372,9 @@ KNOWN_NON_PRIVILEGED_PERMISSIONS = {
     "android.permission.USE_FULL_SCREEN_INTENT",
     "android.permission.VIBRATE",
     "android.permission.WAKE_LOCK",
+    "android.permission.WRITE_CALENDAR",
     "android.permission.WRITE_CONTACTS",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
     "android.permission.WRITE_SETTINGS",
 }
 
@@ -361,13 +560,14 @@ def collect_transitive_uses_permissions(
 
 
 class NativeSuitePlanTest(unittest.TestCase):
-    def test_blueprint_defines_all_six_native_modules_with_correct_partitions(self):
+    def test_blueprint_defines_all_native_modules_with_correct_partitions(self):
         bp = (ROOT / "Android.bp").read_text()
         self.assertIn('default_applicable_licenses: ["Android-Apache-2.0"]', bp)
         self.assertIn('name: "AlphaNativeSuitePrivappPermissions"', bp)
         self.assertIn('src: "privapp-permissions-alpha-native-suite.xml"', bp)
 
         blocks = parse_app_import_blocks(bp)
+        self.assertEqual(len(EXPECTED_MODULES), 21)
         self.assertEqual(set(blocks.keys()), set(EXPECTED_MODULES.keys()))
         self.assertNotIn("AlphaPhone", blocks, "dialer module must not collide with /product/priv-app/AlphaPhone")
 
@@ -389,7 +589,7 @@ class NativeSuitePlanTest(unittest.TestCase):
             else:
                 self.assertNotIn("privileged: true", body, f"{name} must not be privileged")
 
-    def test_makefile_registers_all_six_native_apks_and_permissions(self):
+    def test_makefile_registers_all_native_apks_and_permissions(self):
         mk = (ROOT / "native-suite.mk").read_text()
         for module_name in list(EXPECTED_MODULES.keys()) + ["AlphaNativeSuitePrivappPermissions"]:
             self.assertIn(module_name, mk, f"native-suite.mk missing {module_name}")
@@ -427,7 +627,7 @@ class NativeSuitePlanTest(unittest.TestCase):
                     f"forbidden binary committed in native-suite: {path}",
                 )
 
-    def test_readme_documents_all_six_modules_and_cli_flag(self):
+    def test_readme_documents_all_native_modules_and_cli_flag(self):
         readme = (ROOT / "README.md").read_text()
         for module_name, spec in EXPECTED_MODULES.items():
             self.assertIn(module_name, readme)
@@ -461,12 +661,28 @@ class NativeSuitePlanTest(unittest.TestCase):
                 self.assertIn("android.provider.Telephony.WAP_PUSH_DELIVER", manifest_text)
                 self.assertIn("android.intent.action.RESPOND_VIA_MESSAGE", manifest_text)
 
+        webview_rendering_host_allowlist = {
+            (
+                NATIVE_GRADLE_ROOT
+                / "alpha-apps"
+                / "browser"
+                / "src"
+                / "main"
+                / "java"
+                / "ai"
+                / "alphacompute"
+                / "nativeapp"
+                / "browser"
+                / "BrowserWebViewHost.kt"
+            ).resolve(),
+        }
         for kt_file in NATIVE_GRADLE_ROOT.rglob("*.kt"):
             normalized = kt_file.as_posix()
             if "/build/" in normalized or "/test/" in normalized:
                 continue
             src = kt_file.read_text()
-            self.assertNotIn("android.webkit.WebView", src, f"WebView import forbidden in {kt_file}")
+            if kt_file.resolve() not in webview_rendering_host_allowlist:
+                self.assertNotIn("android.webkit.WebView", src, f"WebView import forbidden in {kt_file}")
             self.assertNotIn("com.getcapacitor", src, f"Capacitor import forbidden in {kt_file}")
 
     def test_privapp_permissions_blueprint_partition_matches_privileged_modules(self):
@@ -540,7 +756,8 @@ class NativeSuitePlanTest(unittest.TestCase):
                 if not perm.startswith("android.permission."):
                     continue
                 if framework_levels is not None and perm in framework_levels:
-                    if framework_levels[perm] & PROTECTION_FLAG_PRIVILEGED:
+                    level = framework_levels[perm]
+                    if (level & PROTECTION_FLAG_PRIVILEGED) and not (level & PROTECTION_FLAG_APPOP):
                         privileged_requested.add(perm)
                 elif perm in KNOWN_PRIVILEGED_PERMISSIONS:
                     privileged_requested.add(perm)
@@ -612,30 +829,104 @@ class NativeSuitePlanTest(unittest.TestCase):
         rows = grid_ints["grid_num_rows"]
 
         layout_root = ET.fromstring((partner_dir / "xml" / "partner_default_layout.xml").read_text())
-        occupied: set[tuple[int, int, int]] = set()
-        thin_favorites: dict[str, str] = {}
+        occupied_desktop: set[tuple[int, int, int]] = set()
+        occupied_hotseat: dict[int, str] = {}
+        pinned_favorites: dict[str, str] = {}
+        widgets: dict[str, tuple[int, int, int, int, int]] = {}
+
+        for widget in layout_root.findall("appwidget"):
+            screen = int(widget.attrib["screen"])
+            x = int(widget.attrib["x"])
+            y = int(widget.attrib["y"])
+            span_x = int(widget.attrib["spanX"])
+            span_y = int(widget.attrib["spanY"])
+            self.assertGreaterEqual(screen, 0)
+            self.assertGreaterEqual(x, 0)
+            self.assertGreaterEqual(y, 0)
+            self.assertGreater(span_x, 0)
+            self.assertGreater(span_y, 0)
+            self.assertLessEqual(x + span_x, cols)
+            self.assertLessEqual(y + span_y, rows)
+            for dx in range(span_x):
+                for dy in range(span_y):
+                    coord = (screen, x + dx, y + dy)
+                    self.assertNotIn(coord, occupied_desktop, f"overlapping widget coordinate {coord}")
+                    occupied_desktop.add(coord)
+            widgets[widget.attrib["className"]] = (screen, x, y, span_x, span_y)
+
         for fav in layout_root.findall("favorite"):
+            container = int(fav.attrib.get("container", "-100"))
             screen = int(fav.attrib["screen"])
             x = int(fav.attrib["x"])
             y = int(fav.attrib["y"])
-            self.assertGreaterEqual(x, 0)
-            self.assertLess(x, cols)
-            self.assertGreaterEqual(y, 0)
-            self.assertLess(y, rows)
-            coord = (screen, x, y)
-            self.assertNotIn(coord, occupied, f"duplicate partner layout coordinate {coord}")
-            occupied.add(coord)
-            thin_favorites[fav.attrib["packageName"]] = fav.attrib["className"]
+            pkg = fav.attrib["packageName"]
+            cls = fav.attrib["className"]
+            self.assertNotEqual(cls, "ai.alphacompute.thinapp.ThinAppActivity")
+            if container == -101:
+                self.assertGreaterEqual(screen, 0)
+                self.assertLess(screen, cols)
+                self.assertEqual(x, screen)
+                self.assertEqual(y, 0)
+                self.assertNotIn(screen, occupied_hotseat, f"duplicate hotseat slot {screen}")
+                occupied_hotseat[screen] = pkg
+            else:
+                self.assertEqual(container, -100)
+                self.assertGreaterEqual(screen, 0)
+                self.assertGreaterEqual(x, 0)
+                self.assertLess(x, cols)
+                self.assertGreaterEqual(y, 0)
+                self.assertLess(y, rows)
+                coord = (screen, x, y)
+                self.assertNotIn(coord, occupied_desktop, f"duplicate partner layout coordinate {coord}")
+                occupied_desktop.add(coord)
+            pinned_favorites[pkg] = cls
 
-        for spec in EXPECTED_MODULES.values():
-            thin_pkg = spec["replaces_thin_package"]
-            if thin_pkg is not None:
-                self.assertEqual(
-                    thin_favorites.get(thin_pkg),
-                    "ai.alphacompute.thinapp.ThinAppActivity",
-                    f"partner_default_layout.xml missing replaceable thin entry for {thin_pkg}",
-                )
-        self.assertNotIn((0, 2, 4), occupied, "partner_default_layout.xml slot (2, 4) must remain free for AlphaAssistant")
+        expected_native_classes = {
+            spec["application_id"]: spec["launcher_class"]
+            for spec in EXPECTED_MODULES.values()
+            if spec["launcher_class"] is not None
+        }
+        drawer_only_native_packages = {
+            "ai.alphacompute.native.contacts",
+            "ai.alphacompute.native.wallet",
+        }
+        for pkg, cls in pinned_favorites.items():
+            self.assertEqual(
+                cls,
+                expected_native_classes.get(pkg),
+                f"partner_default_layout.xml activity mismatch for {pkg}",
+            )
+        self.assertEqual(
+            set(pinned_favorites.keys()),
+            set(expected_native_classes.keys()) - drawer_only_native_packages,
+        )
+        self.assertEqual(
+            occupied_hotseat,
+            {
+                0: "ai.alphacompute.native.phone",
+                1: "ai.alphacompute.native.messages",
+                2: "ai.alphacompute.native.assistant",
+                3: "ai.alphacompute.native.camera",
+            },
+        )
+        for col in range(cols):
+            self.assertNotIn((0, col, 0), occupied_desktop, f"page 0 row 0 col {col} must stay clear")
+        self.assertEqual(
+            set(widgets.keys()),
+            {
+                "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider",
+                "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider",
+                "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider",
+                "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider",
+                "ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider",
+            },
+        )
+
+        overlay_config = ET.fromstring(
+            (AOSP_ROOT / "launcher3" / "overlay" / "res" / "values" / "config.xml").read_text()
+        )
+        overlay_bools = {node.attrib["name"]: (node.text or "").strip() for node in overlay_config.findall("bool")}
+        self.assertEqual(overlay_bools.get("config_alpha_qsb_ask_bar"), "false")
 
     def test_aosp_privileged_bridges_authorize_native_os_settings_with_least_privilege(self):
         bridge_bp = (AOSP_ROOT / "control-bridge" / "Android.bp").read_text()
@@ -667,12 +958,12 @@ class NativeSuitePlanTest(unittest.TestCase):
         default_roles = parse_ts_string_record(aosp_ts, "ALPHA_NEXT_DEFAULT_ROLES")
         native_roles = parse_ts_string_record(aosp_ts, "ALPHA_NEXT_NATIVE_DEFAULT_ROLES")
         self.assertEqual(default_roles, {"BROWSER": "ai.alphacompute.browser", "NOTES": "ai.alphacompute.notes"})
-        self.assertEqual(native_roles, {"BROWSER": "ai.alphacompute.browser", "NOTES": "ai.alphacompute.native.notes"})
+        self.assertEqual(native_roles, {"BROWSER": "ai.alphacompute.native.browser", "NOTES": "ai.alphacompute.native.notes"})
 
         suite_registry = json.loads((APP_ROOT / "android" / "suite" / "apps.json").read_text())
         suite_by_pkg = {entry["applicationId"]: entry for entry in suite_registry["apps"]}
 
-        browser_entry = suite_by_pkg[native_roles["BROWSER"]]
+        browser_entry = suite_by_pkg[default_roles["BROWSER"]]
         self.assertIn("ROLE_BROWSER", browser_entry["defaultRoles"])
         browser_filters = browser_entry["intentFilters"]
         for scheme in ("http", "https"):
@@ -746,6 +1037,32 @@ class NativeSuitePlanTest(unittest.TestCase):
         settings_gradle = NATIVE_GRADLE_ROOT / "settings.gradle.kts"
         if not settings_gradle.exists():
             return
+
+        browser_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaBrowser"]["manifest_rel"]).read_text())
+        browser_app = browser_manifest.find("application")
+        self.assertIsNotNone(browser_app)
+        for scheme in ("http", "https"):
+            self.assertTrue(
+                any(
+                    act.attrib.get(ANDROID_NS + "exported") == "true"
+                    and any(
+                        intent_filter_matches(
+                            flt,
+                            {"android.intent.action.VIEW"},
+                            {"android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"},
+                            required_schemes={scheme},
+                        )
+                        and all(
+                            ANDROID_NS + "host" not in d.attrib and ANDROID_NS + "path" not in d.attrib
+                            for d in flt.findall("data")
+                            if d.attrib.get(ANDROID_NS + "scheme") == scheme
+                        )
+                        for flt in act.findall("intent-filter")
+                    )
+                    for act in browser_app.findall("activity")
+                ),
+                f"AlphaBrowser missing unrestricted {scheme} VIEW/DEFAULT/BROWSABLE filter for ROLE_BROWSER",
+            )
 
         notes_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaNotes"]["manifest_rel"]).read_text())
         notes_app = notes_manifest.find("application")

@@ -2525,8 +2525,13 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.gestural" mutable="true" enabled="true"');
     expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.threebutton" mutable="true" enabled="false"');
     expect(partnerLayout).not.toContain("xmlns:launcher");
-    expect(partnerLayout).not.toContain('container="-101"');
+    expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(4);
     expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(18);
+    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(5);
+    expect(partnerLayout).toContain('className="ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"');
+    expect(partnerLayout).not.toContain("AlphaSearchWidgetProvider");
+    expect(launcherOverlayConfig).toContain('<bool name="config_alpha_qsb_ask_bar">false</bool>');
+    expect(existsSync(join(output, "branding/overlay/frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png"))).toBe(true);
     expect(partnerGridConfig).toContain('<integer name="grid_num_rows">5</integer>');
     expect(partnerGridConfig).toContain('<integer name="grid_num_columns">4</integer>');
     expect(partnerGridConfig).toContain('<dimen name="grid_icon_size_dp">48dp</dimen>');
@@ -2601,23 +2606,59 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(refused).toMatchObject({ ok: false, problems: ["headless core APK requires --with-launcher3"] });
   });
 
-  it("stages pure-native suite with --with-native-ui, skips overlapping thin APKs, prevents Soong override collisions, updates roles and Launcher3 layout, and enforces Core signer parity", async () => {
+  it("stages all 21 pure-native APKs with --with-native-ui, skips all 18 thin APKs, prevents Soong override collisions, updates roles and Launcher3 layout, and enforces Core signer parity", async () => {
     const directory = scratch();
     const { apksDir, source } = fixtureSuiteApks(directory, (dir) => {
       storedApk(dir, "core-debug.apk", { "lib/x86_64/libeliza_node.so": elf64(0x3e) });
     });
     const nativeDir = join(directory, "native-apks");
     mkdirSync(nativeDir, { recursive: true });
-    for (const apkName of [
+    const allNativeApkNames = [
       "AlphaOsSettings.apk",
       "AlphaOverlay.apk",
       "AlphaAssistant.apk",
       "AlphaNativePhone.apk",
       "AlphaMessages.apk",
       "AlphaNotes.apk",
-    ]) {
+      "AlphaContacts.apk",
+      "AlphaBrowser.apk",
+      "AlphaInbox.apk",
+      "AlphaTelegram.apk",
+      "AlphaSlack.apk",
+      "AlphaSignal.apk",
+      "AlphaCalendar.apk",
+      "AlphaClock.apk",
+      "AlphaReminders.apk",
+      "AlphaCamera.apk",
+      "AlphaPhotos.apk",
+      "AlphaMaps.apk",
+      "AlphaFiles.apk",
+      "AlphaWorkflows.apk",
+      "AlphaWallet.apk",
+    ];
+    for (const apkName of allNativeApkNames) {
       storedApk(nativeDir, apkName, { "META-INF/MANIFEST.MF": Buffer.from("Manifest-Version: 1.0\n") });
     }
+    const allThinIds = [
+      "phone",
+      "messages",
+      "contacts",
+      "browser",
+      "inbox",
+      "telegram",
+      "slack",
+      "calendar",
+      "clock",
+      "reminders",
+      "camera",
+      "photos",
+      "maps",
+      "notes",
+      "files",
+      "workflows",
+      "wallet",
+      "settings",
+    ];
     const fakeAapt = writeFakeHeadlessCoreAapt(directory);
     const sharedSigner = digest("shared-native-core-signer");
     const fakeApksigner = join(directory, "fake-apksigner");
@@ -2628,9 +2669,9 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       ok: true,
       value: {
         valid: true,
-        thinAppCount: 14,
-        nativeAppCount: 6,
-        skippedThinAppIds: ["phone", "messages", "notes", "settings"],
+        thinAppCount: 0,
+        nativeAppCount: 21,
+        skippedThinAppIds: allThinIds,
         modules: { nativeSuite: { enabled: true, present: true } },
       },
     });
@@ -2646,8 +2687,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(staged).toMatchObject({
       ok: true,
       value: {
-        skippedThinAppIds: ["phone", "messages", "notes", "settings"],
-        roleOverrides: { BROWSER: "ai.alphacompute.browser", NOTES: "ai.alphacompute.native.notes" },
+        skippedThinAppIds: allThinIds,
+        roleOverrides: { BROWSER: "ai.alphacompute.native.browser", NOTES: "ai.alphacompute.native.notes" },
       },
     });
 
@@ -2662,40 +2703,52 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     };
 
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/native-suite/native-suite.mk)");
-    for (const skippedModule of ["AlphaPhoneApp", "AlphaMessagesApp", "AlphaNotesApp", "AlphaSettingsApp"]) {
+    for (const skippedModule of ["AlphaPhoneApp", "AlphaMessagesApp", "AlphaNotesApp", "AlphaSettingsApp", "AlphaBrowserApp", "AlphaWalletApp"]) {
       expect(suiteMk).not.toContain(skippedModule);
       expect(bp).not.toContain(`name: "${skippedModule}"`);
     }
-    expect((bp.match(/android_app_import \{/g) ?? []).length).toBe(14);
-    for (const nativeOverride of ['"Dialer",', '"Contacts",', '"messaging",', '"QuickSearchBox",']) {
+    expect((bp.match(/android_app_import \{/g) ?? []).length).toBe(0);
+    for (const nativeOverride of ['"Dialer",', '"Contacts",', '"messaging",', '"QuickSearchBox",', '"Browser2",', '"Calendar",', '"DeskClock",', '"Camera2",', '"Gallery2",']) {
       expect(bp).not.toContain(nativeOverride);
     }
     expect(nativeBp).toContain('name: "AlphaNativePhone"');
-    expect(existsSync(join(output, "native-suite/apks/AlphaOsSettings.apk"))).toBe(true);
-    expect(existsSync(join(output, "native-suite/apks/AlphaNotes.apk"))).toBe(true);
+    expect(nativeBp).toContain('name: "AlphaSignal"');
+    expect(nativeBp).toContain('name: "AlphaWallet"');
+    for (const apkName of allNativeApkNames) {
+      expect(existsSync(join(output, "native-suite/apks", apkName))).toBe(true);
+    }
     expect(existsSync(join(output, "permissions/privapp-permissions-alpha-suite.xml"))).toBe(false);
+    expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
     expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
-    expect(manifestJson.nativeApps).toHaveLength(6);
+    expect(manifestJson.nativeApps).toHaveLength(21);
     expect(manifestJson.nativeApps.every((row) => row.matchesCoreSigner && !row.matchesReleaseSigner && row.certificateSha256 === sharedSigner)).toBe(true);
-    expect(manifestJson.apps).toHaveLength(15);
+    expect(manifestJson.apps).toHaveLength(1);
 
-    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(19);
+    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(18);
+    expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(4);
+    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(5);
+    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.assistant"[\s\S]*?container="-101"[\s\S]*?screen="2"[\s\S]*?x="2"[\s\S]*?y="0"/);
     for (const nativePkg of [
       'packageName="ai.alphacompute.native.phone"',
       'packageName="ai.alphacompute.native.messages"',
       'packageName="ai.alphacompute.native.notes"',
+      'packageName="ai.alphacompute.native.signal"',
+      'packageName="ai.alphacompute.native.browser"',
+      'packageName="ai.alphacompute.native.camera"',
       'packageName="ai.alphacompute.os.settings"',
       'packageName="ai.alphacompute.native.assistant"',
     ]) {
       expect(partnerLayout).toContain(nativePkg);
     }
-    for (const skippedPkg of [
+    for (const omittedPkg of [
       'packageName="ai.alphacompute.phone"',
       'packageName="ai.alphacompute.messages"',
       'packageName="ai.alphacompute.notes"',
       'packageName="ai.alphacompute.settings"',
+      'packageName="ai.alphacompute.native.wallet"',
+      'packageName="ai.alphacompute.native.contacts"',
     ]) {
-      expect(partnerLayout).not.toContain(skippedPkg);
+      expect(partnerLayout).not.toContain(omittedPkg);
     }
     if (existsSync("/usr/bin/xmllint")) execFileSync("/usr/bin/xmllint", ["--noout", join(output, "launcher3/partner/res/xml/partner_default_layout.xml")]);
 
@@ -2736,22 +2789,15 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const releaseManifest = JSON.parse(readFileSync(join(releaseOutput, "suite-stage-manifest.json"), "utf8")) as {
       nativeApps: { matchesCoreSigner: boolean; matchesReleaseSigner: boolean; certificateSha256: string }[];
     };
-    expect(releaseManifest.nativeApps).toHaveLength(6);
+    expect(releaseManifest.nativeApps).toHaveLength(21);
     expect(releaseManifest.nativeApps.every((row) => row.matchesCoreSigner && row.matchesReleaseSigner && row.certificateSha256 === releaseSignerSha256)).toBe(true);
   });
 
-  it("resolves release-suite-apks native and thin filenames in a single shared directory without collision", async () => {
+  it("resolves all 21 release-suite-apks pure-native filenames in a single shared directory without staging legacy thin APKs", async () => {
     const directory = scratch();
     const sharedDir = join(directory, "suite-apks-signed");
     mkdirSync(sharedDir, { recursive: true });
     storedApk(sharedDir, "launcher-release.apk", { "lib/x86_64/libeliza_node.so": elf64(0x3e) });
-    const registry = JSON.parse(readFileSync(place("android/suite/apps.json"), "utf8")) as { apps: { id: string }[] };
-    for (const entry of registry.apps) {
-      if (entry.id === "core") continue;
-      storedApk(sharedDir, `alpha-thin-${entry.id}-release.apk`, entry.id === "camera"
-        ? { "lib/x86_64/libimage_processing_util_jni.so": elf64(0x3e), "META-INF/ORIGIN": Buffer.from(`thin-${entry.id}\n`) }
-        : { "META-INF/ORIGIN": Buffer.from(`thin-${entry.id}\n`) });
-    }
     const releaseNativeFiles = new Map<string, string>([
       ["AlphaOsSettings.apk", "alpha-os-settings-release.apk"],
       ["AlphaOverlay.apk", "alpha-overlay-release.apk"],
@@ -2759,6 +2805,21 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       ["AlphaNativePhone.apk", "alpha-native-phone-release.apk"],
       ["AlphaMessages.apk", "alpha-native-messages-release.apk"],
       ["AlphaNotes.apk", "alpha-native-notes-release.apk"],
+      ["AlphaContacts.apk", "alpha-native-contacts-release.apk"],
+      ["AlphaBrowser.apk", "alpha-native-browser-release.apk"],
+      ["AlphaInbox.apk", "alpha-native-inbox-release.apk"],
+      ["AlphaTelegram.apk", "alpha-native-telegram-release.apk"],
+      ["AlphaSlack.apk", "alpha-native-slack-release.apk"],
+      ["AlphaSignal.apk", "alpha-native-signal-release.apk"],
+      ["AlphaCalendar.apk", "alpha-native-calendar-release.apk"],
+      ["AlphaClock.apk", "alpha-native-clock-release.apk"],
+      ["AlphaReminders.apk", "alpha-native-reminders-release.apk"],
+      ["AlphaCamera.apk", "alpha-native-camera-release.apk"],
+      ["AlphaPhotos.apk", "alpha-native-photos-release.apk"],
+      ["AlphaMaps.apk", "alpha-native-maps-release.apk"],
+      ["AlphaFiles.apk", "alpha-native-files-release.apk"],
+      ["AlphaWorkflows.apk", "alpha-native-workflows-release.apk"],
+      ["AlphaWallet.apk", "alpha-native-wallet-release.apk"],
     ]);
     for (const [stagedName, fileName] of releaseNativeFiles) {
       storedApk(sharedDir, fileName, { "META-INF/ORIGIN": Buffer.from(`native-${stagedName}\n`) });
@@ -2777,14 +2838,14 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     for (const [stagedName, fileName] of releaseNativeFiles) {
       expect(readFileSync(join(output, "native-suite/apks", stagedName))).toEqual(readFileSync(join(sharedDir, fileName)));
     }
-    expect(readFileSync(join(output, "apks/browser.apk"))).toEqual(readFileSync(join(sharedDir, "alpha-thin-browser-release.apk")));
-    expect(readFileSync(join(output, "apks/camera.apk"))).toEqual(readFileSync(join(sharedDir, "alpha-thin-camera-release.apk")));
+    expect(existsSync(join(output, "apks/browser.apk"))).toBe(false);
+    expect(existsSync(join(output, "apks/camera.apk"))).toBe(false);
     const manifest = JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as {
       nativeApps: { matchesCoreSigner: boolean; matchesReleaseSigner: boolean; certificateSha256: string }[];
       apps: { id: string }[];
     };
-    expect(manifest.nativeApps).toHaveLength(6);
+    expect(manifest.nativeApps).toHaveLength(21);
     expect(manifest.nativeApps.every((row) => row.matchesCoreSigner && row.matchesReleaseSigner && row.certificateSha256 === releaseSignerSha256)).toBe(true);
-    expect(manifest.apps).toHaveLength(15);
+    expect(manifest.apps).toHaveLength(1);
   });
 });

@@ -329,4 +329,14 @@ class AlphaAgentTransportTest {
         assertEquals(null, plainSpecs[0].initialPrompt)
         assertFalse(plainSpecs[0].startVoice)
     }
+
+    @Test
+    fun binderJsonCodecExtractsStringArraysContainingBracketsAndEscapedQuotes() {
+        val json = """{"summary":"Done","actionItems":["Check [urgent] ticket","Ship \"v2\" [final]","Verify"]}"""
+        val items = BinderJsonCodec.extractStringArrayField(json, "actionItems")
+        assertEquals(
+            listOf("Check [urgent] ticket", "Ship \"v2\" [final]", "Verify"),
+            items,
+        )
+    }
 }

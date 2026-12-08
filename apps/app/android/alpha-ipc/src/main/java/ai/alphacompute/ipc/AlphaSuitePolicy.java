@@ -22,12 +22,19 @@ public final class AlphaSuitePolicy {
     private static final byte[] CONTROL_RESUME_BODY = "{\"resumeTakeover\":true}".getBytes(StandardCharsets.UTF_8);
     private static final Set<String> READ_ONLY_SIGN_IN_METHODS = Set.of("status", "serviceInfo");
     private static final Set<String> MAIL_LEASE_SIGN_IN_METHODS = Set.of("upgradeMailLease", "cancelMailLeaseUpgrade");
-    private static final Set<String> PRIV_PREFERENCE_WRITERS = Set.of(AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.settings");
+    private static final Set<String> PRIV_PREFERENCE_WRITERS = Set.of(
+        AlphaIpcContract.CORE_PACKAGE,
+        "ai.alphacompute.settings",
+        "ai.alphacompute.os.settings"
+    );
     private static final Set<String> MAIL_LEASE_PACKAGES = Set.of(
         AlphaIpcContract.CORE_PACKAGE,
         "ai.alphacompute.settings",
+        "ai.alphacompute.os.settings",
         "ai.alphacompute.inbox",
-        "ai.alphacompute.calendar"
+        "ai.alphacompute.native.inbox",
+        "ai.alphacompute.calendar",
+        "ai.alphacompute.native.calendar"
     );
 
     /** Per-package authorization rule parsed from the suite registry. */
@@ -402,13 +409,52 @@ public final class AlphaSuitePolicy {
         put(rules, "native_phone", null, "native", "ai.alphacompute.native.phone",
             Set.of("/api/health", "/api/status", "/api/views/phone/lookup"), Set.of(), Set.of(), false);
         put(rules, "native_messages", null, "native", "ai.alphacompute.native.messages",
-            Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status", "/api/messages/reply-draft"), Set.of(), Set.of(), false);
         put(rules, "native_notes", null, "native", "ai.alphacompute.native.notes",
-            Set.of("/api/health", "/api/status", "/api/notes/ask"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status", "/api/notes/ask", "/api/alpha/notes/transcription"), Set.of(), Set.of(), false);
         put(rules, "os_overlay", null, "native", OVERLAY_PACKAGE,
             Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm"),
+            Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"),
+            Set.of(), false);
+        put(rules, "native_contacts", null, "native", "ai.alphacompute.native.contacts",
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
+        put(rules, "native_browser", null, "native", "ai.alphacompute.native.browser",
+            Set.of("/api/health", "/api/status", "/api/auth/me"), Set.of(), Set.of(), false);
+        put(rules, "native_inbox", null, "native", "ai.alphacompute.native.inbox",
+            Set.of("/api/health", "/api/status"),
+            Set.of("/api/v1/user", "/api/v1/eliza/google/status", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/connect/initiate", "/api/v1/eliza/google/disconnect", "/api/v1/eliza/google/gmail/"),
+            Set.of(), false);
+        put(rules, "native_telegram", null, "native", "ai.alphacompute.native.telegram",
+            Set.of("/api/health", "/api/status", "/api/messages/reply-draft", "/api/telegram/account"), Set.of(), Set.of(), false);
+        put(rules, "native_slack", null, "native", "ai.alphacompute.native.slack",
+            Set.of("/api/health", "/api/status", "/api/messages/reply-draft", "/api/slack"), Set.of(), Set.of(), false);
+        put(rules, "native_signal", null, "native", "ai.alphacompute.native.signal",
+            Set.of("/api/health", "/api/status", "/api/messages/reply-draft", "/api/signal/account"), Set.of(), Set.of(), false);
+        put(rules, "native_calendar", null, "native", "ai.alphacompute.native.calendar",
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/lifeops/calendar"),
+            Set.of("/api/v1/user", "/api/v1/eliza/google/status", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/calendar/"),
+            Set.of(), false);
+        put(rules, "native_clock", null, "native", "ai.alphacompute.native.clock",
+            Set.of("/api/health", "/api/status", "/api/alpha/clock"), Set.of(), Set.of(), false);
+        put(rules, "native_reminders", null, "native", "ai.alphacompute.native.reminders",
+            Set.of("/api/health", "/api/status", "/api/alpha/reminders", "/api/scheduled-tasks"), Set.of(), Set.of(), false);
+        put(rules, "native_camera", null, "native", "ai.alphacompute.native.camera",
+            Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
+        put(rules, "native_photos", null, "native", "ai.alphacompute.native.photos",
+            Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
+        put(rules, "native_maps", null, "native", "ai.alphacompute.native.maps",
+            Set.of("/api/health", "/api/status"),
+            Set.of("/api/v1/user", "/api/v1/maps/"),
+            Set.of(), false);
+        put(rules, "native_files", null, "native", "ai.alphacompute.native.files",
+            Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
+        put(rules, "native_workflows", null, "native", "ai.alphacompute.native.workflows",
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/workflow/", "/api/triggers", "/api/scheduled-tasks", "/api/notifications", "/api/approvals", "/api/lifeops/calendar", "/api/alpha/reminders"),
+            Set.of(), Set.of(), false);
+        put(rules, "native_wallet", null, "native", "ai.alphacompute.native.wallet",
+            Set.of("/api/health", "/api/status", "/api/wallet", "/api/approvals"), Set.of(), Set.of(), false);
         return new AlphaSuitePolicy(rules);
     }
 

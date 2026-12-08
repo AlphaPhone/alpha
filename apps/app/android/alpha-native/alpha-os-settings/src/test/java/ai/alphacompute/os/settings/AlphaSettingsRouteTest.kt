@@ -29,6 +29,14 @@ class AlphaSettingsRouteTest {
         assertEquals(AlphaSettingsRoute.THEMES, AlphaSettingsRoute.normalize(" themes "))
         assertEquals(AlphaSettingsRoute.LINUX_TERMINAL, AlphaSettingsRoute.normalize("linux-terminal"))
         assertEquals(AlphaSettingsRoute.LINUX_TERMINAL, AlphaSettingsRoute.normalize(" Linux-Terminal "))
+        assertEquals(AlphaSettingsRoute.ACCOUNT, AlphaSettingsRoute.normalize("account"))
+        assertEquals(AlphaSettingsRoute.ACCOUNT, AlphaSettingsRoute.normalize(" Account "))
+        assertEquals(AlphaSettingsRoute.UPDATES, AlphaSettingsRoute.normalize("updates"))
+        assertEquals(AlphaSettingsRoute.UPDATES, AlphaSettingsRoute.normalize(" Updates "))
+        assertEquals(AlphaSettingsRoute.PASSWORDS, AlphaSettingsRoute.normalize("passwords"))
+        assertEquals(AlphaSettingsRoute.PASSWORDS, AlphaSettingsRoute.normalize(" Passwords "))
+        assertEquals(AlphaSettingsRoute.PROVIDER_KEYS, AlphaSettingsRoute.normalize("provider-keys"))
+        assertEquals(AlphaSettingsRoute.PROVIDER_KEYS, AlphaSettingsRoute.normalize(" Provider-Keys "))
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -287,5 +295,43 @@ class AlphaSettingsRouteTest {
         assertEquals("Back", detailOffer.targets.single().label)
         assertEquals(true, detailActions.perform(assistant, detailVisit.frame(), detailOffer.targets.single().id, ScreenInput.Press))
         assertEquals(AlphaSettingsRoute.HUB, route)
+    }
+
+    @Test
+    fun accountUpdatesAndPasswordsParticipateInHubAndDetailScreenActions() = runTest {
+        val paritySections = listOf(
+            SettingsHubSection.ACCOUNT to "settings-os-account",
+            SettingsHubSection.PASSWORDS to "settings-os-passwords",
+            SettingsHubSection.UPDATES to "settings-os-updates",
+            SettingsHubSection.PROVIDER_KEYS to "settings-os-provider-keys",
+        )
+        for ((section, expectedLayer) in paritySections) {
+            var route = AlphaSettingsRoute.HUB
+            val hubVisit = SettingsHubVisit(
+                current = { route == AlphaSettingsRoute.HUB },
+                navigate = { target ->
+                    route = target.route
+                    true
+                },
+            )
+            hubVisit.placed(section) { true }
+            val assistant = Any()
+            val hubActions = ScreenActions<Any, SettingsHubFrame>(SettingsHubFrame::describe)
+            val hubOffer = requireNotNull(hubActions.offer(assistant, hubVisit.frame()))
+            val rowTarget = hubOffer.targets.single { it.label == section.label }
+            assertEquals(true, hubActions.perform(assistant, hubVisit.frame(), rowTarget.id, ScreenInput.Press))
+            assertEquals(section.route, route)
+
+            val detailActions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+            val detailVisit = SettingsDetailVisit(section, current = { route == section.route }) {
+                route = AlphaSettingsRoute.HUB
+                true
+            }
+            val detailOffer = requireNotNull(detailActions.offer(assistant, detailVisit.frame()))
+            assertEquals(expectedLayer, detailOffer.layer)
+            assertEquals("Back", detailOffer.targets.single().label)
+            assertEquals(true, detailActions.perform(assistant, detailVisit.frame(), detailOffer.targets.single().id, ScreenInput.Press))
+            assertEquals(AlphaSettingsRoute.HUB, route)
+        }
     }
 }
