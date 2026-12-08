@@ -145,7 +145,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     }
 
     protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
-        mounts.searchPills.foregroundChanged(topResumed)
+        mounts.foregroundChanged(topResumed)
         foregroundAppBar.setTopResumed(topResumed)
     }
 

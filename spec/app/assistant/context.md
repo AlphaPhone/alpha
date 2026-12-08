@@ -607,6 +607,16 @@ Message (optional) requires review. A fill confirms after its own mounted
 field shows the requested text in the same draft. The other draft fields
 keep their text. Cancel confirms after that dialog closes and the same
 filtered list is drawn. Start stays with the owner.
+A fully visible, already-read conversation in the native Messages list
+can offer **Open conversation in position N**. The position counts the
+whole filtered conversation list from the top, including rows Ask Alpha
+cannot open. Only ordinary conversations from the phone's allowed
+message list qualify. The press opens the exact drawn row without marking
+messages read or sending anything and confirms when its conversation
+draws. The screen offer and the context of that opening share no sender,
+address, thread identifier or message content. Verification conversations
+stay hidden. Back from that opening confirms after the conversation
+closes and the same filtered list draws again.
 A conversation offers Back and its Text message or RCS message field.
 Both require review because leaving or replacing the draft can discard
 unsent text. The review shows what the owner asked to fill. The phone fills

@@ -24,7 +24,7 @@ import org.junit.Test
 class MessagesLogicTest {
 
     private class FakeSmsSystemProvider(
-        private val perms: SmsPermissionsSnapshot,
+        var perms: SmsPermissionsSnapshot,
         var systemThreads: List<MessageThread> = emptyList(),
         private val contactNames: Map<String, String> = emptyMap(),
         var forceCarrierError: Boolean = false,
@@ -148,9 +148,19 @@ class MessagesLogicTest {
                 MessageBubble("otp-1", false, "Your verification code is 482910.", "2:16 PM"),
             ),
         )
+        val readFixture = MessageThread(
+            id = "sys-thread-601", senderName = "Harbor Read Fixture", phoneNumber = "2025550109",
+            transport = MessageTransportKind.SMS, lastUpdatedEpochSec = 1_764_710_001L, timeLabel = "3:10 PM",
+            unreadCount = 0, messages = listOf(MessageBubble("read-fixture", false, "The parcel arrived.", "3:10 PM")),
+        )
+        val unreadFixture = readFixture.copy(
+            id = "sys-thread-602", senderName = "Harbor Unread Fixture", phoneNumber = "2025550110",
+            lastUpdatedEpochSec = readFixture.lastUpdatedEpochSec + 1, unreadCount = 1,
+        )
+        val otpFixture = otpThread.copy(id = "sys-thread-603", senderName = "Harbor Verification Fixture", unreadCount = 0)
         val provider = FakeSmsSystemProvider(
             perms = SmsPermissionsSnapshot(readSms = true, sendSms = true),
-            systemThreads = fixtureThreads() + otpThread,
+            systemThreads = fixtureThreads() + listOf(otpThread, unreadFixture, readFixture, otpFixture),
         )
         val store = MessagesStore(smsProvider = provider)
         store.refreshFromSystemTelephony()
@@ -170,7 +180,7 @@ class MessagesLogicTest {
         drawList()
         var searchDrawing: SearchPillDrawing? = null
         val pill = MountedSearchPill { searchDrawing }
-        mounts.searchPills.foregroundChanged(true)
+        mounts.foregroundChanged(true)
         mounts.searchPills.placed(pill, true)
         assertTrue(requireNotNull(offer()).targets.none { it.label == "Search messages" })
         searchDrawing = SearchPillDrawing("", emptyHintVisible = true)
@@ -329,6 +339,82 @@ class MessagesLogicTest {
         assertFalse(recancelling.isCompleted)
         mounts.retireNewChat(reopenedChat)
         assertTrue(recancelling.await())
+
+        store.updateSearch("Harbor")
+        searchDrawing = SearchPillDrawing("Harbor", clearVisible = true)
+        drawList()
+        var rowDrawn = true
+        mounts.row(MountedMessageRow(listMount, unreadFixture, 1) { true }, true)
+        val readRow = MountedMessageRow(listMount, readFixture, 2) { rowDrawn }
+        mounts.row(readRow, true)
+        mounts.row(MountedMessageRow(listMount, otpFixture, 3) { true }, true)
+        fun ScreenActions.Offer.conversationRows() = targets.filter { it.label.startsWith("Open conversation in position ") }
+        val listRows = requireNotNull(offer())
+        assertEquals(listOf("Open conversation in position 2"), listRows.conversationRows().map { it.label })
+        val clippedConversation = listRows.conversationRows().single()
+        rowDrawn = false
+        assertFalse(perform(clippedConversation.id, ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
+        rowDrawn = true
+        val removedGrant = requireNotNull(offer()).conversationRows().single()
+        val grants = provider.perms
+        provider.perms = grants.copy(readSms = false)
+        assertFalse(perform(removedGrant.id, ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
+        provider.perms = grants
+        actions.invalidate()
+        val oldPosition = requireNotNull(offer()).conversationRows().single().id
+        store.updateSearch("Harbor Read Fixture")
+        searchDrawing = SearchPillDrawing("Harbor Read Fixture", clearVisible = true)
+        drawList()
+        assertFalse(perform(oldPosition, ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
+        store.updateSearch("Harbor")
+        searchDrawing = SearchPillDrawing("Harbor", clearVisible = true)
+        drawList()
+        val includingRead = requireNotNull(offer())
+        val openingThread = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(includingRead.id("Open conversation in position 2"), ScreenInput.Press)
+        }
+        val visit = requireNotNull(store.uiState.value.readConversationVisit)
+        assertEquals(readFixture.id, store.uiState.value.activeThreadId)
+        assertFalse(openingThread.isCompleted)
+        assertNull(offer())
+        val privateContext = MessagesContextBuilder.fromState(store.uiState.value)
+        assertEquals("/messages/thread", privateContext.route)
+        assertEquals("Conversation", privateContext.summary)
+        assertNull(privateContext.focusedEntityId)
+        assertTrue(privateContext.metadata.isEmpty())
+        val messageContext = privateContext.toBoundedSnapshotJson()
+        assertTrue(listOf(readFixture.id, readFixture.senderName, readFixture.phoneNumber, readFixture.latestBody, "Harbor").none {
+            it in messageContext
+        })
+        var threadBodyDrawn = false
+        val readThread = MountedReadThread(visit, MountedMessageControl { true }, MountedMessageControl { threadBodyDrawn })
+        mounts.readThread(DrawnReadThread(readThread))
+        mounts.retireList(listMount)
+        runCurrent()
+        assertFalse(openingThread.isCompleted)
+        threadBodyDrawn = true
+        mounts.readThread(DrawnReadThread(readThread))
+        assertTrue(openingThread.await())
+        val openRead = requireNotNull(offer())
+        assertEquals("messages-thread", openRead.layer)
+        assertEquals(listOf("Back", "Text message"), openRead.targets.map { it.label })
+        assertFalse(perform(includingRead.id("Open conversation in position 2"), ScreenInput.Press))
+        val returning = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(openRead.id("Back"), ScreenInput.Press)
+        }
+        assertNull(store.uiState.value.activeThreadId)
+        assertFalse(returning.isCompleted)
+        mounts.retireReadThread(readThread)
+        runCurrent()
+        assertFalse(returning.isCompleted)
+        val restoredList = MountedMessageList(MountedMessageControl { true }, MountedMessageControl { true })
+        mounts.list(DrawnMessageList(restoredList, "Harbor"))
+        assertTrue(returning.await())
+        assertEquals("Harbor", store.uiState.value.searchQuery)
+        assertNull(store.uiState.value.readConversationVisit)
         assertEquals(originalThreads, store.uiState.value.threads)
         assertTrue(provider.markedReadThreads.isEmpty())
         assertTrue(provider.carrierSent.isEmpty())

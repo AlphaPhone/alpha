@@ -77,6 +77,11 @@ enum class NewChatField { RECIPIENT, PHONE_NUMBER, MESSAGE }
 
 class MessageAttachmentVisit internal constructor(val threadId: String)
 
+class ReadConversationVisit internal constructor(
+    val thread: MessageThread,
+    val query: String,
+)
+
 data class MessagesUiState(
     val threads: List<MessageThread> = emptyList(),
     val dataSource: MessagesDataSource = MessagesDataSource.PERMISSION_REQUIRED,
@@ -88,6 +93,7 @@ data class MessagesUiState(
     val attachmentVisit: MessageAttachmentVisit? = null,
     val digestDismissed: Boolean = false,
     val lastSendError: String? = null,
+    val readConversationVisit: ReadConversationVisit? = null,
 ) {
     val activeThread: MessageThread?
         get() = activeThreadId?.let { id -> threads.firstOrNull { it.id == id } }
@@ -335,6 +341,7 @@ class MessagesStore(
                     threads = mergedThreads,
                     activeThreadId = nextActiveId,
                     dataSource = MessagesDataSource.SYSTEM_TELEPHONY,
+                    readConversationVisit = state.readConversationVisit?.takeIf { it.thread.id == nextActiveId },
                 )
             }
         }
@@ -362,31 +369,58 @@ class MessagesStore(
             val updated = state.threads.map { thread ->
                 if (thread.id == threadId) thread.copy(unreadCount = 0) else thread
             }
-            state.copy(
-                threads = updated,
-                activeThreadId = threadId,
-                composerText = "",
-                attachmentVisit = null,
-                lastSendError = null,
-            )
+            state.enterThread(threadId).copy(threads = updated)
         }
     }
 
-    fun closeThread() {
-        _uiState.update {
-            it.copy(
-                activeThreadId = null,
-                composerText = "",
-                attachmentVisit = null,
-                lastSendError = null,
-            )
-        }
+    internal fun canReadConversationRows(state: MessagesUiState): Boolean =
+        state.dataSource == MessagesDataSource.SYSTEM_TELEPHONY &&
+            state.permissions.readSms && smsProvider.permissionsSnapshot().readSms
+
+    internal fun openReadConversation(
+        before: MessagesUiState,
+        thread: MessageThread,
+        position: Int,
+        mounted: () -> Boolean,
+    ): ReadConversationVisit? {
+        if (position !in 1..MESSAGE_POSITION_LIMIT || _uiState.value !== before || before.activeThreadId != null || before.newChatDraft != null
+            || before.attachmentVisit != null || !canReadConversationRows(before) || !thread.canOpenReadConversation()) return null
+        val current = MessagesOrganizer.filterThreads(before.threads, before.searchQuery).getOrNull(position - 1) ?: return null
+        if (current != thread || !mounted()) return null
+        val visit = ReadConversationVisit(current, before.searchQuery)
+        val opened = before.enterThread(current.id).copy(readConversationVisit = visit)
+        return visit.takeIf { _uiState.compareAndSet(before, opened) }
     }
+
+    fun closeThread() {
+        _uiState.update { it.enterThread(null) }
+    }
+
+    internal fun closeReadConversation(
+        before: MessagesUiState,
+        visit: ReadConversationVisit,
+        mounted: () -> Boolean,
+    ): MessagesUiState? {
+        if (_uiState.value !== before || before.readConversationVisit !== visit
+            || before.activeThreadId != visit.thread.id || before.attachmentVisit != null
+            || before.newChatDraft != null || before.searchQuery != visit.query || !mounted()) return null
+        val closed = before.enterThread(null)
+        return closed.takeIf { _uiState.compareAndSet(before, closed) }
+    }
+
+    private fun MessagesUiState.enterThread(threadId: String?) = copy(
+        activeThreadId = threadId,
+        composerText = "",
+        attachmentVisit = null,
+        lastSendError = null,
+        readConversationVisit = null,
+    )
 
     fun openNewChatWithDraft(recipient: String = "", phoneNumber: String = "", message: String = "") {
         _uiState.update { state ->
             state.copy(
                 activeThreadId = null,
+                readConversationVisit = null,
                 newChatDraft = NewChatDraft(
                     recipient = recipient.trim(),
                     phoneNumber = phoneNumber.trim(),
@@ -575,6 +609,7 @@ class MessagesStore(
             state.copy(
                 threads = listOf(created) + state.threads,
                 activeThreadId = newId,
+                readConversationVisit = null,
                 newChatDraft = null,
                 attachmentVisit = null,
                 composerText = if (userInitiatedSend) "" else initialMessage.trim(),
@@ -587,6 +622,9 @@ class MessagesStore(
     }
 }
 
+internal fun MessageThread.canOpenReadConversation(): Boolean =
+    id.startsWith("sys-thread-") && unreadCount == 0 && !MessagesOrganizer.looksLikeSensitiveOtp(this)
+
 object MessagesContextBuilder {
     private fun looksLikePhoneNumber(value: String): Boolean =
         value.count { it.isDigit() } >= 7
@@ -595,6 +633,15 @@ object MessagesContextBuilder {
         val thread = state.activeThread
         return if (thread != null) {
             val isOtp = MessagesOrganizer.looksLikeSensitiveOtp(thread)
+            if (state.readConversationVisit != null) {
+                return ForegroundContextSnapshot(
+                    view = "messages",
+                    route = "/messages/thread",
+                    screen = "thread",
+                    summary = "Conversation",
+                    sensitive = isOtp,
+                )
+            }
             val safeSender = thread.senderName
                 .trim()
                 .takeIf { it.isNotEmpty() && !looksLikePhoneNumber(it) && it != thread.phoneNumber.trim() }

@@ -129,6 +129,7 @@ internal fun MessagesScreen(
     } else {
         ConversationThreadScreen(
             thread = activeThread,
+            readVisit = uiState.readConversationVisit,
             composerText = uiState.composerText,
             attachmentVisit = uiState.attachmentVisit,
             mounts = mounts,
@@ -231,7 +232,8 @@ private fun ConversationListScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .onGloballyPositioned { layout.viewport = it },
             contentPadding = PaddingValues(bottom = 96.dp),
         ) {
             if (!uiState.permissions.readSms && uiState.searchQuery.isBlank()) {
@@ -326,10 +328,21 @@ private fun ConversationListScreen(
                 }
             }
 
-            itemsIndexed(visibleThreads, key = { _, thread -> thread.id }) { _, thread ->
+            itemsIndexed(visibleThreads, key = { _, thread -> thread.id }) { index, thread ->
+                val row = remember(layout, thread, index) { MessageRowLayout(layout, thread, index + 1) }
+                DisposableEffect(row, mounts) {
+                    onDispose {
+                        row.coordinates = null
+                        mounts.row(row.mount, false)
+                    }
+                }
                 ConversationRow(
                     thread = thread,
                     onClick = { onOpenThread(thread.id) },
+                    modifier = Modifier.onGloballyPositioned {
+                        row.coordinates = it
+                        if (thread.canOpenReadConversation()) mounts.row(row.mount, true)
+                    },
                 )
             }
         }
@@ -340,10 +353,11 @@ private fun ConversationListScreen(
 private fun ConversationRow(
     thread: MessageThread,
     onClick: () -> Unit,
+    modifier: Modifier,
 ) {
     val isUnread = thread.unreadCount > 0
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -435,6 +449,7 @@ private fun ConversationRow(
 @Composable
 private fun ConversationThreadScreen(
     thread: MessageThread,
+    readVisit: ReadConversationVisit?,
     composerText: String,
     attachmentVisit: MessageAttachmentVisit?,
     mounts: MessagesScreenMounts,
@@ -448,7 +463,24 @@ private fun ConversationThreadScreen(
     onRequestPermissions: () -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val listState = rememberLazyListState()
+    val readLayout = remember(readVisit, view, listState) {
+        readVisit?.let { ReadThreadLayout(it, view) { listState.layoutInfo.visibleItemsInfo.isNotEmpty() } }
+    }
+    fun reportReadThread() {
+        if (readLayout != null && readLayout.attached) mounts.readThread(DrawnReadThread(readLayout.mount))
+    }
+    if (readLayout != null) {
+        DisposableEffect(readLayout, mounts) {
+            readLayout.attached = true
+            onDispose {
+                readLayout.attached = false
+                mounts.retireReadThread(readLayout.mount)
+            }
+        }
+        SideEffect { reportReadThread() }
+    }
     LaunchedEffect(thread.messages.size) {
         if (thread.messages.isNotEmpty()) {
             listState.animateScrollToItem(thread.messages.lastIndex)
@@ -465,7 +497,13 @@ private fun ConversationThreadScreen(
                     scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = if (readLayout == null) Modifier else Modifier.onGloballyPositioned {
+                            readLayout.back.coordinates = it
+                            reportReadThread()
+                        },
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = MESSAGES_BACK_LABEL,
@@ -594,7 +632,11 @@ private fun ConversationThreadScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .then(if (readLayout == null) Modifier else Modifier.onGloballyPositioned {
+                    readLayout.body.coordinates = it
+                    reportReadThread()
+                }),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         ) {
             itemsIndexed(thread.messages, key = { _, msg -> msg.id }) { index, msg ->
@@ -974,11 +1016,34 @@ private fun NewChatDialog(
     )
 }
 
-private class MessageListLayout(view: View) {
+private class MessageListLayout(private val view: View) {
     var attached = false
+    var viewport: LayoutCoordinates? = null
     val content = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
     val startChat = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
     val mount = MountedMessageList(content.mount, startChat.mount)
+
+    fun showsRow(row: LayoutCoordinates): Boolean {
+        if (!attached || !view.isAttachedToWindow || !view.isShown || !row.fullyVisible()) return false
+        val bounds = row.boundsInWindow()
+        val window = viewport?.takeIf { it.isAttached }?.boundsInWindow() ?: return false
+        val button = startChat.coordinates?.takeIf { it.isAttached }?.boundsInWindow()
+        return bounds.left >= window.left - 1 && bounds.top >= window.top - 1 &&
+            bounds.right <= window.right + 1 && bounds.bottom <= window.bottom + 1 &&
+            (button == null || !button.overlaps(bounds))
+    }
+}
+
+private class MessageRowLayout(list: MessageListLayout, thread: MessageThread, position: Int) {
+    var coordinates: LayoutCoordinates? = null
+    val mount = MountedMessageRow(list.mount, thread, position) { coordinates?.let(list::showsRow) == true }
+}
+
+private class ReadThreadLayout(visit: ReadConversationVisit, view: View, hasDrawnMessages: () -> Boolean) {
+    var attached = false
+    val back = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
+    val body = MessageControlLayout(view, { !it.boundsInWindow().isEmpty && hasDrawnMessages() }) { attached }
+    val mount = MountedReadThread(visit, back.mount, body.mount)
 }
 
 private class NewChatLayout(visit: NewChatVisit, private val view: View) {

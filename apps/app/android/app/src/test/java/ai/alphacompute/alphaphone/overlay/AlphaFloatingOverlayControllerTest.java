@@ -228,6 +228,49 @@ public final class AlphaFloatingOverlayControllerTest {
         assertFalse(describedPhone.has("value"));
     }
 
+    @Test public void readsOnlyFixedPositionsForTheSignedNativeMessagesList() throws Exception {
+        var messages = new ComponentName("ai.alphacompute.native.messages", "ai.alphacompute.nativeapp.messages.MessagesActivity");
+        String list = "messages-list";
+        String position = "Open conversation in position 1";
+        var opener = nativeAction("messages", list, "button", position);
+        var offer = AlphaNativeScreen.Offer.parse(messages, List.of(
+            nativeAction("messages", list, "field", "Search messages"), opener,
+            nativeAction("messages", list, "button", "Open conversation in position 60")), 1);
+        assertNotNull(offer);
+        JSONObject observation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, offer));
+        var control = observation.getJSONObject("screen").getJSONArray("controls").getJSONObject(1);
+        assertEquals(position, control.getString("label"));
+        assertEquals("button", control.getString("role"));
+        assertFalse(control.has("value"));
+        assertFalse(control.has("consequence"));
+        for (String label : List.of("Open conversation in position 0", "Open conversation in position 01",
+            "Open conversation in position 61", "Open conversation in position 1 ", "Open conversation in position 1 private")) {
+            assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(nativeAction("messages", list, "button", label)), 1));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(opener, opener), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(nativeAction("messages", list, "field", position)), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(nativeAction("messages", "messages-thread", "button", position)), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(new ComponentName("ai.alphacompute.messages", messages.getClassName()), List.of(opener), 1));
+        opener.getExtras().putString("text", "Private sender and message");
+        assertNull(AlphaNativeScreen.Offer.parse(messages, List.of(opener), 1));
+
+        String thread = "messages-thread";
+        var opened = AlphaNativeScreen.Offer.parse(messages, List.of(
+            nativeAction("messages", thread, "button", "Back"), nativeAction("messages", thread, "button", "Attach"),
+            nativeAction("messages", thread, "field", "Text message")), 2);
+        assertNotNull(opened);
+        JSONObject openedObservation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, opened));
+        var openedControls = openedObservation.getJSONObject("screen").getJSONArray("controls");
+        assertEquals("destructive", openedControls.getJSONObject(0).getString("consequence"));
+        assertFalse(openedControls.getJSONObject(1).has("consequence"));
+        assertEquals("destructive", openedControls.getJSONObject(2).getString("consequence"));
+        var back = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+            .put("role", "button").put("label", "Back"));
+        assertNotNull(back);
+        assertEquals("Press “Back”", back.draftReviewTitle());
+        assertEquals("Messages\n\nGoing back can discard the current unsent reply.", back.draftReviewDetail("messages", thread));
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");
