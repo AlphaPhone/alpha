@@ -6944,6 +6944,10 @@ describe("Browser hit-test", () => {
         { role: "field", label: "Pass title", id: expect.any(String) as unknown },
         { role: "field", label: "Issuer", id: expect.any(String) as unknown },
         { role: "field", label: "Subtitle", id: expect.any(String) as unknown },
+        { role: "toggle", label: "Boarding pass", id: expect.any(String) as unknown },
+        { role: "toggle", label: "Event ticket", id: expect.any(String) as unknown },
+        { role: "toggle", label: "Membership", id: expect.any(String) as unknown },
+        { role: "toggle", label: "Transit pass", id: expect.any(String) as unknown },
       ],
     });
     expect(thinBridge()?.perform(add)).toBe("refused");
@@ -6960,6 +6964,18 @@ describe("Browser hit-test", () => {
     await actThin("Add pass");
     expect(thinBridge()?.perform(old, "Old draft")).toBe("refused");
     const original = dialog.element();
+    const staleKindField = handle();
+    const boarding = dialog.getByRole("button", { name: "Boarding pass", exact: true });
+    const ticket = dialog.getByRole("button", { name: "Event ticket", exact: true });
+    await boarding.click();
+    await expect.element(boarding).toHaveAttribute("aria-pressed", "true");
+    expect(thinBridge()?.perform(staleKindField, "Old pass type")).toBe("refused");
+    await actThin("Event ticket");
+    await expect.element(ticket).toHaveAttribute("aria-pressed", "true");
+    await expect.element(boarding).toHaveAttribute("aria-pressed", "false");
+    await expect.element(title).toHaveValue("");
+    expect(dialog.element()).toBe(original);
+    expect(thinOffer()?.controls.map(({ label }) => label)).not.toContain("Close add pass");
     const privateTitle = "Local conference pass draft";
     const privateIssuer = "Fixture Community Center";
     const privateSubtitle = "Synthetic event admission";
@@ -6990,6 +7006,10 @@ describe("Browser hit-test", () => {
     expect(thinOffer()).toMatchObject({ layer: "wallet-add-pass", controls: [] });
     expect(seeScreen(document)).toMatchObject({ text: "Add to Passes", controls: [] });
     expect((await deck()).items).toEqual(held);
+    await close.click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect((await deck()).items).toEqual(held);
+    await actThin("Add pass");
     await dialog.getByRole("button", { name: "Bank link", exact: true }).click();
     await expect.element(dialog.getByRole("textbox", { name: "Bank name" })).toBeVisible();
     expect(thinOffer()).toBeUndefined();
@@ -7102,6 +7122,9 @@ describe("Browser hit-test", () => {
     const privateTitle = "Local gallery pass draft";
     const privateIssuer = "Fixture Art Gallery";
     const privateSubtitle = "Synthetic afternoon visit";
+    await ask("pick-wallet-event-ticket", { type: "screen_press", label: "Event ticket" });
+    await expect.element(dialog.getByRole("button", { name: "Event ticket", exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect(seeScreen(document)?.controls.some(({ control }) => control.label === "Close add pass")).toBe(false);
     await ask("fill-manual-pass-title", { type: "screen_fill", label: "Pass title", value: privateTitle });
     await ask("fill-manual-pass-issuer", { type: "screen_fill", label: "Issuer", value: privateIssuer });
     await ask("fill-manual-pass-subtitle", { type: "screen_fill", label: "Subtitle", value: privateSubtitle });
@@ -7116,6 +7139,8 @@ describe("Browser hit-test", () => {
 
     // spec/app/wallet/index.md, "Story: Receive"
     await dialog.getByRole("button", { name: "Close add pass", exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect((await wallet.runtime(alpha).runPromise(Effect.flatMap(Passes, (machine) => machine.get()))).items).toEqual([]);
     const crypto = page.getByRole("tab", { name: "Crypto", exact: true });
     await ask("wallet-crypto", { type: "screen_press", label: "Crypto" });
     await expect.element(crypto).toHaveAttribute("aria-selected", "true");

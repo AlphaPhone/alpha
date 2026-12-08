@@ -25,6 +25,13 @@ export const walletPassDetailLayer = "wallet-pass-detail";
 export const walletReceiveLayer = "wallet-receive";
 export const walletTransferDraftLayer = "wallet-transfer-draft";
 export const walletPassDraftFields = ["Pass title", "Issuer", "Subtitle"] as const;
+export const walletManualPassKinds = [
+  ["BoardingPass", "Boarding pass"],
+  ["EventTicket", "Event ticket"],
+  ["LoyaltyCard", "Loyalty card"],
+  ["MembershipCard", "Membership"],
+  ["TransitPass", "Transit pass"],
+] as const;
 export const mapsCreditsLayer = "maps-credits";
 export const workflowsClockLayer = "workflows-clock-alarms";
 const workflowRepeatDay = /^Repeat on (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/u;
@@ -441,6 +448,14 @@ function walletScreen(page: Element, front: Element | undefined): SeenScreen {
         && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element)
         && (role !== "field" || ownedFills.has(seen.element)) ? [seen] : [];
     });
+    if (front.hasAttribute("data-alpha-wallet-empty-pass-kind-draft")) {
+      for (const [kind, label] of walletManualPassKinds) {
+        const [element, duplicate] = front.querySelectorAll(`button[data-alpha-wallet-pass-kind="${kind}"][data-alpha-thin-control][data-screen-press-receipt]`);
+        const seen = element !== undefined && duplicate === undefined ? controlOf(element, surface) : undefined;
+        if (seen?.near && !seen.control.disabled && seen.control.role === "toggle" && seen.control.label === label
+          && seen.control.value === "off" && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element)) controls.push(seen);
+      }
+    }
     return { root: front, layer: walletPassDraftLayer, controls, text: "Add to Passes" };
   }
   if (page.closest(away) !== null) return unavailable;

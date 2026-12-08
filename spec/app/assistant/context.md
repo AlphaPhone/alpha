@@ -992,12 +992,14 @@ names nothing on it. On the unobstructed Wallet page, the description is
 their selection. Ask Alpha can press the other tab using the page's own
 selection and confirms after that tab is drawn selected. On **Passes & Cards**,
 its enabled **Add pass** opens the ordinary manual **Add to Passes** sheet.
-Ask Alpha can press **Close add pass** while the manual draft is pristine.
-**Pass title**, **Issuer**, and **Subtitle** are available individually while
-blank in that same safe manual draft. A fill changes only the retained local
-input and refuses payment-card data. Close returns to the same Passes &
-Cards tab. The manual sheet describes only its fixed title and these
-controls. An ordinary selected pass sheet describes **Pass details** and
+Ask Alpha can press **Close add pass** while the default manual draft is
+pristine. In an empty manual draft it can press a visible alternate pass
+type and confirm the selection in the same sheet. **Pass title**, **Issuer**,
+and **Subtitle** are available individually while blank in that same safe
+manual draft. A fill changes only the retained local input and refuses
+payment-card data. Close returns to the same Passes & Cards tab. The manual
+sheet describes its fixed title and the available controls described here.
+An ordinary selected pass sheet describes **Pass details** and
 its **Close pass** button, which returns to the same deck. On **Crypto**,
 the visible **Receive** button opens the ordinary receive sheet when an
 account is available. The sheet describes **Receive** and **Close receive**,
