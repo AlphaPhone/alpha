@@ -609,12 +609,18 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private boolean awaitActionFocus(AccessibilityNodeInfo root, String expectedPackage, BooleanSupplier interrupted)
         throws InterruptedException {
         long deadline = SystemClock.elapsedRealtime() + ACTION_FOCUS_LIMIT_MS;
-        while (!interrupted.getAsBoolean()) {
-            ActionWindow current = currentActionWindow(expectedPackage, root.getWindowId());
-            if (current == null || !root.equals(current.root())) return false;
+        while (!interrupted.getAsBoolean() && LIVE.get() == this) {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+            if (primary != null) {
+                ActionWindow current = currentActionWindow(expectedPackage, root.getWindowId(), windows, primary);
+                if (current == null || !root.equals(current.root())) return false;
+                if (current.window().isFocused()) return !interrupted.getAsBoolean();
+            } else if (!expectedPackage.equals(activePackage) || isProtectedOrBlocked(windows, null, null)) {
+                return false;
+            }
             long remaining = deadline - SystemClock.elapsedRealtime();
             if (remaining <= 0) return false;
-            if (current.window().isFocused()) return true;
             Thread.sleep(Math.min(remaining, ACTION_SAMPLE_INTERVAL_MS));
         }
         return false;
@@ -625,14 +631,15 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     private ActionWindow focusedActionWindow(AccessibilityNodeInfo root, String expectedPackage) {
-        ActionWindow current = currentActionWindow(expectedPackage, root.getWindowId());
+        if (LIVE.get() != this) return null;
+        List<AccessibilityWindowInfo> windows = getWindows();
+        ActionWindow current = currentActionWindow(expectedPackage, root.getWindowId(), windows, findPrimaryAppWindow(windows));
         return current != null && current.window().isFocused() && root.equals(current.root()) ? current : null;
     }
 
-    private ActionWindow currentActionWindow(String expectedPackage, int windowId) {
-        if (LIVE.get() != this) return null;
-        List<AccessibilityWindowInfo> windows = getWindows();
-        AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+    private ActionWindow currentActionWindow(
+        String expectedPackage, int windowId, List<AccessibilityWindowInfo> windows, AccessibilityWindowInfo primary
+    ) {
         if (primary == null || primary.getId() != windowId) return null;
         AccessibilityNodeInfo root = primary.getRoot();
         if (root == null || !nodeBelongsTo(root, expectedPackage) || isProtectedOrBlocked(windows, primary, root)) {
