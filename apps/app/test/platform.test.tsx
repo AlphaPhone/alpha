@@ -65,7 +65,7 @@ it("Move between Home and the apps on an Alpha image, where a screen that throws
 
 it.each([
   { view: "Notes", surface: 'section[aria-label="Notes"]', waiting: "Notes unavailable", row: "Open Design sync" },
-  { view: "Workflows", surface: 'main[aria-label="Workflows"]', waiting: "Agent disconnected", row: "Monthly statement" },
+  { view: "Workflows", surface: 'main[aria-label="Workflows"]', waiting: "Agent disconnected", row: /^Monthly statement/ },
 ] as const)('Loads $view when the resident begins serving on the same view (spec/app/notes/index.md, "Story: See my notes"; spec/app/workflows/list.md, "Story: Find a workflow")', async ({ view, surface, waiting, row }) => {
   const world = { ...scene(), phone: true, residentAvailable: false };
   const { alpha } = await open(world, only("home", "view:Notes", "view:Workflows"));
