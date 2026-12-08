@@ -21,6 +21,10 @@ final class AlphaImageCapability {
 
  static String featureName(String packageName) { return ImageCapability.featureName(packageName); }
 
- /** Read once per process by the shared capability: installation flags and system features do not change while it runs. */
- static boolean verified(Context context) { return AlphaImageCapabilities.IMAGE.admitted(context); }
+ /**
+  * The image feature is read once per process by the shared capability; the provisioning resource is
+  * read from the installed package on every call, so the answer follows the image overlay as Android
+  * re-applies it after Alpha updates itself.
+  */
+ static boolean verified(Context context) { return AlphaImageCapabilities.admitted(AlphaImageCapabilities.IMAGE, context); }
 }
