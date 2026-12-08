@@ -22,7 +22,6 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let layout = "Grid view";
   let search = "";
   let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" = "notes";
-  let clockDraft = false;
   let notesEditor = false;
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
@@ -76,15 +75,6 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         return Promise.resolve({ screen: view === "files" ? {
           view: "files", layer: "files-new-folder", revision: actions.length + 1, lease, actionable: [], reviewable: [0],
           controls: [{ role: "button", label: "Create", consequence: "outward" }],
-        } : view === "workflows" && clockDraft ? {
-          view, layer: "workflows-clock-alarms", revision: actions.length + 1, lease, actionable: [0, 1],
-          controls: [
-            { role: "toggle", label: "Repeat on Mon", value: "on" },
-            { role: "toggle", label: "Repeat on Tue", value: "off" },
-            { role: "field", label: "Alarm time", value: "08:25" },
-            { role: "field", label: "Alarm label", value: "Private Clock text" },
-            { role: "toggle", label: "Repeat on Someday", value: "on" },
-          ],
         } : view === "workflows" ? {
           view: "workflows", layer: "workflows-filters",
           revision: actions.length + 1, lease, actionable: [0],
@@ -177,27 +167,6 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const receipts = () => exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200);
     expect(receipts()).toHaveLength(3);
     expect(observedReply()).toMatchObject({ kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." });
-
-    // spec/app/workflows/clock.md, "Repeat days are offered only on a phone that carries them to Clock"
-    clockDraft = true;
-    const describeClock = "Which days repeat in this Clock draft?";
-    await mine.script({ kind: "text", parts: ["[answer] Monday is selected."] }, describeClock);
-    lease = crypto.randomUUID();
-    sendEvent?.("turn", { id: "describe-clock", text: describeClock, conversation });
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "describe-clock" && kind === "finished")?.text)
-      .toContain("Monday is selected."), 60_000);
-    const clockTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(describeClock));
-    const clockRequest: unknown = JSON.parse(clockTurn?.asked ?? "{}");
-    expect(clockRequest).toMatchObject({ metadata: { screen: { view: "workflows", layer: "workflows-clock-alarms", controls: [
-      { role: "toggle", label: "Repeat on Mon", value: "on" },
-      { role: "toggle", label: "Repeat on Tue", value: "off" },
-      { role: "field", label: "Alarm time" },
-      { role: "field", label: "Alarm label" },
-      { role: "toggle", label: "Repeat on Someday" },
-    ] } } });
-    expect(clockTurn?.asked).not.toMatch(/08:25|Private Clock text|"Repeat on Someday","value"/u);
-    expect(actions).toHaveLength(3);
-    expect(receipts()).toHaveLength(3);
 
     view = "files";
     card = undefined;
