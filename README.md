@@ -976,6 +976,14 @@ The separate Photos viewer decoded the exact file from Camera and returned
 to the original Camera activity. Ordinary Photos kept its original task
 and lost access to the retired capture stream. The lab removed the photo
 and restored the Camera grant. Photos library access stayed denied.
+
+With the same signed Core and Camera and Photos from `2b2b5079bf`, Ask
+Alpha opened a video restored from Camera's catalog. Photos decoded the
+exact MP4. The lab compared four byte ranges against the saved file and
+verified that a HEAD request had no body. **Mute video**, **Unmute video**,
+**Play video**, **Pause video** and **Back to Camera** worked in the same
+open sheet. Back retired the stream and returned to the original Camera
+activity. The lab removed the synthetic video and restored the Camera grant.
 A signed Notes options request reached the resident's
 `reply_ready` frame about 4.5 seconds after the stream opened. Its `done`
 frame arrived 42 seconds later, then the mounted Notes screen rejected the
@@ -1124,6 +1132,13 @@ With signed Core from `2b04404577` and the same native Phone APK, **What do
 you see on screen?** and **What controls are visible right now?** both named
 the fields and **Cancel** in the same mounted contact editor. The prefilled
 number stayed out of both replies. **Press Cancel** returned to Phone.
+
+With signed Core and native Phone from `37c696f013`, Ask Alpha described
+**Expand recent call in position 1** without naming the caller. It expanded
+and collapsed the same synthetic row in the same Phone activity. The
+call log stayed unchanged, Android's stock Dialer kept its role, and the
+Phone broker recorded no write request. The lab removed the fixture and
+restored the read permission.
 
 Native Phone's **Add to contacts** on Keypad and **Save** on an expanded,
 unmatched recent call open the same prefilled **New contact** draft. Ask
