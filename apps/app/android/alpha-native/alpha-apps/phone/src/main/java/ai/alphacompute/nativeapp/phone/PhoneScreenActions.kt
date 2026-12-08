@@ -19,11 +19,11 @@ internal const val RECENT_CONTACT_LABEL = "Contact"
 internal const val CONTACT_DETAILS_TITLE = "Contact details"
 internal const val CLOSE_CONTACT_DETAILS_LABEL = "Close contact details"
 
-internal const val PHONE_RECENTS_CONTROLS_LIMIT = 17
-internal const val PHONE_RECENTS_POSITION_LIMIT = 60
+internal const val PHONE_SCREEN_CONTROL_LIMIT = 17
+internal const val PHONE_SCREEN_POSITION_LIMIT = 60
 
 internal enum class RecentPanel(val verb: String) { CLOSED("Expand"), OPEN("Collapse") }
-internal class PhoneRecentsVisit
+internal class PhoneForegroundVisit
 internal class MountedRecentRow(
     val entryId: String,
     val position: Int,
@@ -37,6 +37,14 @@ internal data class DrawnRecentRow(
     val panelDrawn: Boolean,
 )
 internal class MountedRecentContact(val target: RecentContactTarget)
+internal class MountedContactRow(val source: PositionedContact, val stillVisible: () -> Boolean)
+internal data class DrawnContactDetail(val visit: Long, val closeVisible: Boolean, val bodyVisible: Boolean)
+internal data class PhoneContactOrigin(
+    val detail: PhoneContactDetail,
+    val row: MountedContactRow,
+    val query: String,
+    val foreground: PhoneForegroundVisit,
+)
 internal class MountedContactDraftSource(val source: ContactDraftSource)
 internal class MountedContactDraft(val visit: Long)
 internal class MountedContactDraftControl(val stillDrawn: () -> Boolean)
@@ -52,13 +60,16 @@ internal data class DrawnContactDraft(
 
 internal data class PhoneScreenAnchors(
     val recentRows: Map<Int, DrawnRecentRow> = emptyMap(),
-    val recentVisit: PhoneRecentsVisit? = null,
+    val foreground: PhoneForegroundVisit? = null,
     val recentContact: MountedRecentContact? = null,
-    val contactDetailVisit: Long? = null,
+    val contactRows: Map<ContactRowPosition, MountedContactRow> = emptyMap(),
+    val contactDetail: DrawnContactDetail? = null,
     val contactDraftSource: MountedContactDraftSource? = null,
     val contactDraft: DrawnContactDraft? = null,
     val search: DrawnSearchPill<PhoneUiState>? = null,
-)
+) {
+    val contactDetailVisit: Long? get() = contactDetail?.takeIf { it.closeVisible }?.visit
+}
 
 class PhoneScreenFrame internal constructor(internal val state: PhoneUiState, internal val anchors: PhoneScreenAnchors)
 
@@ -66,26 +77,31 @@ internal class PhoneScreenMounts(private val canOpenContactDraft: (PhoneUiState,
     private val placement = MutableStateFlow(PhoneScreenAnchors())
     val drawn: StateFlow<PhoneScreenAnchors> get() = placement
     private var presented: PhoneScreenFrame? = null
+    private var contactOrigin: PhoneContactOrigin? = null
     val searchPills = SearchPillFrames<PhoneUiState>()
 
-    fun frame(state: PhoneUiState?, allowsRecentRows: Boolean = false): PhoneScreenFrame? {
+    fun frame(state: PhoneUiState?, allowsRecentRows: Boolean = false, allowsContactRows: Boolean = false): PhoneScreenFrame? {
         val search = searchPills.capture(state?.takeIf {
             it.showsPhoneSearch && it.activeCall == null && it.contactDetail == null && it.newContactDraft == null
         })
         return state?.let { current ->
             val placement = drawn.value
             val source = placement.contactDraftSource?.takeIf { canOpenContactDraft(current, it.source) }
-            val rows = if (allowsRecentRows && placement.recentVisit != null) placement.recentRows.filterValues {
+            val rows = if (allowsRecentRows && placement.foreground != null) placement.recentRows.filterValues {
                 it.headlineVisible && it.panel != null && it.mount.headlineStillVisible() &&
                     (it.panel != RecentPanel.CLOSED || it.panelDrawn && it.mount.panelStillDrawn(RecentPanel.CLOSED))
             } else emptyMap()
-            val anchors = placement.copy(recentRows = rows, contactDraftSource = source, contactDraft = placement.contactDraft?.visible(), search = search)
+            val contacts = if (allowsContactRows && placement.foreground != null) placement.contactRows.filterValues { it.stillVisible() }
+                else emptyMap()
+            val anchors = placement.copy(
+                recentRows = rows, contactRows = contacts, contactDraftSource = source, contactDraft = placement.contactDraft?.visible(), search = search,
+            )
             presented?.takeIf { it.state === current && it.anchors == anchors } ?: PhoneScreenFrame(current, anchors)
         }.also { presented = it }
     }
 
-    fun recentForegroundChanged(visible: Boolean) {
-        placement.update { it.copy(recentVisit = if (visible) it.recentVisit ?: PhoneRecentsVisit() else null) }
+    fun foregroundChanged(visible: Boolean) {
+        placement.update { it.copy(foreground = if (visible) it.foreground ?: PhoneForegroundVisit() else null) }
     }
 
     fun recentRow(mount: MountedRecentRow, row: DrawnRecentRow?) {
@@ -104,9 +120,31 @@ internal class PhoneScreenMounts(private val canOpenContactDraft: (PhoneUiState,
         placement.update { it.copy(recentContact = if (visible) mounted else it.recentContact.takeUnless { previous -> previous === mounted }) }
     }
 
-    fun contactDetail(visit: Long, visible: Boolean) {
-        placement.update { it.copy(contactDetailVisit = if (visible) visit else it.contactDetailVisit.takeUnless { previous -> previous == visit }) }
+    fun contactRow(mounted: MountedContactRow, visible: Boolean) {
+        val position = mounted.source.position
+        placement.update {
+            val rows = when {
+                visible -> it.contactRows + (position to mounted)
+                it.contactRows[position] === mounted -> it.contactRows - position
+                else -> it.contactRows
+            }
+            it.copy(contactRows = rows)
+        }
     }
+
+    fun contactDetail(visit: Long, detail: DrawnContactDetail?) {
+        placement.update {
+            it.copy(contactDetail = detail ?: it.contactDetail.takeUnless { previous -> previous?.visit == visit })
+        }
+        if (detail == null && contactOrigin?.detail?.visit == visit) contactOrigin = null
+    }
+
+    fun openedContact(origin: PhoneContactOrigin) {
+        contactOrigin = origin
+    }
+
+    fun originOf(detail: PhoneContactDetail): PhoneContactOrigin? =
+        contactOrigin?.takeIf { it.detail.visit == detail.visit }
 
     fun contactDraftSource(mounted: MountedContactDraftSource, visible: Boolean) {
         placement.update {
@@ -130,11 +168,11 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
     val state = frame.state
     val detail = state.contactDetail
     val draft = frame.anchors.contactDraft
-    if (state.activeCall != null || detail?.visit != frame.anchors.contactDetailVisit ||
+    if (state.activeCall != null || detail?.visit != frame.anchors.contactDetail?.visit ||
         state.newContactDraft !== draft?.draft
     ) return null
     if (detail != null) {
-        if (state.newContactDraft != null) return null
+        if (state.newContactDraft != null || frame.anchors.contactDetailVisit != detail.visit) return null
         return ScreenSurface("phone", "phone-contact-details", listOf(
             ScreenControl.Button(CLOSE_CONTACT_DETAILS_LABEL) {
                 closeDrawnContactDetail(state, detail.visit, mounts)
@@ -177,6 +215,19 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
         }
         if (state.selectedTab == PhoneTab.CONTACTS) {
             add(ScreenControl.Button(NEW_CONTACT_LABEL) { openNewContactDraft() })
+            val foreground = frame.anchors.foreground
+            if (foreground != null && frame.anchors.contactRows.isNotEmpty() && canReadContactRows(state)) {
+                val order = positionedContacts(state.contacts, state.searchQuery)
+                val rows = frame.anchors.contactRows.values.filter { row ->
+                    row.source.position.number in 1..PHONE_SCREEN_POSITION_LIMIT && order.at(row.source.position) == row.source.contact
+                }.sortedWith(compareBy({ it.source.position.section }, { it.source.position.number }))
+                for (row in rows.take((PHONE_SCREEN_CONTROL_LIMIT - size).coerceAtLeast(0))) {
+                    val position = row.source.position
+                    add(ScreenControl.Button("${position.section.action} in position ${position.number}") {
+                        openDrawnContactRow(state, row, foreground, mounts)
+                    })
+                }
+            }
         }
         if (state.selectedTab == PhoneTab.KEYPAD) {
             if (state.dialInput.hasRoomForDialDigit) {
@@ -194,19 +245,19 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
                 })
             }
         }
-        val recentVisit = frame.anchors.recentVisit
+        val recentVisit = frame.anchors.foreground
         if (recentVisit != null && frame.anchors.recentRows.isNotEmpty() && canUseRecentRows(state)) {
             val grouped = recentCallGroups(state.recents, state.searchQuery)
             val order = grouped.values.flatten()
             val recentControls = frame.anchors.recentRows.values.mapNotNull { row ->
                 val panel = row.panel ?: return@mapNotNull null
                 val position = row.mount.position
-                if (position !in 1..PHONE_RECENTS_POSITION_LIMIT
+                if (position !in 1..PHONE_SCREEN_POSITION_LIMIT
                     || order.getOrNull(position - 1)?.entry?.id != row.mount.entryId
                     || (state.expandedRecentId == row.mount.entryId) != (panel == RecentPanel.OPEN)) return@mapNotNull null
                 row to panel
             }.sortedWith(compareBy({ it.second == RecentPanel.CLOSED }, { it.first.mount.position }))
-            for ((row, panel) in recentControls.take((PHONE_RECENTS_CONTROLS_LIMIT - size).coerceAtLeast(0))) {
+            for ((row, panel) in recentControls.take((PHONE_SCREEN_CONTROL_LIMIT - size).coerceAtLeast(0))) {
                 add(ScreenControl.Button("${panel.verb} recent call in position ${row.mount.position}") {
                     toggleDrawnRecentRow(state, row, panel, recentVisit, mounts)
                 })
@@ -220,13 +271,13 @@ private suspend fun PhoneStore.toggleDrawnRecentRow(
     before: PhoneUiState,
     source: DrawnRecentRow,
     original: RecentPanel,
-    visit: PhoneRecentsVisit,
+    visit: PhoneForegroundVisit,
     mounts: PhoneScreenMounts,
 ): Boolean? {
     val mount = source.mount
     val after = toggleExpandedRecent(mount.entryId) {
         val placed = mounts.drawn.value
-        it === before && canUseRecentRows(it) && placed.recentVisit === visit &&
+        it === before && canUseRecentRows(it) && placed.foreground === visit &&
             placed.recentRows[mount.position] == source && mount.headlineStillVisible() &&
             (original != RecentPanel.CLOSED || mount.panelStillDrawn(original))
     } ?: return false
@@ -234,7 +285,7 @@ private suspend fun PhoneStore.toggleDrawnRecentRow(
     fun confirms(state: PhoneUiState, placement: PhoneScreenAnchors, call: ActiveCallState?): Boolean? {
         val row = placement.recentRows[mount.position]
         return when {
-            state !== after || call != null || !canUseRecentRows(state) || placement.recentVisit !== visit || row == null || row.mount !== mount ||
+            state !== after || call != null || !canUseRecentRows(state) || placement.foreground !== visit || row == null || row.mount !== mount ||
                 !row.headlineVisible || !mount.headlineStillVisible() -> false
             row.panel == expected && row.panelDrawn && mount.panelStillDrawn(expected) -> true
             else -> null
@@ -308,20 +359,58 @@ private suspend fun PhoneStore.openDrawnRecentContact(
     }.first { it != null }?.takeIf { it }
 }
 
+private suspend fun PhoneStore.openDrawnContactRow(
+    before: PhoneUiState,
+    row: MountedContactRow,
+    foreground: PhoneForegroundVisit,
+    mounts: PhoneScreenMounts,
+): Boolean? {
+    val (contact, position) = row.source
+    val opened = openListedContactDetail(position, contact) {
+        val drawn = mounts.drawn.value
+        it === before && drawn.foreground === foreground && drawn.contactRows[position] === row && row.stillVisible()
+    } ?: return false
+    val origin = PhoneContactOrigin(opened, row, before.searchQuery, foreground)
+    mounts.openedContact(origin)
+    fun confirms(state: PhoneUiState, drawn: PhoneScreenAnchors, call: ActiveCallState?): Boolean? {
+        val sheet = drawn.contactDetail
+        return when {
+            state.contactDetail !== opened || call != null || !contactOriginIsCurrent(state, drawn, origin) -> false
+            sheet?.visit == opened.visit && sheet.closeVisible && sheet.bodyVisible -> true
+            else -> null
+        }
+    }
+    val visible = combine(uiState, mounts.drawn, TelecomCallBridge.liveCall, ::confirms).first { it != null }
+    return true.takeIf { visible == true && confirms(uiState.value, mounts.drawn.value, TelecomCallBridge.liveCall.value) == true }
+}
+
+private fun PhoneStore.contactOriginIsCurrent(
+    state: PhoneUiState,
+    drawn: PhoneScreenAnchors,
+    origin: PhoneContactOrigin,
+): Boolean =
+    drawn.foreground === origin.foreground && state.searchQuery == origin.query && canReadContactRows(state) &&
+        positionedContacts(state.contacts, state.searchQuery).at(origin.row.source.position) == origin.detail.contact
+
 private suspend fun PhoneStore.closeDrawnContactDetail(
     before: PhoneUiState,
     visit: Long,
     mounts: PhoneScreenMounts,
 ): Boolean? {
+    val origin = before.contactDetail?.let(mounts::originOf)
     fun stayedAtSource(state: PhoneUiState): Boolean =
         state.selectedTab == before.selectedTab && state.searchQuery == before.searchQuery &&
             state.expandedRecentId == before.expandedRecentId && state.activeCall == null && state.newContactDraft == null
 
     if (mounts.drawn.value.contactDetailVisit != visit || TelecomCallBridge.liveCall.value != null ||
         !closeContactDetail(visit) { stayedAtSource(it) }) return false
-    return combine(uiState, mounts.drawn, TelecomCallBridge.liveCall) { state, drawn, call ->
-        if (!stayedAtSource(state) || state.contactDetail != null || call != null) false
-        else if (drawn.contactDetailVisit == null) true
-        else null
-    }.first { it != null }?.takeIf { it }
+    fun confirms(state: PhoneUiState, drawn: PhoneScreenAnchors, call: ActiveCallState?): Boolean? {
+        if (!stayedAtSource(state) || state.contactDetail != null || call != null) return false
+        if (origin != null && !contactOriginIsCurrent(state, drawn, origin)) return false
+        if (drawn.contactDetail != null) return null
+        return true.takeIf { origin == null ||
+            drawn.contactRows[origin.row.source.position] === origin.row && origin.row.stillVisible() }
+    }
+    val returned = combine(uiState, mounts.drawn, TelecomCallBridge.liveCall, ::confirms).first { it != null }
+    return true.takeIf { returned == true && confirms(uiState.value, mounts.drawn.value, TelecomCallBridge.liveCall.value) == true }
 }

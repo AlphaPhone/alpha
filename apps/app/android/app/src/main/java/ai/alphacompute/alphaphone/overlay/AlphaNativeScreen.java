@@ -78,7 +78,9 @@ final class AlphaNativeScreen {
     private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
     private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
     private static final String NATIVE_PHONE_RECENTS = "phone-recents";
+    private static final String NATIVE_PHONE_CONTACTS = "phone-contacts";
     private static final Pattern NATIVE_RECENT_POSITION = Pattern.compile("(Expand|Collapse) recent call in position ([1-9]|[1-5][0-9]|60)");
+    private static final Pattern NATIVE_CONTACT_POSITION = Pattern.compile("Open (?:favorite )?contact in position (?:[1-9]|[1-5][0-9]|60)");
     private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
     private static final String NATIVE_NEW_CONVERSATION = "messages-new-conversation";
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
@@ -192,7 +194,7 @@ final class AlphaNativeScreen {
             "Phone", Map.of(
                 NATIVE_PHONE_RECENTS, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "Contact"),
                     new Control("button", "Save")),
-                "phone-contacts", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "New contact")),
+                NATIVE_PHONE_CONTACTS, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "New contact")),
                 NATIVE_PHONE_KEYPAD, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, new Control("button", "Backspace"),
                     new Control("button", "Add to contacts"),
                     new Control("button", "0"), new Control("button", "1"), new Control("button", "2"),
@@ -248,6 +250,11 @@ final class AlphaNativeScreen {
             var label = NATIVE_RECENT_POSITION.matcher(control.label());
             return label.matches() ? new RecentPosition(Integer.parseInt(label.group(2)), "Collapse".equals(label.group(1))) : null;
         }
+    }
+
+    private static boolean opensNativeContactPosition(App app, String layer, Control control) {
+        return NATIVE_PHONE.equals(app.activity().getPackageName()) && NATIVE_PHONE_CONTACTS.equals(layer)
+            && control != null && "button".equals(control.role()) && NATIVE_CONTACT_POSITION.matcher(control.label()).matches();
     }
 
     private static boolean reviewsNativeNewMessage(App app, String layer, Control control) {
@@ -318,9 +325,10 @@ final class AlphaNativeScreen {
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
                 var recent = RecentPosition.parse(app, place, control);
-                if ((recent == null && !admitted(app, place, control)) || byControl.containsKey(control)) return null;
+                boolean position = recent != null || opensNativeContactPosition(app, place, control);
+                if ((position ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
                 if (recent != null) {
-                    if (extras.size() != 6 || !recentPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
+                    if (!recentPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
                     expandedRecent |= recent.expanded();
                 }
                 var panel = NativeSettingsScreen.Panel.at(place);

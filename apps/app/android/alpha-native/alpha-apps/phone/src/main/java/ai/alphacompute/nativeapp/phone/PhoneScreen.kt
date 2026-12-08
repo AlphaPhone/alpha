@@ -119,10 +119,11 @@ internal fun PhoneScreen(
     onRecentRowDrawn: (MountedRecentRow, DrawnRecentRow?) -> Unit,
     onEnrichRecent: (String) -> Unit,
     onSelectContact: (ContactEntry) -> Unit,
+    onContactRowDrawn: (MountedContactRow, Boolean) -> Unit,
     onOpenRecentContact: (RecentContactTarget) -> Unit,
     onRecentContactDrawn: (MountedRecentContact, Boolean) -> Unit,
     onCloseContactDetail: (Long) -> Unit,
-    onContactDetailDrawn: (Long, Boolean) -> Unit,
+    onContactDetailDrawn: (Long, DrawnContactDetail?) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onNewContact: () -> Unit,
     onAddToContacts: (ContactDraftSource) -> Unit,
@@ -288,6 +289,7 @@ internal fun PhoneScreen(
                 hasContactsPermission = uiState.permissions.readContacts,
                 onRequestPermissions = onRequestPermissions,
                 onContactClick = onSelectContact,
+                onContactRowDrawn = onContactRowDrawn,
                 onQuickCall = { contact -> onStartCall(contact.phoneNumber, contact.name) },
                 modifier = Modifier
                     .fillMaxSize()
@@ -671,12 +673,11 @@ private fun ContactsTab(
     hasContactsPermission: Boolean,
     onRequestPermissions: () -> Unit,
     onContactClick: (ContactEntry) -> Unit,
+    onContactRowDrawn: (MountedContactRow, Boolean) -> Unit,
     onQuickCall: (ContactEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val favorites = remember(contacts) { ContactsOrganizer.favorites(contacts) }
-    val filtered = remember(contacts, searchQuery) { ContactsOrganizer.filterContacts(contacts, searchQuery) }
-    val grouped = remember(filtered) { ContactsOrganizer.groupAlphabetically(filtered) }
+    val rows = remember(contacts, searchQuery) { positionedContacts(contacts, searchQuery) }
 
     LazyColumn(
         modifier = modifier,
@@ -710,7 +711,7 @@ private fun ContactsTab(
                 }
             }
         }
-        if (searchQuery.isBlank() && favorites.isNotEmpty()) {
+        if (rows.favorites.isNotEmpty()) {
             item(key = "favorites-header") {
                 AlphaSectionLabel(text = "Favorites")
             }
@@ -719,13 +720,15 @@ private fun ContactsTab(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    items(favorites, key = { "fav-${it.id}" }) { contact ->
+                    items(rows.favorites, key = { "fav-${it.contact.id}" }) { entry ->
+                        val contact = entry.contact
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .width(68.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable { onContactClick(contact) }
+                                .mountedContactRow(entry, onContactRowDrawn)
                                 .padding(vertical = 6.dp),
                         ) {
                             ContactMonogramAvatar(name = contact.name, size = 54.dp)
@@ -749,7 +752,7 @@ private fun ContactsTab(
             }
         }
 
-        if (grouped.isEmpty()) {
+        if (rows.alphabetical.isEmpty()) {
             item(key = "contacts-empty") {
                 Box(
                     modifier = Modifier
@@ -766,7 +769,7 @@ private fun ContactsTab(
             }
         }
 
-        grouped.forEach { (letter, sectionContacts) ->
+        rows.alphabetical.forEach { (letter, sectionContacts) ->
             item(key = "letter-$letter") {
                 Text(
                     text = letter.toString(),
@@ -776,11 +779,13 @@ private fun ContactsTab(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                 )
             }
-            items(sectionContacts, key = { it.id }) { contact ->
+            items(sectionContacts, key = { it.contact.id }) { entry ->
+                val contact = entry.contact
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onContactClick(contact) }
+                        .mountedContactRow(entry, onContactRowDrawn)
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -818,6 +823,30 @@ private fun ContactsTab(
                 }
             }
         }
+    }
+}
+
+private class ContactRowGeometry {
+    var bounds: LayoutCoordinates? = null
+}
+
+@Composable
+private fun Modifier.mountedContactRow(
+    source: PositionedContact,
+    onDrawn: (MountedContactRow, Boolean) -> Unit,
+): Modifier {
+    if (source.position.number !in 1..PHONE_SCREEN_POSITION_LIMIT) return this
+    val geometry = remember(source) { ContactRowGeometry() }
+    val mounted = remember(source) { MountedContactRow(source) { geometry.bounds?.fullyVisible() == true } }
+    DisposableEffect(mounted) {
+        onDispose {
+            geometry.bounds = null
+            onDrawn(mounted, false)
+        }
+    }
+    return onGloballyPositioned {
+        geometry.bounds = it
+        onDrawn(mounted, mounted.stillVisible())
     }
 }
 
@@ -1087,10 +1116,16 @@ private fun ContactDetailBottomSheet(
     onToggleFavorite: () -> Unit,
     onCall: () -> Unit,
     onDismiss: () -> Unit,
-    onDrawn: (Long, Boolean) -> Unit,
+    onDrawn: (Long, DrawnContactDetail?) -> Unit,
 ) {
     val contact = detail.contact
     val context = LocalContext.current
+    val geometry = remember(detail.visit) { ContactDetailGeometry() }
+    val publish: () -> Unit = {
+        if (geometry.mounted) onDrawn(detail.visit, DrawnContactDetail(
+            detail.visit, geometry.close?.fullyVisible() == true, geometry.body?.fullyVisible() == true,
+        ))
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1103,7 +1138,11 @@ private fun ContactDetailBottomSheet(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             DisposableEffect(detail.visit) {
-                onDispose { onDrawn(detail.visit, false) }
+                geometry.mounted = true
+                onDispose {
+                    geometry.mounted = false
+                    onDrawn(detail.visit, null)
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1113,7 +1152,7 @@ private fun ContactDetailBottomSheet(
                 Text(CONTACT_DETAILS_TITLE, style = MaterialTheme.typography.titleMedium)
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.onGloballyPositioned { onDrawn(detail.visit, it.fullyVisible()) },
+                    modifier = Modifier.onGloballyPositioned { geometry.close = it; publish() },
                 ) {
                     Icon(Icons.Outlined.Close, contentDescription = CLOSE_CONTACT_DETAILS_LABEL)
                 }
@@ -1122,6 +1161,7 @@ private fun ContactDetailBottomSheet(
             Spacer(modifier = Modifier.height(12.dp))
             Text(
                 text = contact.name,
+                modifier = Modifier.onGloballyPositioned { geometry.body = it; publish() },
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -1198,6 +1238,12 @@ private fun ContactDetailBottomSheet(
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
+}
+
+private class ContactDetailGeometry {
+    var mounted = true
+    var close: LayoutCoordinates? = null
+    var body: LayoutCoordinates? = null
 }
 
 @Composable

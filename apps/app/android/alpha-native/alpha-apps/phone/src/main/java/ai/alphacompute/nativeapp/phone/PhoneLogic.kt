@@ -280,6 +280,37 @@ object ContactsOrganizer {
     }
 }
 
+internal enum class ContactRowSection(val action: String) {
+    FAVORITES("Open favorite contact"),
+    CONTACTS("Open contact"),
+}
+
+internal data class ContactRowPosition(val section: ContactRowSection, val number: Int)
+internal data class PositionedContact(val contact: ContactEntry, val position: ContactRowPosition)
+
+internal data class PositionedContacts(
+    val favorites: List<PositionedContact>,
+    val alphabetical: Map<Char, List<PositionedContact>>,
+) {
+    fun at(position: ContactRowPosition): ContactEntry? = when (position.section) {
+        ContactRowSection.FAVORITES -> favorites.getOrNull(position.number - 1)?.contact
+        ContactRowSection.CONTACTS -> alphabetical.values.asSequence().flatten()
+            .firstOrNull { it.position == position }?.contact
+    }
+}
+
+internal fun positionedContacts(contacts: List<ContactEntry>, query: String): PositionedContacts {
+    val favorites = if (query.isBlank()) ContactsOrganizer.favorites(contacts).mapIndexed { index, contact ->
+        PositionedContact(contact, ContactRowPosition(ContactRowSection.FAVORITES, index + 1))
+    } else emptyList()
+    var number = 0
+    val alphabetical = ContactsOrganizer.groupAlphabetically(ContactsOrganizer.filterContacts(contacts, query))
+        .mapValues { (_, group) ->
+            group.map { PositionedContact(it, ContactRowPosition(ContactRowSection.CONTACTS, ++number)) }
+        }
+    return PositionedContacts(favorites, alphabetical)
+}
+
 class PhoneStore(
     private val transport: AlphaAgentTransport,
     private val systemProvider: PhoneSystemProvider = NoOpPhoneSystemProvider(),
@@ -379,6 +410,11 @@ class PhoneStore(
             state.permissions.readCallLog && state.contactDetail == null && state.newContactDraft == null &&
             state.activeCall == null && TelecomCallBridge.liveCall.value == null && systemProvider.permissionsSnapshot().readCallLog
 
+    internal fun canReadContactRows(state: PhoneUiState): Boolean =
+        state.selectedTab == PhoneTab.CONTACTS && state.contactsSource == PhoneDataSource.SYSTEM_PROVIDER &&
+            state.permissions.readContacts && state.newContactDraft == null && state.activeCall == null &&
+            TelecomCallBridge.liveCall.value == null && systemProvider.permissionsSnapshot().readContacts
+
     fun openContactDetail(contact: ContactEntry) {
         openContactDetail { contact }
     }
@@ -388,6 +424,15 @@ class PhoneStore(
         matches: (PhoneUiState) -> Boolean = { true },
     ): PhoneContactDetail? = openContactDetail { state ->
         if (state.contactDetail != null || !matches(state)) null else state.expandedRecentContact(target)
+    }
+
+    internal fun openListedContactDetail(
+        position: ContactRowPosition,
+        entry: ContactEntry,
+        current: (PhoneUiState) -> Boolean,
+    ): PhoneContactDetail? = openContactDetail { state ->
+        if (state.contactDetail != null || !canReadContactRows(state) || !current(state)) null
+        else positionedContacts(state.contacts, state.searchQuery).at(position)?.takeIf { it == entry }
     }
 
     private fun openContactDetail(findContact: (PhoneUiState) -> ContactEntry?): PhoneContactDetail? {

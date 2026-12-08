@@ -17,6 +17,13 @@ emergency call.
 - [Phone details](./details.md): Settings → Phone: each line's SIM, carrier, number and network, and the role holders
 - [Agent requests](../contacts/agent.md): calls and contact changes the agent proposes, which the owner approves on the phone
 
+In standalone Phone, Ask Alpha can open a fully visible alphabetical
+Contacts row or Favorites card by position. Positions count separately
+within the filtered list and the Favorites carousel. The offer keeps
+contact details on the device. Phone confirms the selected contact's
+detail sheet after its contents and Close control are drawn. Closing a
+sheet Ask Alpha opened confirms the original row or card is visible again.
+
 ## Domain
 
 ### What Phone holds
