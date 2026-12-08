@@ -289,10 +289,14 @@ pure def stepBackLeavesOneMode(before: Maps, via: str, after: Maps): bool =
 
 ### The sheet can be raised or lowered in search, on a place and on directions
 
-Browsing shows the map with the sheet lowered; navigating shows the next
-turns and the footer instead. In ordinary standalone Directions on a
-loaded route, Ask Alpha can press Resize directions sheet as the owner
-does. The receipt waits for the same sheet to settle at its next size.
+Browsing shows the map with the sheet lowered. Navigating shows the next
+turns and the footer. In ordinary standalone Place details, Ask Alpha can
+press **Resize place sheet**. In ordinary standalone Directions on a loaded
+route, Ask Alpha can press **Resize directions sheet**. The receipt waits for
+the same sheet to settle at its next size through the owner's usual resize
+control. Resizing Place details keeps the current place and sends no provider
+request. The place resize is available in the Place details view while the
+name editor and sharing sheet are closed.
 
 ```quint
 pure def canResize(m: Maps, sheet: Sheet): bool =

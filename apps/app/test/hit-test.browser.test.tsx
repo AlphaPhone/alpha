@@ -4942,6 +4942,32 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(thinOffer())).not.toContain(savedName);
     // spec/app/maps/index.md, "Story: Get directions"
     await expect.element(savedPlace.getByRole("button", { name: "Directions", exact: true })).toBeEnabled();
+    // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+    const placePane = savedPlace.element();
+    const placeMap = placePane.parentElement;
+    if (placeMap === null) throw new Error("Place details must be mounted in Maps");
+    const resizePlace = savedPlace.getByRole("button", { name: "Resize place sheet", exact: true });
+    const placeHeight = () => placePane.getBoundingClientRect().height;
+    const placeSettled = () => Math.abs(placePane.getBoundingClientRect().bottom - placeMap.getBoundingClientRect().bottom) <= 1;
+    await expect.poll(placeSettled).toBe(true);
+    const halfPlace = placeHeight();
+    const providerBeforeResize = maps.maps.asked.slice();
+    const stalePlaceResize = thinOffer()?.controls.find(({ label }) => label === "Resize place sheet")?.id ?? "";
+    expect(stalePlaceResize).not.toBe("");
+    await resizePlace.click();
+    await expect.poll(placeSettled).toBe(true);
+    const fullPlace = placeHeight();
+    expect(fullPlace).toBeGreaterThan(halfPlace);
+    expect(thinBridge()?.perform(stalePlaceResize)).toBe("refused");
+    await actThin("Resize place sheet");
+    expect(placeHeight()).toBeLessThan(fullPlace);
+    expect(placeSettled()).toBe(true);
+    await actThin("Resize place sheet");
+    expect(placeHeight()).toBe(halfPlace);
+    expect(placeSettled()).toBe(true);
+    expect(savedPlace.element()).toBe(placePane);
+    await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
+    expect(maps.maps.asked).toEqual(providerBeforeResize);
     const placeOffer = thinOffer();
     expect(placeOffer?.controls.find(({ label }) => label === "Directions")).toMatchObject({ role: "button", id: expect.any(String) as unknown });
     const placeDirections = placeOffer?.controls.find(({ label }) => label === "Directions")?.id ?? "";
@@ -5145,7 +5171,7 @@ describe("Browser hit-test", () => {
     await expect.element(place.getByRole("button", { name: "Rename place", exact: true })).toBeVisible();
     const details = thinOffer();
     expect(details).toMatchObject({ view: "maps", layer: "maps-place" });
-    expect(details?.controls.map(({ label }) => label).sort()).toEqual(["Close place", "Rename place"]);
+    expect(details?.controls.map(({ label }) => label).sort()).toEqual(["Close place", "Rename place", "Resize place sheet"]);
     const staleRename = details?.controls.find(({ label }) => label === "Rename place")?.id ?? "";
     await place.getByRole("button", { name: "Share", exact: true }).click();
     await expect.element(page.getByRole("button", { name: "Close share", exact: true })).toBeVisible();

@@ -1864,6 +1864,15 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(otherCarrier, withResize));
         assertNull(ThinNotesObservation.offer(maps, withResize.replace("Resize directions sheet", "Resize place sheet")));
         assertNull(ThinNotesObservation.offer(maps, directions.replace("maps-directions", "maps-place").replace("[]", "[" + resize + "]")));
+        String placeResize = directions.replace("maps-directions", "maps-place")
+            .replace("[]", "[" + resize.replace("Resize directions sheet", "Resize place sheet") + "]");
+        var resizedPlace = ThinNotesObservation.offer(maps, placeResize);
+        assertNotNull(resizedPlace);
+        assertEquals("Resize place sheet", resizedPlace.controls().get(0).label());
+        assertNull(ThinNotesObservation.offer(otherCarrier, placeResize));
+        assertNull(ThinNotesObservation.offer(maps, placeResize.replace("maps-place", "maps-place-name")));
+        assertNull(ThinNotesObservation.offer(maps, placeResize.replace("maps-place", "maps-navigating")));
+        assertNull(ThinNotesObservation.offer(maps, placeResize.replace("Resize place sheet", "Resize place")));
         String open = directions.replace("maps-directions", "maps-place").replace("[]", "[" + back.replace("Back to place", "Directions") + "]");
         var place = ThinNotesObservation.offer(maps, open);
         assertNotNull(place);

@@ -1021,7 +1021,7 @@ public final class ThinNotesObservation {
             case "maps-search" -> maps(profile) && (("field".equals(role) && "Search Maps".equals(label))
                 || ("button".equals(role) && ("Back".equals(label) || "Clear search".equals(label))));
             case "maps-place" -> maps(profile) && "button".equals(role)
-                && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label));
+                && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label) || "Resize place sheet".equals(label));
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
                 || ("button".equals(role) && "Cancel".equals(label)));
             case "maps-directions" -> maps(profile) && (("field".equals(role) && "Starting point".equals(label))
@@ -1029,7 +1029,7 @@ public final class ThinNotesObservation {
                 || ("toggle".equals(role) && MAPS_ROUTE_CHOICES.contains(label)));
             default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label)
                 || "Starting point".equals(label) || "Steps".equals(label) || "Directions".equals(label) || "Back to place".equals(label)
-                || "Clear search".equals(label) || "Resize directions sheet".equals(label) || MAPS_ROUTE_CHOICES.contains(label));
+                || "Clear search".equals(label) || "Resize directions sheet".equals(label) || "Resize place sheet".equals(label) || MAPS_ROUTE_CHOICES.contains(label));
         };
     }
 
