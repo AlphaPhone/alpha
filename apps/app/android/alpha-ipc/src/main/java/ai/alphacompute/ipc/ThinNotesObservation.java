@@ -729,8 +729,11 @@ public final class ThinNotesObservation {
                     boolean stepOrdinal = WORKFLOW_STEP_ORDINAL.matcher(label).matches();
                     if (workflowsInput ? !stepOrdinal || !"option".equals(role) || disabled || consequence != null || id == null : stepOrdinal) return null;
                     boolean stepOperation = "option".equals(role) && WORKFLOW_STEP_OPERATIONS.contains(label);
-                    if (workflowsOperation ? !stepOperation || consequence != null
-                        || (id != null && (disabled || !WORKFLOW_STEP_PRESSES.contains(label))) : stepOperation) return null;
+                    if (workflowsOperation) {
+                        if (!stepOperation || consequence != null || (id != null && (disabled || !WORKFLOW_STEP_PRESSES.contains(label)))) return null;
+                    } else if ("workflows-filters".equals(layer) && "Reminders".equals(label)) {
+                        if (!"option".equals(role) || disabled || consequence != null) return null;
+                    } else if (stepOperation) return null;
                 }
                 if ("Close list editor".equals(label) && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                     || !"reminders-list-draft".equals(layer) || !"button".equals(role) || disabled || consequence != null || id == null)) return null;

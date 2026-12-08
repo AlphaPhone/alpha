@@ -866,6 +866,41 @@ public final class AlphaSuitePolicyTest {
             .replace("workflows-filters", "notes-list")));
     }
 
+    // spec/app/workflows/list.md, "Filter choices are made on a sheet and take effect together, on Done"
+    @Test public void readsTheMountedWorkflowFilterSheetWithTheRemindersChoice() {
+        var workflows = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Workflows"), ThinNotesObservation.APP_ACTION);
+        String reminders = "{\"role\":\"option\",\"label\":\"Reminders\",\"id\":\"00000000-0000-4000-8000-000000000003\"}";
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-filters","revision":2,"controls":[
+            {"role":"button","label":"Close filters","id":"00000000-0000-4000-8000-000000000001"},
+            {"role":"option","label":"All types","id":"00000000-0000-4000-8000-000000000002"},
+            %s,
+            {"role":"option","label":"Prompts"},
+            {"role":"option","label":"Workflows","id":"00000000-0000-4000-8000-000000000004"},
+            {"role":"option","label":"Schedules","id":"00000000-0000-4000-8000-000000000005"},
+            {"role":"option","label":"All"},
+            {"role":"option","label":"Active","id":"00000000-0000-4000-8000-000000000006"},
+            {"role":"option","label":"Inactive","id":"00000000-0000-4000-8000-000000000007"},
+            {"role":"option","label":"Removed","id":"00000000-0000-4000-8000-000000000008"},
+            {"role":"button","label":"Refresh list","id":"00000000-0000-4000-8000-000000000009"},
+            {"role":"button","label":"Done","id":"00000000-0000-4000-8000-000000000010"}]}
+            """.formatted(reminders);
+        var offer = ThinNotesObservation.offer(workflows, offered);
+        assertNotNull(offer);
+        assertEquals("Filter workflows", offer.publicTitle());
+        assertEquals(List.of("Close filters", "All types", "Reminders", "Prompts", "Workflows", "Schedules", "All", "Active",
+            "Inactive", "Removed", "Refresh list", "Done"), offer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals(new ThinNotesObservation.Control("00000000-0000-4000-8000-000000000003", "option", "Reminders", null, false), offer.controls().get(2));
+        assertNull(offer.controls().get(3).id());
+        String wrongLayer = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-list","revision":2,"controls":[%s]}
+            """.formatted(reminders);
+        assertNull(ThinNotesObservation.offer(workflows, wrongLayer));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace(reminders, reminders.replace("\"option\"", "\"button\""))));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace(reminders, reminders.replace("\"id\"", "\"consequence\":\"outward\",\"id\""))));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace(reminders, reminders.replace("\"Reminders\"", "\"Calendar\""))));
+    }
+
     @Test public void admitsOnlyTheSignedInboxAttachmentClose() {
         var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
