@@ -794,6 +794,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
 
                 @Override public void settled(String id, Outcome outcome, byte[] replyBody) {
+                    boolean ended = outcome != null && (outcome.kind() == OutcomeKind.END || outcome.kind() == OutcomeKind.RESPONSE);
                     String finalText;
                     synchronized (lock) {
                         if (!terminalReported.get() && sseRemainder.size() > 0) {
@@ -810,15 +811,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         activeCall.compareAndSet(ownCall, null);
                     }
                     if (terminalReported.compareAndSet(false, true)) {
-                        if (outcome != null && outcome.kind() != OutcomeKind.RESPONSE && finalText.isEmpty()) {
+                        if (!ended && finalText.isEmpty()) {
                             listener.onAssistantError(TURN_FAILED);
                         } else {
                             if (speakReply && !finalText.isEmpty()) speakText(finalText);
                             listener.onAssistantDone(finalText, speakReply && !finalText.isEmpty());
                         }
                     }
-                    refreshControlState();
-                    done.complete(outcome != null && outcome.kind() == OutcomeKind.RESPONSE);
+                    if (ended) refreshControlState();
+                    done.complete(ended);
                 }
             }
         );
