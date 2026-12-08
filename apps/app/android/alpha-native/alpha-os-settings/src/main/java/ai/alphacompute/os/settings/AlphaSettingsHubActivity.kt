@@ -2,6 +2,7 @@ package ai.alphacompute.os.settings
 
 import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
@@ -25,6 +26,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,7 +38,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
@@ -43,6 +49,7 @@ import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.flow.map
 
 /**
  * Pure native Android 16 Material 3 Expressive entry activity for Alpha OS Settings.
@@ -59,7 +66,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
     private var requestedRoute by mutableStateOf<String?>(null)
     private var routeRequestNonce by mutableStateOf(0)
-    private var screenVisit: (() -> SettingsScreenFrame?)? = null
+    private val routeFrames = SettingsRouteFrames<NavBackStackEntry>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -95,9 +102,10 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
                     viewModel = viewModel,
                     requestedRoute = requestedRoute,
                     routeRequestNonce = routeRequestNonce,
+                    routeFrames = routeFrames,
                     onRouteRendered = ::routeRendered,
                     onRouteChanged = {
-                        screenVisit = null
+                        routeFrames.changed()
                         screenRendered(null)
                     },
                 )
@@ -116,7 +124,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         viewModel.onSettingsResumed()
     }
 
-    override fun currentScreen() = screenVisit?.invoke().also(::screenRendered)
+    override fun currentScreen() = routeFrames.current().also(::screenRendered)
 
     override fun screenDescription(state: SettingsScreenFrame) = state.settingsChoices?.let { choices ->
         Bundle().apply { putStringArray(NativeSettingsScreen.CHOICES, NativeSettingsScreen.encode(choices)) }
@@ -124,8 +132,8 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 
     override fun describeScreen(state: SettingsScreenFrame) = state.describe()
 
-    private fun routeRendered(visit: () -> SettingsScreenFrame?) {
-        screenVisit = visit
+    private fun routeRendered(entry: NavBackStackEntry, visit: () -> SettingsScreenFrame?) {
+        routeFrames.rendered(entry, visit)
         screenRendered(visit())
     }
 
@@ -147,7 +155,8 @@ private fun AlphaSettingsNavApp(
     viewModel: AlphaOsSettingsViewModel,
     requestedRoute: String?,
     routeRequestNonce: Int,
-    onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
+    routeFrames: SettingsRouteFrames<NavBackStackEntry>,
+    onRouteRendered: (NavBackStackEntry, () -> SettingsScreenFrame?) -> Unit,
     onRouteChanged: () -> Unit,
 ) {
     val navController = rememberNavController()
@@ -182,17 +191,23 @@ private fun AlphaSettingsNavApp(
             val navigate = remember(navController) {
                 { section: SettingsHubSection ->
                     navController.navigate(section.route) { launchSingleTop = true }
-                    navController.currentDestination?.route == section.route
+                    navController.currentBackStackEntry?.takeIf { it.destination.route == section.route }
                 }
             }
-            val visit = remember(entry, navigate) {
+            val visit = remember(entry, navigate, routeFrames) {
                 SettingsHubVisit(
-                    current = {
-                        navController.currentBackStackEntry === entry &&
-                            entry.lifecycle.currentState == Lifecycle.State.RESUMED
+                    current = { navController.presents(entry) },
+                    navigate = { section ->
+                        val destination = navigate(section)
+                        if (destination == null) null else routeFrames.confirm(
+                            destination, section,
+                            destination.lifecycle.currentStateFlow.map { it == Lifecycle.State.RESUMED },
+                        ) { navController.currentBackStackEntry === destination }
                     },
-                    navigate = navigate,
                 )
+            }
+            fun reportHub() {
+                if (navController.currentBackStackEntry === entry) onRouteRendered(entry, visit::frame)
             }
             HubScreen(
                 state = state,
@@ -200,19 +215,18 @@ private fun AlphaSettingsNavApp(
                 updatesState = updatesState,
                 vaultState = vaultState,
                 providerKeysState = providerKeysState,
-                onNavigate = { navigate(it) },
-                onSectionPlaced = { section, coordinates ->
-                    visit.placed(section) { coordinates.isAttached && !coordinates.boundsInRoot().isEmpty }
-                    if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
+                onNavigate = { navigate(it.destination) },
+                onLinkPlaced = { mounted, coordinates ->
+                    visit.placed(mounted, coordinates::fullyVisibleInWindow)
+                    reportHub()
                 },
-                onOpenLinuxTerminal = {
-                    navController.navigate(AlphaSettingsRoute.LINUX_TERMINAL) { launchSingleTop = true }
+                onLinkRemoved = { mounted ->
+                    visit.removed(mounted)
+                    reportHub()
                 },
                 onOpenWelcomeSetup = viewModel::openWelcomeSetup,
             )
-            SideEffect {
-                if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
-            }
+            SideEffect { reportHub() }
         }
 
         composable(AlphaSettingsRoute.ACCOUNT) { entry ->
@@ -336,19 +350,42 @@ private fun AlphaSettingsNavApp(
                     viewModel.refreshLocalAiStatus()
                 }
             }
-            SettingsDetail(SettingsHubSection.LOCAL_AI, entry, navController, onRouteRendered) { back ->
+            val refresh = remember(entry, navController) {
+                LocalAiRefreshVisit({ navController.presents(entry) }, viewModel::refreshLocalAiStatus)
+            }
+            val confirmation = remember(entry, navController) {
+                LocalAiMeteredConfirmationVisit(
+                    { navController.presents(entry) },
+                    { viewModel.uiState.value.localAi },
+                    viewModel::dismissMeteredDownloadPrompt,
+                )
+            }
+            DisposableEffect(refresh, confirmation) {
+                onDispose {
+                    refresh.retire()
+                    confirmation.retire()
+                }
+            }
+            SideEffect { refresh.rendered(state.localAi) }
+            SettingsDetail(
+                SettingsHubSection.LOCAL_AI, entry, navController, onRouteRendered,
+                covered = confirmation::covers, readButtons = refresh::buttons, readCovered = confirmation::frame,
+            ) { back ->
                 LocalAiScreen(
                     state = state.localAi,
+                    confirmation = confirmation,
                     onBack = back,
-                    onRefresh = viewModel::refreshLocalAiStatus,
+                    onRefresh = { viewModel.refreshLocalAiStatus() },
                     onSelectMode = { mode -> viewModel.setLocalAiMode(mode) },
                     onDownloadModel = viewModel::downloadLocalAiModel,
-                    onDismissMeteredPrompt = viewModel::dismissMeteredDownloadPrompt,
                     onCancelDownload = viewModel::cancelLocalAiDownload,
                     onActivateModel = viewModel::activateLocalAiModel,
                     onDeleteModel = viewModel::deleteLocalAiModel,
                     onUnload = viewModel::unloadLocalAiModels,
                     onAdoptPreStaged = viewModel::adoptPreStagedLocalAiModels,
+                    refreshModifier = Modifier.onGloballyPositioned { coordinates ->
+                        refresh.placed(coordinates::fullyVisibleInWindow)
+                    },
                 )
             }
         }
@@ -429,26 +466,35 @@ private fun AlphaSettingsNavApp(
             }
         }
 
-        composable(AlphaSettingsRoute.LINUX_TERMINAL) {
+        composable(AlphaSettingsRoute.LINUX_TERMINAL) { entry ->
             LaunchedEffect(Unit) {
                 if (state.linuxBridge.brokerConnected) {
                     viewModel.refreshLinuxBridgeStatus()
                 }
             }
-            LinuxTerminalScreen(
-                avfState = state.avfTerminal,
-                bridgeState = state.linuxBridge,
-                clipboardFeedback = linuxClipboardFeedback,
-                onBack = { navController.popBackStack() },
-                onRefresh = {
-                    viewModel.refreshAvfTerminal()
-                    viewModel.refreshLinuxBridgeStatus()
-                },
-                onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
-                onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
-                onRotateToken = viewModel::rotateLinuxBridgeToken,
-                onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
-            )
+            val refresh = remember(entry, navController) {
+                LinuxTerminalRefreshVisit({ navController.presents(entry) }) {
+                    LinuxTerminalStatusRead(viewModel.refreshAvfTerminal(), viewModel.refreshLinuxBridgeStatus())
+                }
+            }
+            DisposableEffect(refresh) { onDispose { refresh.retire() } }
+            SideEffect { refresh.rendered(state.avfTerminal, state.linuxBridge) }
+            SettingsDetail(SettingsHubSection.LINUX_TERMINAL, entry, navController, onRouteRendered, readButtons = refresh::buttons) { back ->
+                LinuxTerminalScreen(
+                    avfState = state.avfTerminal,
+                    bridgeState = state.linuxBridge,
+                    clipboardFeedback = linuxClipboardFeedback,
+                    onBack = back,
+                    onRefresh = { refresh.refreshStatus() },
+                    onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
+                    onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
+                    onRotateToken = viewModel::rotateLinuxBridgeToken,
+                    onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
+                    refreshModifier = Modifier.onGloballyPositioned { coordinates ->
+                        refresh.placed(coordinates::fullyVisibleInWindow)
+                    },
+                )
+            }
         }
     }
 }
@@ -458,21 +504,25 @@ private fun SettingsDetail(
     section: SettingsHubSection,
     entry: NavBackStackEntry,
     navController: NavController,
-    onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
+    onRouteRendered: (NavBackStackEntry, () -> SettingsScreenFrame?) -> Unit,
     covered: () -> Boolean = { false },
     readChoices: () -> List<DrawnSettingChoice> = { emptyList() },
+    readButtons: () -> List<ScreenControl.Button> = { emptyList() },
     readCovered: () -> SettingsScreenFrame? = { null },
     content: @Composable (onBack: () -> Unit) -> Unit,
 ) {
     val isCovered by rememberUpdatedState(covered)
     val cover by rememberUpdatedState(readCovered)
     val back = remember(navController) { { navController.popBackStack() } }
+    var layout by remember(entry) { mutableStateOf<LayoutCoordinates?>(null) }
+    fun laidOut(): Boolean = layout?.let { it.isAttached && it.size.width > 0 && it.size.height > 0 } == true
     val frame = remember(entry, navController) {
-        val resumed = { navController.presents(entry) }
+        val resumed = { navController.presents(entry) && laidOut() }
         val visit = SettingsDetailVisit(
             section,
             current = { resumed() && !isCovered() },
             readChoices = readChoices,
+            readButtons = readButtons,
             resumed = resumed,
             back = back,
         )
@@ -482,11 +532,20 @@ private fun SettingsDetail(
         }
         read
     }
-    content { back() }
-    SideEffect {
-        if (navController.currentBackStackEntry === entry) onRouteRendered(frame)
+    fun reportDetail() {
+        if (navController.currentBackStackEntry === entry && laidOut()) onRouteRendered(entry, frame)
     }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
+        layout = coordinates
+        reportDetail()
+    }) { content { back() } }
+    SideEffect { reportDetail() }
 }
 
 private fun NavController.presents(entry: NavBackStackEntry): Boolean =
     currentBackStackEntry === entry && entry.lifecycle.currentState == Lifecycle.State.RESUMED
+
+private fun LayoutCoordinates.fullyVisibleInWindow(): Boolean =
+    isAttached && boundsInWindow().let { bounds ->
+        !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
+    }

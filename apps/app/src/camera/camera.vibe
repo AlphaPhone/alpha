@@ -10,7 +10,7 @@ import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { allows } from "../../gen/kit__permission.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import { CameraPort, ownedCaptureId, playable, type CameraMedia, type Flash, type LensFacts, type Point } from "../platform/index.vibe"
-import { PhotosPort, latestBrowserCapture, saveBrowserCapture } from "../platform/index.vibe"
+import { PhotosPort, latestBrowserCapture, saveBrowserCapture, type CameraCaptureReadback, type PhotoHandoff } from "../platform/index.vibe"
 import type { CapturedPhotoOffer } from "../assistant/attachments.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { answer, applying, contained, due, reacting, receipted, receiptedStream, run, started, stream, together, untimed, type Due, type Job, type SentBy } from "../runtime/index.vibe"
@@ -18,7 +18,7 @@ import { checkPreviousPendingCopy } from "./previous.ts"
 import { From } from "../runtime/index.vibe"
 
 type Phone = SentBy<"Phone">
-type CameraJob = Job<Camera.Event, CameraPort | Camera.Machine | CameraAssets | Shell.Machine | SystemSettings | PhotosPort, Phone>
+type CameraJob = Job<Camera.Event, CameraPort | Camera.Machine | CameraAssets | Shell.Machine | Layers.Machine | Device | SystemSettings | PhotosPort, Phone>
 type Outcome = Camera.Camera["agent"]["result"]
 
 export const zoomStops = [[5, ".5", "Zoom 0.5x"], [10, "1×", "Zoom 1x"], [20, "2", "Zoom 2x"], [50, "5", "Zoom 5x"]] as const
@@ -29,6 +29,15 @@ interface ControlReceipt<T> {
   readonly setting: T
   readonly applied: boolean
 }
+
+type LastCaptureSource = {
+  readonly visit: number
+  readonly photo: number
+  readonly mounted: () => boolean
+}
+
+type ScreenCaptureOpen = LastCaptureSource & { readonly opened: NonNullable<PhotoHandoff["opened"]> }
+const screenCaptureOpens = new WeakMap<object, ScreenCaptureOpen>()
 
 /** What an external request to the viewfinder returned, with its media only when it reached a known capture. */
 export interface CaptureAnswer {
@@ -134,10 +143,10 @@ effect function tell(event: Camera.Event): boolean!!Camera.Machine {
   return try contained((try Camera.Machine).send(event, From.phone), event.type)
 }
 
-effect function openView(view: "Camera" | "Photos"): boolean!!Shell.Machine {
+effect function openView(view: "Camera" | "Photos", source?: (where: Shell.Shell) => boolean): boolean!!Shell.Machine {
   const shell = try Shell.Machine
-  if (Shell.showing(try shell.get(), view)) return true
-  return try contained(shell.send({ type: "openView", view }), `opening ${view}`)
+  if (Shell.showing(try shell.get(), view)) return source === undefined
+  return try contained(shell.send({ type: "openView", view }, source), `opening ${view}`)
 }
 
 /** Go back until the viewfinder shows: whether it does. */
@@ -295,7 +304,7 @@ function carry(fx: Camera.Effect, proof: Proven<Camera.Done, "app__camera", Came
       filedIf(ok)
       return { type: "recordingVerified", ok, now: untimed } as const
     }, { type: "recordingVerified", ok: false, now: untimed }, From.phone)
-    case "OpenLast": return run("open last capture", map(openLast(fx.photo), filedIf), From.phone)
+    case "OpenLast": return run("open last capture", map(openLast(fx.photo, screenCaptureOpens.get(filed().event)), filedIf), From.phone)
     case "Uncover": return run("uncover Camera", map(uncover(), filedIf), From.phone)
     case "Answer": return run(`answered request ${fx.request}`, Effect.void, From.phone)
   }
@@ -459,16 +468,45 @@ const videoThumbnail = started(effect {
   })))
 }, "saved camera video thumbnail")
 
+function matchesLastCapture(state: Camera.Camera, source: LastCaptureSource): boolean {
+  return state.visit === source.visit && state.last === source.photo && Camera.ready(state) && Camera.free(state)
+    && state.agent.stage !== "Asked" && Camera.canOpenLast(state, "Owner") && source.mounted()
+}
+
+/** Send the owner event for the exact mounted last-capture tile and follow the viewer opened by that event. */
+export effect function openLastForScreen(source: LastCaptureSource): (false | CameraCaptureReadback)!!(Camera.Machine | Shell.Machine | Layers.Machine | Device) {
+  const camera = try Camera.Machine
+  if (!matchesLastCapture(try camera.get(), source) || !(try cameraInFront())) return false
+  const event = Camera.decodeEvent({ type: "openLast" }) catch () => undefined
+  if (event?.type !== "openLast") return false
+  let readback: CameraCaptureReadback | undefined
+  try sync(() => screenCaptureOpens.set(event, { ...source, opened: (read) => { readback = read } }))
+  const accepted = try ensuring(
+    contained(camera.send(event, From.owner, (state) => matchesLastCapture(state, source)), "opening the mounted Camera capture"),
+    sync(() => { screenCaptureOpens.delete(event) }),
+  )
+  if (!accepted) return false
+  return () => effect { return readback === undefined ? undefined : try readback() }
+}
+
 /** Hand capture `photo` to Photos and open it: whether Photos opened. */
-effect function openLast(photo: number): boolean!!(CameraAssets | PhotosPort | Shell.Machine) {
+effect function openLast(photo: number, screen: ScreenCaptureOpen | undefined): boolean!!(Camera.Machine | CameraAssets | PhotosPort | Shell.Machine | Layers.Machine | Device) {
+  const camera = try Camera.Machine
+  if (screen !== undefined && (photo !== screen.photo || !matchesLastCapture(try camera.get(), screen)
+    || !(try cameraInFront()))) return false
   const media = try (try CameraAssets).read(photo)
-  if (media !== undefined) {
-    const ownedId = ownedCaptureId(media.path, media.mime.startsWith("video/"))
-    if (media.libraryId !== undefined || ownedId !== undefined) {
-      try (try PhotosPort).handoff({ libraryId: media.libraryId, ownedId })
-    }
-  }
-  return try openView("Photos")
+  const ownedId = media === undefined ? undefined : ownedCaptureId(media.path, media.mime.startsWith("video/"))
+  const libraryId = media?.libraryId
+  if (ownedId === undefined && libraryId === undefined) return screen === undefined && (try openView("Photos"))
+  const photos = try PhotosPort
+  const capture: PhotoHandoff = { libraryId, ownedId, ...(screen === undefined ? {} : { opened: screen.opened }) }
+  const route = screen === undefined ? undefined : (try (try Shell.Machine).get()).route
+  const current = screen === undefined ? undefined : (where: Shell.Shell) => where.route === route && Shell.showing(where, "Camera")
+    && matchesLastCapture(Effect.runSync(camera.get()), screen)
+  try photos.handoff(capture)
+  const launched = try openView("Photos", current)
+  if (!launched) try photos.discardHandoff(capture)
+  return launched
 }
 
 module bytes {
@@ -541,6 +579,8 @@ export effect function cameraScreenPress(setting: string, press: () => boolean, 
       Camera.free(after) && after.agent.stage !== "Asked" && (try cameraInFront())
   }
   if (setting === "Front" || setting === "Back") {
+    const alternate = !port.nativePreview || (try assets.lens(preview))?.alternate === "Available"
+    if (before.lens === setting || !Camera.canFlip(before, alternate, "Owner")) return false
     if (!(try sync(press))) return false
     const settled = timeout(Stream.runHead(Stream.filter(machine.changes, (state) =>
       state.visit !== visit || !state.showing || (state.preview > preview && state.phase !== "Starting"))), "5 seconds") catch () => Option.none()

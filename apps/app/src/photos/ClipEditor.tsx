@@ -3,8 +3,18 @@ import { Crop, Pause, Play, RotateCw } from "lucide-react";
 import { useRef, type PointerEvent, type RefCallback } from "react";
 import { Button, cn, focusRing } from "@repo/ui";
 import type { Edit } from "../../gen/app__photos__viewer.ts";
-import { bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
+import { bindScreenFill, type OwnedScreenFill } from "../assistant/screen-dom.ts";
+
+const handles = ["start", "end"] as const;
+type Handle = typeof handles[number];
+const handleLabel = { start: "Start seconds", end: "End seconds" } as const;
+
+export interface ClipTrimRequest {
+  readonly start: number;
+  readonly end: number;
+  readonly seek: number;
+  readonly drawn: (edit: Edit) => boolean;
+}
 
 interface Props {
   readonly duration: number;
@@ -14,15 +24,16 @@ interface Props {
   readonly onPreview?: () => void;
   readonly previewControl?: RefCallback<HTMLButtonElement>;
   readonly onTrim?: (start: number, end: number) => void;
-  readonly onRotate?: () => Promise<boolean>;
-  readonly onCrop?: () => void;
+  readonly prepareTrim?: (node: HTMLElement, request: ClipTrimRequest) => OwnedScreenFill | undefined;
+  readonly onRotate?: (node: HTMLButtonElement) => void;
+  readonly rotateControl?: RefCallback<HTMLButtonElement>;
+  readonly onCrop?: (node: HTMLButtonElement) => void;
+  readonly cropControl?: RefCallback<HTMLButtonElement>;
   readonly onRetry?: () => void;
   readonly status?: string;
-  readonly thinRevision?: string;
+  readonly thinEditReady: boolean;
+  readonly pressReceipt: boolean;
 }
-
-const handles = ["start", "end"] as const;
-type Handle = typeof handles[number];
 
 function clock(tenths: number): string {
   const minutes = Math.floor(tenths / 600);
@@ -38,7 +49,7 @@ function trimSeconds(text: string): number | undefined {
 }
 
 /** Trim, preview, rotate and center crop the exact clip on screen. */
-export function ClipEditor({ duration, edit, position, playing, onPreview, previewControl, onTrim, onRotate, onCrop, onRetry, status, thinRevision }: Props) {
+export function ClipEditor({ duration, edit, position, playing, onPreview, previewControl, onTrim, prepareTrim, onRotate, rotateControl, onCrop, cropControl, onRetry, status, thinEditReady, pressReceipt }: Props) {
   const timelineRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<DOMRect | undefined>(undefined);
   const percent = (tenths: number) => `${tenths / Math.max(duration, 1) * 100}%`;
@@ -72,15 +83,21 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, previ
           const value = edit[handle];
           const min = start ? 0 : Math.min(duration, edit.start + 1);
           const max = start ? Math.max(0, edit.end - 1) : duration;
-          return <div key={handle} role="slider" tabIndex={!canTrim ? -1 : 0} aria-label={start ? "Start seconds" : "End seconds"}
-            data-alpha-thin-control={thinRevision === undefined ? undefined : ""}
+          return <div key={handle} role="slider" tabIndex={!canTrim ? -1 : 0} aria-label={handleLabel[handle]}
+            data-alpha-thin-control={thinEditReady ? "" : undefined}
             ref={(node) => node && canTrim ? bindScreenFill(node, (text) => {
               const requested = trimSeconds(text);
-              if (requested === undefined || requested < min || requested > max) return undefined;
-              return {
-                apply: () => trim(handle, requested),
-                confirmed: () => node.getAttribute("aria-valuenow") === String(requested / 10),
-              };
+              const timeline = timelineRef.current;
+              if (requested === undefined || requested < min || requested > max || timeline === null) return undefined;
+              const startField = timeline.querySelector(`[aria-label="${handleLabel.start}"]`);
+              const endField = timeline.querySelector(`[aria-label="${handleLabel.end}"]`);
+              if (startField === null || endField === null || (start ? startField : endField) !== node) return undefined;
+              return prepareTrim?.(node, {
+                start: start ? requested : edit.start, end: start ? edit.end : requested, seek: requested,
+                drawn: (shown) => timelineRef.current === timeline && timeline.contains(startField) && timeline.contains(endField)
+                  && startField.getAttribute("aria-valuenow") === String(shown.start / 10)
+                  && endField.getAttribute("aria-valuenow") === String(shown.end / 10),
+              });
             }) : undefined}
             aria-valuenow={value / 10} aria-valuemin={min / 10} aria-valuemax={Math.max(min, max) / 10}
             aria-valuetext={`${(value / 10).toFixed(1)} seconds`} aria-disabled={!canTrim || undefined}
@@ -114,14 +131,11 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, previ
       </div>
       <div className="flex justify-center gap-6 [@media(max-height:480px)]:gap-3">
         <Button variant="ghost" aria-label="Rotate video" className={tool} disabled={onRotate === undefined}
-          data-alpha-thin-control={thinRevision === undefined ? undefined : ""}
-          ref={thinRevision === undefined || onRotate === undefined ? undefined : (node) => node ? thinScreenConfirmation(node, thinRevision, async (press) => {
-            let receipt: Promise<boolean> | undefined;
-            if (!press(() => { receipt = onRotate(); })) return false;
-            return (await receipt) === true;
-          }) : undefined}
-          onClick={onRotate === undefined ? undefined : () => { void onRotate(); }}><RotateCw />Rotate</Button>
-        <Button variant="ghost" aria-label="Crop video" aria-pressed={edit.cropped} className={cn(tool, edit.cropped && "bg-foreground/[0.142857]")} disabled={onCrop === undefined} onClick={onCrop}><Crop />Center crop</Button>
+          data-alpha-thin-control={rotateControl === undefined ? undefined : ""} data-screen-press-receipt={pressReceipt ? "" : undefined}
+          ref={rotateControl} onClick={(event) => onRotate?.(event.currentTarget)}><RotateCw />Rotate</Button>
+        <Button variant="ghost" aria-label="Crop video" aria-pressed={edit.cropped} className={cn(tool, edit.cropped && "bg-foreground/[0.142857]")}
+          ref={cropControl} data-alpha-thin-control={cropControl === undefined ? undefined : ""} data-screen-press-receipt={pressReceipt ? "" : undefined}
+          disabled={onCrop === undefined} onClick={(event) => onCrop?.(event.currentTarget)}><Crop />Center crop</Button>
       </div>
       {status && <p role="status" className="mt-3 text-sm text-foreground/[0.857143]">{status}</p>}
       {onRetry && <Button className="mt-2" variant="secondary" onClick={onRetry}>Retry preview</Button>}

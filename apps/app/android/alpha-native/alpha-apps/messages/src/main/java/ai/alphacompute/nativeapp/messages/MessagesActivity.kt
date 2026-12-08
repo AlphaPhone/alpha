@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -22,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 
 class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
+    private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
     private val mounts = MessagesScreenMounts()
     private var renderedState: MessagesUiState? = null
     private lateinit var transport: AlphaAgentTransport
@@ -64,6 +66,10 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     uiState = uiState,
                     mounts = mounts,
                     onSearchChange = store::updateSearch,
+                    onSearchPillPlaced = { pill, visible ->
+                        mounts.searchPills.placed(pill, visible)
+                        currentScreen()
+                    },
                     onOpenThread = store::openThread,
                     onCloseThread = store::closeThread,
                     onComposerChange = store::updateComposer,
@@ -71,7 +77,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     onDismissSendError = store::dismissSendError,
                     onDismissDigest = store::dismissDigest,
                     onNewChatDialogChange = store::setNewChatDialogOpen,
-                    onNewChatDraftChange = store::updateNewChatDraft,
+                    onNewChatDraftChange = { field, value -> store.updateNewChatDraft(field, value) },
                     onAttachSheetChange = store::setAttachSheetOpen,
                     onStartChat = { name, phone, firstMsg ->
                         store.startOrOpenChat(
@@ -137,6 +143,8 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     override fun currentScreen(): MessagesScreenFrame? {
         return mounts.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
     }
+
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) = foregroundAppBar.setTopResumed(topResumed)
 
     override fun describeScreen(state: MessagesScreenFrame) = store.messagesScreenSurface(state, mounts)
 

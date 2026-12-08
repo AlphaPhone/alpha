@@ -1,0 +1,475 @@
+diff --git a/quickstep/AndroidManifest-launcher.xml b/quickstep/AndroidManifest-launcher.xml
+index d6aa886..5b64e23 100644
+--- a/quickstep/AndroidManifest-launcher.xml
++++ b/quickstep/AndroidManifest-launcher.xml
+@@ -25,6 +25,10 @@
+     Refer comments around specific entries on how to extend individual components.
+     -->
+
++    <queries>
++        <package android:name="ai.alphacompute.alphaphone" />
++    </queries>
++
+     <application
+         android:backupAgent="com.android.launcher3.LauncherBackupAgent"
+         android:fullBackupOnly="true"
+diff --git a/quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java b/quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java
+new file mode 100644
+index 0000000..8e544bd
+--- /dev/null
++++ b/quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java
+@@ -0,0 +1,279 @@
++package com.android.launcher3.uioverrides;
++
++import static com.android.launcher3.LauncherState.ALL_APPS;
++import static com.android.launcher3.LauncherState.NORMAL;
++
++import android.app.DirectAction;
++import android.app.KeyguardManager;
++import android.app.VoiceInteractor;
++import android.content.ComponentName;
++import android.content.pm.PackageManager;
++import android.graphics.Rect;
++import android.os.Bundle;
++import android.os.CancellationSignal;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.PowerManager;
++import android.os.SystemClock;
++import android.os.UserManager;
++import android.service.voice.VoiceInteractionService;
++import android.util.Base64;
++import android.view.View;
++import android.view.WindowManager;
++
++import androidx.annotation.Nullable;
++
++import com.android.launcher3.AbstractFloatingView;
++import com.android.launcher3.LauncherState;
++import com.android.launcher3.R;
++import com.android.launcher3.allapps.search.AppsSearchContainerLayout;
++import com.android.launcher3.popup.PopupContainer;
++import com.android.launcher3.statemanager.StateManager.StateListener;
++
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
++import java.util.List;
++import java.util.UUID;
++import java.util.function.Consumer;
++
++final class AlphaForegroundActions implements StateListener<LauncherState> {
++    private static final String CORE = "ai.alphacompute.alphaphone";
++    private static final ComponentName CORE_ASSISTANT =
++            new ComponentName(CORE, CORE + ".overlay.AlphaVoiceInteractionService");
++    private static final String CORE_CERTIFICATE_SHA256 =
++            "7b/Kyx2miQCL9OfWdRdsMC3s+DFhqHfrix3k/64ERe0=";
++    private static final long OFFER_LIFETIME_MS = 180_000;
++    private static final long PANE_TRANSITION_TIMEOUT_MS = 3_000;
++    private static final int MAX_SEARCH_QUERY_LENGTH = 4_000;
++
++    private sealed interface Target {
++        String layer();
++        String role();
++        String label();
++    }
++
++    private record HomeMenu(PopupContainer<?> popup, Object button) implements Target {
++        @Override public String layer() { return "launcher-home-menu"; }
++        @Override public String role() { return "button"; }
++        @Override public String label() { return "Apps list"; }
++    }
++
++    private record DrawerSearch(AppsSearchContainerLayout edit, String text) implements Target {
++        @Override public String layer() { return "launcher-apps"; }
++        @Override public String role() { return "field"; }
++        @Override public String label() { return "Search apps"; }
++    }
++
++    private record Offer(VoiceInteractor assistant, Target target, String id, long expires) {}
++
++    private final QuickstepLauncher mLauncher;
++    private final Handler mMain = new Handler(Looper.getMainLooper());
++    private Offer mOffer;
++    private long mRevision;
++    private long mFocusRevision;
++
++    AlphaForegroundActions(QuickstepLauncher launcher) {
++        mLauncher = launcher;
++    }
++
++    void onFocusLost() {
++        mFocusRevision++;
++        invalidate();
++    }
++
++    private void invalidate() {
++        Offer previous = mOffer;
++        mOffer = null;
++        if (previous != null && !previous.assistant().isDestroyed()) {
++            previous.assistant().notifyDirectActionsChanged();
++        }
++    }
++
++    @Override
++    public void onStateTransitionStart(LauncherState toState) {
++        invalidate();
++    }
++
++    void offer(CancellationSignal signal, Consumer<List<DirectAction>> callback) {
++        mOffer = null;
++        VoiceInteractor assistant = caller(signal);
++        Target target = assistant == null ? null : mountedTarget();
++        if (target == null) {
++            callback.accept(List.of());
++            return;
++        }
++        mOffer = new Offer(assistant, target, UUID.randomUUID().toString(),
++                SystemClock.elapsedRealtime() + OFFER_LIFETIME_MS);
++        Bundle extras = new Bundle();
++        extras.putString("protocol", "ai.alphacompute.screen.v1");
++        extras.putString("view", "launcher");
++        extras.putString("layer", target.layer());
++        extras.putString("role", target.role());
++        extras.putString("label", target.label());
++        extras.putLong("revision", ++mRevision);
++        callback.accept(List.of(new DirectAction.Builder(mOffer.id()).setExtras(extras).build()));
++    }
++
++    void perform(String id, Bundle args, CancellationSignal signal, Consumer<Bundle> callback) {
++        Offer offered = mOffer;
++        if (offered == null || !offered.id().equals(id)) {
++            callback.accept(result("refused"));
++            return;
++        }
++        mOffer = null;
++        if (caller(signal) != offered.assistant() || SystemClock.elapsedRealtime() >= offered.expires()
++                || !offered.target().equals(mountedTarget())) {
++            callback.accept(result("refused"));
++            return;
++        }
++        try {
++            if (offered.target() instanceof HomeMenu menu && args != null && args.isEmpty()) {
++                DrawerReceipt receipt = new DrawerReceipt(offered.assistant(), signal, callback);
++                receipt.press(menu);
++                return;
++            }
++            if (offered.target() instanceof DrawerSearch drawer && args != null && args.size() == 1) {
++                String value = args.getString("value");
++                if (value != null && !value.isBlank() && value.length() <= MAX_SEARCH_QUERY_LENGTH
++                        && value.indexOf('\n') < 0 && value.indexOf('\r') < 0) {
++                    drawer.edit().setText(value);
++                    boolean confirmed = caller(signal) == offered.assistant()
++                            && mountedSearch() == drawer.edit()
++                            && value.contentEquals(drawer.edit().getText());
++                    callback.accept(result(confirmed ? "applied" : "unconfirmed"));
++                    return;
++                }
++            }
++        } catch (RuntimeException unavailable) {
++            callback.accept(result("unconfirmed"));
++            return;
++        }
++        callback.accept(result("refused"));
++    }
++
++    @Nullable
++    private Target mountedTarget() {
++        if (mLauncher.getStateManager().isInTransition()) return null;
++        if (mLauncher.getStateManager().isInStableState(NORMAL)
++                && AbstractFloatingView.getTopOpenView(mLauncher) instanceof PopupContainer<?> popup
++                && "Apps list".equals(mLauncher.getString(R.string.all_apps_button_label))) {
++            Object button = popup.mountedAlphaAppsList();
++            if (button != null) return new HomeMenu(popup, button);
++        }
++        AppsSearchContainerLayout search = mountedSearch();
++        return search == null ? null : new DrawerSearch(search, search.getText().toString());
++    }
++
++    @Nullable
++    private AppsSearchContainerLayout mountedSearch() {
++        if (!mLauncher.getStateManager().isInStableState(ALL_APPS)
++                || mLauncher.getStateManager().isInTransition()
++                || AbstractFloatingView.getTopOpenView(mLauncher) != null
++                || !"Search apps".equals(mLauncher.getString(R.string.all_apps_search_bar_hint))) {
++            return null;
++        }
++        View edit = mLauncher.getAppsView().getSearchUiManager().getEditText();
++        return edit instanceof AppsSearchContainerLayout search && search.isAttachedToWindow()
++                && search.isEnabled() && search.isShown() && search.getGlobalVisibleRect(new Rect())
++                ? search : null;
++    }
++
++    @Nullable
++    private VoiceInteractor caller(CancellationSignal signal) {
++        if (signal.isCanceled() || mLauncher.isFinishing() || mLauncher.isDestroyed()
++                || !mLauncher.getLauncherUiState().isTopResumedActivityRef().getValue()
++                || (mLauncher.getWindow().getAttributes().flags
++                        & WindowManager.LayoutParams.FLAG_SECURE) != 0) return null;
++        KeyguardManager keyguard = mLauncher.getSystemService(KeyguardManager.class);
++        UserManager user = mLauncher.getSystemService(UserManager.class);
++        PowerManager power = mLauncher.getSystemService(PowerManager.class);
++        if (keyguard == null || keyguard.isKeyguardLocked() || keyguard.isDeviceLocked()
++                || user == null || !user.isSystemUser() || !user.isUserUnlocked()
++                || user.getUserProfiles().size() != 1 || power == null || !power.isInteractive()) {
++            return null;
++        }
++        try {
++            VoiceInteractor assistant = mLauncher.getVoiceInteractor();
++            if (assistant == null || assistant.isDestroyed()
++                    || !CORE.equals(assistant.getPackageName())
++                    || !VoiceInteractionService.isActiveService(mLauncher, CORE_ASSISTANT)) {
++                return null;
++            }
++            var packages = mLauncher.getPackageManager();
++            var signing = packages.getPackageInfo(CORE, PackageManager.GET_SIGNING_CERTIFICATES)
++                    .signingInfo;
++            var signers = signing == null ? null : signing.getApkContentsSigners();
++            byte[] digest = signers != null && signers.length == 1
++                    ? MessageDigest.getInstance("SHA-256").digest(signers[0].toByteArray()) : null;
++            return digest != null && CORE_CERTIFICATE_SHA256.equals(
++                    Base64.encodeToString(digest, Base64.NO_WRAP)) ? assistant : null;
++        } catch (PackageManager.NameNotFoundException | NoSuchAlgorithmException
++                | RuntimeException unavailable) {
++            return null;
++        }
++    }
++
++    private static Bundle result(String status) {
++        Bundle result = new Bundle();
++        result.putString("status", status);
++        return result;
++    }
++
++    private final class DrawerReceipt implements StateListener<LauncherState>, Runnable {
++        private final VoiceInteractor mAssistant;
++        private final CancellationSignal mSignal;
++        private final Consumer<Bundle> mCallback;
++        private final long mFocus = mFocusRevision;
++        private boolean mTransitionStarted;
++        private boolean mFinished;
++
++        DrawerReceipt(VoiceInteractor assistant, CancellationSignal signal,
++                Consumer<Bundle> callback) {
++            mAssistant = assistant;
++            mSignal = signal;
++            mCallback = callback;
++        }
++
++        void press(HomeMenu menu) {
++            var state = mLauncher.getStateManager();
++            state.addStateListener(this);
++            mMain.postDelayed(this, PANE_TRANSITION_TIMEOUT_MS);
++            try {
++                if (!menu.popup().pressMountedAlphaAppsList(menu.button())) finish("refused");
++            } catch (RuntimeException unavailable) {
++                finish("unconfirmed");
++            }
++        }
++
++        @Override
++        public void onStateTransitionStart(LauncherState state) {
++            if (mTransitionStarted || state != ALL_APPS) finish("unconfirmed");
++            else mTransitionStarted = true;
++        }
++
++        @Override
++        public void onStateTransitionComplete(LauncherState state) {
++            if (!mTransitionStarted || state != ALL_APPS) {
++                finish("unconfirmed");
++                return;
++            }
++            mMain.post(() -> {
++                if (mFocus == mFocusRevision && caller(mSignal) == mAssistant
++                        && mountedSearch() != null) finish("applied");
++            });
++        }
++
++        @Override
++        public void run() {
++            finish("unconfirmed");
++        }
++
++        private void finish(String status) {
++            if (mFinished) return;
++            mFinished = true;
++            mMain.removeCallbacks(this);
++            mLauncher.getStateManager().removeStateListener(this);
++            mCallback.accept(result(status));
++        }
++    }
++}
+diff --git a/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java b/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java
+index 51d24c4..fe8d29f 100644
+--- a/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java
++++ b/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java
+@@ -81,6 +81,7 @@ import android.animation.Animator;
+ import android.animation.AnimatorListenerAdapter;
+ import android.animation.AnimatorSet;
+ import android.app.ActivityOptions;
++import android.app.DirectAction;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentSender;
+@@ -92,6 +93,7 @@ import android.hardware.display.DisplayManager;
+ import android.media.permission.SafeCloseable;
+ import android.os.Build;
+ import android.os.Bundle;
++import android.os.CancellationSignal;
+ import android.os.IRemoteCallback;
+ import android.os.SystemProperties;
+ import android.os.Trace;
+@@ -252,6 +254,7 @@ import java.util.List;
+ import java.util.Objects;
+ import java.util.Optional;
+ import java.util.function.BiConsumer;
++import java.util.function.Consumer;
+ import java.util.stream.Stream;
+
+ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
+@@ -263,6 +266,8 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
+
+     protected static final String RING_APPEAR_ANIMATION_PREFIX = "RingAppearAnimation\t";
+
++    private final AlphaForegroundActions mAlphaForegroundActions = new AlphaForegroundActions(this);
++
+     private PredictedContainerInfo mAllAppsPredictions;
+     private HotseatPredictionController mHotseatPredictionController;
+     private LauncherDepthController mDepthController;
+@@ -777,6 +782,7 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
+     @Override
+     protected void onCreate(Bundle savedInstanceState) {
+         super.onCreate(savedInstanceState);
++        getStateManager().addStateListener(mAlphaForegroundActions);
+         if (savedInstanceState != null) {
+             mPendingSplitSelectInfo = ObjectWrapper.unwrap(
+                     savedInstanceState.getIBinder(PENDING_SPLIT_SELECT_INFO));
+@@ -920,8 +926,26 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
+         }
+     }
+
++    @Override
++    public void onTopResumedActivityChanged(boolean isTopResumed) {
++        if (!isTopResumed) mAlphaForegroundActions.onFocusLost();
++        super.onTopResumedActivityChanged(isTopResumed);
++    }
++
++    @Override
++    public void onGetDirectActions(CancellationSignal signal, Consumer<List<DirectAction>> callback) {
++        mAlphaForegroundActions.offer(signal, callback);
++    }
++
++    @Override
++    public void onPerformDirectAction(String actionId, Bundle arguments, CancellationSignal signal,
++            Consumer<Bundle> callback) {
++        mAlphaForegroundActions.perform(actionId, arguments, signal, callback);
++    }
++
+     @Override
+     protected void onStop() {
++        mAlphaForegroundActions.onFocusLost();
+         super.onStop();
+         TaskbarInteractor ti = mTaskbarInteractor;
+         if (ti != null) {
+diff --git a/src/com/android/launcher3/popup/PopupContainer.kt b/src/com/android/launcher3/popup/PopupContainer.kt
+index 3561789..8462afb 100644
+--- a/src/com/android/launcher3/popup/PopupContainer.kt
++++ b/src/com/android/launcher3/popup/PopupContainer.kt
+@@ -46,6 +46,8 @@ import com.android.launcher3.model.data.ItemInfoWithIcon
+ import com.android.launcher3.model.data.WorkspaceItemInfo
+ import com.android.launcher3.popup.ui.ComposePopup
+ import com.android.launcher3.popup.ui.DeepShortcutClickEvent
++import com.android.launcher3.popup.ui.MainSegmentsStyle
++import com.android.launcher3.popup.ui.PopupClickEvent
+ import com.android.launcher3.popup.ui.PopupItem
+ import com.android.launcher3.popup.ui.PopupViewModel
+ import com.android.launcher3.popup.ui.SystemShortcutClickEvent
+@@ -85,6 +87,7 @@ open class PopupContainer<T : ActivityContext>(
+     private val animationProxyView by lazy { View(context).apply { visibility = INVISIBLE } }
+
+     private var fixedDragLayerPos: Rect? = null
++    private var systemShortcutClick: ((PopupClickEvent) -> Unit)? = null
+
+     /** Handles a deep shortcut click event. */
+     private fun onDeepShortcutClick(item: WorkspaceItemInfo, iconBounds: Rect) {
+@@ -180,24 +183,23 @@ open class PopupContainer<T : ActivityContext>(
+             LauncherPrefs.get(context),
+         )
+
++        val click: (PopupClickEvent) -> Unit = { clickedItem ->
++            when (clickedItem) {
++                is SystemShortcutClickEvent -> clickedItem.item.popupAction()
++                is DeepShortcutClickEvent ->
++                    (clickedItem.item as? WorkspaceItemInfo)?.let {
++                        onDeepShortcutClick(it, clickedItem.iconBounds)
++                    }
++            }
++            close(true)
++        }
++        systemShortcutClick = click
+         val composePopup =
+             ComposeView(context).apply {
+                 setContent {
+                     ComposePopup(
+                         viewModel = viewModel,
+-                        onClickListener = { clickedItem ->
+-                            when (clickedItem) {
+-                                is SystemShortcutClickEvent -> {
+-                                    clickedItem.item.popupAction()
+-                                }
+-                                is DeepShortcutClickEvent -> {
+-                                    (clickedItem.item as? WorkspaceItemInfo)?.let {
+-                                        onDeepShortcutClick(it, clickedItem.iconBounds)
+-                                    }
+-                                }
+-                            }
+-                            close(true)
+-                        },
++                        onClickListener = click,
+                         onAddIconClick =
+                             if (canAddShortcut())
+                                 { clickedItem ->
+@@ -240,6 +242,44 @@ open class PopupContainer<T : ActivityContext>(
+         addView(composePopup)
+     }
+
++    fun mountedAlphaAppsList(): Any? {
++        val launcher = mActivityContext as? Launcher ?: return null
++        if (originalView !== launcher.rootView || !isOpen || !isShown ||
++            mOpenCloseAnimator != null || !getGlobalVisibleRect(Rect())
++        ) return null
++
++        systemShortcutContainer?.let { rows ->
++            return (0 until rows.childCount).mapNotNull { rows.getChildAt(it) as? DeepShortcutView }
++                .singleOrNull { row ->
++                    (row.tag as? PopupData)?.labelResId == R.string.all_apps_button_label &&
++                        row.isEnabled && row.isClickable && row.isShown &&
++                        row.getGlobalVisibleRect(Rect())
++                }
++        }
++
++        val state = viewModel.state
++        if (systemShortcutClick == null || state.mainSegmentsStyle != MainSegmentsStyle.LIST) {
++            return null
++        }
++        return (state.standardSystemShortcuts + state.compactSystemShortcuts)
++            .singleOrNull { it.labelResId == R.string.all_apps_button_label }
++    }
++
++    fun pressMountedAlphaAppsList(expected: Any): Boolean {
++        val mounted = mountedAlphaAppsList()
++        if (mounted !== expected) return false
++        return when (mounted) {
++            is View -> mounted.performClick().also { clicked ->
++                if (clicked) close(true)
++            }
++            is PopupItem -> systemShortcutClick?.let {
++                it(SystemShortcutClickEvent(mounted))
++                true
++            } ?: false
++            else -> false
++        }
++    }
++
+     private fun positionAndShow(@Px maxHeightPx: Int) {
+         orientAboutObject(maxHeightPx)
+         assignMarginsAndBackgrounds(this)

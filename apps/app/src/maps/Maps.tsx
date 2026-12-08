@@ -212,13 +212,13 @@ interface Kept { place: number; name: string; spot: Spot }
 /** Sends `event` when the screen takes it. */
 const offer = (screen: Screen, event: Parameters<Screen["send"]>[0]) => (screen.can(event) ? () => void screen.send(event) : undefined);
 
-type DirectionsResizeRef = (
-  button: HTMLButtonElement | null, target: Sheet, idle: () => boolean,
-) => ReturnType<typeof thinScreenDestination> | undefined;
+type SheetResizeFrame =
+  | { readonly layer: "maps-place"; readonly runtime: MapsRuntime; readonly state: State }
+  | { readonly layer: "maps-directions"; readonly mount: DirectionsMount };
 
 /** Shared accessible drag-and-tap handle for Maps sheets. */
-function SheetGrabber({ screen, sheet, label, directionsResizeRef }: {
-  screen: Screen; sheet: Sheet; label: string; directionsResizeRef?: DirectionsResizeRef | undefined;
+function SheetGrabber({ screen, sheet, label, resizeFrame }: {
+  screen: Screen; sheet: Sheet; label: string; resizeFrame?: SheetResizeFrame | undefined;
 }) {
   const { can, send } = screen;
   const dragRef = useRef<{ readonly began: number; readonly from: number } | undefined>(undefined);
@@ -254,9 +254,9 @@ function SheetGrabber({ screen, sheet, label, directionsResizeRef }: {
       type="button"
       aria-label={label}
       disabled={!canStep}
-      data-alpha-thin-control={canStep && directionsResizeRef !== undefined ? "maps-directions" : undefined}
-      ref={canStep && directionsResizeRef !== undefined
-        ? (button) => directionsResizeRef(button, nextSheet, () => dragRef.current === undefined) : undefined}
+      data-alpha-thin-control={canStep ? resizeFrame?.layer : undefined}
+      ref={canStep && resizeFrame !== undefined
+        ? (button) => bindSheetResize(button, resizeFrame, nextSheet, () => dragRef.current === undefined) : undefined}
       onClick={() => resizeTo(nextSheet)}
       onPointerDown={(event) => {
         const sheet = sheetOf(event);
@@ -583,7 +583,9 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       {state.copyNotice !== "Uncopied" && <ToastRegion><Toast>{copies[state.copyNotice]}</Toast></ToastRegion>}
 
       {now === "Search" && <SearchSheet screen={screen} state={state} seen={seen} store={store} saved={saved} height={sheetHeights[state.sheet]} onRecent={setTyped} />}
-      {now === "Place" && spot !== undefined && <PlaceSheet key={`${state.link.account}:${state.place}`} screen={screen} state={state} spot={spot} kept={kept} height={cardHeight} back={back} outside={saysOutsideCoverage(state, inside)} returnLayer={placeReturnLayer} visit={placeVisit} />}
+      {now === "Place" && spot !== undefined && <PlaceSheet key={`${state.link.account}:${state.place}`}
+        screen={screen} state={state} spot={spot} kept={kept} height={cardHeight} back={back} outside={saysOutsideCoverage(state, inside)}
+        returnLayer={placeReturnLayer} visit={placeVisit} thinRuntime={standalone ? runtime : undefined} />}
       {now === "Directions" && <DirectionsSheet screen={screen} state={state} store={store} way={way} alternatives={alternatives} height={cardHeight} onScreen={settledDirections} thinRuntime={standalone ? runtime : undefined} />}
     </section>
   );
@@ -820,7 +822,10 @@ function bindPlaceNavigation(button: HTMLButtonElement | null, source: "maps-pla
 }
 
 /** A place's card: its name and kind, Directions, Save, Share and the like, its address and number. */
-function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLayer, visit }: { screen: Screen; state: State; spot: Spot; kept: Kept | undefined; height: number | string; back: (() => void) | undefined; outside: boolean; returnLayer: "maps-search" | "maps-browse" | undefined; visit: string | undefined }) {
+function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLayer, visit, thinRuntime }: {
+  screen: Screen; state: State; spot: Spot; kept: Kept | undefined; height: number | string; back: (() => void) | undefined;
+  outside: boolean; returnLayer: "maps-search" | "maps-browse" | undefined; visit: string | undefined; thinRuntime?: MapsRuntime | undefined;
+}) {
   const [draft, setDraft] = useState({ name: "", revision: 0 });
   const setName = (name: string) => setDraft((previous) => ({ name, revision: previous.revision + 1 }));
   const [sharing, setSharing] = useState(0);
@@ -836,11 +841,13 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   const placeLayer = returnLayer === undefined || sharingPlace || (state.renaming && !editingName) ? undefined
     : editingName ? "maps-place-name" : "maps-place";
   const directionsVisit = placeLayer === "maps-place" ? visit : undefined;
+  const resizeFrame: SheetResizeFrame | undefined = thinRuntime !== undefined && placeLayer === "maps-place" && ordinaryMaps(state)
+    ? { layer: "maps-place", runtime: thinRuntime, state } : undefined;
   return (
     <MapsSheet aria-label="Place details" height={height} grows className="z-sheet"
-      data-alpha-thin-layer={placeLayer} data-alpha-thin-ready={placeLayer === undefined ? undefined : ""}
+      data-alpha-thin-layer={placeLayer} data-alpha-thin-ready={placeLayer === undefined ? undefined : resizeFrame === undefined ? "" : state.sheet}
       data-alpha-draft-revision={placeLayer === "maps-place-name" ? draft.revision : undefined} data-alpha-maps-place-visit={directionsVisit}>
-      <SheetGrabber screen={screen} sheet={state.sheet} label="Resize place sheet" />
+      <SheetGrabber screen={screen} sheet={state.sheet} label="Resize place sheet" resizeFrame={resizeFrame} />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
@@ -1007,29 +1014,44 @@ function bindRouteChoice(button: HTMLButtonElement | null, mount: DirectionsMoun
   }, visit);
 }
 
+function currentPlaceResize(runtime: MapsRuntime): State | undefined {
+  const [state, credits] = readMapScreen(runtime);
+  return ordinaryMaps(state) && mode(state) === "Place" && !state.renaming && !state.waitingProvider && !credits.infoOpen ? state : undefined;
+}
+
+const placeResizeVisit = (state: State) => JSON.stringify([
+  mapSurfaceVisit(state), state.place, state.details.ticket, state.details.status, state.startPlace, state.trip.route, state.sheet, state.review.revision,
+]);
+
 // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
-function bindDirectionsResize(button: HTMLButtonElement | null, mount: DirectionsMount, target: Sheet, idle: () => boolean) {
+function bindSheetResize(button: HTMLButtonElement | null, frame: SheetResizeFrame, target: Sheet, idle: () => boolean) {
   if (button === null) return undefined;
-  const visit = directionsVisit(mount.state);
+  const place = frame.layer === "maps-place";
+  const visitOf = place ? placeResizeVisit : directionsVisit;
+  const visit = visitOf(place ? frame.state : frame.mount.state);
+  const current = place ? () => currentPlaceResize(frame.runtime) : () => currentDirections(frame.mount);
   return thinScreenDestination(button, () => {
-    const root = button.closest("[data-alpha-thin-layer='maps-directions']");
     const pane = button.closest("section");
-    if (!root || !pane || pane.getAttribute("aria-label") !== "Directions" || pane.offsetParent !== root) return undefined;
-    const frame = root.getBoundingClientRect();
+    const root = pane?.offsetParent;
+    if (pane === null || !(root instanceof HTMLElement)) return undefined;
+    const anchor = place ? pane : root;
+    if (anchor.getAttribute("data-alpha-thin-layer") !== frame.layer
+      || pane.getAttribute("aria-label") !== (place ? "Place details" : "Directions")) return undefined;
+    const bounds = root.getBoundingClientRect();
     const laidOut = () => {
-      const current = root.getBoundingClientRect();
+      const map = root.getBoundingClientRect();
       const sheet = pane.getBoundingClientRect();
-      return idle() && pane.offsetParent === root && current.width === frame.width && current.height === frame.height
-        && sheet.height > 0 && Math.abs(sheet.bottom - current.bottom) <= 1;
+      return idle() && pane.offsetParent === root && map.width === bounds.width && map.height === bounds.height
+        && sheet.height > 0 && Math.abs(sheet.bottom - map.bottom) <= 1;
     };
-    const before = currentDirections(mount);
+    const before = current();
     const minHeight = pane.style.minHeight;
-    if (before === undefined || directionsVisit(before) !== visit || !canResize(before, target)
+    if (before === undefined || visitOf(before) !== visit || !canResize(before, target)
       || pane.getAttribute("data-alpha-thin-ready") !== before.sheet || minHeight === "" || !laidOut()) return undefined;
-    const expected = directionsVisit(resizeState(before, target));
-    return (anchor) => {
-      const after = currentDirections(mount);
-      return anchor === root && pane.contains(button) && after !== undefined && directionsVisit(after) === expected
+    const expected = visitOf(resizeState(before, target));
+    return (latest) => {
+      const after = current();
+      return latest === anchor && pane.contains(button) && after !== undefined && visitOf(after) === expected
         && pane.getAttribute("data-alpha-thin-ready") === target && pane.style.minHeight !== "" && pane.style.minHeight !== minHeight && laidOut();
     };
   }, visit);
@@ -1048,7 +1070,7 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height, onSc
   return (
     <MapsSheet aria-label="Directions" height={height} grows className="z-sheet" data-alpha-thin-ready={thin === undefined ? undefined : state.sheet}>
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize directions sheet"
-        directionsResizeRef={thin === undefined ? undefined : (button, target, idle) => bindDirectionsResize(button, thin, target, idle)} />
+        resizeFrame={thin === undefined ? undefined : { layer: "maps-directions", mount: thin }} />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div role={way === undefined ? "status" : undefined} className="flex items-baseline gap-3">
           <span data-screen-withheld={way ? "" : undefined} className="font-display text-figure font-light">{way !== undefined ? minutes(way.seconds) : state.trip.plan.status === "Loading" ? "Planning…" : "No route"}</span>

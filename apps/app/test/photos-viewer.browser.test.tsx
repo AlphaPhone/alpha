@@ -1,6 +1,6 @@
 import { NOT_DISPATCHED } from "@elizaos/agent";
 import { Effect } from "effect";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
@@ -12,7 +12,9 @@ import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { Catalog } from "../src/photos/catalog.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { renderBrowserPhoto } from "../src/platform/index.vibe";
-import { button, closeAll, coverLifted, only, open, openOver, press, until } from "./alpha.tsx";
+import { button, closeAll, coverLifted, later, only, open, openOver, press, seen, until } from "./alpha.tsx";
+import { type Faked, plugIn } from "./fakes/phone.ts";
+import { alphaPhotos } from "./fakes/photos.ts";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -86,6 +88,356 @@ async function viewing(name: string, launcher: boolean, world = { ...scene(), ph
 }
 
 const backAndTitle = () => [box(button("Back from photo")), box(viewer()?.querySelector("header h1")).left];
+
+// spec/app/camera/index.md, "The last capture opens in Photos"
+it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without library access (spec/app/photos/viewer.md, "Back from a Camera capture returns to Camera")', async (kind) => {
+  await page.viewport(412, 915);
+  const world = { ...scene(), phone: true };
+  const initialRows = structuredClone(world.photos.rows);
+  if (kind === "photo") {
+    const fractionalViewport = document.createElement("style");
+    fractionalViewport.textContent = "[data-alpha-photo-frame] img { width: calc(100vw + 0.25px) !important; max-width: none; }";
+    document.head.append(fractionalViewport);
+    onTestFinished(() => fractionalViewport.remove());
+  }
+  const still = document.createElement("canvas");
+  still.width = 96;
+  still.height = 48;
+  const paint = still.getContext("2d");
+  if (!paint) throw new Error("The Camera fixture has no drawing context");
+  paint.fillRect(0, 0, 48, 48);
+  const source = kind === "photo" ? still.toDataURL("image/jpeg") : new URL("./fakes/img/clip.webm", import.meta.url).href;
+  const drawnSource = () => {
+    const media = viewer()?.querySelector(kind === "photo" ? "[data-alpha-photo-frame] img" : "video");
+    if (kind === "photo" && media instanceof HTMLImageElement && media.naturalWidth > 0) return media.currentSrc;
+    if (kind === "video" && media instanceof HTMLVideoElement && media.readyState >= media.HAVE_CURRENT_DATA && media.videoWidth > 0) {
+      return media.currentSrc;
+    }
+    return undefined;
+  };
+  const claim = crypto.randomUUID();
+  const wrong = crypto.randomUUID();
+  const held = Promise.withResolvers<void>();
+  const returning = Promise.withResolvers<void>();
+  let released = false;
+  let sourceAtReceipt: string | undefined;
+  const read = vi.fn(async ({ claimId }: { readonly claimId: string }) => {
+    if (claimId !== claim || released) throw new Error("Capture unavailable");
+    await held.promise;
+    return { kind, source, width: 96, height: 48, duration: kind === "photo" ? 0 : 5 };
+  });
+  const release = vi.fn(async ({ claimId, returnNonce }: { readonly claimId: string; readonly returnNonce?: string }) => {
+    if (claimId !== claim || released) return { released: false };
+    if (returnNonce !== undefined) await returning.promise;
+    released = true;
+    return { released: true };
+  });
+  const reply = vi.fn((receipt: { readonly switched: boolean }) => {
+    if (receipt.switched) sourceAtReceipt = drawnSource();
+    return { delivered: true };
+  });
+  const uri = "alpha://photos/camera-capture";
+  const intent = (claimId: string, nonce = claimId) => ({
+    action: "ai.alphacompute.action.AGENT_OPEN", appId: "photos", view: "Photos", uri, claimId, nonce, ticket: 0, payload: null,
+  });
+  const host: Window & { __alphaPendingAppIntent?: unknown; alphaThinScreen?: ThinWebScreenBridge } = window;
+  host.__alphaPendingAppIntent = intent(wrong, claim);
+  onTestFinished(() => { delete host.__alphaPendingAppIntent; });
+  const handoff = (claimId: string) => window.dispatchEvent(new CustomEvent("alpha-intent", { detail: intent(claimId) }));
+  const refused = (claimId: string) => ({
+    claimId, switched: false, errorCode: "CameraCaptureUnavailable", result: JSON.stringify({ view: "Photos", uri }),
+  });
+  const photos = alphaPhotos(world.photos);
+  const nativePlugins = {
+    AlphaPhotos: (emit, unplug) => ({ ...photos(emit, unplug), readCameraCapture: read, releaseCameraCapture: release }),
+    AlphaContext: () => ({ publish: () => ({ published: true }), clear: () => ({ cleared: true }), replyAction: reply }),
+  } satisfies Readonly<Record<string, Faked>>;
+  onTestFinished(plugIn(nativePlugins));
+  const { alpha } = await openOver(fakeWorld(world, { nativePlugins }), only("view:Photos", "notice"), { world, surface: { mode: "app", view: "Photos" } });
+  const access = page.getByRole("button", { name: "Allow access", exact: true });
+  await expect.element(access).toBeVisible();
+  await expect.poll(() => reply.mock.calls.flat()).toEqual([refused(wrong)]);
+  expect(read).not.toHaveBeenCalled();
+  expect(host.__alphaPendingAppIntent).toBeUndefined();
+  handoff(wrong);
+  await expect.poll(() => reply.mock.calls.flat()).toEqual([refused(wrong), refused(wrong)]);
+  expect(read.mock.calls.flat()).toEqual([{ claimId: wrong }]);
+  expect(viewer()).toBeNull();
+
+  try {
+    handoff(claim);
+    await expect.poll(() => read.mock.calls.flat()).toEqual([{ claimId: wrong }, { claimId: claim }]);
+    expect(reply).toHaveBeenCalledTimes(2);
+    expect(viewer()).toBeNull();
+  } finally {
+    held.resolve();
+  }
+  await expect.poll(drawnSource).toBe(source);
+  if (kind === "photo") {
+    expect(viewer()?.querySelector("[data-alpha-photo-frame] img")?.getBoundingClientRect().right).toBeGreaterThan(innerWidth);
+  }
+  await Promise.all(document.getAnimations().map((animation) => animation.finished));
+  await later(alpha, 1_000);
+  await expect.poll(() => reply.mock.calls.at(-1)?.[0]).toEqual({
+    claimId: claim, switched: true, errorCode: "", result: '{"cameraCapture":"drawn"}',
+  });
+  expect(sourceAtReceipt).toBe(source);
+  await expect.element(access).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /^(Edit (photo|video)|Share|Photo actions|Video info|Photo info)$/u })).not.toBeInTheDocument();
+  const bridge = host.alphaThinScreen;
+  if (!bridge) throw new Error("The borrowed Photos screen bridge did not mount");
+  const offer = () => bridge.read()?.offer;
+  const drawnOffer = offer();
+  const layer = kind === "photo" ? "photos-camera-photo" : "photos-camera-video";
+  expect(drawnOffer).toMatchObject({ view: "photos", layer });
+  expect(JSON.stringify(drawnOffer)).not.toMatch(/camera-capture|data:image|clip\.webm|Edit|Share/u);
+  const offeredBack = { role: "button", label: "Back to Camera", id: expect.any(String) };
+  if (kind === "photo") {
+    expect(drawnOffer?.controls).toEqual([offeredBack]);
+  } else {
+    const player = viewer()?.querySelector("video");
+    if (!(player instanceof HTMLVideoElement)) throw new Error("The borrowed Camera video did not draw");
+    expect(drawnOffer?.controls).toHaveLength(3);
+    expect(drawnOffer?.controls).toEqual(expect.arrayContaining([
+      offeredBack,
+      { role: "button", label: "Play video", id: expect.any(String) },
+      { role: "toggle", label: "Mute video", id: expect.any(String) },
+    ]));
+    const pressOffered = async (label: string) => {
+      const id = offer()?.controls.find((control) => control.label === label)?.id;
+      if (!id) throw new Error(`No borrowed video action for ${label}`);
+      expect(bridge.perform(id)).toBe("pending");
+      await expect.poll(() => bridge.status(id)).toBe("applied");
+      expect(viewer()?.querySelector("video")).toBe(player);
+      expect(player.currentSrc).toBe(source);
+      return id;
+    };
+    const staleMute = drawnOffer?.controls.find((control) => control.label === "Mute video")?.id;
+    if (!staleMute) throw new Error("No borrowed video Mute handle");
+    await page.getByRole("button", { name: "Mute video", exact: true }).click();
+    await expect.poll(() => player.muted).toBe(true);
+    expect(bridge.perform(staleMute)).toBe("refused");
+    await pressOffered("Unmute video");
+    expect(player.muted).toBe(false);
+    await pressOffered("Mute video");
+    expect(player.muted).toBe(true);
+    const played = await pressOffered("Play video");
+    expect(player.paused).toBe(false);
+    await expect.poll(() => player.currentTime).toBeGreaterThan(0);
+    await pressOffered("Pause video");
+    expect(player.paused).toBe(true);
+    expect(bridge.perform(played)).toBe("refused");
+  }
+  const back = page.getByRole("button", { name: "Back to Camera", exact: true });
+  await expect.element(back).toBeVisible();
+  const backId = () => {
+    const id = offer()?.controls.find((control) => control.label === "Back to Camera")?.id;
+    if (!id) throw new Error("No borrowed Camera return handle");
+    return id;
+  };
+  const nonce = crypto.randomUUID();
+  if (kind === "photo") {
+    const stale = backId();
+    await back.click();
+    await expect.poll(viewer).toBeNull();
+    expect(bridge.performCameraReturn(stale, nonce)).toBe("refused");
+    expect(release.mock.calls.flat()).toEqual([{ claimId: claim }]);
+  } else {
+    expect(bridge.perform(backId())).toBe("refused");
+    expect(release).not.toHaveBeenCalled();
+    const id = backId();
+    try {
+      expect(bridge.performCameraReturn(id, nonce)).toBe("pending");
+      await expect.poll(() => release.mock.calls.flat()).toEqual([{ claimId: claim, returnNonce: nonce }]);
+      expect(viewer()).not.toBeNull();
+      expect(bridge.performCameraReturn(id, nonce)).toBe("refused");
+    } finally {
+      returning.resolve();
+    }
+  }
+  await expect.poll(viewer).toBeNull();
+  expect(release).toHaveBeenCalledTimes(1);
+  handoff(claim);
+  await expect.poll(() => reply.mock.calls.at(-1)?.[0]).toEqual(refused(claim));
+  expect(reply).toHaveBeenCalledTimes(4);
+  expect(viewer()).toBeNull();
+  expect({ access: world.photos.access.scope, prompts: world.photos.promptCount, galleryReads: world.photos.readCount,
+    rows: world.photos.rows, saves: world.photos.saves }).toEqual({ access: "denied", prompts: 0, galleryReads: 0, rows: initialRows, saves: [] });
+}, 20_000);
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/scan.md, "Story: Make the PDF, and keep the photo"
+it.each(["empty library", "no gallery access"] as const)('Cancel a selected image scan with %s (spec/app/photos/index.md, "Story: Scan text from a selected image")', async (source) => {
+  await page.viewport(412, 915);
+  const world = { ...scene(), phone: true };
+  world.photos.rows.splice(0);
+  let scopeReads = 0;
+  world.photos.onLibraryScope = () => { scopeReads += 1; };
+  const granted = source === "empty library";
+  if (granted) world.photos.access = { scope: "full", images: "full", videos: "full" };
+  const { alpha } = await openOver(fakeWorld(world), only("view:Photos", "notice"), { world, surface: { mode: "app", view: "Photos" } });
+  const runtime = photosArea.runtime(alpha);
+  if (granted) await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.tab === "Library");
+  const shelf = granted ? page.getByText("No photos", { exact: true }) : page.getByRole("button", { name: "Allow access", exact: true });
+  await expect.element(shelf).toBeVisible();
+  const library = document.querySelector('[data-alpha-subview="photos-list"]');
+  const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+  const drawnImage = (width: number, height: number) => {
+    const canvas = new OffscreenCanvas(width, height);
+    const paint = canvas.getContext("2d");
+    if (!paint) throw new Error("No canvas for the selected image");
+    paint.fillRect(0, 0, width, height);
+    return canvas;
+  };
+  const canvas = drawnImage(96, 48);
+  const second = await drawnImage(48, 96).convertToBlob({ type: "image/png" });
+  const imageName = "Private selected source.png";
+  const scan = page.getByRole("dialog", { name: "Scan text", exact: true });
+  const openChooser = async () => {
+    await page.getByRole("button", { name: "Photos tools", exact: true }).click();
+    const openPicker = page.getByRole("menuitem", { name: "Scan image text", exact: true });
+    await expect.element(openPicker).toBeVisible();
+    expect(JSON.stringify(bridge?.read()?.offer ?? null)).not.toContain("Scan image text");
+    const input = document.querySelector<HTMLInputElement>('section[aria-label="Photos"] input[type="file"]');
+    if (!input) throw new Error("The owner picker did not mount");
+    const picker = vi.spyOn(input, "click").mockImplementation(() => {});
+    try { await openPicker.click(); } finally { picker.mockRestore(); }
+    return input;
+  };
+  const deliver = (input: HTMLInputElement, image: Blob) => {
+    const picked = new DataTransfer();
+    picked.items.add(new File([image], imageName, { type: "image/png" }));
+    input.files = picked.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const choose = async (beforeForeground = false, imageCanvas = canvas) => {
+    const photo = await imageCanvas.convertToBlob({ type: "image/png" });
+    const input = await openChooser();
+    if (!granted) {
+      const before = scopeReads;
+      const read = runtime.runSync(Effect.flatMap(Library, (machine) => machine.get())).library.ticket;
+      await seen(false);
+      await expect.poll(() => scopeReads).toBeGreaterThan(before);
+      if (beforeForeground) {
+        deliver(input, photo);
+        deliver(input, second);
+        await expect.element(scan).not.toBeInTheDocument();
+      }
+      await seen(true);
+      await until(alpha, runtime, Library, (state) => state.library.ticket > read);
+    }
+    if (!beforeForeground) deliver(input, photo);
+    const preview = scan.getByRole("img", { name: "Selected image", exact: true });
+    await expect.element(preview, { timeout: 8_000 }).toBeVisible();
+    const image = preview.element();
+    if (!(image instanceof HTMLImageElement)) throw new Error("The selected image preview has no image element");
+    await expect.poll(() => [image.naturalWidth, image.naturalHeight]).toEqual([imageCanvas.width, imageCanvas.height]);
+  };
+  const offered = () => bridge?.read()?.offer;
+  const perform = async (label: string, value?: string) => {
+    const id = offered()?.controls.find((control) => control.label === label)?.id ?? "";
+    expect(id).not.toBe("");
+    const result = bridge?.perform(id, value);
+    await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
+    return id;
+  };
+  const cancel = async () => {
+    const offer = offered();
+    expect(offer).toMatchObject({ layer: "photos-scan-text", controls: expect.arrayContaining([
+      { role: "button", label: "Cancel scan", id: expect.any(String) },
+    ]) });
+    expect(JSON.stringify(offer)).not.toMatch(/Private selected source|Selected image|blob:|Save/u);
+    const id = await perform("Cancel scan");
+    await expect.element(scan).not.toBeInTheDocument();
+    await expect.element(shelf).toBeVisible();
+    expect(document.querySelector('[data-alpha-subview="photos-list"]')).toBe(library);
+    if (!granted) expect(offered()).toMatchObject({ layer: "photos-scan-return", controls: [] });
+    return id;
+  };
+  await choose();
+  const previous = await cancel();
+  if (!granted) {
+    const abandoned = await openChooser();
+    abandoned.dispatchEvent(new Event("cancel"));
+    deliver(abandoned, second);
+    await expect.element(scan).not.toBeInTheDocument();
+  }
+  const letters = new OffscreenCanvas(1_000, 300);
+  const sheet = letters.getContext("2d");
+  if (!sheet) throw new Error("No canvas for the text on the selected image");
+  sheet.fillStyle = "white";
+  sheet.fillRect(0, 0, 1000, 300);
+  sheet.fillStyle = "black";
+  sheet.font = "bold 90px sans-serif";
+  sheet.fillText("ALPHA SAMPLE", 60, 180);
+  await choose(!granted, letters);
+  expect(bridge?.perform(previous)).toBe("refused");
+  const selected = scan.getByRole("img", { name: "Selected image", exact: true }).element();
+  if (granted) {
+    const line = scan.getByRole("textbox", { name: "Line 1", exact: true });
+    await expect.element(line, { timeout: 15_000 }).toBeVisible();
+    const recognized = line.element();
+    if (!(recognized instanceof HTMLInputElement)) throw new Error("Scan text did not render a text line");
+    expect(recognized.value).toMatch(/ALPHA|SAMPLE/u);
+    const offer = offered();
+    expect(offer).toMatchObject({
+      layer: "photos-scan-text",
+      controls: expect.not.arrayContaining([expect.objectContaining({ label: "Read text" })]),
+    });
+    expect(JSON.stringify(offer)).not.toMatch(/ALPHA|SAMPLE|Line 1/u);
+  }
+  await expect.element(scan.getByRole("button", { name: "Searchable PDF", exact: true })).toBeEnabled();
+  await perform("Searchable PDF");
+  const review = page.getByRole("dialog", { name: "Review text", exact: true });
+  const label = "Page 1 line 1";
+  const text = review.getByRole("textbox", { name: label, exact: true });
+  await expect.element(text).toBeVisible();
+  const field = text.element();
+  if (!(field instanceof HTMLTextAreaElement)) throw new Error("Searchable PDF did not render a text line");
+  await expect.poll(() => field.value).toMatch(/ALPHA|SAMPLE/u);
+  const original = field.value;
+  field.scrollIntoView({ block: "nearest" });
+  expect(offered()).toMatchObject({ layer: "photos-scan-searchable-review", controls: [
+    { role: "button", label: "Cancel searchable PDF", id: expect.any(String) },
+    { role: "field", label, id: expect.any(String) },
+  ] });
+  expect(JSON.stringify(offered())).not.toMatch(/ALPHA|SAMPLE|Private|blob:|Save|Keep reviewed/u);
+  const value = "A private\tcorrected line";
+  const filled = await perform(label, value);
+  await expect.element(text).toHaveValue(value);
+  expect(JSON.stringify(offered())).not.toContain("corrected line");
+  await perform("Cancel searchable PDF");
+  await expect.element(review).not.toBeInTheDocument();
+  expect(scan.getByRole("img", { name: "Selected image", exact: true }).element()).toBe(selected);
+  await perform("Searchable PDF");
+  await expect.element(text).toHaveValue(original);
+  expect(bridge?.perform(filled, "Old visit")).toBe("refused");
+  await perform("Cancel searchable PDF");
+  await cancel();
+  if (granted) {
+    const returnedFile = await canvas.convertToBlob({ type: "image/png" });
+    const chooser = await openChooser();
+    const before = scopeReads;
+    await seen(false);
+    await expect.poll(() => scopeReads).toBeGreaterThan(before);
+    const permission = Promise.withResolvers<void>();
+    world.photos.beforeLibraryAccess = () => permission.promise;
+    world.photos.access = { scope: "denied", images: "denied", videos: "denied" };
+    try {
+      deliver(chooser, returnedFile);
+      await seen(true);
+      await page.getByRole("button", { name: "Photos tools", exact: true }).click();
+      await expect.element(page.getByRole("menuitem", { name: "Scan image text", exact: true })).toBeVisible();
+      await userEvent.keyboard("{Escape}");
+    } finally {
+      delete world.photos.beforeLibraryAccess;
+      permission.resolve();
+    }
+    await until(alpha, runtime, Library, (state) => state.access.grant === "Denied" && state.library.status === "Loaded");
+    await expect.element(scan).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Allow access", exact: true })).toBeVisible();
+  }
+  expect([world.photos.rows, world.photos.saves, world.photos.promptCount]).toEqual([[], [], 0]);
+});
 
 // spec/app/photos/index.md, "Story: Browse the library"
 it('Clear a filter from the current Photos Library (spec/app/photos/index.md, "Story: Browse the library")', async () => {
@@ -883,16 +1235,17 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
 
   const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
   await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
-  const send = async (prompt: string, action: () => readonly unknown[]) => {
+  const send = async (prompt: string, action: () => readonly unknown[], afterSend?: () => Promise<void>) => {
     world.ask.nextReplyChunks = ["I can work on the open clip."];
     world.ask.nextActions = action;
     await dock.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
     await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await afterSend?.();
     await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
   };
   const propose = (id: string, operation: Parameters<typeof proposeDirect>[3]) => proposeDirect(world, review, id, operation);
-  const fills = async (label: string, value: string, id: string, applied: boolean) => {
-    await send(`Fill ${label} with ${value}`, propose(id, { type: "screen_fill", label, value }));
+  const fills = async (label: string, value: string, id: string, applied: boolean, afterSend?: () => Promise<void>) => {
+    await send(`Fill ${label} with ${value}`, propose(id, { type: "screen_fill", label, value }), afterSend);
     await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({
       operationId: id, ...(applied ? { outcome: "applied" } : { outcome: "failed", code: NOT_DISPATCHED }),
     }) as unknown]) as unknown);
@@ -908,8 +1261,32 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
   ]) as unknown } });
   expect(world.ask.metadata?.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Photo actions" }) as unknown]) as unknown);
 
-  await fills("Start seconds", "1.2", "trim-clip-start", true);
+  const player = document.querySelector("video");
+  if (!player) throw new Error("The launcher trim needs its mounted player");
+  await expect.poll(() => player.seeking).toBe(false);
+  const heldSeeks: number[] = [];
+  const writeTime = vi.spyOn(player, "currentTime", "set").mockImplementation((seconds) => { heldSeeks.push(seconds); });
+  const seeking = vi.spyOn(player, "seeking", "get").mockImplementation(() => heldSeeks.length > 0);
+  try {
+    await fills("Start seconds", "1.2", "trim-clip-start", true, async () => {
+      await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
+      await expect.poll(() => heldSeeks).toEqual([1.2]);
+      await later(alpha, 300);
+      expect(review.receipts).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ operationId: "trim-clip-start" }) as unknown,
+      ]));
+      seeking.mockRestore();
+      writeTime.mockRestore();
+      player.currentTime = 1.2;
+      await expect.poll(() => player.seeking).toBe(false);
+    });
+  } finally {
+    seeking.mockRestore();
+    writeTime.mockRestore();
+  }
   await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
+  expect([document.querySelector("video"), player.paused]).toEqual([player, true]);
+  expect(player.currentTime).toBeCloseTo(1.2, 2);
   await fills("End seconds", "0.5", "refuse-crossed-trim", false);
   await expect.element(end).toHaveAttribute("aria-valuenow", "5");
   await fills("End seconds", "3.7", "trim-clip-end", true);
@@ -964,10 +1341,14 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-clip-viewer", controls: [
     { label: "Back from photo", role: "button", id: expect.any(String) as unknown },
     { label: "Play video", role: "button", id: expect.any(String) as unknown },
+    { label: "Mute video", role: "toggle", id: expect.any(String) as unknown },
     { label: "Edit video", role: "button", id: expect.any(String) as unknown },
     { label: "Video info", role: "button", id: expect.any(String) as unknown },
   ] });
-  expect(JSON.stringify(offer())).not.toMatch(/Clip\.mp4|Replay video|Video position|Mute video/u);
+  expect(offer()?.controls.find(({ label }) => label === "Mute video")).toEqual({
+    label: "Mute video", role: "toggle", id: expect.any(String) as unknown,
+  });
+  expect(JSON.stringify(offer())).not.toMatch(/Clip\.mp4|Replay video|Video position|Unmute video/u);
   const original = document.querySelector("video");
   if (!original) throw new Error("The original Photos player did not mount");
   const before = await runtime.runPromise(Viewer.use((machine) => machine.get()));
@@ -1006,6 +1387,56 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   expect(original.currentTime).toBeGreaterThan(playingFrom);
   expect(bridge?.perform(playedOriginal)).toBe("refused");
   expect(bridge?.perform(pauseOriginal)).toBe("refused");
+
+  const mute = page.getByRole("button", { name: "Mute video", exact: true });
+  const unmute = page.getByRole("button", { name: "Unmute video", exact: true });
+  const muteAt = original.currentTime;
+  const originalSource = original.getAttribute("src");
+  const muteSeek = vi.spyOn(original, "currentTime", "set");
+  try {
+    expect(original.muted).toBe(false);
+    const muteId = offeredId("Mute video") ?? "";
+    let heldMute: boolean | undefined;
+    const muteWrite = vi.spyOn(original, "muted", "set").mockImplementation((muted) => { heldMute = muted; });
+    try {
+      expect(bridge?.perform(muteId)).toBe("pending");
+      await expect.poll(() => heldMute).toBe(true);
+      await expect.element(unmute).toHaveAttribute("aria-pressed", "true");
+      expect(original.muted).toBe(false);
+      expect(bridge?.status(muteId)).toBe("pending");
+    } finally {
+      muteWrite.mockRestore();
+    }
+    original.muted = true;
+    await expect.poll(() => bridge?.status(muteId)).toBe("applied");
+    expect(original.muted).toBe(true);
+    const muted = offer();
+    expect(muted?.controls.find(({ label }) => label === "Unmute video")).toEqual({
+      label: "Unmute video", role: "toggle", id: expect.any(String) as unknown,
+    });
+    expect(muted?.controls.some(({ label }) => label === "Mute video")).toBe(false);
+    await apply("Unmute video");
+    await expect.element(mute).toHaveAttribute("aria-pressed", "false");
+    expect(original.muted).toBe(false);
+
+    const staleMute = offeredId("Mute video") ?? "";
+    expect(staleMute).not.toBe("");
+    await mute.click();
+    await expect.element(unmute).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => original.muted).toBe(true);
+    expect(bridge?.perform(staleMute)).toBe("refused");
+    expect(original.muted).toBe(true);
+    await unmute.click();
+    await expect.poll(() => original.muted).toBe(false);
+    expect(muteSeek).not.toHaveBeenCalled();
+    const afterMute = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+    expect([document.querySelector("video") === original, original.getAttribute("src"), original.paused, original.currentTime, original.seeking,
+      afterMute.open, afterMute.read.ticket, afterMute.revision, afterMute.muted, afterMute.playing, saved])
+      .toEqual([true, originalSource, true, muteAt, false, before.open, before.read.ticket, before.revision, false, false, 0]);
+  } finally {
+    muteSeek.mockRestore();
+  }
+
   const retiredPlay = offeredId("Play video") ?? "";
   const close = page.getByRole("button", { name: "Close video editor", exact: true });
   let retiredClose: string;
@@ -1044,24 +1475,110 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   await expect.poll(() => bridge?.status(openEditor)).toBe("applied");
   await expect.poll(() => offer()).toMatchObject({ view: "photos", layer: "photos-clip-editor", controls: expect.arrayContaining([
     expect.objectContaining({ label: "Rotate video", role: "button", id: expect.any(String) as unknown }) as unknown,
+    { label: "Crop video", role: "toggle", id: expect.any(String) as unknown },
     expect.objectContaining({ label: "Start seconds", role: "field", id: expect.any(String) as unknown }) as unknown,
     expect.objectContaining({ label: "End seconds", role: "field", id: expect.any(String) as unknown }) as unknown,
     expect.objectContaining({ label: "Save video copy", role: "button", consequence: "outward" }) as unknown,
   ]) as unknown });
   const observed = offer();
   expect(observed?.controls.some(({ label }) => label === "Edit video" || label === "Library")).toBe(false);
+  expect(Object.keys(observed?.controls.find(({ label }) => label === "Crop video") ?? {}).sort()).toEqual(["id", "label", "role"]);
   expect(observed?.controls.find(({ label }) => label === "Save video copy")?.id).toBeUndefined();
   expect(bridge?.read()?.reviewOffer).toBeUndefined();
 
-  await apply("Rotate video");
-  await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1);
-  await expect.poll(() => document.querySelector("video")?.style.transform).toContain("rotate(90deg)");
-  await apply("Start seconds", "1.2");
+  const crop = page.getByRole("button", { name: "Crop video", exact: true });
+  await expect.element(crop).toHaveAttribute("aria-pressed", "false");
+  const cropButton = crop.element();
+  const uncroppedWidth = original.getBoundingClientRect().width;
+  expect(uncroppedWidth).toBeGreaterThan(0);
+  const cropped = await apply("Crop video");
+  await expect.element(crop).toHaveAttribute("aria-pressed", "true");
+  expect([crop.element() === cropButton, document.querySelector("video") === original, saved]).toEqual([true, true, 0]);
+  expect(original.getBoundingClientRect().width / uncroppedWidth).toBeCloseTo(1.3, 2);
+  expect(bridge?.perform(cropped)).toBe("refused");
+  await apply("Crop video");
+  await expect.element(crop).toHaveAttribute("aria-pressed", "false");
+  expect(original.getBoundingClientRect().width / uncroppedWidth).toBeCloseTo(1, 2);
+
+  await expect.poll(() => offeredId("Rotate video")).toBeDefined();
+  const rotateId = offeredId("Rotate video") ?? "";
+  const originalStyle = original.style;
+  let heldTransform: string | undefined;
+  const delayedStyle = vi.spyOn(original, "style", "get").mockReturnValue(new Proxy(originalStyle, {
+    get(style, name): unknown {
+      const property: unknown = Reflect.get(style, name);
+      return typeof property === "function" ? property.bind(style) : property;
+    },
+    set(style, name, value: unknown) {
+      if (name === "transform" && typeof value === "string") {
+        heldTransform = value;
+        return true;
+      }
+      return Reflect.set(style, name, value);
+    },
+  }));
+  try {
+    expect(bridge?.perform(rotateId)).toBe("pending");
+    await until(alpha, runtime, Viewer, (state) => state.edit.turns === 1 && state.preview.showing && state.preview.shown === state.preview.revision);
+    await expect.poll(() => heldTransform).toContain("rotate(90deg)");
+    expect(originalStyle.transform).toContain("rotate(0deg)");
+    expect(bridge?.status(rotateId)).toBe("pending");
+  } finally {
+    delayedStyle.mockRestore();
+  }
+  if (heldTransform === undefined) throw new Error("The rotation preview never reached the player");
+  originalStyle.transform = heldTransform;
+  await expect.poll(() => bridge?.status(rotateId)).toBe("applied");
+  expect(document.querySelector("video")).toBe(original);
+  expect(original.style.transform).toContain("rotate(90deg)");
+
+  const trimWithDelayedSeek = async (label: "Start seconds" | "End seconds", value: number, slider: typeof start) => {
+    await expect.poll(() => original.seeking).toBe(false);
+    await expect.poll(() => offeredId(label)).toBeDefined();
+    const id = offeredId(label) ?? "";
+    const previousTime = original.currentTime;
+    const requestedSeeks: number[] = [];
+    const writeTime = vi.spyOn(original, "currentTime", "set").mockImplementation((seconds) => {
+      requestedSeeks.push(seconds);
+    });
+    const seeking = vi.spyOn(original, "seeking", "get").mockImplementation(() => requestedSeeks.length > 0);
+    try {
+      expect(bridge?.perform(id, String(value))).toBe("pending");
+      await expect.element(slider).toHaveAttribute("aria-valuenow", String(value));
+      await until(alpha, runtime, Viewer, (state) => state.preview.showing && state.preview.shown === state.preview.revision
+        && state.edit[label === "Start seconds" ? "start" : "end"] === Math.round(value * 10));
+      await expect.poll(() => requestedSeeks).toEqual([value]);
+      expect([original.currentTime, original.seeking, original.paused]).toEqual([previousTime, true, true]);
+      expect(bridge?.status(id)).toBe("pending");
+    } finally {
+      seeking.mockRestore();
+      writeTime.mockRestore();
+    }
+    original.currentTime = value;
+    await expect.poll(() => bridge?.status(id)).toBe("applied");
+    expect(document.querySelector("video")).toBe(original);
+    expect(original.seeking).toBe(false);
+    expect(original.currentTime).toBeCloseTo(value, 2);
+  };
+
+  await trimWithDelayedSeek("Start seconds", 1.2, start);
   await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
   expect(bridge?.perform(offeredId("End seconds") ?? "", "0.5")).toBe("refused");
   await expect.element(end).toHaveAttribute("aria-valuenow", "5");
-  await apply("End seconds", "3.7");
+  await trimWithDelayedSeek("End seconds", 3.7, end);
   await expect.element(end).toHaveAttribute("aria-valuenow", "3.7");
+  const exactTrim = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+  expect([exactTrim.edit.start, exactTrim.edit.end, exactTrim.position]).toEqual([12, 37, 12]);
+  const unchangedSeek = vi.spyOn(original, "currentTime", "set");
+  try {
+    await apply("End seconds", "3.7");
+    const unchanged = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+    expect([unchanged.preview.revision, unchanged.edit, unchanged.position]).toEqual([exactTrim.preview.revision, exactTrim.edit, 12]);
+    expect(unchangedSeek).not.toHaveBeenCalled();
+    expect(original.currentTime).toBeCloseTo(3.7, 2);
+  } finally {
+    unchangedSeek.mockRestore();
+  }
 
   const playPreview = page.getByRole("button", { name: "Preview trim", exact: true });
   const pausePreview = page.getByRole("button", { name: "Pause preview", exact: true });
@@ -1074,6 +1591,23 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   await userEvent.keyboard("{ArrowLeft}");
   await expect.element(end).toHaveAttribute("aria-valuenow", "3.6");
   expect(bridge?.perform(olderPreview)).toBe("refused");
+  await expect.poll(() => original.currentTime).toBeCloseTo(3.6, 2);
+  await expect.poll(() => original.seeking).toBe(false);
+  await expect.poll(() => offeredId("Start seconds")).toBeDefined();
+  const oldTrim = offeredId("Start seconds") ?? "";
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(end).toHaveAttribute("aria-valuenow", "3.5");
+  await expect.poll(() => original.currentTime).toBeCloseTo(3.5, 2);
+  await expect.poll(() => original.seeking).toBe(false);
+  const staleSeek = vi.spyOn(original, "currentTime", "set");
+  try {
+    expect(bridge?.perform(oldTrim, "1.8")).toBe("refused");
+    expect(staleSeek).not.toHaveBeenCalled();
+    expect(original.currentTime).toBeCloseTo(3.5, 2);
+    await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
+  } finally {
+    staleSeek.mockRestore();
+  }
   const player = document.querySelector("video");
   if (!player) throw new Error("The trim preview needs a mounted player");
   expect(player.paused).toBe(true);
@@ -1106,11 +1640,16 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   expect([document.querySelector("video") === player, player.paused, paused.playing, paused.open, paused.read.ticket, paused.preview.revision, paused.edit, saved])
     .toEqual([true, true, false, trimmed.open, trimmed.read.ticket, trimmed.preview.revision, trimmed.edit, 0]);
 
-  const obsolete = offeredId("Rotate video") ?? "";
+  const obsolete = offer()?.controls;
+  const obsoleteRotate = obsolete?.find(({ label }) => label === "Rotate video")?.id ?? "";
+  const obsoleteCrop = obsolete?.find(({ label }) => label === "Crop video")?.id ?? "";
+  expect([obsoleteRotate === "", obsoleteCrop === ""]).toEqual([false, false]);
   await page.getByRole("button", { name: "Close video editor", exact: true }).click();
   await edit.click();
   await expect.element(rotate).toBeEnabled();
-  expect(bridge?.perform(obsolete)).toBe("refused");
+  expect(bridge?.perform(obsoleteRotate)).toBe("refused");
+  expect(bridge?.perform(obsoleteCrop)).toBe("refused");
+  await expect.element(crop).toHaveAttribute("aria-pressed", "false");
   await until(alpha, runtime, Viewer, (state) => state.edit.turns === 0 && state.edit.start === 0 && state.edit.end === 50);
   await apply("Close video editor");
   await expect.element(edit).toBeVisible();

@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.AvfTerminalState
 import ai.alphacompute.nativeipc.LinuxCliBridgeState
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
@@ -69,6 +70,7 @@ fun LinuxTerminalScreen(
     onToggleLinuxBridge: (Boolean) -> Unit,
     onRotateToken: () -> Unit,
     onCopySetupCommand: () -> Unit,
+    refreshModifier: Modifier = Modifier,
 ) {
     val avfTone = when (avfState.availability) {
         "ready" -> StatusTone.Ok
@@ -95,13 +97,13 @@ fun LinuxTerminalScreen(
     }
 
     AndroidSettingsScaffold(
-        title = "Linux Terminal",
+        title = NativeSettingsScreen.LINUX_TERMINAL_TITLE,
         onNavigateBack = onBack,
         actions = {
-            IconButton(onClick = onRefresh) {
+            IconButton(onClick = onRefresh, modifier = refreshModifier) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh status",
+                    contentDescription = NativeSettingsScreen.REFRESH_LINUX_TERMINAL_STATUS,
                 )
             }
         },

@@ -217,7 +217,7 @@ fun VoiceWaveformOrb(
             .background(if (phase == OverlayVoiceUiPhase.IDLE) tokens.alphaBlue else tokens.composerSurface)
             .semantics {
                 contentDescription = if (listening || phase == OverlayVoiceUiPhase.LISTENING) {
-                    "Listening for voice"
+                    "Stop listening"
                 } else {
                     "Start voice input"
                 }

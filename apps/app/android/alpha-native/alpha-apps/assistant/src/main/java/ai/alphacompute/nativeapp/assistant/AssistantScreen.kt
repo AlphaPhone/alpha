@@ -60,6 +60,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
@@ -82,6 +83,8 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -90,8 +93,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -101,36 +107,84 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AssistantScreen(
+internal fun AssistantScreen(
     uiState: AssistantUiState,
     connectionState: AgentConnectionState,
+    navigation: AssistantScreenNavigation,
     onSelectThread: (String) -> Unit,
     onNewThread: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendPrompt: () -> Unit,
     onOpenVoice: () -> Unit,
-    onCloseVoice: () -> Unit,
-    onVoiceTranscriptChange: (String) -> Unit,
-    onSubmitVoiceTranscript: (String) -> Unit,
+    onCloseVoice: (Long, AssistantUiState?) -> Boolean,
+    onVoiceTranscriptChange: (Long, String) -> Unit,
+    onSubmitVoiceTranscript: (Long, String) -> Unit,
     onRuntimeSheetOpenChange: (Boolean) -> Unit,
     onRemoveScreenshot: (String) -> Unit = {},
-    onRetryLastPrompt: (() -> Unit)? = null,
+    onRetryLastPrompt: () -> Unit,
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val runtimeSheetState = if (uiState.isRuntimeSheetOpen) rememberModalBottomSheetState(skipPartiallyExpanded = true) else null
+    val voice = uiState.voiceInput
+    val voiceSheetState = if (voice == null) null else key(uiState.voiceVisit) {
+        rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val activeTurns = uiState.activeThread?.turns.orEmpty()
     val effectiveModelLabel = connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
+    val navigate: suspend (AssistantNavigationControl) -> Boolean = navigate@{ control ->
+        when (control) {
+            AssistantNavigationControl.OPEN_THREADS -> drawerState.open()
+            AssistantNavigationControl.CLOSE_THREADS -> drawerState.close()
+            AssistantNavigationControl.OPEN_RUNTIME -> onRuntimeSheetOpenChange(true)
+            AssistantNavigationControl.CLOSE_RUNTIME -> onRuntimeSheetOpenChange(false)
+            AssistantNavigationControl.CLOSE_VOICE_INPUT ->
+                return@navigate onCloseVoice(uiState.voiceVisit, uiState)
+        }
+        true
+    }
+    val drawerSettled = !drawerState.isAnimationRunning && drawerState.targetValue == drawerState.currentValue
+    val drawerPosition = drawerState.currentOffset
+    val runtimeExpanded = runtimeSheetState != null && runtimeSheetState.currentValue == SheetValue.Expanded &&
+        runtimeSheetState.targetValue == SheetValue.Expanded
+    val voiceExpanded = voiceSheetState != null && voiceSheetState.currentValue == SheetValue.Expanded &&
+        voiceSheetState.targetValue == SheetValue.Expanded
+    SideEffect {
+        navigation.committed(uiState, {
+            val chatDrawn = drawerState.isClosed && navigation.drawerWidth > 0 &&
+                drawerPosition == -navigation.drawerWidth.toFloat()
+            when {
+                !drawerSettled -> null
+                voiceSheetState != null -> AssistantPanel.VOICE_FALLBACK.takeIf {
+                    voiceExpanded && chatDrawn && runtimeSheetState == null && uiState.canFillVoicePrompt
+                }
+                runtimeSheetState != null -> AssistantPanel.RUNTIME.takeIf { runtimeExpanded }
+                drawerState.isOpen && drawerPosition == 0f -> AssistantPanel.THREADS
+                chatDrawn -> AssistantPanel.CHAT
+                else -> null
+            }
+        }) { control ->
+            withContext(scope.coroutineContext.minusKey(Job)) { navigate(control) }
+        }
+    }
 
     LaunchedEffect(activeTurns.size, uiState.isSending, uiState.lastError, uiState.activeThreadId) {
         val extraCount = (if (uiState.isSending) 1 else 0) + (if (uiState.lastError != null && !uiState.isSending) 1 else 0)
@@ -141,7 +195,7 @@ fun AssistantScreen(
     }
 
     BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
+        scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
     }
 
     ModalNavigationDrawer(
@@ -149,6 +203,7 @@ fun AssistantScreen(
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.onSizeChanged { navigation.drawerMeasured(it.width) },
             ) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Row(
@@ -163,20 +218,30 @@ fun AssistantScreen(
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    FilledTonalButton(
-                        onClick = {
-                            onNewThread()
-                            scope.launch { drawerState.close() }
-                        },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("New", style = MaterialTheme.typography.labelLarge)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalButton(
+                            onClick = {
+                                onNewThread()
+                                scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
+                            },
+                            modifier = Modifier.assistantControl(navigation, AssistantNewThreadControl),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(AssistantNewThreadControl.label, style = MaterialTheme.typography.labelLarge)
+                        }
+                        val close = AssistantNavigationControl.CLOSE_THREADS
+                        IconButton(
+                            onClick = { scope.launch { navigate(close) } },
+                            modifier = Modifier.assistantControl(navigation, close),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = close.label)
+                        }
                     }
                 }
                 HorizontalDivider(
@@ -217,7 +282,7 @@ fun AssistantScreen(
                             selected = thread.id == uiState.activeThreadId,
                             onClick = {
                                 onSelectThread(thread.id)
-                                scope.launch { drawerState.close() }
+                                scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
                             },
                             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
                         )
@@ -236,10 +301,14 @@ fun AssistantScreen(
                         scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     ),
                     navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                        val threads = AssistantNavigationControl.OPEN_THREADS
+                        IconButton(
+                            onClick = { scope.launch { navigate(threads) } },
+                            modifier = Modifier.assistantControl(navigation, threads),
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Menu,
-                                contentDescription = "Threads",
+                                contentDescription = threads.label,
                             )
                         }
                     },
@@ -253,12 +322,15 @@ fun AssistantScreen(
                                 style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
                             )
+                            val runtime = AssistantNavigationControl.OPEN_RUNTIME
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable { onRuntimeSheetOpenChange(true) },
+                                    .clickable { scope.launch { navigate(runtime) } }
+                                    .semantics { contentDescription = runtime.label }
+                                    .assistantControl(navigation, runtime),
                             ) {
                                 Text(
                                     text = effectiveModelLabel,
@@ -283,6 +355,7 @@ fun AssistantScreen(
             bottomBar = {
                 // Single-line Material 3 composer docked cleanly at bottom: ZERO suggestion chips, ZERO helper text.
                 AssistantBottomComposer(
+                    navigation = navigation,
                     value = uiState.composerText,
                     attachedScreenshots = uiState.attachedScreenshots,
                     onValueChange = onComposerChange,
@@ -397,15 +470,7 @@ fun AssistantScreen(
                                     )
                                     val retryPrompt = uiState.retryablePrompt
                                     if (!retryPrompt.isNullOrBlank()) {
-                                        TextButton(
-                                            onClick = {
-                                                if (onRetryLastPrompt != null) {
-                                                    onRetryLastPrompt()
-                                                } else {
-                                                    onSubmitVoiceTranscript(retryPrompt)
-                                                }
-                                            },
-                                        ) {
+                                        TextButton(onClick = onRetryLastPrompt) {
                                             Icon(
                                                 imageVector = Icons.Outlined.Refresh,
                                                 contentDescription = null,
@@ -424,26 +489,32 @@ fun AssistantScreen(
         }
     }
 
-    if (uiState.isVoiceSheetOpen) {
-        VoiceCaptureBottomSheet(
-            transcript = uiState.voiceTranscript,
-            voiceMode = uiState.voiceMode,
-            modelLabel = effectiveModelLabel,
-            onTranscriptChange = onVoiceTranscriptChange,
-            onSend = { text ->
-                if (text.isNotBlank()) {
-                    onSubmitVoiceTranscript(text)
-                }
-            },
-            onDismiss = onCloseVoice,
-        )
+    if (voice != null && voiceSheetState != null) {
+        key(uiState.voiceVisit) {
+            VoiceCaptureBottomSheet(
+                transcript = voice.transcript,
+                voiceMode = voice.mode,
+                sheetState = voiceSheetState,
+                navigation = navigation,
+                canFillPrompt = uiState.canFillVoicePrompt,
+                canCloseEmptyInput = uiState.canCloseEmptyVoiceInput,
+                modelLabel = effectiveModelLabel,
+                onTranscriptChange = { onVoiceTranscriptChange(uiState.voiceVisit, it) },
+                onSend = { text ->
+                    if (text.isNotBlank()) onSubmitVoiceTranscript(uiState.voiceVisit, text)
+                },
+                onDismiss = { onCloseVoice(uiState.voiceVisit, null) },
+            )
+        }
     }
 
-    if (uiState.isRuntimeSheetOpen) {
+    if (runtimeSheetState != null) {
         RuntimeInfoBottomSheet(
             connectionState = connectionState,
             modelLabel = effectiveModelLabel,
-            onDismiss = { onRuntimeSheetOpenChange(false) },
+            sheetState = runtimeSheetState,
+            navigation = navigation,
+            onDismiss = { scope.launch { navigate(AssistantNavigationControl.CLOSE_RUNTIME) } },
         )
     }
 }
@@ -655,6 +726,7 @@ private fun receiptIcon(category: ToolReceiptCategory): ImageVector = when (cate
 
 @Composable
 private fun AssistantBottomComposer(
+    navigation: AssistantScreenNavigation,
     value: String,
     attachedScreenshots: List<AssistantScreenshotAttachment>,
     onValueChange: (String) -> Unit,
@@ -662,6 +734,9 @@ private fun AssistantBottomComposer(
     onSend: () -> Unit,
     sendEnabled: Boolean,
 ) {
+    DisposableEffect(navigation) {
+        onDispose { navigation.removed(AssistantComposerControl) }
+    }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
@@ -703,7 +778,7 @@ private fun AssistantBottomComposer(
                                 text = if (attachedScreenshots.isNotEmpty()) {
                                     "Add a note or send screenshot"
                                 } else {
-                                    "Message Alpha"
+                                    AssistantComposerControl.label
                                 },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -723,7 +798,10 @@ private fun AssistantBottomComposer(
                             keyboardActions = KeyboardActions(
                                 onSend = { if (sendEnabled) onSend() },
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .assistantControl(navigation, AssistantComposerControl)
+                                .semantics { contentDescription = AssistantComposerControl.label },
                         )
                     }
 
@@ -755,12 +833,23 @@ private fun AssistantBottomComposer(
 private fun VoiceCaptureBottomSheet(
     transcript: String,
     voiceMode: VoiceCaptureMode,
+    sheetState: SheetState,
+    navigation: AssistantScreenNavigation,
+    canFillPrompt: Boolean,
+    canCloseEmptyInput: Boolean,
     modelLabel: String,
     onTranscriptChange: (String) -> Unit,
     onSend: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val close = AssistantNavigationControl.CLOSE_VOICE_INPUT
+    val prompt = AssistantVoicePromptControl
+    DisposableEffect(navigation) {
+        onDispose {
+            navigation.removed(close)
+            navigation.removed(prompt)
+        }
+    }
     val isListening = voiceMode == VoiceCaptureMode.LISTENING_SPEECH_API
     val transition = rememberInfiniteTransition(label = "voiceBars")
     val barA by transition.animateFloat(
@@ -844,7 +933,11 @@ private fun VoiceCaptureBottomSheet(
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     if (transcript.isEmpty()) {
                         Text(
-                            text = if (isListening) "Speak naturally..." else "Type your message...",
+                            text = when {
+                                isListening -> "Speak naturally..."
+                                voiceMode == VoiceCaptureMode.MANUAL_INPUT_ONLY -> prompt.label
+                                else -> "Type your message..."
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -856,7 +949,10 @@ private fun VoiceCaptureBottomSheet(
                             color = MaterialTheme.colorScheme.onSurface,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().then(
+                            if (canFillPrompt) Modifier.assistantControl(navigation, prompt)
+                                .semantics { contentDescription = prompt.label } else Modifier,
+                        ),
                     )
                 }
             }
@@ -871,11 +967,13 @@ private fun VoiceCaptureBottomSheet(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     ),
-                    modifier = Modifier.size(52.dp),
+                    modifier = Modifier.size(52.dp).then(
+                        if (canCloseEmptyInput) Modifier.assistantControl(navigation, close) else Modifier,
+                    ),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Stop,
-                        contentDescription = if (isListening) "Stop listening" else "Close voice input",
+                        contentDescription = if (isListening) "Stop listening" else close.label,
                     )
                 }
 
@@ -904,10 +1002,17 @@ private fun VoiceCaptureBottomSheet(
 private fun RuntimeInfoBottomSheet(
     connectionState: AgentConnectionState,
     modelLabel: String,
+    sheetState: SheetState,
+    navigation: AssistantScreenNavigation,
     onDismiss: () -> Unit,
 ) {
+    val close = AssistantNavigationControl.CLOSE_RUNTIME
+    DisposableEffect(navigation) {
+        onDispose { navigation.removed(close) }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
@@ -926,7 +1031,7 @@ private fun RuntimeInfoBottomSheet(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                 )
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = modelLabel,
                         style = MaterialTheme.typography.titleMedium,
@@ -941,6 +1046,12 @@ private fun RuntimeInfoBottomSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.assistantControl(navigation, close),
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = close.label)
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -958,3 +1069,12 @@ private fun RuntimeInfoBottomSheet(
         }
     }
 }
+
+private fun Modifier.assistantControl(navigation: AssistantScreenNavigation, control: AssistantScreenControl): Modifier =
+    onGloballyPositioned { coordinates ->
+        navigation.placed(control) {
+            coordinates.isAttached && coordinates.boundsInRoot().let {
+                it.width >= coordinates.size.width && it.height >= coordinates.size.height
+            }
+        }
+    }

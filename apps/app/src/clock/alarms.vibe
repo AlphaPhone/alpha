@@ -31,6 +31,17 @@ export interface AlarmDraft {
   readonly vibrate: boolean
 }
 
+/** A public Edit alarm label can name only one idle saved alarm. */
+export function soleIdleAlarm(items: readonly Alarm[]): Alarm | undefined {
+  const idle = items.filter((item) => item.phase === "Idle")
+  return idle.length === 1 ? idle[0] : undefined
+}
+
+/** The saved record revision an editor shows. Its opening is identified separately. */
+export function shownSavedAlarm(alarm: Pick<Alarm, "id" | "revision">): string {
+  return JSON.stringify([alarm.id, alarm.revision])
+}
+
 function alarmTimers(state: Alarms.Alarms) {
   const deadlines = []
   for (const item of state.items) {

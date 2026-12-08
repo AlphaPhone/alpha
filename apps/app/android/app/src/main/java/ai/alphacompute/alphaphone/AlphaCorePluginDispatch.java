@@ -2,8 +2,11 @@ package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin;
 import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaActionCallback;
+import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
 import ai.alphacompute.localllm.AlphaLocalLlmPlugin;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
@@ -209,7 +212,8 @@ public final class AlphaCorePluginDispatch {
         Uri parsedUri = null;
         if (rawUri != null && !rawUri.isBlank()) {
             parsedUri = Uri.parse(rawUri);
-            if (!AlphaIpcContract.SCHEME_ALPHA.equals(parsedUri.getScheme())) return false;
+            if (!AlphaIpcContract.SCHEME_ALPHA.equals(parsedUri.getScheme())
+                || AlphaCameraCaptureHandoff.URI.equals(rawUri)) return false;
         }
         if (extrasJson != null && !extrasJson.isBlank()
             && extrasJson.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) {
@@ -250,6 +254,30 @@ public final class AlphaCorePluginDispatch {
             }
         }
         return false;
+    }
+
+    public static boolean launchCameraCapture(Context context, String claim, String kind, IAlphaCameraCaptureSource source,
+        IAlphaActionCallback callback) {
+        if (!AlphaCameraCaptureHandoff.validClaim(claim) || !AlphaCameraCaptureHandoff.validKind(kind)
+            || source == null || callback == null || Build.VERSION.SDK_INT < 34
+            || !AlphaIpcContract.CORE_PACKAGE.equals(context.getPackageName())
+            || !AlphaIpcContract.hasCoreSignature(context, AlphaCameraCaptureHandoff.PHOTOS_PACKAGE)) return false;
+        Bundle holders = new Bundle();
+        holders.putBinder(AlphaCameraCaptureHandoff.SOURCE, source.asBinder());
+        holders.putBinder(AlphaIpcContract.EXTRA_CALLBACK, callback.asBinder());
+        Intent intent = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, Uri.parse(AlphaCameraCaptureHandoff.URI))
+            .setComponent(new ComponentName(AlphaCameraCaptureHandoff.PHOTOS_PACKAGE, "ai.alphacompute.runtime.AlphaAgentOpenActivity"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(AlphaIpcContract.EXTRA_CLAIM_ID, claim)
+            .putExtra(AlphaIpcContract.EXTRA_NONCE, claim)
+            .putExtra(AlphaCameraCaptureHandoff.KIND, kind)
+            .putExtras(holders);
+        try {
+            context.startActivity(intent, ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
+            return true;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     /** Opens the system-wide Ask Alpha overlay from any AlphaCore or thin-app caller. */

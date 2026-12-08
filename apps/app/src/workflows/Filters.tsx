@@ -28,16 +28,18 @@ interface FiltersProps {
   send: (event: Event) => void;
   refresh: () => void;
   refreshRef?: Ref<HTMLButtonElement>;
+  closeRef?: Ref<HTMLButtonElement>;
   restoreFocus: () => void;
 }
 
 /** The unapplied type and status choices on the Workflows filter sheet. */
-export function Filters({ listing, can, send, refresh, refreshRef, restoreFocus }: FiltersProps) {
+export function Filters({ listing, can, send, refresh, refreshRef, closeRef, restoreFocus }: FiltersProps) {
   const dismiss = { type: "dismissFilters" } as const;
   const availableStatuses = entries(statuses).filter(([status]) => status !== "Removed" || listing.owner > 0);
   return (
     <Sheet open={listing.sheet} onOpenChange={(open) => { if (!open && can(dismiss)) send(dismiss); }}>
       <SheetContent title="Filter workflows" closeLabel="Close filters" withAskAlpha data-alpha-thin-layer="workflows-filters" overlayClassName="bg-foreground/28 dark:bg-background/28"
+        closeButtonProps={closeRef === undefined ? undefined : { ref: closeRef, "data-alpha-thin-control": "workflows-list" }}
         className="inset-x-3 bottom-3 max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_2rem)] before:hidden max-w-100 rounded-panel bg-background px-6 pt-5 pb-6 text-foreground shadow-none [&>div:first-child]:min-h-11 [&>div:first-child]:items-center [&>div:last-child]:mt-1 [&>div:first-child>h2]:pt-0 [&>div:first-child>h2]:font-sans [&>div:first-child>h2]:text-xl [&>div:first-child>h2]:leading-row [&>div:first-child>h2]:font-semibold"
         onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(); }}
         actions={<Button data-alpha-thin-control="workflows-list" className="h-12! rounded-full bg-foreground text-base! font-semibold text-background hover:bg-foreground/90"

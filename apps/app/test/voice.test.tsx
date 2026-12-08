@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"; spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/voice/index.md, "Story: Go where the conversation takes me"; spec/app/voice/index.md, "A spoken reply says a written date, clock time, range and percentage in words"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"; spec/app/voice/dictation.md, "Story: Dictate instead of typing"
+import { readTurnContext } from "@elizaos/agent";
 import { type Context, Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -41,11 +42,12 @@ import { cloudRoute } from "./fakes/maps.ts";
 import { publish } from "./fakes/platform.ts";
 import { rejection } from "./fakes/phone.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
-import { prepared } from "./fakes/notes.ts";
+import { note, prepared } from "./fakes/notes.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { agentRequest } from "./fakes/calendar.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import * as From from "../src/runtime/senders.auth.vibe";
+import { deviceReceipts, lastOwnerTurn, reviewProposal, submitTyped } from "./review-support.tsx";
 
 type VoiceRuntime = ManagedRuntime.ManagedRuntime<
   Voice.Machine | VoiceWords | VoiceBridge | Shell.Machine,
@@ -2174,10 +2176,10 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
   // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"
   it("a spoken turn tells the agent the same screen a typed turn sent at that moment does, location and view claim included", async () => {
-    const { world, alpha, area } = await openPhoneTalk(false);
+    const { world, alpha, area } = await openPhoneTalk(false, { ...scene(), phone: true, signedIn: false }, ...only("home", "home/cards"));
     world.ask.metadata = [];
 
-    await fill("Message Alpha", "What is on my screen?");
+    await fill("Message Alpha", "Describe my screen and current location");
     await press("Send");
     await drawnUntil(alpha, area, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
     await drawnUntil(alpha, area, Locator, (s) => s.gpsAt >= 0);
@@ -2186,6 +2188,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
     const typed = world.ask.metadata.at(-1);
     expect(typed).toMatchObject({ observation: { view: "home", sensitive: false, location: { latitude: 43.73, longitude: 7.42 } }, viewDelivery: "completed-action" });
+    const typedScreen = readTurnContext({ content: { metadata: typed } }).screen;
+    if (typeof typed !== "object" || typed === null || typedScreen === undefined) throw new Error("Expected the mounted Home screen");
 
     // spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"
     await drawnUntil(alpha, area, Shell.Machine, (s) => s.assistant === "Sheet");
@@ -2215,7 +2219,9 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     speakUtterance(world, "And now?");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.phase === "Listening");
     expect(seenInterim()).toBeUndefined();
-    expect([world.ask.said.at(-1), world.ask.metadata.length, world.ask.metadata.at(-1)]).toEqual(["And now?", 3, typed]);
+    expect([world.ask.said.at(-1), world.ask.metadata.length, world.ask.metadata.at(-1)]).toEqual([
+      "And now?", 3, { ...typed, screen: { ...typedScreen, controls: typedScreen.controls.map((control) => ({ ...control, disabled: true })) } },
+    ]);
     // spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
     expect(world.ask.opened).toBe(1);
     expect(world.ask.kept.get("c1")?.messages.slice(-2).map(({ role, text }) => ({ role, text }))).toEqual([
@@ -2258,6 +2264,176 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     }), { timeout: 10_000 }));
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening" && s.mic === "On" && s.claim === 0 && s.followed === placeOf("Calendar"));
     expect(shellState()).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Sheet" });
+  });
+
+  it('answers typed and spoken screen reads locally when the peer cannot take the current screen (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    world.ask.noOptionalFields = true;
+    const { alpha, area } = await onComposer(world);
+    await drawnUntil(alpha, area, Conversation, (state) => state.ready && state.support.status === "Loaded" && !state.observing);
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.warmed);
+    const earlier = "Summarize the reminder list we discussed";
+    const oldReply = "The Reminders sort menu has Sort by Title.";
+    const unavailable = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
+    const answers = () => [...document.querySelectorAll("[role='log'] article")]
+      .filter((message) => message.textContent?.includes(unavailable)).length;
+
+    world.ask.nextReplyChunks = [oldReply];
+    await fill("Message Alpha", earlier);
+    await press("Send");
+    await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 1 && state.turn.reply === "Complete");
+    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
+
+    await drawnUntil(alpha, area, Composer, (state) => state.slot === "Open" && state.away === "Free");
+    await fill("Message Alpha", "Describe the screen");
+    await press("Send");
+    await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 2 && state.turn.reply === "Complete");
+    await drawn(() => vi.waitFor(() => expect(answers()).toBe(1)));
+
+    await press("Talk");
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    speakUtterance(world, "What do you see?");
+    await drawn(() => vi.waitFor(() => expect(answers()).toBe(2)));
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    expect(world.ask.said).toEqual([earlier]);
+    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
+  });
+
+  it('answers typed and spoken screen reads from the current Calendar editor without sending or reading its draft value (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    world.calendar.granted = true;
+    const { alpha, area } = await onComposer(world, { at: "view:Calendar", load: () => import("../src/calendar/index.tsx") });
+    const earlier = "Summarize our reminders";
+    const oldReply = "The Reminders sort menu has Sort by Title.";
+    const draft = "Unsent private Calendar title";
+    await drawnUntil(alpha, area, Conversation, (state) => state.ready && state.observing);
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.warmed);
+    world.ask.nextReplyChunks = [oldReply];
+    await fill("Message Alpha", earlier);
+    await press("Send");
+    await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 1 && state.turn.reply === "Complete");
+    await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "openView", view: "Calendar" }))));
+    await drawnUntil(alpha, area, Conversation, (state) => state.observing && state.context.showing.tag === "App" && state.context.showing.view === "Calendar");
+    await drawn(() => vi.waitFor(() => expect(button("New event")).toBeDefined()));
+    await press("New event");
+    await drawn(() => vi.waitFor(() => expect(document.querySelector('[data-alpha-subview="calendar-form"] input[aria-label="Title"]')).not.toBeNull()));
+    await fill("Title", draft);
+
+    const answers = () => [...document.querySelectorAll("[role='log'] article")]
+      .map((message) => message.textContent ?? "").filter((message) => message.includes("Title (field)") && message.includes("Start time (field)"));
+    await drawnUntil(alpha, area, Composer, (state) => state.slot === "Open" && state.away === "Free");
+    await fill("Message Alpha", "What do you see on screen?");
+    await press("Send");
+    await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 2 && state.turn.reply === "Complete");
+    await drawn(() => vi.waitFor(() => expect(answers()).toHaveLength(1)));
+
+    await press("Talk");
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    speakUtterance(world, "What controls are visible right now?");
+    await drawn(() => vi.waitFor(() => expect(answers()).toHaveLength(2)));
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    const spoken = world.voice.spoken.map(({ text }) => text).join(" ");
+    expect(spoken).toContain("Title (field)");
+    expect([...answers(), spoken].join(" ")).not.toMatch(/Unsent private Calendar title|Sort by Title/u);
+    expect(world.ask.said).toEqual([earlier]);
+    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
+
+    const preparing = Promise.withResolvers<void>();
+    const prepared = Promise.withResolvers<void>();
+    const played = world.voice.played.length;
+    world.voice.synthesisGate = () => {
+      preparing.resolve();
+      return prepared.promise;
+    };
+    try {
+      speakUtterance(world, "Describe my screen");
+      await drawn(() => preparing.promise);
+      await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "goHome" }))));
+      await drawnUntil(alpha, area, Conversation, (state) => state.context.showing.tag === "Home");
+    } finally {
+      world.voice.synthesisGate = undefined;
+      prepared.resolve();
+    }
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    expect(world.voice.played).toHaveLength(played);
+  });
+
+  it('keeps an exact typed field or spoken button in a crowded Notes checklist after the owner names it (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    world.ask.metadata = [];
+    const items = Array.from({ length: 60 }, (_, index) => ({ t: `Synthetic checklist item ${index + 1}`, done: false }));
+    world.notes.notes = [note("crowded-checklist", "Crowded checklist", "", world.now, { kind: "list", data: { items } })];
+    const value = "Revised synthetic item with a second clause";
+    const field = "Item (60)";
+    const toggle = "Check item 59";
+    const review = textReview(world.notes.owner, "crowded-fill", { type: "screen_fill", label: field, value });
+    world.telephony.textReview = review;
+    const { alpha, area } = await onComposer(world, { at: "view:Notes", load: () => import("../src/notes/index.tsx") });
+    await drawnUntil(alpha, area, Conversation, (state) => state.ready && state.observing);
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.warmed);
+    await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "openView", view: "Notes" }))));
+    await drawnUntil(alpha, area, Conversation, (state) => state.observing && state.context.showing.tag === "App" && state.context.showing.view === "Notes");
+    await drawn(() => vi.waitFor(() => expect(button("Open Crowded checklist")).toBeDefined()));
+    await press("Open Crowded checklist");
+    const row = (index: number) => document.querySelectorAll<HTMLInputElement>('input[aria-label="Item"]').item(index);
+    await drawn(() => vi.waitFor(() => expect(row(59)?.value).toBe(items[59]?.t)));
+    await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "raise", detent: "Sheet" }))));
+    await drawnUntil(alpha, area, Shell.Machine, (state) => state.assistant === "Sheet");
+    const sent = () => readTurnContext({ content: { metadata: world.ask.metadata?.at(-1) } }).screen;
+    const type = async (words: string, ticket: number) => {
+      await drawnUntil(alpha, area, Composer, (state) => state.slot === "Open" && state.away === "Free");
+      await submitTyped(alpha, area, words);
+      await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === ticket && state.turn.reply === "Complete");
+    };
+    await type("Summarize these checklist controls", 1);
+    const ordinary = sent();
+    expect(ordinary?.truncated).toBe(true);
+    expect(ordinary?.controls.map(({ label }) => label)).not.toContain(field);
+    expect(ordinary?.controls.map(({ label }) => label)).not.toContain(toggle);
+
+    world.ask.nextReplyChunks = ["Review the checklist edit on your phone."];
+    world.ask.nextActions = () => {
+      review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
+      return [reviewProposal("crowded-fill")];
+    };
+    await type(`Fill ${field} with ${value}`, 2);
+    expect(sent()?.controls.filter(({ label }) => label === field)).toEqual([expect.objectContaining({ role: "field", label: field })]);
+    expect(JSON.stringify(sent())).not.toContain(value);
+    expect(row(59)?.value).toBe(items[59]?.t);
+    await drawn(() => vi.waitFor(() => expect(button("Approve")).toBeDefined()));
+    await press("Approve");
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "crowded-fill" })]);
+    expect(row(59)?.value).toBe(value);
+    expect(row(58)?.value).toBe(items[58]?.t);
+    const checkItem = (label: string) => document.querySelector<HTMLButtonElement>(`button[data-screen-label="${label}"]`);
+    await expect.poll(async () => {
+      await later(alpha, 150);
+      return [JSON.stringify(world.notes.notes[0]?.format?.data).includes(value), checkItem(toggle)?.disabled];
+    }).toEqual([true, false]);
+
+    world.ask.nextReplyChunks = ["Review the checklist change on your phone."];
+    world.ask.nextActions = () => {
+      alsoPending(review, "crowded-toggle", { type: "screen_press", label: toggle }, lastOwnerTurn(world).messageId);
+      return [reviewProposal("crowded-toggle")];
+    };
+    await press("Talk");
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    await drawn(() => vi.waitFor(() => expect(checkItem(toggle)?.disabled).toBe(false)));
+    await drawn(() => speakUtterance(world, `Press ${toggle}`));
+    await drawn(() => vi.waitFor(() => expect(world.ask.said.at(-1)).toBe(`Press ${toggle}`)));
+    expect(sent()?.controls.filter(({ label }) => label === toggle)).toEqual([expect.objectContaining({ role: "toggle", label: toggle })]);
+    expect(JSON.stringify(sent())).not.toContain(value);
+    const mountedToggle = checkItem(toggle);
+    expect(mountedToggle?.getAttribute("aria-checked")).toBe("false");
+    await drawn(() => vi.waitFor(() => expect(button("Approve")).toBeDefined()));
+    await press("Approve");
+    await deviceReceipts(alpha, review).toEqual([
+      expect.objectContaining({ outcome: "applied", operationId: "crowded-fill" }),
+      expect.objectContaining({ outcome: "applied", operationId: "crowded-toggle" }),
+    ]);
+    expect(mountedToggle?.isConnected).toBe(true);
+    await drawn(() => vi.waitFor(() => expect(mountedToggle?.getAttribute("aria-checked")).toBe("true")));
+    expect(row(59)?.value).toBe(value);
   });
 
   async function openMessagesTalk(world: ReturnType<typeof scene>, extraMounts: readonly Mount[] = []) {
@@ -3012,14 +3188,32 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const world = { ...scene(), phone: true, signedIn: false };
     world.voice.permission = "prompt";
     world.voice.grantOnRequest = false;
+    const ownerRequested = Promise.withResolvers<void>();
+    const ownerVerified = Promise.withResolvers<void>();
+    world.notes.beforeOwnerCapabilities = () => {
+      ownerRequested.resolve();
+      return ownerVerified.promise;
+    };
     const { alpha, area } = await onComposer(world);
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.warmed);
-    await coverLifted(alpha);
-    await settleComposer(alpha, () => button("Talk") !== undefined);
+    try {
+      await ownerRequested.promise;
+      await drawnUntil(alpha, area, Voice.Machine, (s) => s.warmed);
+      await coverLifted(alpha);
+      await settleComposer(alpha, () => button("Talk") !== undefined);
+      const writing = await area.runPromise(Effect.flatMap(Composer, (m) => m.get()));
+      expect(writing.slot).toBe("Closed");
+      await drawn(() => area.runPromise(dictate()));
+      expect([button("Start recording"), world.voice.permission]).toEqual([undefined, "prompt"]);
+    } finally {
+      delete world.notes.beforeOwnerCapabilities;
+      await drawn(() => ownerVerified.resolve());
+    }
 
+    await drawnUntil(alpha, area, Composer, (s) => s.binding.owner > 0 && s.slot === "Open" && s.away === "Free");
+    await raiseSheet(alpha);
     await drawn(() => document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]")?.focus());
-    await drawn(() => area.runPromise(dictate()));
-    await settleComposer(alpha, () => button("Start recording") !== undefined);
+    await dictating(alpha, area);
+    expect(button("Start recording")?.disabled).toBe(false);
     await press("Start recording");
     await settleComposer(alpha, () => button("Talk") !== undefined);
     const after = await area.runPromise(Effect.flatMap(Voice.Machine, (m) => m.get()));

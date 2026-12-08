@@ -1,6 +1,6 @@
 package ai.alphacompute.nativeapp.notes
 
-import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
@@ -31,7 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
-import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -95,6 +95,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -119,13 +120,18 @@ private fun resolveTintColor(
 internal fun NotesScreen(
     uiState: NotesUiState,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onToggleLayoutMode: () -> Unit,
     onOpenNote: (String) -> Unit,
     onCreateNote: () -> Unit,
     onCloseEditor: () -> Unit,
     onEditorMenuChange: (Boolean) -> Unit,
-    onControlPlaced: (NotesScreenControl, String?, LayoutCoordinates) -> Unit,
-    onCoverChanged: (Any, Boolean) -> Unit,
+    onControlPlaced: (NotesScreenControl, NotesEditorVisit?, LayoutCoordinates) -> Unit,
+    onListPlaced: (LayoutCoordinates) -> Unit,
+    onSnackbarPlaced: (LayoutCoordinates) -> Unit,
+    onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
+    onCoverChanged: (NotesScreenCover, Boolean) -> Unit,
+    onCoverControlPlaced: (NotesScreenCover, LayoutCoordinates) -> Unit,
     onUpdateTitle: (String, String) -> Unit,
     onUpdateBody: (String, String) -> Unit,
     onTogglePin: (String) -> Unit,
@@ -139,9 +145,9 @@ internal fun NotesScreen(
     onDeleteNote: (String) -> Unit,
     onUndoDelete: () -> Unit = {},
     onDismissUndoDelete: () -> Unit = {},
-    onAskAlpha: (String) -> Unit,
-    onDismissAlphaAnalysis: () -> Unit,
-    onAppendAlphaAnalysis: (String) -> Unit,
+    onAskAlpha: (NotesEditorVisit) -> Unit,
+    onDismissAlphaAnalysis: (NotesAnalysis.Ready) -> Unit,
+    onAppendAlphaAnalysis: (NotesAnalysis.Ready) -> Unit,
     onToggleVoiceRecording: (String) -> Unit = {},
     onCancelVoiceRecording: () -> Unit = {},
     onTogglePlayVoiceClip: (VoiceNoteClip) -> Unit = {},
@@ -151,10 +157,12 @@ internal fun NotesScreen(
     onDismissVoiceStatus: () -> Unit = {},
 ) {
     val editingNote = uiState.editingNote
-    if (editingNote == null) {
+    val editor = uiState.editor
+    if (editingNote == null || editor == null) {
         NotesHomeScreen(
             uiState = uiState,
             onSearchChange = onSearchChange,
+            onSearchPillPlaced = onSearchPillPlaced,
             onToggleLayoutMode = onToggleLayoutMode,
             onOpenNote = onOpenNote,
             onToggleChecklistItem = onToggleChecklistItem,
@@ -162,21 +170,24 @@ internal fun NotesScreen(
             onUndoDelete = onUndoDelete,
             onDismissUndoDelete = onDismissUndoDelete,
             onNewNotePlaced = { onControlPlaced(NotesScreenControl.NEW_NOTE, null, it) },
+            onListPlaced = onListPlaced,
+            onSnackbarPlaced = onSnackbarPlaced,
+            onSavedCardPlaced = onSavedCardPlaced,
         )
     } else {
-        key(editingNote.id) {
+        key(editor.visit) {
+            val ready = editor.readyAnalysis
             NoteEditorScreen(
                 note = editingNote,
-                alphaAnalysis = uiState.alphaAnalysis,
-                isAskingAlpha = uiState.isAskingAlpha,
+                editor = editor,
                 voiceRecording = uiState.voiceRecording,
                 voicePlayback = uiState.voicePlayback,
                 transcribingClipId = uiState.transcribingClipId,
                 voiceStatusMessage = uiState.voiceStatusMessage,
-                overflowExpanded = uiState.editor?.menuOpen == true,
                 onOverflowChange = onEditorMenuChange,
-                onControlPlaced = { control, coordinates -> onControlPlaced(control, editingNote.id, coordinates) },
+                onControlPlaced = { control, coordinates -> onControlPlaced(control, editor.visit, coordinates) },
                 onCoverChanged = onCoverChanged,
+                onCoverControlPlaced = onCoverControlPlaced,
                 onBack = onCloseEditor,
                 onUpdateTitle = { onUpdateTitle(editingNote.id, it) },
                 onUpdateBody = { onUpdateBody(editingNote.id, it) },
@@ -189,9 +200,9 @@ internal fun NotesScreen(
                 onClearCompletedChecklist = { onClearCompletedChecklist(editingNote.id) },
                 onAddToChecklist = { onAddToChecklist(editingNote.id) },
                 onDeleteNote = { onDeleteNote(editingNote.id) },
-                onAskAlpha = { onAskAlpha(editingNote.id) },
-                onDismissAlphaAnalysis = onDismissAlphaAnalysis,
-                onAppendAlphaAnalysis = { onAppendAlphaAnalysis(editingNote.id) },
+                onAskAlpha = { onAskAlpha(editor.visit) },
+                onDismissAlphaAnalysis = { ready?.let(onDismissAlphaAnalysis) },
+                onAppendAlphaAnalysis = { ready?.let(onAppendAlphaAnalysis) },
                 onToggleVoiceRecording = { onToggleVoiceRecording(editingNote.id) },
                 onCancelVoiceRecording = onCancelVoiceRecording,
                 onTogglePlayVoiceClip = onTogglePlayVoiceClip,
@@ -221,6 +232,7 @@ private fun shareNoteText(context: Context, note: NoteEntry) {
 private fun NotesHomeScreen(
     uiState: NotesUiState,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onToggleLayoutMode: () -> Unit,
     onOpenNote: (String) -> Unit,
     onToggleChecklistItem: (String, String) -> Unit,
@@ -228,6 +240,9 @@ private fun NotesHomeScreen(
     onUndoDelete: () -> Unit,
     onDismissUndoDelete: () -> Unit,
     onNewNotePlaced: (LayoutCoordinates) -> Unit,
+    onListPlaced: (LayoutCoordinates) -> Unit,
+    onSnackbarPlaced: (LayoutCoordinates) -> Unit,
+    onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val recentlyDeleted = uiState.recentlyDeletedNote
@@ -254,7 +269,9 @@ private fun NotesHomeScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState, modifier = Modifier.onGloballyPositioned(onSnackbarPlaced))
+        },
         topBar = {
             Box(
                 modifier = Modifier
@@ -266,6 +283,7 @@ private fun NotesHomeScreen(
                     query = uiState.searchQuery,
                     onQueryChange = onSearchChange,
                     placeholder = NOTES_SEARCH_LABEL,
+                    onPlaced = onSearchPillPlaced,
                     trailingContent = {
                         IconButton(onClick = onToggleLayoutMode) {
                             Icon(
@@ -311,7 +329,8 @@ private fun NotesHomeScreen(
                 columns = StaggeredGridCells.Fixed(if (uiState.isGridMode) 2 else 1),
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(innerPadding)
+                    .onGloballyPositioned(onListPlaced),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalItemSpacing = 10.dp,
@@ -325,9 +344,11 @@ private fun NotesHomeScreen(
                             modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp),
                         )
                     }
-                    items(partitions.pinned, key = { it.id }) { note ->
+                    itemsIndexed(partitions.pinned, key = { _, note -> note.id }) { index, note ->
                         NoteGridCard(
                             note = note,
+                            position = index + 1,
+                            onPlaced = onSavedCardPlaced,
                             onClick = { onOpenNote(note.id) },
                             onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
                         )
@@ -345,9 +366,11 @@ private fun NotesHomeScreen(
                             )
                         }
                     }
-                    items(partitions.others, key = { it.id }) { note ->
+                    itemsIndexed(partitions.others, key = { _, note -> note.id }) { index, note ->
                         NoteGridCard(
                             note = note,
+                            position = partitions.pinned.size + index + 1,
+                            onPlaced = onSavedCardPlaced,
                             onClick = { onOpenNote(note.id) },
                             onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
                         )
@@ -361,9 +384,15 @@ private fun NotesHomeScreen(
 @Composable
 private fun NoteGridCard(
     note: NoteEntry,
+    position: Int,
+    onPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
     onClick: () -> Unit,
     onToggleItem: (String) -> Unit,
 ) {
+    val mount = remember(note, position) { NotesScreenControl.SavedCard(note, position) }
+    DisposableEffect(mount) {
+        onDispose { onPlaced(mount, null) }
+    }
     val cardColor = resolveTintColor(note.tint)
     val borderColor = if (note.tint == NoteTint.DEFAULT) {
         MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
@@ -378,7 +407,8 @@ private fun NoteGridCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .onGloballyPositioned { onPlaced(mount, it) },
     ) {
         Column(
             modifier = Modifier
@@ -503,16 +533,15 @@ private fun NoteGridCard(
 @Composable
 private fun NoteEditorScreen(
     note: NoteEntry,
-    alphaAnalysis: NoteAgentAnalysis?,
-    isAskingAlpha: Boolean,
+    editor: NotesEditor,
     voiceRecording: VoiceRecordingUiState?,
     voicePlayback: VoicePlaybackUiState,
     transcribingClipId: String?,
     voiceStatusMessage: String?,
-    overflowExpanded: Boolean,
     onOverflowChange: (Boolean) -> Unit,
     onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
-    onCoverChanged: (Any, Boolean) -> Unit,
+    onCoverChanged: (NotesScreenCover, Boolean) -> Unit,
+    onCoverControlPlaced: (NotesScreenCover, LayoutCoordinates) -> Unit,
     onBack: () -> Unit,
     onUpdateTitle: (String) -> Unit,
     onUpdateBody: (String) -> Unit,
@@ -601,10 +630,17 @@ private fun NoteEditorScreen(
                                 )
                             }
                             DropdownMenu(
-                                expanded = overflowExpanded,
+                                expanded = editor.menuOpen,
                                 onDismissRequest = { onOverflowChange(false) },
                             ) {
-                                NotesCover(onCoverChanged)
+                                val cover = remember(editor.visit) { NotesScreenCover.Options(editor.visit) }
+                                NotesCover(cover, onCoverChanged)
+                                DropdownMenuItem(
+                                    modifier = Modifier.onGloballyPositioned { onCoverControlPlaced(cover, it) },
+                                    leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null) },
+                                    text = { Text(NotesScreenControl.CLOSE_OPTIONS.label) },
+                                    onClick = { onOverflowChange(false) },
+                                )
                                 DropdownMenuItem(
                                     leadingIcon = {
                                         Icon(Icons.Outlined.Memory, contentDescription = null)
@@ -651,7 +687,7 @@ private fun NoteEditorScreen(
                         }
                     },
                 )
-                if (isAskingAlpha || transcribingClipId != null) {
+                if (editor.analysis is NotesAnalysis.Pending || transcribingClipId != null) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
@@ -673,25 +709,31 @@ private fun NoteEditorScreen(
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         NoteTint.entries.forEach { tintOption ->
+                            val control = NotesScreenControl.Tint(tintOption)
                             val swatch = resolveTintColor(tintOption)
-                            val selected = note.tint == tintOption
+                            val chosen = note.tint == tintOption
                             Box(
                                 modifier = Modifier
                                     .size(26.dp)
                                     .clip(CircleShape)
                                     .background(swatch)
                                     .border(
-                                        width = if (selected) 2.dp else 1.dp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        width = if (chosen) 2.dp else 1.dp,
+                                        color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                                         shape = CircleShape,
                                     )
-                                    .clickable { onSetTint(tintOption) },
+                                    .clickable { onSetTint(tintOption) }
+                                    .semantics {
+                                        contentDescription = control.label
+                                        selected = chosen
+                                    }
+                                    .onGloballyPositioned { onControlPlaced(control, it) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (selected) {
+                                if (chosen) {
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
-                                        contentDescription = tintOption.label,
+                                        contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(14.dp),
                                     )
@@ -747,8 +789,8 @@ private fun NoteEditorScreen(
                 items(note.uncheckedItems, key = { it.id }) { item ->
                     ChecklistEditorRow(
                         item = item,
-                        label = checklistItemLabel(checklistOrder.getValue(item.id)),
-                        onFieldPlaced = { onControlPlaced(NotesScreenControl.ChecklistField(item.id), it) },
+                        index = checklistOrder.getValue(item.id),
+                        onControlPlaced = onControlPlaced,
                         onToggle = { onToggleChecklistItem(item.id) },
                         onTextChange = { onUpdateChecklistItemText(item.id, it) },
                         onRemove = { onRemoveChecklistItem(item.id) },
@@ -796,8 +838,8 @@ private fun NoteEditorScreen(
                     items(note.checkedItems, key = { it.id }) { item ->
                         ChecklistEditorRow(
                             item = item,
-                            label = checklistItemLabel(checklistOrder.getValue(item.id)),
-                            onFieldPlaced = { onControlPlaced(NotesScreenControl.ChecklistField(item.id), it) },
+                            index = checklistOrder.getValue(item.id),
+                            onControlPlaced = onControlPlaced,
                             onToggle = { onToggleChecklistItem(item.id) },
                             onTextChange = { onUpdateChecklistItemText(item.id, it) },
                             onRemove = { onRemoveChecklistItem(item.id) },
@@ -884,12 +926,15 @@ private fun NoteEditorScreen(
         }
     }
 
-    if (alphaAnalysis != null) {
+    val ready = editor.readyAnalysis
+    if (ready != null) {
+        val alphaAnalysis = ready.result
         ModalBottomSheet(
             onDismissRequest = onDismissAlphaAnalysis,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
-            NotesCover(onCoverChanged)
+            val cover = remember(editor.visit, ready) { NotesScreenCover.Analysis(editor.visit, ready) }
+            NotesCover(cover, onCoverChanged)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -898,6 +943,7 @@ private fun NoteEditorScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -909,7 +955,14 @@ private fun NoteEditorScreen(
                     Text(
                         text = "Alpha · ${alphaAnalysis.modelLabel}",
                         style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
                     )
+                    IconButton(
+                        onClick = onDismissAlphaAnalysis,
+                        modifier = Modifier.onGloballyPositioned { onCoverControlPlaced(cover, it) },
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = cover.close.label)
+                    }
                 }
                 Text(
                     text = alphaAnalysis.summary,
@@ -942,19 +995,18 @@ private fun NoteEditorScreen(
 }
 
 @Composable
-private fun NotesCover(onCoverChanged: (Any, Boolean) -> Unit) {
-    DisposableEffect(onCoverChanged) {
-        val token = Any()
-        onCoverChanged(token, true)
-        onDispose { onCoverChanged(token, false) }
+private fun NotesCover(cover: NotesScreenCover, onCoverChanged: (NotesScreenCover, Boolean) -> Unit) {
+    DisposableEffect(cover, onCoverChanged) {
+        onCoverChanged(cover, true)
+        onDispose { onCoverChanged(cover, false) }
     }
 }
 
 @Composable
 private fun ChecklistEditorRow(
     item: ChecklistItem,
-    label: String,
-    onFieldPlaced: (LayoutCoordinates) -> Unit,
+    index: Int,
+    onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
     onToggle: () -> Unit,
     onTextChange: (String) -> Unit,
     onRemove: () -> Unit,
@@ -966,6 +1018,9 @@ private fun ChecklistEditorRow(
         Checkbox(
             checked = item.checked,
             onCheckedChange = { onToggle() },
+            modifier = Modifier
+                .semantics { contentDescription = checklistToggleLabel(index, item.checked) }
+                .onGloballyPositioned { onControlPlaced(NotesScreenControl.ChecklistToggle(item.id, item.checked), it) },
         )
         Box(modifier = Modifier.weight(1f)) {
             if (item.text.isEmpty()) {
@@ -985,8 +1040,8 @@ private fun ChecklistEditorRow(
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .semantics { contentDescription = label }
-                    .onGloballyPositioned(onFieldPlaced),
+                    .semantics { contentDescription = checklistItemLabel(index) }
+                    .onGloballyPositioned { onControlPlaced(NotesScreenControl.ChecklistField(item.id), it) },
             )
         }
         IconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {

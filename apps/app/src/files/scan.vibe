@@ -3,6 +3,8 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type { ScanCorners, ScanEventProposal, ScanTextLine } from "@elizaos/plugin-files-client"
 import type { SelectionId } from "@elizaos/os-bridges"
 import * as PhotoLibrary from "../../gen/app__photos.effect.vibe"
+import * as PhotoTrash from "../../gen/app__photos__trash.effect.vibe"
+import * as PhotoViewer from "../../gen/app__photos__viewer.effect.vibe"
 import * as Recent from "../../gen/app__files__recent.effect.vibe"
 import * as Correction from "../../gen/app__files__correction.effect.vibe"
 import * as Scan from "../../gen/app__files__scan.effect.vibe"
@@ -14,7 +16,7 @@ import { Attempts, type SentBy } from "../runtime/index.vibe"
 import { Documents } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { PhotosPort, saveBrowserCapture } from "../platform/index.vibe"
-import { PhotoChooser } from "../photos/photos.vibe"
+import { PhotoChooser, imageScanScope } from "../photos/photos.vibe"
 import { say } from "../notices/index.vibe"
 import { answer, applying, contained, reacting, run, started, together, type Job } from "../runtime/index.vibe"
 import { createShelf, type Shelf } from "../runtime/index.vibe"
@@ -132,24 +134,19 @@ const assets = Layer.effect(ScanAssets, effect {
   }
 })
 
-/** Begin Files' scan, from its own menu. */
-export effect function startScan(): void!!ScanEntry {
-  try (try ScanEntry).ask()
+/** Starts the actual owner's scan while Files is in front. */
+export effect function startScan(current?: (state: Scan.Scan) => boolean): boolean!!(Shell | Scan.Machine) {
+  const shell = try Shell
+  if (!showing(try shell.get(), "Files")) return false
+  return try contained((try Scan.Machine).send({ type: "start" }, From.owner, current), "opening the scanner")
 }
 
 const visible = started(effect {
   const shell = try Shell
-  const entry = try ScanEntry
   const scan = try Scan.Machine
-  try Stream.runForEach(Stream.zipLatest(shell.changes, entry.requests), effect ([front, asked]) => {
-    const state = try scan.get()
-    if (!showing(front, "Files")) {
-      if (state.open) try contained(scan.send({ type: "hidden", picking: false }, From.phone), "leaving the scan")
-      return
-    }
-    if (asked) {
-      const taken = try entry.take()
-      if (taken && Scan.canStart(state, "Owner")) try contained(scan.send({ type: "start" }, From.owner), "opening the scanner")
+  try Stream.runForEach(shell.changes, effect (front) => {
+    if (!showing(front, "Files") && (try scan.get()).open) {
+      try contained(scan.send({ type: "hidden", picking: false }, From.phone), "leaving the scan")
     }
   })
 }, "Files scanner foreground")
@@ -196,23 +193,41 @@ export effect function scanSelectedImage(blob: Blob) {
   const shell = try Shell
   const photos = try PhotoLibrary.Machine
   const device = try Device
-  const origin = try photos.get()
-  if (!(try (try PhotoChooser).finish()) || !origin.visible || origin.secure || !showing(try shell.get(), "Photos")) return
-  const accepted = try admitScanImage(blob)
-  if (accepted === undefined) return
-  const held = try ScanAssets
-  const model = try Scan.Machine
-  try Semaphore.withPermit(held.turn, effect {
-    const current = try photos.get()
-    const state = try model.get()
-    const frame = state.images + 1
-    if (!current.visible || current.secure || current.library.ticket !== origin.library.ticket
-      || !showing(try shell.get(), "Photos") || !(try device.showing()) || !Scan.canStartImage(state, frame, "Phone")) return
-    try held.hold(frame, accepted)
-    if (!(try contained(model.send({ type: "startImage", frame }, From.phone), "opening selected image text"))) {
-      try held.keep(new Set(state.pages.map((page) => page.image)))
+  const picker = try PhotoChooser
+  const visit = try picker.claim()
+  if (visit === undefined) return
+  try Effect.ensuring(effect {
+    const origin = visit.origin ?? (try photos.get())
+    const viewer = try PhotoViewer.Machine
+    const trash = try PhotoTrash.Machine
+    const current = effect {
+      return (try picker.owns(visit)) && showing(try shell.get(), "Photos")
+        && (try viewer.get()).open === 0 && !(try trash.get()).open
+        && PhotoLibrary.sameImageScanRoute(origin, try photos.get())
     }
-  })
+    const changes = Stream.merge(Stream.as(device.visible, undefined),
+      Stream.merge(Stream.as(shell.changes, undefined), Stream.as(photos.changes, undefined)))
+    const readiness = Stream.mapEffect(Stream.merge(Stream.succeed(undefined), changes), () => effect {
+      if (!(try current)) return false
+      return (try device.showing()) ? true : undefined
+    })
+    const ready = try Stream.runHead(Stream.filter(readiness, (showing) => showing !== undefined))
+    if (Option.getOrUndefined(ready) !== true) return
+    if (!(try imageScanScope(origin)) || !(try current) || !(try device.showing())) return
+    const accepted = try admitScanImage(blob)
+    if (accepted === undefined) return
+    const held = try ScanAssets
+    const model = try Scan.Machine
+    try Semaphore.withPermit(held.turn, effect {
+      const state = try model.get()
+      const frame = state.images + 1
+      if (!(try current) || !(try device.showing()) || !Scan.canStartImage(state, frame, "Phone")) return
+      try held.hold(frame, accepted)
+      if (!(try contained(model.send({ type: "startImage", frame }, From.phone), "opening selected image text"))) {
+        try held.keep(new Set(state.pages.map((page) => page.image)))
+      }
+    })
+  }, Effect.asVoid(picker.finish(visit)))
 }
 
 function failedLoad(ticket: number): Scan.Event {
@@ -656,6 +671,17 @@ const edits = started(effect {
   })
 }, "keeping scan pages")
 
+/** Sends the exact approved page move once and follows the existing draft save. */
+export effect function moveScreenScanPage(event: Extract<Scan.Event, { readonly type: "swapPages" }>,
+    current: (state: Scan.Scan) => boolean, kept: (state: Scan.Scan) => (boolean | undefined)): ("refused" | "uncertain" | "applied")!!Scan.Machine {
+  const machine = try Scan.Machine
+  if (!(try contained(machine.send(event, From.owner, current), "moving a scanned page"))) return "refused"
+  const states = Stream.concat(Stream.fromEffect(machine.get()), machine.changes)
+  const answer = Stream.filter(Stream.map(states, kept), (result) => result !== undefined)
+  const settled = try Effect.timeoutOption(Stream.runHead(answer), "3 seconds")
+  return Option.getOrUndefined(Option.flatten(settled)) === true ? "applied" : "uncertain"
+}
+
 /** A dialog's Back goes to the scan first, keeping the current draft. */
 export const scanBack = effect {
   const model = try Scan.Machine
@@ -671,14 +697,19 @@ export const scanBack = effect {
 }
 
 /** Replace a corner after the owner has moved it, or change the quarter-turns of the reviewed correction. */
-export effect function setScanOutline(image: number, draft: ScanOutline) {
+export effect function setScanOutline(image: number, draft: ScanOutline, accepts?: (state: Correction.Correction, outline: ScanOutline) => boolean) {
   const held = try ScanAssets
   const model = try Correction.Machine
-  try Semaphore.withPermit(held.turn, effect {
+  return try Semaphore.withPermit(held.turn, effect {
     const state = try model.get()
-    if (state.image !== image || !Correction.canMoveCorner(state, "Owner")) return
+    const before = try held.outline(image)
+    const active = Effect.try(() => accepts?.(state, before) !== false) catch () => false
+    if (state.image !== image || !Correction.canMoveCorner(state, "Owner") || !active) return false
     try held.outline(image, draft)
-    try contained(model.send({ type: "moveCorner" }, From.owner), "showing the revised outline")
+    const current = accepts === undefined ? undefined : (latest: Correction.Correction) => accepts(latest, before)
+    const accepted = try contained(model.send({ type: "moveCorner" }, From.owner, current), "showing the revised outline")
+    if (!accepted && accepts !== undefined && (try held.outline(image)) === draft) try held.outline(image, before)
+    return accepted
   })
 }
 

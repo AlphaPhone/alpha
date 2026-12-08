@@ -28,6 +28,24 @@ async function scannedPage(width: number): Promise<Blob> {
   return canvas.convertToBlob({ type: "image/png" });
 }
 
+function silentRecording() {
+  const count = 96_000;
+  const bytes = new Uint8Array(44 + count).fill(128, 44);
+  const head = new DataView(bytes.buffer);
+  bytes.set(new TextEncoder().encode("RIFF"), 0);
+  bytes.set(new TextEncoder().encode("WAVEfmt "), 8);
+  bytes.set(new TextEncoder().encode("data"), 36);
+  head.setUint32(4, 36 + count, true);
+  head.setUint32(16, 16, true);
+  head.setUint16(20, 1, true);
+  head.setUint16(22, 1, true);
+  head.setUint32(24, 8_000, true);
+  head.setUint32(28, 8_000, true);
+  head.setUint16(32, 1, true);
+  head.setUint16(34, 8, true);
+  head.setUint32(40, count, true);
+  return String.fromCharCode(...bytes.slice(0, 48_000)) + String.fromCharCode(...bytes.slice(48_000));
+}
 type FilesScene = ReturnType<typeof scene> & { phone: true; image: true };
 
 async function openLauncherFiles(
@@ -112,11 +130,16 @@ async function askInFilesDock(
   return dock;
 }
 
-function expectFilesButtonLayer(world: FilesScene, layer: string, label: string) {
+async function minimizeFilesChat(dock: ReturnType<typeof page.getByRole>) {
+  const minimize = dock.getByRole("button", { name: "Minimize chat", exact: true });
+  await minimize.click({ timeout: 4_000 });
+  await expect.element(minimize).not.toBeInTheDocument();
+}
+
+function expectFilesButtonLayer(world: FilesScene, layer: string, ...labels: readonly string[]) {
   const metadata = world.ask.metadata?.at(-1);
-  expect(metadata).toMatchObject({ screen: { view: "files", layer, controls: [
-    expect.objectContaining({ label, role: "button" }),
-  ] } });
+  expect(metadata).toMatchObject({ screen: { view: "files", layer, controls: labels.map((label) =>
+    expect.objectContaining({ label, role: "button" })) } });
   return metadata;
 }
 
@@ -127,6 +150,90 @@ function folderDraftHandles(draft: ReturnType<typeof page.getByRole>) {
   const send = dock.getByRole("button", { name: "Send", exact: true });
   return { name, dock, composer, send };
 }
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it.each(["Launcher", "standalone Files"] as const)('Plays and pauses local audio in %s (spec/app/files/preview.md, "Story: Look at a file")', async (surface) => {
+  const name = "Private playback fixture.wav";
+  const path = `Documents/${name}`;
+  const bytes = silentRecording();
+  const seed = (world: FilesScene) => {
+    world.files.drawsPages = true;
+    world.files.texts[path] = bytes;
+    world.files.stored.push({ volume: "primary", path, directory: false, mimeType: "audio/wav", size: bytes.length, modified: 6 });
+  };
+  try {
+    const start = { type: "screen_press", label: "Play audio" } as const;
+    const launcher = surface === "Launcher" ? await openLauncherFiles("start-files-audio", start, seed) : undefined;
+    const world: FilesScene = launcher?.world ?? { ...scene(), phone: true, image: true };
+    if (!launcher) {
+      seed(world);
+      await page.viewport(390, 844);
+      await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } });
+    }
+    await page.getByRole("button", { name: "Internal storage", exact: true }).click();
+    const listing = page.getByRole("group", { name: "Listed", exact: true });
+    await listing.getByRole("button", { name: "Documents", exact: true }).click();
+    const row = listing.getByRole("button", { name, exact: true });
+    await row.click();
+    const preview = page.getByRole("dialog", { name: "Audio preview", exact: true });
+    await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
+    const player = preview.element().querySelector("audio");
+    if (player === null) throw new Error("Files did not mount the recording");
+    await expect.poll(() => player.readyState).toBeGreaterThanOrEqual(HTMLMediaElement.HAVE_METADATA);
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    const press = async (label: "Play audio" | "Pause audio", operation: string) => {
+      if (launcher !== undefined) {
+        expect(dock.element().closest("[data-alpha-assistant-host]")?.closest("main")).toBe(player.closest("[data-alpha-view='Files']")?.closest("main"));
+        const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
+        world.telephony.textReview = review;
+        const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+        if (open.query() !== null) await open.click();
+        await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+        world.ask.metadata = [];
+        world.ask.nextReplyChunks = ["Ready."];
+        world.ask.nextActions = () => bindDirect(world, review);
+        await dock.getByRole("button", { name: "Send", exact: true }).click();
+        await deviceReceipts(launcher.alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
+        const metadata = world.ask.metadata?.at(-1);
+        expect(metadata).toMatchObject({ screen: { view: "files", layer: "Audio preview", controls: expect.arrayContaining([expect.objectContaining({ label })]) } });
+        expect(JSON.stringify(metadata)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:audio/u);
+        return undefined;
+      }
+      const offer = () => bridge?.read()?.offer;
+      await expect.poll(offer).toMatchObject({ layer: "files-preview-audio", controls: expect.arrayContaining([expect.objectContaining({ label, id: expect.any(String) })]) });
+      const observed = offer();
+      expect(JSON.stringify(observed)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:audio/u);
+      const id = observed?.controls.find((control) => control.label === label)?.id;
+      if (id === undefined || bridge === undefined) throw new Error("Files did not offer the mounted playback control");
+      const result = bridge.perform(id);
+      await expect.poll(() => result === "pending" ? bridge.status(id) : result).toBe("applied");
+      return id;
+    };
+    const playId = await press("Play audio", "start-files-audio");
+    await expect.poll(() => player.currentTime).toBeGreaterThan(0);
+    await expect.element(preview.getByRole("button", { name: "Pause audio", exact: true })).toBeVisible();
+    const pauseId = await press("Pause audio", "pause-files-audio");
+    expect(player.paused).toBe(true);
+    expect(preview.element().querySelector("audio")).toBe(player);
+    await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
+    if (launcher !== undefined) {
+      await minimizeFilesChat(dock);
+      expect(preview.element().querySelector("audio")).toBe(player);
+    }
+    await preview.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.element(preview).not.toBeInTheDocument();
+    expect(player.isConnected).toBe(false);
+    await row.click();
+    await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
+    if (bridge !== undefined && playId !== undefined && pauseId !== undefined) {
+      expect([bridge.perform(playId), bridge.perform(pauseId)]).toEqual(["refused", "refused"]);
+    }
+    expect(world.files.texts[path]).toBe(bytes);
+  } finally {
+    await closeAll();
+  }
+}, 30_000);
 
 // spec/app/files/recent.md, "Story: Pick a file with the system picker"; spec/app/files/preview.md, "Story: Look at a file"
 it("imports a chosen file, opens its text, and finds it again in a new browser library runtime", async () => {
@@ -211,10 +318,11 @@ it('Closes the exact file details from its Ask Alpha dock (spec/app/files/previe
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it.each(["Copy", "Move"] as const)('Cancels the %s destination from inside the sheet (spec/app/files/destination.md, "Story: Choose a destination")', async (action) => {
+it.each(["Copy", "Move"] as const)('Navigates and cancels the %s destination (spec/app/files/destination.md, "Story: Choose a destination")', async (action) => {
+  const parent = `parent-${action.toLowerCase()}-destination`;
   const operation = `cancel-${action.toLowerCase()}-destination`;
   try {
-    const { world, review, alpha } = await openLauncherFiles(operation, { type: "screen_press", label: "Cancel" });
+    const { world, review, alpha } = await openLauncherFiles(parent, { type: "screen_press", label: "Parent folder" });
     const { listed, notes } = await openDocumentsNotes(true);
     const listing = listed.element();
     const selected = notes.element();
@@ -227,15 +335,30 @@ it.each(["Copy", "Move"] as const)('Cancels the %s destination from inside the s
     const providerCalls = world.files.calls.length;
     const paths = world.files.stored.map(({ path }) => path);
     const portal = destination.element();
-    await askInFilesDock(destination, world, review, "Press Cancel", "Closing the destination picker.");
+    const dock = await askInFilesDock(destination, world, review, "Press Parent folder", "Opening the parent folder.");
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: parent })]);
+    await expect.element(destination.getByRole("button", { name: "Open Old", exact: true })).toBeVisible();
+    expect(destination.element()).toBe(portal);
+    const metadata = expectFilesButtonLayer(world, `${action} to`, "Parent folder", "Cancel");
+    expect(JSON.stringify(metadata)).not.toMatch(/notes\.txt|Internal storage|Documents|Open Old|New folder|Copy here|Move here|Message Alpha/u);
 
-    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
+    await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+    world.ask.nextReplyChunks = ["Closing the destination picker."];
+    world.ask.nextActions = () => {
+      alsoPending(review, operation, { type: "screen_press", label: "Cancel" }, lastOwnerTurn(world).messageId);
+      return [directProposal(operation)];
+    };
+    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Cancel");
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+
+    await deviceReceipts(alpha, review).toEqual([
+      expect.objectContaining({ outcome: "applied", operationId: parent }),
+      expect.objectContaining({ outcome: "applied", operationId: operation }),
+    ]);
     await expect.element(destination).not.toBeInTheDocument();
     await expect.element(notes).toHaveAttribute("aria-pressed", "true");
     expect([portal.isConnected, listed.element() === listing, notes.element() === selected, world.files.calls.slice(providerCalls), world.files.stored.map(({ path }) => path)])
-      .toEqual([false, true, true, [], paths]);
-    const metadata = expectFilesButtonLayer(world, `${action} to`, "Cancel");
-    expect(JSON.stringify(metadata)).not.toMatch(/notes\.txt|Internal storage|Documents|Open Old|Parent folder|New folder|Copy here|Move here|Message Alpha/u);
+      .toEqual([false, true, true, ["storageList"], paths]);
   } finally {
     await closeAll();
   }
@@ -311,6 +434,61 @@ it('Closes Details and keeps the selected file (spec/app/files/index.md, "Story:
     expect([portal.isConnected, listed.element() === listing, notes.element() === selected, world.files.calls.slice(initialCalls)]).toEqual([false, true, true, []]);
     const metadata = expectFilesButtonLayer(world, "File details", "Close details");
     expect(JSON.stringify(metadata)).not.toMatch(/notes\.txt|Internal storage|Documents|Location|Message Alpha/u);
+  } finally {
+    await closeAll();
+  }
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+// spec/app/files/index.md, "The owner opens the share sheet for a selection of one to a hundred files and no folder while none is open, shares from it, and Android says whether it could open it"
+it.each(["Launcher", "standalone Files"] as const)('Closes Share and keeps the selected file in %s (spec/app/files/index.md, "Story: Change my files")', async (surface) => {
+  const operationId = "close-files-share";
+  const close = { type: "screen_press", label: "Close share" } as const;
+  try {
+    const launcher = surface === "Launcher" ? await openLauncherFiles(operationId, close) : undefined;
+    const world: FilesScene = launcher?.world ?? { ...scene(), phone: true, image: true };
+    if (!launcher) {
+      await page.viewport(390, 844);
+      await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } });
+    }
+    const { listed, notes } = await openDocumentsNotes(true);
+    const listing = listed.element();
+    const selected = notes.element();
+    const providerCalls = world.files.calls.length;
+    const shareButton = page.getByRole("toolbar", { name: "Selection actions", exact: true }).getByRole("button", { name: "Share", exact: true });
+    await shareButton.click();
+    const sheet = page.getByRole("dialog", { name: "Share", exact: true });
+    await expect.element(sheet.getByRole("button", { name: "Share to an app", exact: true })).toBeEnabled();
+    const portal = sheet.element();
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    let oldId: string | undefined;
+    const privateDetails = /notes\.txt|Internal storage|Documents|Share to an app|Email|Copy|Message Alpha/u;
+    if (launcher) {
+      const { alpha, review } = launcher;
+      await askInFilesDock(sheet, world, review, "Press Close share", "Returning to your selection.");
+      await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId })]);
+      expect(JSON.stringify(expectFilesButtonLayer(world, "Share", "Close share"))).not.toMatch(privateDetails);
+    } else {
+      const offer = bridge?.read()?.offer;
+      expect(offer).toMatchObject({ layer: "files-share", controls: [
+        { role: "button", label: "Close share", id: expect.any(String) },
+      ] });
+      expect(JSON.stringify(offer)).not.toMatch(privateDetails);
+      oldId = offer?.controls[0]?.id;
+      const result = bridge?.perform(oldId ?? "");
+      await expect.poll(() => result === "pending" ? bridge?.status(oldId ?? "") : result).toBe("applied");
+    }
+    await expect.element(sheet).not.toBeInTheDocument();
+    await expect.element(notes).toHaveAttribute("aria-pressed", "true");
+    expect([portal.isConnected, listed.element() === listing, notes.element() === selected, world.files.calls.slice(providerCalls)])
+      .toEqual([false, true, true, []]);
+    if (oldId !== undefined) {
+      await shareButton.click();
+      await expect.element(sheet).toBeVisible();
+      expect(bridge?.perform(oldId)).toBe("refused");
+      await sheet.getByRole("button", { name: "Close share", exact: true }).click();
+      await expect.element(sheet).not.toBeInTheDocument();
+    }
   } finally {
     await closeAll();
   }
@@ -426,34 +604,50 @@ it('Fill a folder draft and review Create from its dialog (spec/app/files/index.
   }
 });
 
-it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arrange the pages")', async () => {
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (spec/app/files/scan.md, "Story: Arrange the pages")', async (surface) => {
   await page.viewport(412, 915);
-  const { alpha } = await open(scene(), only("home", "view:Files"));
-  await coverLifted(alpha);
+  const forward = "Move page 1 later";
+  const reverse = "Move page 2 earlier";
+  const launcher = surface === "Launcher" ? await openLauncherFiles("decline-moving-scan-page", { type: "screen_press", label: forward }) : undefined;
+  const world = launcher?.world ?? { ...scene(), phone: true, image: true };
+  const alpha = launcher?.alpha ?? (await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })).alpha;
+  await page.viewport(412, 915);
   try {
-    await page.getByRole("button", { name: "Files", exact: true }).click();
     const tools = page.getByRole("button", { name: "Files tools", exact: true });
     await expect.element(tools).toBeVisible();
-    document.documentElement.style.setProperty("--alpha-native-inset-top", "58px");
-    const main = document.querySelector("main");
-    const header = document.querySelector("section[aria-label=Files] header");
-    if (!main || !header) throw new Error("Files header did not mount");
-    await expect.poll(() => Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
-    main.setAttribute("data-alpha-launcher", "");
-    try {
-      expect(Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
-    } finally {
-      main.removeAttribute("data-alpha-launcher");
+    if (launcher) {
+      document.documentElement.style.setProperty("--alpha-native-inset-top", "58px");
+      const main = document.querySelector("main");
+      const header = document.querySelector("section[aria-label=Files] header");
+      if (!main || !header) throw new Error("Files header did not mount");
+      await expect.poll(() => Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
+      const asLauncher = main.hasAttribute("data-alpha-launcher");
+      main.toggleAttribute("data-alpha-launcher", !asLauncher);
+      try {
+        expect(Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
+      } finally {
+        main.toggleAttribute("data-alpha-launcher", asLauncher);
+      }
+      document.documentElement.style.removeProperty("--alpha-native-inset-top");
     }
-    document.documentElement.style.removeProperty("--alpha-native-inset-top");
-    const trigger = tools.element();
-    if (!(trigger instanceof HTMLButtonElement)) throw new Error("Files tools is not a button");
-    trigger.focus();
-    await userEvent.keyboard("{ArrowDown}");
-    const menu = page.getByRole("dialog", { name: "Files tools", exact: true });
-    await menu.getByRole("menuitem", { name: "Scan document", exact: true }).click();
+    const openScanner = async () => {
+      if (!launcher) {
+        await tools.click({ timeout: 4_000 });
+        await page.getByRole("menuitem", { name: "Scan document", exact: true }).click({ timeout: 4_000 });
+        return;
+      }
+      const button = tools.element();
+      if (!(button instanceof HTMLButtonElement)) throw new Error("Files tools is not a button");
+      button.focus();
+      await userEvent.keyboard("{ArrowDown}");
+      const menu = page.getByRole("dialog", { name: "Files tools", exact: true });
+      await menu.getByRole("menuitem", { name: "Scan document", exact: true }).click({ timeout: 4_000 });
+    };
+    await openScanner();
     const scanner = page.getByRole("dialog", { name: "Scan document", exact: true });
     await expect.element(scanner).toBeVisible();
+    const mounted = scanner.element();
     const image = (number: number) => scanner.getByRole("img", { name: `Document page ${number}`, exact: true });
     const input = document.querySelector<HTMLInputElement>('input[aria-label="Add page"]');
     if (!input) throw new Error("The scanner has no image picker");
@@ -466,9 +660,85 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
     const second = image(2).element().getAttribute("src");
     if (!first || !second || first === second) throw new Error("The scanner did not open two distinct pages");
     await later(alpha, 10_000);
-    await scanner.getByRole("button", { name: "Move page 1 later", exact: true }).click();
+    const stored = async () => {
+      const draft = await Effect.runPromise(readDraft());
+      return draft === undefined || draft === "damaged" ? undefined : { order: draft.pages.map(({ width }) => width), revision: draft.revision };
+    };
+    await expect.poll(stored).toMatchObject({ order: [40, 60] });
+    const before = await stored();
+    if (!before) throw new Error("The original order was not stored");
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const moveOffer = (label: string) => bridge?.read()?.offer?.controls.find((control) => control.label === label);
+    const dock = scanner.getByRole("region", { name: "Ask Alpha", exact: true });
+    const approve = dock.getByRole("button", { name: "Approve", exact: true });
+    const ask = async (label: string, operation: string) => {
+      const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
+      world.telephony.textReview = review;
+      const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+      if (open.query() !== null) await open.click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      world.ask.metadata = [];
+      world.ask.nextReplyChunks = ["Review this move."];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await expect.element(approve).toBeVisible();
+      const context = world.ask.metadata?.at(-1);
+      expect(context).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
+        expect.objectContaining({ label, consequence: "destructive" }),
+      ]) } });
+      expect(JSON.stringify(context)).not.toMatch(/scan-(40|60)|blob:|Document page|Message Alpha/u);
+      return review;
+    };
+    let stale: string | undefined;
+    if (launcher) {
+      await ask(forward, "decline-moving-scan-page");
+      await dock.getByRole("button", { name: "Decline", exact: true }).click();
+      await expect.element(approve).not.toBeInTheDocument();
+      await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+      await minimizeFilesChat(dock);
+    } else {
+      await expect.poll(() => moveOffer(forward)).toMatchObject({ id: expect.any(String), consequence: "destructive" });
+      const unreviewed = moveOffer(forward)?.id;
+      if (unreviewed === undefined || bridge === undefined) throw new Error("Files did not offer the reviewed move");
+      expect(bridge.perform(unreviewed)).toBe("refused");
+      stale = moveOffer(forward)?.id;
+      if (stale === undefined) throw new Error("Files did not keep the offered move");
+    }
+    expect(await stored()).toEqual(before);
+    await scanner.getByRole("button", { name: forward, exact: true }).click();
     await expect.element(image(1)).toHaveAttribute("src", second);
     await expect.element(image(2)).toHaveAttribute("src", first);
+    await expect.poll(stored).toEqual({ order: [60, 40], revision: before.revision + 1 });
+    const operation = "restore-scan-page-order";
+    if (launcher) {
+      const review = await ask(reverse, operation);
+      await approve.click();
+      await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
+      await minimizeFilesChat(dock);
+    } else if (bridge && stale !== undefined) {
+      expect(bridge.perform(stale, undefined, true)).toBe("refused");
+      await expect.poll(() => moveOffer(reverse)).toMatchObject({ id: expect.any(String), consequence: "destructive" });
+      const reviewed = moveOffer(reverse)?.id;
+      if (reviewed === undefined) throw new Error("Files did not offer the inverse move");
+      const result = bridge.perform(reviewed, undefined, true);
+      await expect.poll(() => result === "pending" ? bridge.status(reviewed) : result).toBe("applied");
+      expect(bridge.perform(reviewed, undefined, true)).toBe("refused");
+    }
+    await expect.element(image(1)).toHaveAttribute("src", first);
+    await expect.element(image(2)).toHaveAttribute("src", second);
+    expect(scanner.element()).toBe(mounted);
+    await expect.poll(stored).toEqual({ order: [40, 60], revision: before.revision + 2 });
+    const previousVisit = moveOffer(forward)?.id;
+    await scanner.getByRole("button", { name: "Close document", exact: true }).click();
+    await expect.element(scanner).not.toBeInTheDocument();
+    await openScanner();
+    await scanner.getByRole("button", { name: "Resume draft", exact: true }).click();
+    const imageWidths = () => [1, 2].map((at) => {
+      const page = image(at).query();
+      return page instanceof HTMLImageElement ? page.naturalWidth : 0;
+    });
+    await expect.poll(imageWidths).toEqual([40, 60]);
+    if (bridge && previousVisit !== undefined) expect(bridge.perform(previousVisit, undefined, true)).toBe("refused");
   } finally {
     document.documentElement.style.removeProperty("--alpha-native-inset-top");
     await closeAll();
@@ -478,20 +748,136 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
       removed.onerror = () => reject(new Error("Could not remove the test scan draft", { cause: removed.error }));
     });
   }
-});
+}, 45_000);
 
-// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a searchable PDF review in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/scan.md, "Story: Leave the scan and come back"
+it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] as const)('Scan and close from Files tools in %s (spec/app/files/scan.md, "Story: Leave the scan and come back")', async (surface) => {
+  await page.viewport(390, 844);
+  const standalone = surface !== "Launcher";
+  const withSavedDraft = surface === "standalone Files with a saved draft";
+  const prior = await Effect.runPromise(readDraft());
+  if (prior === "damaged") throw new Error("The scanner fixture cannot read its initial draft");
+  if (prior?.pages.length) expect((await changeDraft(prior.revision, undefined)).landed).toBe(true);
+  const empty = await Effect.runPromise(readDraft());
+  if (empty === "damaged") throw new Error("The scanner fixture cannot start empty");
+  if (withSavedDraft) {
+    const save = await changeDraft(empty?.revision ?? 0, [{ blob: await scannedPage(60), width: 60, height: 50,
+      page: { image: 1, camera: false, text: 0, blank: false, edits: 0, links: 0 } }]);
+    expect(save.landed).toBe(true);
+  }
+  const draftBefore = await Effect.runPromise(readDraft());
+  const world = { ...scene(), phone: true, image: true };
+  if (!standalone) holdHomeRole(world);
+  world.camera.permission = "denied";
+  const start = textReview(world.notes.owner, "open-files-scanner", { type: "screen_press", label: "Scan document" });
+  const close = textReview(world.notes.owner, "close-files-scanner", { type: "screen_press", label: "Close document" });
+  world.telephony.textReview = start;
+  const { alpha } = standalone
+    ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
+    : await open(world, only("home", "assistant", "notice", "view:Files"));
+  try {
+    if (!standalone) {
+      await coverLifted(alpha);
+      await setAskFirst(alpha, false);
+      await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" })));
+    }
+    const tools = page.getByRole("button", { name: "Files tools", exact: true });
+    await expect.element(tools).toBeVisible();
+    const originalTools = tools.element();
+    const storage = [...world.files.stored];
+    const since = world.files.calls.length;
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const offer = () => bridge?.read()?.offer;
+    const press = async (label: string) => {
+      const id = offer()?.controls.find((control) => control.label === label)?.id ?? "";
+      expect(id).not.toBe("");
+      const result = bridge?.perform(id);
+      await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
+      return id;
+    };
+    const metadata: unknown[] = [];
+    const ask = async (scope: ReturnType<typeof page.getByRole>, proposal: typeof start, label: string) => {
+      world.telephony.textReview = proposal;
+      const dock = scope.getByRole("region", { name: "Ask Alpha", exact: true });
+      await expect.element(dock).toBeVisible();
+      const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+      if (open.query() !== null) await open.click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      metadata.length = 0;
+      world.ask.metadata = metadata;
+      world.ask.nextReplyChunks = ["Ready."];
+      world.ask.nextActions = () => bindDirect(world, proposal);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    if (standalone) {
+      await press("Files tools");
+      await expect.element(page.getByRole("menuitem", { name: "Scan document", exact: true })).toBeVisible();
+      await expect.poll(offer).toMatchObject({ layer: "files-options", controls: expect.arrayContaining([
+        expect.objectContaining({ label: "Scan document", role: "button" }),
+      ]) });
+      await press("Scan document");
+    } else {
+      await tools.click();
+      await ask(page.getByRole("dialog", { name: "Files tools", exact: true }), start, "Scan document");
+      await deviceReceipts(alpha, start).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-files-scanner" })]);
+      expect(metadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Files tools", controls: expect.arrayContaining([
+        expect.objectContaining({ label: "Scan document", role: "button" }),
+      ]) } });
+    }
+    const scanner = page.getByRole("dialog", { name: "Scan document", exact: true });
+    await expect.element(scanner).toBeVisible();
+    await expect.element(scanner.getByText("No pages", { exact: true })).toBeVisible();
+    await until(alpha, filesArea.runtime(alpha), Scan, (state) => state.keeping.loading.status === "Loaded");
+    if (withSavedDraft) await expect.element(scanner.getByRole("button", { name: "Resume draft", exact: true })).toBeVisible();
+    let pastClose: string | undefined;
+    if (standalone) {
+      expect(offer()).toMatchObject({ layer: "files-scan-document", controls: [
+        { label: "Close document", role: "button", id: expect.any(String) },
+      ] });
+      pastClose = await press("Close document");
+    } else {
+      await ask(scanner, close, "Close document");
+      await deviceReceipts(alpha, close).toEqual([expect.objectContaining({ outcome: "applied", operationId: "close-files-scanner" })]);
+      expect(metadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: [
+        expect.objectContaining({ label: "Close document", role: "button" }),
+      ] } });
+      expect(JSON.stringify(metadata.at(-1))).not.toMatch(/No pages|Capture page|Add image|Save PDF|Message Alpha/u);
+    }
+    await expect.element(scanner).not.toBeInTheDocument();
+    await expect.element(tools).toBeVisible();
+    expect(tools.element()).toBe(originalTools);
+    if (pastClose !== undefined) {
+      await tools.click();
+      await page.getByRole("menuitem", { name: "Scan document", exact: true }).click();
+      await expect.element(scanner).toBeVisible();
+      expect(bridge?.perform(pastClose)).toBe("refused");
+      await scanner.getByRole("button", { name: "Close document", exact: true }).click();
+    }
+    expect(await Effect.runPromise(readDraft())).toEqual(draftBefore);
+    expect([world.files.stored, world.camera.photos, world.camera.preview]).toEqual([storage, [], undefined]);
+    expect(world.files.calls.slice(since)).not.toEqual(expect.arrayContaining([expect.stringMatching(/picker|write|capture|openExternal/i)]));
+  } finally {
+    await closeAll();
+    const held = await Effect.runPromise(readDraft());
+    if (held !== "damaged" && (withSavedDraft || prior?.pages.length)) {
+      await changeDraft(held?.revision ?? 0, prior?.pages.length ? prior.pages : undefined);
+    }
+  }
+}, 75_000);
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/correction.md, "Story: Correct a page's edges"; spec/app/files/scanText.md, "Story: Use the text on my pages"; spec/app/files/scan.md, "Story: Read and correct the text on a page"
+it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %s (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async (surface) => {
   await page.viewport(390, 844);
   const standalone = surface === "standalone Files";
-  const retained = "Private recognized scan text";
+  const privateLink = "https://scan-review.invalid/private-doc";
+  const retained = `Private recognized scan text ${privateLink}`;
   const changed = "Private pending scan line";
   const correction = standalone ? "Updated\tline" : "Updated line";
   const prior = await Effect.runPromise(readDraft());
   if (prior === "damaged") throw new Error("The scanner fixture cannot read its initial draft");
   const saved = await changeDraft(prior?.revision ?? 0, [{ blob: await scannedPage(60), width: 60, height: 50,
-    page: { image: 1, camera: false, text: 1, blank: false, edits: 0, links: 0 },
-    words: { text: retained, links: [], lines: [{ text: retained, x: 0.1, y: 0.1, width: 0.8, height: 0.15 }] },
+    page: { image: 1, camera: false, text: 1, blank: false, edits: 0, links: 1 },
+    words: { text: retained, links: [privateLink], lines: [{ text: retained, x: 0.1, y: 0.1, width: 0.8, height: 0.15 }] },
   }]);
   expect(saved.landed).toBe(true);
   const world = { ...scene(), phone: true, image: true };
@@ -500,6 +886,13 @@ it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a s
   const review = textReview(world.notes.owner, "cancel-searchable-pdf", { type: "screen_press", label: "Cancel searchable PDF" });
   const start = textReview(world.notes.owner, "open-searchable-pdf", { type: "screen_press", label: "Searchable PDF" });
   const edit = textReview(world.notes.owner, "fill-searchable-pdf-line", { type: "screen_fill", label: "Page 1 line 1", value: correction });
+  const openEdges = textReview(world.notes.owner, "correct-scanned-page", { type: "screen_press", label: "Correct page 1" });
+  const rotateEdge = textReview(world.notes.owner, "rotate-scanned-page", { type: "screen_press", label: "Rotate 0°" });
+  const retryEdges = textReview(world.notes.owner, "retry-page-correction", { type: "screen_press", label: "Try again" });
+  const cancelEdges = textReview(world.notes.owner, "cancel-page-correction", { type: "screen_press", label: "Cancel correction" });
+  const openLinks = textReview(world.notes.owner, "open-scanned-links", { type: "screen_press", label: "Review links on page 1" });
+  const closeLinks = textReview(world.notes.owner, "close-scanned-links", { type: "screen_press", label: "Close links" });
+  const recognizePage = textReview(world.notes.owner, "read-exact-scan-page", { type: "screen_press", label: "Read text on page 2" });
   world.telephony.textReview = start;
   const { alpha } = standalone
     ? await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } })
@@ -522,35 +915,148 @@ it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a s
     const draftBefore = await Effect.runPromise(readDraft());
     if (!draftBefore || draftBefore === "damaged") throw new Error("Resume did not keep the scan draft");
     const keptPage = scanner.getByRole("img", { name: "Document page 1", exact: true }).element();
+    const imageSource = keptPage.getAttribute("src");
+    if (imageSource === null) throw new Error("The retained document page has no image source");
     const storageBefore = [...world.files.stored];
     const openReview = () => scanner.getByRole("button", { name: "Searchable PDF", exact: true }).click();
     await expect.element(scanner.getByRole("button", { name: "Searchable PDF", exact: true })).toBeEnabled();
     const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
-    const ask = async (scope: typeof scanner, words: string, proposed: typeof review) => {
+    const ask = async (scope: typeof scanner, words: string, proposed: typeof review, reveal?: () => void) => {
       world.telephony.textReview = proposed;
       const dock = scope.getByRole("region", { name: "Ask Alpha", exact: true });
       await expect.element(dock).toBeVisible();
       const open = dock.getByRole("button", { name: "Open conversation" });
       if (open.query() !== null) await open.click();
+      reveal?.();
       await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(words);
       world.ask.metadata = [];
       world.ask.nextReplyChunks = ["Working on the scan."];
       world.ask.nextActions = () => bindDirect(world, proposed);
       await dock.getByRole("button", { name: "Send", exact: true }).click();
     };
+    const crop = scanner.getByRole("button", { name: "Correct page 1", exact: true });
+    const edges = page.getByRole("dialog", { name: "Correct page edges", exact: true });
+    const showCrop = () => crop.element().scrollIntoView({ block: "nearest" });
+    const nativeOffer = () => bridge?.read()?.offer;
+    const nativePress = async (label: string) => {
+      const id = nativeOffer()?.controls.find((control) => control.label === label)?.id ?? "";
+      expect(id).not.toBe("");
+      const result = bridge?.perform(id);
+      await expect.poll(() => result === "pending" ? bridge?.status(id) : result).toBe("applied");
+    };
+    await expect.element(crop).toBeVisible();
     if (standalone) {
-      const opened = bridge?.read()?.offer;
-      expect(opened).toMatchObject({ layer: "files-scan-document",
-        controls: [{ role: "button", label: "Searchable PDF", id: expect.any(String) as unknown }] });
-      const id = opened?.controls[0]?.id ?? "";
-      const receipt = bridge?.perform(id);
-      await expect.poll(() => receipt === "pending" ? bridge?.status(id) : receipt).toBe("applied");
+      showCrop();
+      await nativePress("Correct page 1");
+    } else {
+      await ask(scanner, "Press Correct page 1", openEdges, showCrop);
+      await deviceReceipts(alpha, openEdges).toEqual([expect.objectContaining({ outcome: "applied", operationId: "correct-scanned-page" })]);
+      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
+        expect.objectContaining({ label: "Correct page 1", role: "button" }),
+      ]) } });
+      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Document page|Private|Retake|Replace|Remove page/u);
+    }
+    await expect.element(edges).toBeVisible();
+    const cropPreview = edges.getByRole("img", { name: "Page to correct", exact: true });
+    await expect.element(cropPreview).toHaveAttribute("src", imageSource);
+    if (standalone) {
+      const initial = nativeOffer();
+      expect(initial).toMatchObject({ layer: "files-scan-correction", controls: [
+        { role: "button", label: "Rotate 0°", id: expect.any(String) },
+        { role: "button", label: "Cancel correction", id: expect.any(String) },
+      ] });
+      await edges.getByRole("button", { name: "Rotate 0°", exact: true }).click();
+      await expect.element(edges.getByRole("button", { name: "Rotate 90°", exact: true })).toBeVisible();
+      expect(bridge?.perform(initial?.controls[1]?.id ?? "")).toBe("refused");
+      await nativePress("Rotate 90°");
+      await expect.poll(() => cropPreview.element().parentElement?.style.transform).toBe("rotate(180deg)");
+    } else {
+      await ask(edges, "Press Rotate 0°", rotateEdge);
+      await deviceReceipts(alpha, rotateEdge).toEqual([expect.objectContaining({ outcome: "applied", operationId: "rotate-scanned-page" })]);
+      await expect.poll(() => cropPreview.element().parentElement?.style.transform).toBe("rotate(90deg)");
+    }
+    const adjust = edges.getByRole("button", { name: "Apply", exact: true });
+    await expect.element(adjust).toBeEnabled();
+    const corner = edges.getByRole("button", { name: "Top left corner", exact: true }).element();
+    const opposite = edges.getByRole("button", { name: "Bottom right corner", exact: true }).element().getBoundingClientRect();
+    const at = { bubbles: true, pointerId: 9, clientX: opposite.left + opposite.width / 2, clientY: opposite.top + opposite.height / 2 };
+    corner.dispatchEvent(new PointerEvent("pointerdown", at));
+    await expect.element(adjust).toBeDisabled();
+    corner.dispatchEvent(new PointerEvent("pointerup", at));
+    const invalid = edges.getByText("Invalid crop area", { exact: true });
+    await expect.element(invalid).toBeVisible();
+    const keptEdges = edges.element();
+    const next = Number(keptEdges.getAttribute("data-alpha-scan-outline")) + 1;
+    if (standalone) {
+      const previous = nativeOffer()?.controls.find(({ label }) => label === "Try again")?.id;
+      await nativePress("Try again");
+      expect(bridge?.perform(previous ?? "")).toBe("refused");
+    } else {
+      await ask(edges, "Press Try again", retryEdges);
+      await deviceReceipts(alpha, retryEdges).toEqual([expect.objectContaining({ outcome: "applied", operationId: "retry-page-correction" })]);
+    }
+    expect(edges.element()).toBe(keptEdges);
+    await expect.element(edges).toHaveAttribute("data-alpha-scan-outline", String(next));
+    await expect.element(invalid).toBeVisible();
+    if (standalone) {
+      await nativePress("Cancel correction");
+    } else {
+      await ask(edges, "Press Cancel correction", cancelEdges);
+      await deviceReceipts(alpha, cancelEdges).toEqual([expect.objectContaining({ outcome: "applied", operationId: "cancel-page-correction" })]);
+      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Correct page edges", controls: [
+        expect.objectContaining({ label: "Rotate 90°", role: "button" }),
+        expect.objectContaining({ label: "Try again", role: "button" }),
+        expect.objectContaining({ label: "Cancel correction", role: "button" }),
+      ] } });
+      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Page to correct|corner|Apply|blob:|Invalid crop area/u);
+    }
+    await expect.element(edges).not.toBeInTheDocument();
+    expect(scanner.element()).toBe(keptScanner);
+    expect(scanner.getByRole("img", { name: "Document page 1", exact: true }).element()).toBe(keptPage);
+    expect(await Effect.runPromise(readDraft())).toEqual(draftBefore);
+    const links = page.getByRole("dialog", { name: "Scanned links", exact: true });
+    const reviewLinks = scanner.getByRole("button", { name: "Review links on page 1", exact: true });
+    const showLinks = () => reviewLinks.element().scrollIntoView({ block: "nearest" });
+    if (standalone) {
+      showLinks();
+      await nativePress("Review links on page 1");
+    } else {
+      await ask(scanner, "Press Review links on page 1", openLinks, showLinks);
+      await deviceReceipts(alpha, openLinks).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-scanned-links" })]);
+    }
+    await expect.element(links.getByRole("button", { name: privateLink, exact: true })).toBeVisible();
+    if (standalone) {
+      const observed = nativeOffer();
+      expect(observed).toMatchObject({ layer: "files-scan-links", controls: [{ role: "button", label: "Close links", id: expect.any(String) }] });
+      expect(JSON.stringify(observed)).not.toContain(privateLink);
+      const previous = observed?.controls[0]?.id;
+      await nativePress("Close links");
+      await reviewLinks.click();
+      await expect.element(links).toBeVisible();
+      expect(bridge?.perform(previous ?? "")).toBe("refused");
+      await nativePress("Close links");
+    } else {
+      await ask(links, "Press Close links", closeLinks);
+      await deviceReceipts(alpha, closeLinks).toEqual([expect.objectContaining({ outcome: "applied", operationId: "close-scanned-links" })]);
+      const metadata = world.ask.metadata?.at(-1);
+      expect(metadata).toMatchObject({ screen: { view: "files", layer: "Scanned links", controls: [
+        expect.objectContaining({ role: "button", label: "Close links" }),
+      ] } });
+      expect(JSON.stringify(metadata)).not.toContain(privateLink);
+    }
+    await expect.element(links).not.toBeInTheDocument();
+    expect(scanner.element()).toBe(keptScanner);
+    expect(scanner.getByRole("img", { name: "Document page 1", exact: true }).element()).toBe(keptPage);
+    if (standalone) {
+      showCrop();
+      expect(nativeOffer()?.controls.map(({ label }) => label).filter((label) => label !== "Review links on page 1")).toEqual(["Correct page 1", "Searchable PDF"]);
+      await nativePress("Searchable PDF");
     } else {
       await ask(scanner, "Press Searchable PDF", start);
       await deviceReceipts(alpha, start).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-searchable-pdf" })]);
-      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: [
+      expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
         expect.objectContaining({ label: "Searchable PDF", role: "button" }),
-      ] } });
+      ]) } });
       expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private|Save PDF|Resume draft|Document page/u);
     }
     const dialog = page.getByRole("dialog", { name: "Review text", exact: true });
@@ -582,7 +1088,8 @@ it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a s
       expect(id).not.toBe("");
       const started = bridge?.perform(id);
       await expect.poll(() => started === "pending" ? bridge?.status(id) : started).toBe("applied");
-      expect(offer()?.controls.map(({ label }) => label)).toEqual(["Searchable PDF"]);
+      showCrop();
+      expect(offer()?.controls.map(({ label }) => label).filter((label) => label !== "Review links on page 1")).toEqual(["Correct page 1", "Searchable PDF"]);
     } else {
       await ask(dialog, "Fill Page 1 line 1 with Updated line", edit);
       await deviceReceipts(alpha, edit).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-searchable-pdf-line" })]);
@@ -611,6 +1118,33 @@ it.each(["Launcher", "standalone Files"] as const)('Opens, edits and cancels a s
     await dialog.getByRole("button", { name: "Cancel searchable PDF", exact: true }).click();
     await expect.element(dialog).not.toBeInTheDocument();
     expect(await Effect.runPromise(readDraft())).toMatchObject({ revision: draftBefore.revision, pages: [{ words: { text: retained } }] });
+    const input = scanner.getByLabelText("Add page", { exact: true }).element();
+    if (!(input instanceof HTMLInputElement)) throw new Error("The scanner has no page picker input");
+    chooseFile(input, new File([await scannedPage(75)], "additional-scan.png", { type: "image/png" }));
+    const otherPage = scanner.getByRole("img", { name: "Document page 2", exact: true });
+    await expect.element(otherPage).toBeVisible();
+    const otherRow = otherPage.element().closest("li");
+    expect(otherRow?.getAttribute("data-alpha-scan-reading")).toBeNull();
+    const read = "Read text on page 2";
+    const readButton = scanner.getByRole("button", { name: read, exact: true });
+    const showRead = () => readButton.element().scrollIntoView({ block: "nearest" });
+    if (standalone) {
+      showRead();
+      const previous = nativeOffer()?.controls.find(({ label }) => label === read)?.id;
+      await nativePress(read);
+      expect(bridge?.perform(previous ?? "")).toBe("refused");
+    } else {
+      await ask(scanner, `Press ${read}`, recognizePage, showRead);
+      await deviceReceipts(alpha, recognizePage).toEqual([expect.objectContaining({ outcome: "applied", operationId: "read-exact-scan-page" })]);
+      const metadata = world.ask.metadata?.at(-1);
+      expect(metadata).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
+        expect.objectContaining({ role: "button", label: read }),
+      ]) } });
+      expect(JSON.stringify(metadata)).not.toMatch(/Document page|Private|blob:/u);
+    }
+    expect(otherPage.element().closest("li")).toBe(otherRow);
+    expect(otherRow?.getAttribute("data-alpha-scan-reading")).toMatch(/^[1-9][0-9]*$/u);
+    expect(keptPage.closest("li")?.hasAttribute("data-alpha-scan-reading")).toBe(false);
   } finally {
     await closeAll();
     const held = await Effect.runPromise(readDraft());

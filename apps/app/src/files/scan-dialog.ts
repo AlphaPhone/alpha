@@ -2,6 +2,34 @@
 import { cn } from "@repo/ui";
 import type { Scan } from "../../gen/app__files__scan.ts";
 
+export const scanDocumentLayer = "files-scan-document";
+export const scanCorrectionLayer = "files-scan-correction";
+
+export type ScanLibraryReturn = {
+  readonly ticket: number;
+  readonly library: HTMLElement;
+  readonly current: () => boolean;
+  readonly arrived: (anchor: Element) => boolean;
+};
+
+export type ScanCorrectionOrigin = {
+  readonly scanner: HTMLElement;
+  readonly image: number;
+  readonly revision: number;
+  readonly current: () => boolean;
+};
+
+export const photoScanTextLayer = "photos-scan-text";
+export const photoScanReturnLayer = "photos-scan-return";
+export const searchableReviewLayer = "files-scan-searchable-review";
+export const photosSearchableReviewLayer = "photos-scan-searchable-review";
+
+export type ScanPhotosReturn = {
+  readonly grid: HTMLDivElement;
+  readonly layer: string;
+  readonly current: () => boolean;
+};
+
 /** The captured scanner pages, independent of generated snapshot object identity. */
 export function scanPageVersions(pages: Scan["pages"]): string {
   return pages.map(({ image, camera, text, blank, edits, links }) => [image, camera, text, blank, edits, links].join(":")).join("/");

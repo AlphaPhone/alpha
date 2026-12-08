@@ -26,6 +26,8 @@ export interface FixturePicture {
 
 export interface PhotosScene {
   access: LibraryAccess;
+  onLibraryScope?: () => void;
+  beforeLibraryAccess?: () => Promise<void>;
   readonly rows: FixtureRow[];
   watching: boolean;
   changed(): void;
@@ -109,7 +111,10 @@ export type PhotoEdit = Pick<Parameters<PhotosPlugin["previewEdit"]>[0], "rotati
 
 function photoPermissions(scene: PhotosScene): PhotoPermissions {
   return {
-    libraryAccess: () => Promise.resolve(scene.access),
+    async libraryAccess() {
+      await scene.beforeLibraryAccess?.();
+      return scene.access;
+    },
     requestLibraryAccess() {
       scene.promptCount++;
       scene.access = scene.promptAnswer ?? { scope: "full", images: "full", videos: "full" };
@@ -316,6 +321,7 @@ export function alphaPhotos(scene: PhotosScene): Faked {
 export function alphaPhotoLibrary(scene: PhotosScene): Faked {
   type Used = Exclude<keyof DeviceLibraryPlugin, "addListener">;
   const scope = () => {
+    scene.onLibraryScope?.();
     const { scope: kind, images, videos } = scene.access;
     return { scope: kind, imageAccess: images, videoAccess: videos, images: images !== "denied", videos: videos !== "denied",
       canSelectMore: kind !== "full", canEditOthers: kind === "full", locked: scene.locked === true, version: "1" };

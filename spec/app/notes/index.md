@@ -145,6 +145,8 @@ Notes coming back in front of the owner reads them as well, at once, and
 again every half minute while it stays there: when the phone wakes on it,
 and when its own task comes back to the front over Home, the list shows a
 note the agent made or changed elsewhere meanwhile, without waiting.
+If the resident was starting and Notes could not identify its owner, the
+resident becoming ready retries the existing read on that same visible visit.
 
 ```quint
 pure def canRefresh(s: Notes): bool = isOwner(s.owner)

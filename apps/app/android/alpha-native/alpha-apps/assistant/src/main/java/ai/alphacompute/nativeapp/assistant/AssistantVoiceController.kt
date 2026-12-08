@@ -13,8 +13,21 @@ import java.util.Locale
 
 enum class VoiceCaptureMode {
     IDLE,
+    PREPARING,
     LISTENING_SPEECH_API,
     MANUAL_FALLBACK,
+    MANUAL_INPUT_ONLY,
+}
+
+internal class VoiceCaptureHistory {
+    private var captureAttempted = false
+
+    fun recordAttempt() {
+        captureAttempted = true
+    }
+
+    fun preflightRefusal() =
+        if (captureAttempted) VoiceCaptureMode.MANUAL_FALLBACK else VoiceCaptureMode.MANUAL_INPUT_ONLY
 }
 
 interface AssistantVoiceBridge {
@@ -36,7 +49,7 @@ class NoOpVoiceBridge : AssistantVoiceBridge {
         onPartial: (String) -> Unit,
         onFinal: (String) -> Unit,
         onEnded: () -> Unit,
-    ): VoiceCaptureMode = VoiceCaptureMode.MANUAL_FALLBACK
+    ): VoiceCaptureMode = VoiceCaptureMode.MANUAL_INPUT_ONLY
     override fun endCapture() = Unit
     override fun release() = Unit
 }
@@ -46,6 +59,10 @@ class NoOpVoiceBridge : AssistantVoiceBridge {
  * `RECORD_AUDIO` is ungranted or no recognition service is present on the emulator.
  */
 class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBridge {
+    private companion object {
+        val captureHistory = VoiceCaptureHistory()
+    }
+
     private val appContext = context.applicationContext
     private var recognizer: SpeechRecognizer? = null
 
@@ -66,11 +83,14 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
         onEnded: () -> Unit,
     ): VoiceCaptureMode {
         if (!hasMicPermission() || !isRecognizerAvailable()) {
-            return VoiceCaptureMode.MANUAL_FALLBACK
+            return captureHistory.preflightRefusal()
         }
+        endCapture()
+        if (recognizer != null) return VoiceCaptureMode.MANUAL_FALLBACK
+        captureHistory.recordAttempt()
         val active = runCatching {
-            endCapture()
             val instance = SpeechRecognizer.createSpeechRecognizer(appContext)
+            recognizer = instance
             instance.setRecognitionListener(
                 SpeechResultAdapter(
                     onPartial = onPartial,
@@ -84,7 +104,6 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
             }
             instance.startListening(intent)
-            recognizer = instance
             true
         }.getOrDefault(false)
 
@@ -93,12 +112,9 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
 
     override fun endCapture() {
         val current = recognizer ?: return
-        recognizer = null
-        runCatching {
-            current.stopListening()
-            current.cancel()
-            current.destroy()
-        }
+        runCatching { current.stopListening() }
+        runCatching { current.cancel() }
+        if (runCatching { current.destroy() }.isSuccess) recognizer = null
     }
 
     override fun release() {
