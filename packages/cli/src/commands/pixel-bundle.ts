@@ -61,9 +61,12 @@ function api(route: string, data?: Json, method = "POST") {
   return record(JSON.parse(github(["api", "repos/" + repo + "/" + route, ...(data ? ["-X", method, "--input", "-"] : [])],
     data ? Buffer.from(JSON.stringify(data)) : undefined).toString()));
 }
-function rows(route: string, query: string): Json[] {
-  const out = github(["api", "--paginate", "repos/" + repo + "/" + route, "--jq", query]).toString().trim();
+function githubRows(args: string[]): Json[] {
+  const out = github(args).toString().trim();
   return out ? out.split("\n").map(line => record(JSON.parse(line))) : [];
+}
+function rows(route: string, query: string): Json[] {
+  return githubRows(["api", "--paginate", "repos/" + repo + "/" + route, "--jq", query]);
 }
 function releaseFor(root: string, tag: string, target: string): Release | undefined {
   const discovered: unknown = JSON.parse(execFileSync("python3", [path.join(root, "scripts/ci/app_update_producer.py"),
@@ -443,10 +446,12 @@ function markLatestDownload(root: string) {
       }
     }
   }`;
-  const selection = `[.[].data.repository.releases.nodes[] | select(.isDraft == false and .isPrerelease == false)
-    | select(.tagName | test("^alpha-v[1-9][0-9]*$"))] | max_by(.tagName[7:] | tonumber)`;
-  const pages = github(["api", "graphql", "--paginate", "--slurp", "-f", "query=" + query]);
-  const item = record(JSON.parse(execFileSync("jq", ["-ec", selection], { input: pages, encoding: "utf8" })));
+  const selection = `.data.repository.releases.nodes[] | select(.isDraft == false and .isPrerelease == false)
+    | select(.tagName | test("^alpha-v[1-9][0-9]*$")) | . + {version: (.tagName[7:] | tonumber)}`;
+  const numbered = githubRows(["api", "graphql", "--paginate", "-f", "query=" + query, "--jq", selection])
+    .map(release => ({ release, version: number(release.version, "launcher version") }));
+  const item = numbered.sort((a, b) => b.version - a.version)[0]?.release;
+  if (!item) throw new Error("No public numbered release");
   const tag = string(item.tagName, /^alpha-v[1-9][0-9]*$/, "numbered release");
   const source = string(record(item.tagCommit).oid, commit, "launcher source");
   const release = releaseFor(root, tag, source);
