@@ -808,6 +808,12 @@ Delete digit** each returned **Done.** The digit appeared and cleared on
 the same keypad. The lab revoked the grant afterward. Call and call-log
 permissions stayed denied throughout.
 
+With the same Core and the native Phone APK built at `8ab806842c`, Ask
+Alpha opened the Compose **Keypad**, entered **2**, and pressed
+**Backspace**. The number readout showed the digit and then cleared in the
+same activity. Android's stock Dialer kept its role, and the native Phone
+APK's call permission stayed denied.
+
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an
 explicit offer and a handler that checks the current view. Google Play also
