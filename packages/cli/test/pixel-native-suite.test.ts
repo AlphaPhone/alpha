@@ -385,6 +385,13 @@ describe("pixel-native-suite", () => {
     );
     expect(launcherOverlayConfig).toContain('<bool name="config_alpha_qsb_ask_bar">false</bool>');
 
+    const launcherHotseatDimens = readFileSync(
+      path.join(repoRoot, "apps/app/aosp/launcher3/overlay/res/values/alpha_hotseat_dimens.xml"),
+      "utf8",
+    );
+    expect(launcherHotseatDimens).toContain('<item name="hotseat_qsb_space_default" type="dimen" format="float">24</item>');
+    expect(launcherHotseatDimens).not.toMatch(/hotseat_qsb_space_default[^>]*>[^<]*dp</);
+
     const frameworkConfig = readFileSync(
       path.join(repoRoot, "apps/app/aosp/branding/overlay/frameworks/base/core/res/res/values/config.xml"),
       "utf8",
