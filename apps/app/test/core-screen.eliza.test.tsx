@@ -261,20 +261,30 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     await onScreen(() => expect(replies.find(({ id }) => id === "unknown-launcher-layer")).toMatchObject({ kind: "unavailable" }), 60_000);
     expect(appDrawer).toBe(false);
 
+    const nativeReceipt = async (id: string) => {
+      const terminal = () => replies.find((reply) => reply.id === id && reply.kind !== "preview");
+      await onScreen(() => expect(terminal() ?? (card?.id === id ? card : undefined)).toBeDefined(), 60_000);
+      if (card?.id === id) {
+        approve?.({ approved: true });
+        await onScreen(() => expect(terminal()).toBeDefined(), 60_000);
+      }
+      expect(terminal()).toEqual({ id, kind: "finished", text: "Done." });
+    };
+
     launcherLayer = "launcher-home-menu";
     await prompt("launcher-apps", "Press Apps list", { type: "screen_press", label: "Apps list" });
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "launcher-apps" && kind === "finished")?.text).toBe("Done."), 60_000);
+    await nativeReceipt("launcher-apps");
     expect(appDrawer).toBe(true);
     await prompt("launcher-search", "Fill Search apps with Alpha Fixture", { type: "screen_fill", label: "Search apps", value: "Alpha Fixture" });
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "launcher-search" && kind === "finished")?.text).toBe("Done."), 60_000);
+    await nativeReceipt("launcher-search");
     expect(launcherSearch).toBe("Alpha Fixture");
 
     view = "phone-use-hud";
     await prompt("hud-digest", "Press Digest", { type: "screen_press", label: "Digest" });
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "hud-digest" && kind === "finished")?.text).toBe("Done."), 60_000);
+    await nativeReceipt("hud-digest");
     expect(digestOpen).toBe(true);
     await prompt("hud-phone", "Press Phone Use", { type: "screen_press", label: "Phone Use" });
-    await onScreen(() => expect(replies.find(({ id, kind }) => id === "hud-phone" && kind === "finished")?.text).toBe("Done."), 60_000);
+    await nativeReceipt("hud-phone");
     expect(digestOpen).toBe(false);
   } finally {
     unplug();
