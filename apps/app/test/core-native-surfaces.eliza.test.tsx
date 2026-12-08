@@ -16,6 +16,7 @@ it('Works the native Launcher, Phone Use HUD, Camera and Notes controls (spec/ap
     { view: "camera", layer: "camera-mode", operation: { type: "screen_press", label: "Switch to front camera" } },
     { view: "notes", layer: "notes-editor", operation: { type: "screen_press", label: "More options" } },
     { view: "notes", layer: "notes-editor-options", operation: { type: "screen_press", label: "Close note options" } },
+    { view: "notes", layer: "notes-editor-analysis", operation: { type: "screen_press", label: "Close note analysis" } },
   ] as const;
   let index = 0;
   let lease: string = crypto.randomUUID();

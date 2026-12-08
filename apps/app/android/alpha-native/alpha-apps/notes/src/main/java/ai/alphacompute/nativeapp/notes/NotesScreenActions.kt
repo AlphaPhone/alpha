@@ -13,6 +13,7 @@ internal sealed interface NotesScreenControl {
     data object BACK : Fixed("Back")
     data object MORE_OPTIONS : Fixed("More options")
     data object CLOSE_OPTIONS : Fixed("Close note options")
+    data object CLOSE_ANALYSIS : Fixed("Close note analysis")
     data object TITLE : Fixed("Title")
     data object BODY : Fixed("Note")
     data object PIN : NotesScreenControl
@@ -23,9 +24,17 @@ internal sealed interface NotesScreenControl {
     data class ChecklistToggle(val itemId: String, val checked: Boolean) : NotesScreenControl
 }
 
-internal sealed interface NotesScreenCover {
-    class Options(val noteId: String) : NotesScreenCover
-    class Analysis : NotesScreenCover
+internal sealed class NotesScreenCover(val visit: NotesEditorVisit, val close: NotesScreenControl.Fixed) {
+    abstract fun shows(editor: NotesEditor): Boolean
+
+    class Options(visit: NotesEditorVisit) : NotesScreenCover(visit, NotesScreenControl.CLOSE_OPTIONS) {
+        override fun shows(editor: NotesEditor) = editor.menuOpen && editor.analysis == NotesAnalysis.Idle
+    }
+
+    class Analysis(visit: NotesEditorVisit, private val ready: NotesAnalysis.Ready) :
+        NotesScreenCover(visit, NotesScreenControl.CLOSE_ANALYSIS) {
+        override fun shows(editor: NotesEditor) = !editor.menuOpen && editor.readyAnalysis === ready
+    }
 }
 
 class NotesScreenFrame internal constructor(
@@ -48,16 +57,15 @@ internal class NotesScreenFrames(
     fun capture(
         state: NotesUiState?,
         editorControls: Set<NotesScreenControl>,
-        placedOptions: NotesScreenCover.Options? = null,
+        placedCover: NotesScreenCover? = null,
     ): NotesScreenFrame? {
+        val editor = state?.editor
         val visible = when {
             state == null -> null
-            state.editor?.menuOpen == true ->
-                setOf(NotesScreenControl.CLOSE_OPTIONS).takeIf {
-                    placedOptions != null && covers.singleOrNull() === placedOptions &&
-                        state.editingNoteId == placedOptions.noteId
-                }
+            editor != null && placedCover != null && covers.singleOrNull() === placedCover &&
+                editor.visit === placedCover.visit && placedCover.shows(editor) -> setOf(placedCover.close)
             covers.isNotEmpty() -> null
+            editor?.menuOpen == true || (editor != null && editor.analysis != NotesAnalysis.Idle) -> null
             else -> editorControls
         }
         if (state == null || visible == null) {
@@ -87,6 +95,17 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
     val visible = frame.visible
     if (state.editor != null) {
         val note = state.editingNote ?: return null
+        val ready = state.editor.readyAnalysis
+        if (ready != null && NotesScreenControl.CLOSE_ANALYSIS in visible) {
+            return ScreenSurface("notes", "notes-editor-analysis", listOf(
+                ScreenControl.Button(NotesScreenControl.CLOSE_ANALYSIS.label) {
+                    if (!dismissAlphaAnalysis(ready)) return@Button false
+                    val updated = uiState.value
+                    if (updated.editor?.visit !== state.editor.visit) false
+                    else if (frame.confirmsControl(updated, NotesScreenControl.MORE_OPTIONS)) true else null
+                },
+            ))
+        }
         if (state.editor.analysis != NotesAnalysis.Idle) return null
         if (state.editor.menuOpen) {
             return ScreenSurface("notes", "notes-editor-options", listOf(
@@ -189,7 +208,7 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
 private suspend fun NotesStore.changeOptions(frame: NotesScreenFrame, open: Boolean): Boolean? {
     setEditorMenuOpen(open)
     val updated = uiState.value
-    if (updated.editor?.menuOpen != open || updated.editingNoteId != frame.state.editingNoteId) return false
+    if (updated.editor?.menuOpen != open || updated.editor.visit !== frame.state.editor?.visit) return false
     val target = if (open) NotesScreenControl.CLOSE_OPTIONS else NotesScreenControl.MORE_OPTIONS
     return if (frame.confirmsControl(updated, target)) true else null
 }

@@ -73,7 +73,7 @@ public final class AlphaFloatingOverlayControllerTest {
         return nativeAction("phone-use-hud", layer, "button", label);
     }
 
-    @Test public void readsOnlyCloseFromTheMountedNativeNotesMenu() {
+    @Test public void readsOnlyCloseFromMountedNativeNotesLayers() {
         var notes = new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity");
         var sibling = new ComponentName(notes.getPackageName(), "ai.alphacompute.nativeapp.notes.OtherActivity");
         var menu = "notes-editor-options";
@@ -89,6 +89,16 @@ public final class AlphaFloatingOverlayControllerTest {
         for (String label : List.of("Ask Alpha", "Share", "Clear completed", "Delete", "Back", "More options")) {
             assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", menu, "button", label)), 1));
         }
+        var analysis = "notes-editor-analysis";
+        var dismiss = nativeAction("notes", analysis, "button", "Close note analysis");
+        dismiss.getExtras().putString("text", "Private synthetic note analysis");
+        var analysisOffer = AlphaNativeScreen.Offer.parse(notes, List.of(dismiss), 1);
+        assertEquals("Note analysis", analysisOffer.text());
+        assertEquals(1, analysisOffer.actions().size());
+        assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(dismiss), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(close, dismiss), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(
+            nativeAction("notes", analysis, "button", "Append to note")), 1));
     }
 
     private static DirectAction nativeAction(String view, String layer, String role, String label) {

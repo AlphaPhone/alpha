@@ -282,7 +282,7 @@ class NotesLogicTest {
 
         val opened = async(start = CoroutineStart.UNDISPATCHED) { perform(clipped.id("More options"), ScreenInput.Press) }
         assertNull(offer())
-        val popup = NotesScreenCover.Options(noteId)
+        val popup = NotesScreenCover.Options(requireNotNull(store.uiState.value.editor).visit)
         frames.coverChanged(popup, true)
         assertNull(offer())
         placedOptions = popup
@@ -300,7 +300,7 @@ class NotesLogicTest {
         assertFalse(perform(clipped.id("Title"), ScreenInput.Fill("stale menu target")))
         val beforeOwnerOpenedMenu = requireNotNull(offer())
         store.setEditorMenuOpen(true)
-        val reopenedPopup = NotesScreenCover.Options(noteId)
+        val reopenedPopup = NotesScreenCover.Options(requireNotNull(store.uiState.value.editor).visit)
         frames.coverChanged(reopenedPopup, true)
         assertNull(offer())
         placedOptions = reopenedPopup
@@ -453,10 +453,15 @@ class NotesLogicTest {
 
         store.openNote("note-packing")
         val assistant = Any()
-        val frames = NotesScreenFrames()
+        val dismissedEditor = CompletableDeferred<NotesScreenFrame?>()
+        val frames = NotesScreenFrames { state, control ->
+            dismissedEditor.await()?.let { it.state === state && control in it.visible } == true
+        }
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
-        fun frame() = frames.capture(store.uiState.value, setOf(NotesScreenControl.BACK))
-        val beforeAnalysis = requireNotNull(actions.offer(assistant, frame()))
+        var placedCover: NotesScreenCover.Analysis? = null
+        fun frame() = frames.capture(store.uiState.value, setOf(NotesScreenControl.MORE_OPTIONS), placedCover)
+        fun offer() = actions.offer(assistant, frame())
+        val beforeAnalysis = requireNotNull(offer())
         val currentVisit = editor().visit
         val current = async { store.askAlphaAboutNote(currentVisit) }
         replies.receive().complete("""{"summary":"3 flight items left to pack before departure.","actionItems":["Pack 65W USB-C GaN charger","Pack SIM ejector pin"]}""")
@@ -464,7 +469,7 @@ class NotesLogicTest {
         val ready = requireNotNull(editor().readyAnalysis)
         assertFalse(AntiSlopGuard.containsCannedAck(ready.result.summary))
         assertEquals("3 flight items left to pack before departure.", ready.result.summary)
-        assertNull(actions.offer(assistant, frame()))
+        assertNull(offer())
         assertFalse(store.dismissAlphaAnalysis(oldCoffee))
         store.appendAnalysisToNote(oldCoffee)
         assertEquals(initial, persistence.loadAll().associate { it.id to it.body })
@@ -476,6 +481,31 @@ class NotesLogicTest {
         val saved = persistence.loadAll().associate { it.id to it.body }
         assertEquals("3 flight items left to pack before departure.\n• Pack 65W USB-C GaN charger\n• Pack SIM ejector pin", saved["note-packing"])
         assertEquals(initial - "note-packing", saved - "note-packing")
+
+        val preparingSheet = async { store.askAlphaAboutNote(currentVisit) }
+        replies.receive().complete("""{"summary":"Keep these analysis details on the phone."}""")
+        preparingSheet.await()
+        val popup = NotesScreenCover.Analysis(currentVisit, requireNotNull(editor().readyAnalysis))
+        frames.coverChanged(popup, true)
+        assertNull(offer())
+        placedCover = popup
+        val analysisSheet = requireNotNull(offer())
+        assertEquals("notes-editor-analysis", analysisSheet.layer)
+        val close = analysisSheet.targets.single()
+        assertEquals("Close note analysis" to "button", close.label to close.role)
+        val dismissed = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), close.id, ScreenInput.Press)
+        }
+        assertNull(offer())
+        assertFalse(dismissed.isCompleted)
+        frames.coverChanged(popup, false)
+        dismissedEditor.complete(frame())
+        assertEquals(true, dismissed.await())
+        assertEquals(currentVisit, editor().visit)
+        assertEquals(saved, persistence.loadAll().associate { it.id to it.body })
+        val returned = requireNotNull(offer())
+        assertEquals("More options", returned.targets.single().label)
+        assertEquals(false, actions.perform(assistant, frame(), close.id, ScreenInput.Press))
     }
 
     @Test

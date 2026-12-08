@@ -566,9 +566,12 @@ Closing confirms that the menu is gone and the same note editor is drawn.
 Sharing, Ask Alpha analysis, clearing completed items and deleting stay
 with the owner. An analysis response belongs to the note editor visit that
 requested it. A newer request or editor visit cannot receive or append an
-older result. The analysis sheet withdraws the offer while it covers the
-editor. The offer shares no stored note text or field values. Leaving the
-screen, changing the shown view or acting once retires the offer. The native Phone app uses the same
+older result. While the analysis sheet covers the editor, only Close note
+analysis is offered. The receipt waits for the sheet to leave and the same
+editor to be drawn. Appending the result stays with the owner. The screen
+offer shares no analysis contents, stored note text or field values.
+Leaving the screen, changing the shown view or acting once retires the
+offer. The native Phone app uses the same
 signed foreground offer for its Recents, Contacts, and Keypad navigation
 buttons, and its labeled search field where drawn.
 Contacts can open New contact. While that draft is in front, it offers

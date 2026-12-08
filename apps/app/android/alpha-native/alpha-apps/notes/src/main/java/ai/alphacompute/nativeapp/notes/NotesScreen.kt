@@ -1,6 +1,5 @@
 package ai.alphacompute.nativeapp.notes
 
-import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
@@ -116,9 +115,9 @@ internal fun NotesScreen(
     onCreateNote: () -> Unit,
     onCloseEditor: () -> Unit,
     onEditorMenuChange: (Boolean) -> Unit,
-    onControlPlaced: (NotesScreenControl, String?, LayoutCoordinates) -> Unit,
+    onControlPlaced: (NotesScreenControl, NotesEditorVisit?, LayoutCoordinates) -> Unit,
     onCoverChanged: (NotesScreenCover, Boolean) -> Unit,
-    onOptionsPlaced: (NotesScreenCover.Options, LayoutCoordinates) -> Unit,
+    onCoverControlPlaced: (NotesScreenCover, LayoutCoordinates) -> Unit,
     onUpdateTitle: (String, String) -> Unit,
     onUpdateBody: (String, String) -> Unit,
     onTogglePin: (String) -> Unit,
@@ -155,13 +154,11 @@ internal fun NotesScreen(
             val ready = editor.readyAnalysis
             NoteEditorScreen(
                 note = editingNote,
-                alphaAnalysis = ready?.result,
-                isAskingAlpha = editor.analysis is NotesAnalysis.Pending,
-                overflowExpanded = editor.menuOpen,
+                editor = editor,
                 onOverflowChange = onEditorMenuChange,
-                onControlPlaced = { control, coordinates -> onControlPlaced(control, editingNote.id, coordinates) },
+                onControlPlaced = { control, coordinates -> onControlPlaced(control, editor.visit, coordinates) },
                 onCoverChanged = onCoverChanged,
-                onOptionsPlaced = onOptionsPlaced,
+                onCoverControlPlaced = onCoverControlPlaced,
                 onBack = onCloseEditor,
                 onUpdateTitle = { onUpdateTitle(editingNote.id, it) },
                 onUpdateBody = { onUpdateBody(editingNote.id, it) },
@@ -439,13 +436,11 @@ private fun NoteGridCard(
 @Composable
 private fun NoteEditorScreen(
     note: NoteEntry,
-    alphaAnalysis: NoteAgentAnalysis?,
-    isAskingAlpha: Boolean,
-    overflowExpanded: Boolean,
+    editor: NotesEditor,
     onOverflowChange: (Boolean) -> Unit,
     onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
     onCoverChanged: (NotesScreenCover, Boolean) -> Unit,
-    onOptionsPlaced: (NotesScreenCover.Options, LayoutCoordinates) -> Unit,
+    onCoverControlPlaced: (NotesScreenCover, LayoutCoordinates) -> Unit,
     onBack: () -> Unit,
     onUpdateTitle: (String) -> Unit,
     onUpdateBody: (String) -> Unit,
@@ -519,13 +514,13 @@ private fun NoteEditorScreen(
                                 )
                             }
                             DropdownMenu(
-                                expanded = overflowExpanded,
+                                expanded = editor.menuOpen,
                                 onDismissRequest = { onOverflowChange(false) },
                             ) {
-                                val cover = remember(note.id) { NotesScreenCover.Options(note.id) }
+                                val cover = remember(editor.visit) { NotesScreenCover.Options(editor.visit) }
                                 NotesCover(cover, onCoverChanged)
                                 DropdownMenuItem(
-                                    modifier = Modifier.onGloballyPositioned { onOptionsPlaced(cover, it) },
+                                    modifier = Modifier.onGloballyPositioned { onCoverControlPlaced(cover, it) },
                                     leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null) },
                                     text = { Text(NotesScreenControl.CLOSE_OPTIONS.label) },
                                     onClick = { onOverflowChange(false) },
@@ -576,7 +571,7 @@ private fun NoteEditorScreen(
                         }
                     },
                 )
-                if (isAskingAlpha) {
+                if (editor.analysis is NotesAnalysis.Pending) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
@@ -765,12 +760,14 @@ private fun NoteEditorScreen(
         }
     }
 
-    if (alphaAnalysis != null) {
+    val ready = editor.readyAnalysis
+    if (ready != null) {
+        val alphaAnalysis = ready.result
         ModalBottomSheet(
             onDismissRequest = onDismissAlphaAnalysis,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
-            val cover = remember { NotesScreenCover.Analysis() }
+            val cover = remember(editor.visit, ready) { NotesScreenCover.Analysis(editor.visit, ready) }
             NotesCover(cover, onCoverChanged)
             Column(
                 modifier = Modifier
@@ -780,6 +777,7 @@ private fun NoteEditorScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -791,7 +789,14 @@ private fun NoteEditorScreen(
                     Text(
                         text = "Alpha · ${alphaAnalysis.modelLabel}",
                         style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
                     )
+                    IconButton(
+                        onClick = onDismissAlphaAnalysis,
+                        modifier = Modifier.onGloballyPositioned { onCoverControlPlaced(cover, it) },
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = cover.close.label)
+                    }
                 }
                 Text(
                     text = alphaAnalysis.summary,

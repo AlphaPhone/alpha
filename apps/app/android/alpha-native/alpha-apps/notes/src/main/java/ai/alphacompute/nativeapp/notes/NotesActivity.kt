@@ -26,7 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
-    private data class Placement(val noteId: String?, val coordinates: LayoutCoordinates)
+    private data class Placement(val visit: NotesEditorVisit?, val coordinates: LayoutCoordinates)
 
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
@@ -36,7 +36,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private var displayedNotes: NotesUiState? = null
     private val drawnScreen = MutableStateFlow<NotesScreenFrame?>(null)
     private val placedControls = mutableMapOf<NotesScreenControl, Placement>()
-    private var placedOptions: Pair<NotesScreenCover.Options, LayoutCoordinates>? = null
+    private val coverPlacements = mutableMapOf<NotesScreenCover, LayoutCoordinates>()
     private val screenFrames = NotesScreenFrames { expected, control ->
         drawnScreen.first { drawn ->
             (drawn != null && drawn.state === expected && control in drawn.visible) || store.uiState.value !== expected
@@ -83,7 +83,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onEditorMenuChange = store::setEditorMenuOpen,
                     onControlPlaced = ::controlPlaced,
                     onCoverChanged = ::coverChanged,
-                    onOptionsPlaced = ::optionsPlaced,
+                    onCoverControlPlaced = ::coverControlPlaced,
                     onUpdateTitle = store::updateNoteTitle,
                     onUpdateBody = store::updateNoteBody,
                     onTogglePin = store::togglePin,
@@ -153,13 +153,13 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 !placed.coordinates.isAttached
         }
         val visible = if (state == null) emptySet() else placedControls.filterValues { placed ->
-            placed.noteId == state.editingNoteId && placed.coordinates.isAttached &&
+            placed.visit === state.editor?.visit && placed.coordinates.isAttached &&
                 !placed.coordinates.boundsInRoot().isEmpty
         }.keys
-        val options = placedOptions?.takeIf { (_, coordinates) ->
+        val placedCover = coverPlacements.entries.singleOrNull { (_, coordinates) ->
             coordinates.isAttached && !coordinates.boundsInRoot().isEmpty
-        }?.first
-        return screenFrames.capture(state, visible, options).also { frame ->
+        }?.key
+        return screenFrames.capture(state, visible, placedCover).also { frame ->
             screenRendered(frame)
             drawnScreen.value = frame
         }
@@ -167,21 +167,21 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun describeScreen(state: NotesScreenFrame) = store.notesScreenSurface(state)
 
-    private fun controlPlaced(control: NotesScreenControl, noteId: String?, coordinates: LayoutCoordinates) {
+    private fun controlPlaced(control: NotesScreenControl, visit: NotesEditorVisit?, coordinates: LayoutCoordinates) {
         if (control is NotesScreenControl.ChecklistToggle) {
             placedControls.remove(control.copy(checked = !control.checked))
         }
-        placedControls[control] = Placement(noteId, coordinates)
+        placedControls[control] = Placement(visit, coordinates)
         currentScreen()
     }
 
-    private fun optionsPlaced(cover: NotesScreenCover.Options, coordinates: LayoutCoordinates) {
-        placedOptions = cover to coordinates
+    private fun coverControlPlaced(cover: NotesScreenCover, coordinates: LayoutCoordinates) {
+        coverPlacements[cover] = coordinates
         currentScreen()
     }
 
     private fun coverChanged(cover: NotesScreenCover, mounted: Boolean) {
-        if (!mounted && placedOptions?.first === cover) placedOptions = null
+        if (!mounted) coverPlacements.remove(cover)
         screenFrames.coverChanged(cover, mounted)
         currentScreen()
     }
