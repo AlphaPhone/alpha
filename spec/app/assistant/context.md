@@ -757,8 +757,10 @@ owner controls summarization, model routing and per-app notification access.
 Phone Use reports its visible accessibility switch and execution display
 choices with their drawn state. Ask Alpha can open the visible **Preview
 diff for Focus Mode** or **Preview diff for Recording Mode** through the
-same handler as the owner's button. The phone confirms only when the
-matching preview heading is visible on the same Phone Use page. When that
+same handler as the owner's button. The phone brings the full preview into
+view if it fits and brings the heading into view if the owner needs to
+scroll through the diff. The phone confirms only when the matching preview
+heading is visible on the same Phone Use page. When that
 heading and **Cancel** are fully visible, Ask Alpha can name the heading and
 press **Cancel** for that exact opening through the owner's dismiss handler.
 It confirms after the preview clears on the same Phone Use visit and leaves
