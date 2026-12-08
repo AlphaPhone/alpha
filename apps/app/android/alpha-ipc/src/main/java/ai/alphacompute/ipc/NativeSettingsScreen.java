@@ -10,6 +10,9 @@ public final class NativeSettingsScreen {
     public static final String HUB_TITLE = "Alpha OS";
     public static final String LOCAL_AI_LAYER = "settings-os-local-ai";
     public static final String LOCAL_AI_TITLE = "Local AI";
+    public static final String LINUX_TERMINAL_LAYER = "settings-os-linux-terminal";
+    public static final String LINUX_TERMINAL_TITLE = "Linux Terminal";
+    public static final String LINUX_TERMINAL_BUTTON = "Linux Terminal (AVF)";
     public static final String CHOICES = "ai.alphacompute.settings.visible-theme-choices";
     public static final String SMART_BUNDLES = "Smart bundles";
     public static final String NOTIFICATION_SUMMARIES = "Notification summaries";

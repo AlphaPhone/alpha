@@ -20,6 +20,7 @@ internal enum class SettingsHubSection(
     NOTIFICATIONS(AlphaSettingsRoute.NOTIFICATIONS, NativeSettingsScreen.NOTIFICATION_SUMMARIES, NativeSettingsScreen.Panel.NOTIFICATIONS),
     SANDBOXED_PLAY(AlphaSettingsRoute.SANDBOXED_PLAY, "Sandboxed Google Play", NativeSettingsScreen.Panel.SANDBOXED_PLAY),
     THEMES(AlphaSettingsRoute.THEMES, NativeSettingsScreen.Panel.THEMES.title, NativeSettingsScreen.Panel.THEMES),
+    LINUX_TERMINAL(AlphaSettingsRoute.LINUX_TERMINAL, NativeSettingsScreen.LINUX_TERMINAL_BUTTON, layer = NativeSettingsScreen.LINUX_TERMINAL_LAYER),
 }
 
 sealed interface SettingsScreenFrame {

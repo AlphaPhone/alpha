@@ -698,10 +698,12 @@ the visible album while it is in front and carries no album name, media
 name, count or image.
 The native Alpha OS Settings hub reports its Alpha OS heading and offers
 its visible Local AI, Phone Use & APK Control, Notification summaries,
-Sandboxed Google Play, and Themes & navigation links as navigation
-buttons. Each subpage offers Back once it is visible. The Local AI page
-reports its heading. Local model status and management controls stay in
-Settings. A Phone Use profile preview replaces the parent offer. Settings
+Sandboxed Google Play, Themes & navigation, and Linux Terminal (AVF)
+links as navigation buttons. Each subpage offers Back once it is visible.
+The Local AI and Linux Terminal pages report their headings. Local model
+status and management controls stay in Settings. Terminal launch, bridge
+settings and setup credentials stay with the owner. A Phone Use profile
+preview replaces the parent offer. Settings
 authorization stays at the owner surface. In Themes & navigation, Ask
 Alpha describes the fully visible choice labels and their drawn selection.
 Scrolling out of those labels or a selection change retires the earlier

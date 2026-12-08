@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.AvfTerminalState
 import ai.alphacompute.nativeipc.LinuxCliBridgeState
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
@@ -95,7 +96,7 @@ fun LinuxTerminalScreen(
     }
 
     AndroidSettingsScaffold(
-        title = "Linux Terminal",
+        title = NativeSettingsScreen.LINUX_TERMINAL_TITLE,
         onNavigateBack = onBack,
         actions = {
             IconButton(onClick = onRefresh) {

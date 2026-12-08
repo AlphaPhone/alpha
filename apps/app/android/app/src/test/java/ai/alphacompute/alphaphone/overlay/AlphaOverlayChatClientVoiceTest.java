@@ -139,18 +139,19 @@ public final class AlphaOverlayChatClientVoiceTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    public void osSettingsCanDescribeTheWholeHubAndBackFromLocalAi() {
+    public void osSettingsCanDescribeTheWholeHubAndNavigateBackFromLocalAiAndLinuxTerminal() {
         var settings = new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity");
         var hub = AlphaNativeScreen.Offer.parse(settings, List.of(
             settingsAction("settings-os-hub", "Local AI"),
             settingsAction("settings-os-hub", "Phone Use & APK Control"),
             settingsAction("settings-os-hub", "Notification summaries"),
             settingsAction("settings-os-hub", "Sandboxed Google Play"),
-            settingsAction("settings-os-hub", "Themes & navigation")
+            settingsAction("settings-os-hub", "Themes & navigation"),
+            settingsAction("settings-os-hub", "Linux Terminal (AVF)")
         ), 1);
         assertNotNull(hub);
         assertEquals("Alpha OS", hub.text());
-        assertEquals(5, hub.actions().size());
+        assertEquals(6, hub.actions().size());
 
         var back = settingsAction("settings-os-local-ai", "Back");
         var localAi = AlphaNativeScreen.Offer.parse(settings, List.of(back), 2);
@@ -159,6 +160,14 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertEquals(1, localAi.actions().size());
         assertNull(AlphaNativeScreen.Offer.parse(settings,
             List.of(back, settingsAction("settings-os-local-ai", "Delete model")), 2));
+
+        var terminalBack = settingsAction("settings-os-linux-terminal", "Back");
+        var terminal = AlphaNativeScreen.Offer.parse(settings, List.of(terminalBack), 3);
+        assertNotNull(terminal);
+        assertEquals("Linux Terminal", terminal.text());
+        assertEquals(1, terminal.actions().size());
+        assertNull(AlphaNativeScreen.Offer.parse(settings,
+            List.of(terminalBack, settingsAction("settings-os-linux-terminal", "Copy setup")), 3));
     }
 
     private static DirectAction settingsAction(String layer, String label) {

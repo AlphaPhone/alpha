@@ -38,7 +38,6 @@ internal fun HubScreen(
     state: AlphaOsUiState,
     onNavigate: (SettingsHubSection) -> Unit,
     onSectionPlaced: (SettingsHubSection, LayoutCoordinates) -> Unit,
-    onOpenLinuxTerminal: () -> Unit = {},
 ) {
     val phoneUseSummary = buildString {
         val activeProfile = state.phoneUse.activeProfile
@@ -234,11 +233,12 @@ internal fun HubScreen(
                         state.avfTerminal.lastLaunchMessage ?: state.avfTerminal.summaryLine
                     }
                     SettingsActionRow(
-                        title = "Linux Terminal (AVF)",
+                        title = SettingsHubSection.LINUX_TERMINAL.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.LINUX_TERMINAL, it) },
                         summary = avfSummary,
                         leadingIcon = Icons.Rounded.Terminal,
                         showChevron = true,
-                        onClick = onOpenLinuxTerminal,
+                        onClick = { onNavigate(SettingsHubSection.LINUX_TERMINAL) },
                         trailingContent = {
                             StatusPill(
                                 label = avfPill,

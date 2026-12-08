@@ -188,9 +188,6 @@ private fun AlphaSettingsNavApp(
                     visit.placed(section) { coordinates.isAttached && !coordinates.boundsInRoot().isEmpty }
                     if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
                 },
-                onOpenLinuxTerminal = {
-                    navController.navigate(AlphaSettingsRoute.LINUX_TERMINAL) { launchSingleTop = true }
-                },
             )
             SideEffect {
                 if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
@@ -296,26 +293,28 @@ private fun AlphaSettingsNavApp(
             }
         }
 
-        composable(AlphaSettingsRoute.LINUX_TERMINAL) {
+        composable(AlphaSettingsRoute.LINUX_TERMINAL) { entry ->
             LaunchedEffect(Unit) {
                 if (state.linuxBridge.brokerConnected) {
                     viewModel.refreshLinuxBridgeStatus()
                 }
             }
-            LinuxTerminalScreen(
-                avfState = state.avfTerminal,
-                bridgeState = state.linuxBridge,
-                clipboardFeedback = linuxClipboardFeedback,
-                onBack = { navController.popBackStack() },
-                onRefresh = {
-                    viewModel.refreshAvfTerminal()
-                    viewModel.refreshLinuxBridgeStatus()
-                },
-                onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
-                onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
-                onRotateToken = viewModel::rotateLinuxBridgeToken,
-                onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
-            )
+            SettingsDetail(SettingsHubSection.LINUX_TERMINAL, entry, navController, onRouteRendered) { back ->
+                LinuxTerminalScreen(
+                    avfState = state.avfTerminal,
+                    bridgeState = state.linuxBridge,
+                    clipboardFeedback = linuxClipboardFeedback,
+                    onBack = back,
+                    onRefresh = {
+                        viewModel.refreshAvfTerminal()
+                        viewModel.refreshLinuxBridgeStatus()
+                    },
+                    onLaunchLinuxTerminal = viewModel::launchLinuxTerminal,
+                    onToggleLinuxBridge = viewModel::setLinuxBridgeEnabled,
+                    onRotateToken = viewModel::rotateLinuxBridgeToken,
+                    onCopySetupCommand = viewModel::copyLinuxBridgeSetupCommand,
+                )
+            }
         }
     }
 }

@@ -288,4 +288,40 @@ class AlphaSettingsRouteTest {
         assertEquals(true, detailActions.perform(assistant, detailVisit.frame(), detailOffer.targets.single().id, ScreenInput.Press))
         assertEquals(AlphaSettingsRoute.HUB, route)
     }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun linuxTerminalNavigatesOnlyWhileTheHubRowOrDetailIsOnScreen() = runTest {
+        var route = AlphaSettingsRoute.HUB
+        var linuxVisible = true
+        val hub = SettingsHubVisit(
+            current = { route == AlphaSettingsRoute.HUB },
+            navigate = { section ->
+                route = section.route
+                true
+            },
+        )
+        hub.placed(SettingsHubSection.LINUX_TERMINAL) { linuxVisible }
+        val detail = SettingsDetailVisit(SettingsHubSection.LINUX_TERMINAL, current = { route == AlphaSettingsRoute.LINUX_TERMINAL }) {
+            route = AlphaSettingsRoute.HUB
+            true
+        }
+        val assistant = Any()
+        val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+        val scrolledAway = requireNotNull(actions.offer(assistant, hub.frame())).targets.single()
+        linuxVisible = false
+        assertEquals(false, actions.perform(assistant, hub.frame(), scrolledAway.id, ScreenInput.Press))
+
+        linuxVisible = true
+        val visible = requireNotNull(actions.offer(assistant, hub.frame())).targets.single()
+        assertEquals("Linux Terminal (AVF)", visible.label)
+        assertEquals(true, actions.perform(assistant, hub.frame(), visible.id, ScreenInput.Press))
+        val terminal = requireNotNull(actions.offer(assistant, detail.frame()))
+        assertEquals("settings-os-linux-terminal", terminal.layer)
+        val back = terminal.targets.single()
+        assertEquals("Back", back.label)
+        assertEquals(true, actions.perform(assistant, detail.frame(), back.id, ScreenInput.Press))
+        assertEquals(AlphaSettingsRoute.HUB, route)
+        assertEquals(false, actions.perform(assistant, detail.frame(), back.id, ScreenInput.Press))
+    }
 }
