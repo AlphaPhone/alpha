@@ -213,9 +213,9 @@ pnpm cli ota device [--serial SERIAL]    # whether a connected phone can take wh
 pnpm cli ota emulator-e2e --avd NAME --v1-apk OLD --v2-apk NEW [--mode silent|background|prompt|negative]
 ```
 
-Android accepts a launcher update signed by the key that signed the installed Alpha. If
-`ota device` reports `other-signer`, Alpha Settings → General shows the signing-key
-mismatch. Check how Android classifies `ai.alphacompute.alphaphone` before replacing it.
+Android accepts a launcher update signed by the key that signed the installed Alpha.
+`ota device` reports `other-signer` when the keys differ. Current launchers also show
+the mismatch in Alpha Settings → General. Check how Android classifies `ai.alphacompute.alphaphone` before replacing it.
 Set `ANDROID_SERIAL` to the connected Pixel's serial from `adb devices -l`. These commands
 list matching system and user-installed packages for Android user 0. Look for the exact name.
 
@@ -225,8 +225,9 @@ adb -s "$ANDROID_SERIAL" shell pm list packages -3 --user 0 ai.alphacompute.alph
 ```
 
 - **User-installed Alpha (`-3`).** Back up the Alpha data you need. Uninstalling Alpha
-  clears its app data. Check the other Android users and work profiles before removal,
-  since Android shares the package signer across them. Download the production APK
+  clears its app data. Android shares the package signer across users. On a phone with
+  multiple users or work profiles, back up each affected profile and obtain its owner's
+  approval before removing the development package from all of them. Download the production APK
   from a [numbered GitHub release](https://github.com/AlphaPhone/alpha/releases). Match its
   SHA-256 to `apk.sha256` in that release's `alpha-release-bundle.json` and the signer
   reported by `apksigner verify --print-certs "$APK"` to `signerSha256` in

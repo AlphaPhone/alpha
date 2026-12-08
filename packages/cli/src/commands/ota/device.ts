@@ -130,7 +130,7 @@ function launcherSummary(installed: InstalledLauncher, verdict: LauncherVerdict)
       return { standing: "fail", summary: `${mine}: the launcher channel could not be read (${verdict.error})` };
     case "other-signer": {
       const base = installed.preinstalledVersionCode === null
-        ? "Check whether Android lists Alpha as a system app. A user-installed Alpha can be backed up and replaced with the signed release APK. Uninstalling clears its app data. A system Alpha with this signer needs an image containing the release APK."
+        ? "Check whether Android lists Alpha as a system app. Back up the app data before replacing a user-installed Alpha with the signed release APK. Uninstalling clears its app data. A system Alpha with this signer needs an image containing the release APK."
         : `Its preinstalled copy (v${installed.preinstalledVersionCode}) has the same signer, as Android requires of an update to a system app, so only an image whose preinstalled Alpha is signed by the channel's key puts this phone back on the channel.`;
       return {
         standing: "fail",
