@@ -22,11 +22,26 @@
     <queries>
         <package android:name="ai.alphacompute.alphaphone" />
         <package android:name="ai.alphacompute.native.photos" />
+        <package android:name="ai.alphacompute.native.files" />
+        <package android:name="ai.alphacompute.native.browser" />
+        <package android:name="ai.alphacompute.native.signal" />
+        <package android:name="ai.alphacompute.native.phone" />
+        <package android:name="ai.alphacompute.native.messages" />
+        <package android:name="ai.alphacompute.native.inbox" />
+        <package android:name="ai.alphacompute.native.maps" />
         <package android:name="ai.alphacompute.os.overlay" />
         <package android:name="ai.alphacompute.native.assistant" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="image/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/pdf" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
         </intent>
     </queries>
 
@@ -61,6 +76,10 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="android.media.action.STILL_IMAGE_CAMERA_SECURE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="ai.alphacompute.action.SCAN_DOCUMENT" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>

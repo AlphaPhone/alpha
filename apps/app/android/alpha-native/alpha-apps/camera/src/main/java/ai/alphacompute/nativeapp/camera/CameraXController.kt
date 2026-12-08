@@ -15,9 +15,12 @@ import android.util.Size
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileDescriptorOutputOptions
@@ -33,8 +36,12 @@ import androidx.concurrent.futures.await
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -47,10 +54,14 @@ class CameraXController(
     private val context: Context,
 ) {
     private val mainExecutor: Executor = ContextCompat.getMainExecutor(context)
+    private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "AlphaCameraQrAnalysis").apply { isDaemon = true }
+    }
     private var cameraProvider: ProcessCameraProvider? = null
     private var activeCamera: Camera? = null
     private var previewUseCase: Preview? = null
     private var imageCapture: ImageCapture? = null
+    private var imageAnalysis: ImageAnalysis? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
     private var activePreviewView: PreviewView? = null
@@ -61,6 +72,7 @@ class CameraXController(
         mode: CameraMode,
         lens: CameraLens,
         flashMode: FlashMode,
+        qrAnalyzer: ImageAnalysis.Analyzer?,
         onCapabilities: (
             hasBack: Boolean,
             hasFront: Boolean,
@@ -76,6 +88,8 @@ class CameraXController(
             cameraProvider ?: ProcessCameraProvider.getInstance(context).await().also {
                 cameraProvider = it
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (t: Throwable) {
             onError(t.message ?: "Unable to initialize camera hardware")
             return
@@ -102,27 +116,70 @@ class CameraXController(
 
         try {
             provider.unbindAll()
-            val boundCamera = if (mode == CameraMode.PHOTO) {
-                videoCapture = null
-                val capture = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .setFlashMode(toCameraXFlash(flashMode))
-                    .build()
-                imageCapture = capture
-                provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
-            } else {
-                imageCapture = null
-                val recorder = Recorder.Builder()
-                    .setQualitySelector(
-                        QualitySelector.fromOrderedList(
-                            listOf(Quality.FHD, Quality.HD, Quality.SD),
-                            FallbackStrategy.lowerQualityOrHigherThan(Quality.SD),
-                        ),
-                    )
-                    .build()
-                val capture = VideoCapture.withOutput(recorder)
-                videoCapture = capture
-                provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+            imageAnalysis?.clearAnalyzer()
+            imageAnalysis = null
+
+            val boundCamera = when (mode) {
+                CameraMode.PHOTO -> {
+                    videoCapture = null
+                    val capture = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .setFlashMode(toCameraXFlash(flashMode))
+                        .build()
+                    imageCapture = capture
+                    if (qrAnalyzer != null) {
+                        val analysis = ImageAnalysis.Builder()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .setResolutionSelector(
+                                ResolutionSelector.Builder()
+                                    .setResolutionStrategy(
+                                        ResolutionStrategy(
+                                            Size(1280, 720),
+                                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                        ),
+                                    )
+                                    .build(),
+                            )
+                            .build()
+                            .also { it.setAnalyzer(analysisExecutor, qrAnalyzer) }
+                        imageAnalysis = analysis
+                        try {
+                            provider.bindToLifecycle(lifecycleOwner, selector, preview, capture, analysis)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                            analysis.clearAnalyzer()
+                            imageAnalysis = null
+                            provider.unbindAll()
+                            provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                        }
+                    } else {
+                        provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                    }
+                }
+                CameraMode.SCAN -> {
+                    videoCapture = null
+                    val capture = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                        .setFlashMode(toCameraXFlash(flashMode))
+                        .build()
+                    imageCapture = capture
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                }
+                CameraMode.VIDEO -> {
+                    imageCapture = null
+                    val recorder = Recorder.Builder()
+                        .setQualitySelector(
+                            QualitySelector.fromOrderedList(
+                                listOf(Quality.FHD, Quality.HD, Quality.SD),
+                                FallbackStrategy.lowerQualityOrHigherThan(Quality.SD),
+                            ),
+                        )
+                        .build()
+                    val capture = VideoCapture.withOutput(recorder)
+                    videoCapture = capture
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                }
             }
             activeCamera = boundCamera
             if (mode == CameraMode.VIDEO && boundCamera.cameraInfo.hasFlashUnit()) {
@@ -149,13 +206,15 @@ class CameraXController(
                     )
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (t: Throwable) {
             onError(t.message ?: "Unable to start camera preview")
         }
     }
 
     fun applyFlash(mode: CameraMode, flashMode: FlashMode) {
-        if (mode == CameraMode.PHOTO) {
+        if (mode == CameraMode.PHOTO || mode == CameraMode.SCAN) {
             imageCapture?.flashMode = toCameraXFlash(flashMode)
             if (activeCamera?.cameraInfo?.hasFlashUnit() == true) {
                 activeCamera?.cameraControl?.enableTorch(false)
@@ -184,6 +243,33 @@ class CameraXController(
             .setAutoCancelDuration(3, TimeUnit.SECONDS)
             .build()
         camera.cameraControl.startFocusAndMetering(action)
+    }
+
+    fun captureToTempFile(
+        destinationFile: File,
+        onCaptured: (File) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        val capture = imageCapture
+        if (capture == null) {
+            onError("Camera is not ready for document scanning")
+            return
+        }
+        destinationFile.parentFile?.mkdirs()
+        val options = ImageCapture.OutputFileOptions.Builder(destinationFile).build()
+        capture.takePicture(
+            options,
+            mainExecutor,
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    onCaptured(destinationFile)
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    onError(exception.message ?: "Document page capture failed")
+                }
+            },
+        )
     }
 
     fun takePhoto(
@@ -339,11 +425,14 @@ class CameraXController(
     fun release() {
         runCatching { activeRecording?.stop() }
         activeRecording = null
+        runCatching { imageAnalysis?.clearAnalyzer() }
+        imageAnalysis = null
         runCatching { cameraProvider?.unbindAll() }
         activeCamera = null
         imageCapture = null
         videoCapture = null
         previewUseCase = null
+        runCatching { analysisExecutor.shutdown() }
     }
 
     private fun toCameraXFlash(flashMode: FlashMode): Int = when (flashMode) {

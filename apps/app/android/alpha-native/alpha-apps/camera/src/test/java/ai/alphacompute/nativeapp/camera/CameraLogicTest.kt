@@ -113,6 +113,8 @@ class CameraLogicTest {
             state = store.uiState.value,
             onTriggerShutter = { true },
             onOpenGallery = { true },
+            onSavePdf = { true },
+            onExecuteDetectedCode = { true },
             onRequestPermission = { true },
         )
         assertNull(surface)
@@ -178,6 +180,8 @@ class CameraLogicTest {
                     true
                 },
                 onOpenGallery = { true },
+                onSavePdf = { true },
+                onExecuteDetectedCode = { true },
                 onRequestPermission = { true },
             )
         }
