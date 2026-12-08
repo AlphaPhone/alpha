@@ -96,7 +96,7 @@ object AlphaAgentOpenRouter {
             .orEmpty()
             .split('/')
             .filter { it.isNotEmpty() }
-            .map { decodeComponent(it) }
+            .map { decodePathSegment(it) }
             .filter { it.isNotEmpty() }
         val query = parseQuery(parsed.rawQuery)
         return AgentOpenTarget(
@@ -119,15 +119,20 @@ object AlphaAgentOpenRouter {
         for (pair in rawQuery.split('&')) {
             if (pair.isEmpty()) continue
             val eq = pair.indexOf('=')
-            val key = decodeComponent(if (eq >= 0) pair.substring(0, eq) else pair).trim()
+            val key = decodeQueryComponent(if (eq >= 0) pair.substring(0, eq) else pair).trim()
             if (key.isEmpty()) continue
-            val value = if (eq >= 0) decodeComponent(pair.substring(eq + 1)) else ""
+            val value = if (eq >= 0) decodeQueryComponent(pair.substring(eq + 1)) else ""
             out[key] = value
         }
         return out
     }
 
-    private fun decodeComponent(raw: String): String =
+    private fun decodePathSegment(raw: String): String =
+        runCatching {
+            URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+        }.getOrDefault(raw)
+
+    private fun decodeQueryComponent(raw: String): String =
         runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) }.getOrDefault(raw)
 }
 

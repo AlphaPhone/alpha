@@ -44,6 +44,7 @@ import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -589,18 +590,18 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
     }
 
     @PluginMethod public void launchSiblingApp(PluginCall call) {
-        String targetPackage = resolveSiblingPackage(
+        String target = resolveSiblingTarget(
+            AlphaSuitePolicy.defaults(),
             call.getString("targetPackage"),
             call.getString("view"),
             call.getString("appId")
         );
-        if (targetPackage == null || targetPackage.isBlank()) {
+        if (target == null || target.isBlank()) {
             call.reject("Unknown sibling app");
             return;
         }
         String uri = call.getString("uri", "");
-        JSObject extras = call.getObject("extras");
-        String extrasJson = extras == null ? "{}" : extras.toString();
+        String extrasJson = resolveSiblingExtrasJson(call.getString("extrasJson"), call.getObject("extras"));
         runOnWorker(call, () -> {
             IAlphaPlatformBroker broker = connectBroker();
             if (broker == null) {
@@ -608,8 +609,8 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
                 return;
             }
             try {
-                boolean launched = broker.launchSiblingApp(targetPackage, uri, extrasJson);
-                call.resolve(new JSObject().put("launched", launched).put("targetPackage", targetPackage));
+                boolean launched = broker.launchSiblingApp(target, uri, extrasJson);
+                call.resolve(new JSObject().put("launched", launched).put("targetPackage", target));
             } catch (RemoteException | SecurityException refused) {
                 if (refused instanceof DeadObjectException) invalidateBroker(broker);
                 call.reject("AlphaCoreUnavailable", "AlphaCoreUnavailable");
@@ -625,16 +626,31 @@ public final class RemoteDevicePlugin extends CorePluginProxy {
     @PluginMethod public void continueUpdate(PluginCall call) { forwardToCore(call, "continueUpdate"); }
     @PluginMethod public void openUpdatePermissionSettings(PluginCall call) { forwardToCore(call, "openUpdatePermissionSettings"); }
 
-    private static String resolveSiblingPackage(String explicitPackage, String view, String appId) {
-        if (explicitPackage != null && !explicitPackage.isBlank()) return explicitPackage;
-        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
-        if (view != null && !view.isBlank()) {
-            AlphaSuitePolicy.AppRule rule = policy.ruleForView(view);
-            if (rule != null) return rule.applicationId();
-        }
-        if (appId != null && !appId.isBlank()) {
-            AlphaSuitePolicy.AppRule rule = policy.ruleForId(appId);
-            if (rule != null) return rule.applicationId();
+    static String resolveSiblingTarget(AlphaSuitePolicy policy, String explicitPackage, String view, String appId) {
+        if (policy == null) return null;
+        String candidate = firstNonBlank(explicitPackage, view, appId);
+        if (candidate == null) return null;
+        AlphaSuitePolicy.AppRule byPkg = policy.ruleForPackage(candidate);
+        if (byPkg != null) return byPkg.applicationId();
+        String normalized = candidate.toLowerCase(Locale.ROOT);
+        AlphaSuitePolicy.AppRule nativeRule = normalized.startsWith("native_")
+            ? policy.ruleForId(normalized)
+            : policy.ruleForId("native_" + normalized);
+        if (nativeRule != null) return candidate;
+        if (policy.ruleForView(candidate) != null) return candidate;
+        if (policy.ruleForId(normalized) != null) return candidate;
+        return null;
+    }
+
+    static String resolveSiblingExtrasJson(String extrasJson, JSObject extras) {
+        if (extrasJson != null && !extrasJson.isBlank()) return extrasJson;
+        return extras == null ? null : extras.toString();
+    }
+
+    private static String firstNonBlank(String... candidates) {
+        if (candidates == null) return null;
+        for (String value : candidates) {
+            if (value != null && !value.isBlank()) return value.trim();
         }
         return null;
     }
