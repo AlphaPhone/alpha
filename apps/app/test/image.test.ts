@@ -665,7 +665,10 @@ describe("Publish a release", () => {
       const apk = join(directory, `alpha-phone-${number}.apk`);
       writeFileSync(apk, `alpha ${number} signed`);
       const bytes = readFileSync(apk);
-      const manifestFile = write(directory, `manifest-${number}.json`, { schema: "alpha-update/v1", versionCode: number, apkUrl: apkUrl(number), sha256: digestOf(bytes), sizeBytes: bytes.length });
+      const manifestFile = write(directory, `manifest-${number}.json`, {
+        schema: "alpha-update/v1", variant: "launcher", versionCode: number, versionName: "0.1.0", signerSha256: enrolledSigner.signerSha256,
+        apkUrl: apkUrl(number), sha256: digestOf(bytes), sizeBytes: bytes.length,
+      });
       const read = { sha256: digestOf(bytes), apk: { launcher: true, signer: true, version: number, debuggable: false, bytes: bytes.length, entries: true } };
       return { run, file, apk, manifestFile, read };
     };
@@ -821,9 +824,26 @@ with patch("subprocess.run", side_effect=github):
     write(directory, "release-signer.json", { ...JSON.parse(savedSigner) as object, lastRelease: { versionCode: 146 } });
     expect(await recordIntent()).toMatchObject({ ok: false });
     writeFileSync(recordFile, savedSigner);
+    const sealedManifest = readFileSync(ambiguous.manifestFile);
+    const validOffer = JSON.parse(sealedManifest.toString("utf8")) as Record<string, unknown>;
+    for (const change of [{ signerSha256: digest("different signer") }, { variant: "companion" }, { schema: "other" }, { sizeBytes: 0 }]) {
+      const invalid = json({ ...validOffer, ...change });
+      writeFileSync(ambiguous.manifestFile, invalid);
+      channel.assets["alpha-update-stable.json"] = invalid;
+      expect(await recordIntent()).toMatchObject({ ok: false });
+    }
+    writeFileSync(ambiguous.manifestFile, sealedManifest);
+    channel.assets["alpha-update-stable.json"] = sealedManifest;
+    const apkResponses = [404, 429, 503, 200];
+    const returnedApkResponses: number[] = [];
     const recordingChannel: ChannelPort = {
       ...channel.port,
       read: (url, bound) => Effect.gen(function* () {
+        if (url === apkUrl(145)) {
+          const status = apkResponses.shift() ?? 200;
+          returnedApkResponses.push(status);
+          if (status !== 200) return yield* new ReleaseRefused({ message: `APK answered ${status}`, httpStatus: status });
+        }
         if (url === manifestUrl() && (yield* Clock.currentTimeMillis) < 30_000) {
           return { size: exactManifest.length, sha256: digestOf(exactManifest), bytes: exactManifest };
         }
@@ -836,6 +856,15 @@ with patch("subprocess.run", side_effect=github):
     };
     const writesBeforeRecord = [...channel.uploads];
     const beforeRecord = readFileSync(ambiguous.file, "utf8");
+    for (const outcome of ["denied", "wrong bytes"] as const) {
+      const failedRead = { ...channel.port, read: (url: string, bound: number) => url !== apkUrl(145) ? channel.port.read(url, bound)
+        : outcome === "denied" ? Effect.fail(new ReleaseRefused({ message: "APK answered 403", httpStatus: 403 }))
+          : Effect.succeed({ bytes: json(outcome), sha256: digest(outcome), size: json(outcome).length }) };
+      const refused = await releasedOver(failedRead)("record", "--run", ambiguous.file, "--manifest", ambiguous.manifestFile);
+      expect(refused.ok ? "" : refused.said).toContain(outcome === "denied" ? "APK answered 403" : "does not match");
+      expect(readFileSync(ambiguous.file, "utf8")).toBe(beforeRecord);
+      expect(readFileSync(recordFile, "utf8")).toBe(savedSigner);
+    }
     const overtakenDuringDownload = { ...channel.port, read: (url: string, bound: number) => Effect.gen(function* () {
       const served = yield* channel.port.read(url, bound);
       if (url === apkUrl(145)) channel.assets["alpha-phone-146.apk"] = json("higher release");
@@ -861,7 +890,8 @@ with patch("subprocess.run", side_effect=github):
       yield* TestClock.adjust("1 minute");
       return yield* Fiber.join(recording);
     }).pipe(Effect.provide(TestClock.layer())));
-    expect(recordedAfterLag).toMatchObject({ lastRelease: { versionCode: 145 }, state: { stage: "Recorded" } });
+    expect(recordedAfterLag).toMatchObject({ lastRelease: { versionCode: 145, versionName: "0.1.0" }, state: { stage: "Recorded" } });
+    expect(returnedApkResponses).toEqual([404, 429, 503, 200]);
     expect(channel.uploads).toEqual(writesBeforeRecord);
     writeFileSync(recordFile, savedSigner);
     expect(await recordIntent()).toMatchObject({ ok: true, value: { lastRelease: { versionCode: 145 }, state: { stage: "Recorded" } } });

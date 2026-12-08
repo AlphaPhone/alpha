@@ -8,8 +8,8 @@ run-name: ${{ inputs.ci-run && format('Launcher {0} for CI {1}', inputs.operatio
 # key, verifies it (`pnpm android verify --release-only`) and stores it privately in GCS without
 # overwriting existing objects. The same run then publishes it: it fetches the delivered APK by exact
 # generation, re-verifies it, uploads the APK first, verifies its anonymous download before the
-# manifest phones read moves, verifies live channel health (`release status`), records the release
-# floor (`release record`) and queues the Pixel build. `operation: publish` with `delivery-run`
+# manifest phones read moves, checks live channel health while recording the
+# release floor (`release record`), and queues the Pixel build. `operation: publish` with `delivery-run`
 # retries a delivery whose publication did not finish. The run's ledger travels across runs and
 # refuses every step the spec does not allow.
 on:
@@ -647,7 +647,6 @@ jobs:
             pnpm -s release manifest --apk artifacts/launcher-release.apk --version "$number" --out "$manifest"
           fi
           pnpm -s release publish --run "$run" --apk artifacts/launcher-release.apk --manifest "$manifest" --execute
-          pnpm -s release status
           pnpm -s release record --run "$run" --manifest "$manifest"
           cp aosp/signing/release-signer.json "$ledger_dir/release-signer.json"
       - uses: actions/upload-artifact@v5
@@ -717,7 +716,6 @@ jobs:
             "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-phone-$number.apk" -o "$apk"
           manifest="$ledger/alpha-update-stable.json"
           pnpm -s release publish --run "$ledger/run.json" --apk "$apk" --manifest "$manifest" --reconcile
-          pnpm -s release status
           pnpm -s release record --run "$ledger/run.json" --manifest "$manifest"
           cp aosp/signing/release-signer.json "$ledger/release-signer.json"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4

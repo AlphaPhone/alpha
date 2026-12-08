@@ -589,11 +589,6 @@ function replayedPublication(run: LauncherPublication["run"]): boolean {
   return moved && isDeepStrictEqual(state, run.state);
 }
 
-const exactLauncherApk = ({ port, run, read }: LauncherPublication) => Effect.gen(function* () {
-  const served = yield* port.read(apkUrl(run.state.number), maxApkBytes);
-  return served.size === read.apk.bytes && served.sha256 === read.sha256;
-});
-
 const launcherInventory = (port: ChannelPort, number: number) => Effect.gen(function* () {
   const name = `alpha-phone-${number}.apk`;
   const assets = yield* port.assets;
@@ -602,8 +597,23 @@ const launcherInventory = (port: ChannelPort, number: number) => Effect.gen(func
 });
 
 const manifestReadbackDelays = [5_000, 10_000, 15_000, ...Array<number>(19).fill(30_000)];
-const transientManifestRead = (error: ReleaseRefused | UsageError) =>
-  error._tag === "ReleaseRefused" && (error.httpStatus === 404 || error.httpStatus === 429 || (error.httpStatus ?? 0) >= 500);
+const transientChannelRead = (error: ReleaseRefused | UsageError) =>
+  error._tag === "ReleaseRefused" && (error.httpStatus === 404 || error.httpStatus === 429 || (error.httpStatus !== undefined && error.httpStatus >= 500 && error.httpStatus < 600));
+
+const readPublishedApk = (port: ChannelPort, number: number, size: number) => Effect.gen(function* () {
+  const read = port.read(apkUrl(number), size);
+  for (const delay of manifestReadbackDelays) {
+    const served = yield* Effect.catch(read, (error) => transientChannelRead(error) ? Effect.succeed(undefined) : Effect.fail(error));
+    if (served !== undefined) return served;
+    yield* Effect.sleep(delay);
+  }
+  return yield* read;
+});
+
+const exactLauncherApk = ({ port, run, read }: LauncherPublication) => Effect.gen(function* () {
+  const served = yield* readPublishedApk(port, run.state.number, maxApkBytes);
+  return served.size === read.apk.bytes && served.sha256 === read.sha256;
+});
 
 type ExpectedLauncher = { readonly number: number; readonly manifestDigest: string; readonly apkDigest: string };
 type LauncherObservation = { readonly kind: "exact" }
@@ -627,7 +637,7 @@ const observeLauncherChannel = (port: ChannelPort, expected: ExpectedLauncher): 
 
 const waitForLauncherChannel = (port: ChannelPort, expected: ExpectedLauncher, delays: readonly number[] = manifestReadbackDelays) =>
   Effect.gen(function* () {
-    const observe = Effect.catch(observeLauncherChannel(port, expected), (error) => transientManifestRead(error)
+    const observe = Effect.catch(observeLauncherChannel(port, expected), (error) => transientChannelRead(error)
       ? Effect.succeed({ kind: "pending", reason: error.message } as const) : Effect.fail(error));
     let result: LauncherObservation = yield* observe;
     for (const delay of delays) {
@@ -798,7 +808,7 @@ const readOsPointer = (port: ChannelPort, tag: string = osChannelTag): Effect.Ef
 const waitForPublishedOsPointer = (port: ChannelPort, tag: string, before: OsPointer, timestamp: number, delays: readonly number[]) => Effect.gen(function* () {
   for (const delay of delays) {
     const observed = yield* Effect.catch(readOsPointer(port, tag), (error) =>
-      transientManifestRead(error) ? Effect.succeed(undefined) : Effect.fail(error));
+      transientChannelRead(error) ? Effect.succeed(undefined) : Effect.fail(error));
     if (observed?.kind === "Named" && (observed.timestamp === timestamp || before.kind === "Absent" || observed.sha256 !== before.sha256)) return observed;
     if (delay > 0) yield* Effect.sleep(delay);
   }
@@ -1197,9 +1207,8 @@ const commands = {
     const run = yield* attempt(() => launcherLedger(file));
     const number = run.state.number;
     const read = yield* admit(apk, number);
-    const manifest = yield* attempt(() => JSON.parse(readFileSync(manifestFile, "utf8")) as Partial<Offer> & { readonly schema?: string; readonly variant?: string });
-    if (manifest.schema !== "alpha-update/v1" || manifest.variant !== "launcher" || manifest.signerSha256 !== reviewedSigner() ||
-        manifest.apkUrl !== apkUrl(number) || manifest.sha256 !== read.sha256 || manifest.sizeBytes !== read.apk.bytes || manifest.versionCode !== number)
+    const { offer: manifest, signer } = yield* attempt(() => parseLauncherOffer(readFileSync(manifestFile, "utf8")));
+    if (!signer || manifest.apkUrl !== apkUrl(number) || manifest.sha256 !== read.sha256 || manifest.sizeBytes !== read.apk.bytes || manifest.versionCode !== number)
       return yield* new ReleaseRefused({ message: "the manifest does not name exactly this APK" });
     const plan = { upload: `alpha-phone-${number}.apk`, verify: apkUrl(number), then: manifestUrl() };
     const publication = { run, port, apk, manifestFile, read: { sha256: read.sha256, apk: read.apk } };
@@ -1214,23 +1223,24 @@ const commands = {
     const [file = "", manifestFile = ""] = yield* attempt(() => flags(argv, ["run", "manifest"]).need("run", "manifest"));
     const run = yield* attempt(() => launcherLedger(file));
     const { number, stage } = run.state;
-    const manifest = yield* attempt(() => JSON.parse(readFileSync(manifestFile, "utf8")) as Partial<Offer> & { readonly versionName?: string });
-    const digest = yield* attempt(() => sha256File(manifestFile));
+    const bytes = yield* attempt(() => readFileSync(manifestFile));
+    const offered = yield* attempt(() => parseLauncherOffer(bytes.toString("utf8")));
+    const { offer: manifest } = offered;
+    const versionName = "versionName" in manifest ? manifest.versionName : null;
     if ((stage !== "Recorded" && !run.can({ type: "record" })) || !replayedPublication(run) || manifest.versionCode !== number ||
-        manifest.apkUrl !== apkUrl(number) || typeof manifest.sha256 !== "string") {
+        manifest.apkUrl !== apkUrl(number) || !offered.signer || (versionName !== null && typeof versionName !== "string")) {
       return yield* new ReleaseRefused({ message: "the protected ledger and archived manifest do not authorize this release for recording" });
     }
-    const served = yield* port.read(apkUrl(number), maxApkBytes);
-    if (served.sha256 !== manifest.sha256 || served.size !== manifest.sizeBytes) {
-      return yield* new ReleaseRefused({ message: "the anonymously served APK does not match the publication being recorded" });
-    }
-    const channel = yield* waitForLauncherChannel(port, { number, manifestDigest: digest, apkDigest: manifest.sha256 });
+    const served = yield* readPublishedApk(port, number, manifest.sizeBytes);
+    const exact = exactOfferBytes(manifest, served);
+    if (!exact) return yield* new ReleaseRefused({ message: "the anonymously served APK does not match the publication being recorded" });
+    const channel = yield* waitForLauncherChannel(port, { number, manifestDigest: sha256(bytes), apkDigest: manifest.sha256 });
     if (channel.kind !== "exact") return yield* new ReleaseRefused({ message: `cannot record launcher ${number}: ${channel.reason}` });
     return yield* attempt(() => {
       const signer = signerRecord(port.recordFile);
-      if ((signer.lastRelease?.versionCode ?? 0) > number) throw new ReleaseRefused({ message: "a higher launcher release is already recorded" });
-      const lastRelease = signer.lastRelease?.versionCode === number && signer.lastRelease.versionName === (manifest.versionName ?? null) &&
-        signer.lastRelease.recordedAt ? signer.lastRelease : { versionCode: number, versionName: manifest.versionName ?? null, recordedAt: new Date().toISOString().slice(0, 10) };
+      healthyLauncher({ ...offered, exact }, signer.lastRelease?.versionCode ?? 0);
+      const lastRelease = signer.lastRelease?.versionCode === number && signer.lastRelease.versionName === versionName &&
+        signer.lastRelease.recordedAt ? signer.lastRelease : { versionCode: number, versionName, recordedAt: new Date().toISOString().slice(0, 10) };
       if (!isDeepStrictEqual(lastRelease, signer.lastRelease)) {
         const partial = `${port.recordFile}.${randomBytes(8).toString("hex")}.partial`;
         try {
@@ -1245,14 +1255,8 @@ const commands = {
     });
   }),
   status: (_argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const { offer, signer, kept, exact } = yield* publicOffer(port);
-    const facts = {
-      launcher: offer.variant === "launcher", signer, version: offer.versionCode,
-      recorded: (yield* attempt(() => signerRecord(port.recordFile))).lastRelease?.versionCode ?? 0,
-      kept, exact,
-    };
-    if (!channelHealthy(facts)) return yield* new ReleaseRefused({ message: `the channel is not healthy: ${JSON.stringify({ ...facts, legacyFloor })}` });
-    return { versionCode: offer.versionCode, ...facts };
+    const observed = yield* publicOffer(port);
+    return yield* attempt(() => healthyLauncher(observed, signerRecord(port.recordFile).lastRelease?.versionCode ?? 0));
   }),
   pilot: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["serial", "apk", "version", "record", "stock-home"]));
@@ -1595,15 +1599,28 @@ const launcherOffer = Schema.Struct({
 export type Offer = Omit<typeof launcherOffer.Type, "schema" | "variant">;
 const isLauncherOffer = Schema.is(launcherOffer);
 
+function parseLauncherOffer(source: string) {
+  const offer: unknown = JSON.parse(source);
+  if (!isLauncherOffer(offer) || offer.versionCode < 1 || offer.sizeBytes < 1 || offer.sizeBytes > maxApkBytes || !HEX.test(offer.sha256)) {
+    throw new ReleaseRefused({ message: "the channel is not healthy: the launcher offer is malformed" });
+  }
+  return { offer, signer: offer.signerSha256 === reviewedSigner(), kept: kept(offer.apkUrl, offer.versionCode) };
+}
+
+const exactOfferBytes = (offer: Offer, served: Served | undefined) => served?.size === offer.sizeBytes && served.sha256 === offer.sha256;
+
+function healthyLauncher(observed: ReturnType<typeof parseLauncherOffer> & { readonly exact: boolean }, recorded: number) {
+  const { offer, signer, kept, exact } = observed;
+  const facts = { launcher: offer.variant === "launcher", signer, version: offer.versionCode, recorded, kept, exact };
+  if (!channelHealthy(facts)) throw new ReleaseRefused({ message: `the channel is not healthy: ${JSON.stringify({ ...facts, legacyFloor })}` });
+  return { versionCode: offer.versionCode, ...facts };
+}
+
 const publicOffer = (port: ChannelPort) => Effect.gen(function* () {
   const manifest = yield* port.read(manifestUrl(), MANIFEST_BYTES);
-  const offer = yield* attempt((): unknown => JSON.parse(text(manifest)));
-  if (!isLauncherOffer(offer) || offer.versionCode < 1 || offer.sizeBytes < 1 || offer.sizeBytes > maxApkBytes || !HEX.test(offer.sha256))
-    return yield* new ReleaseRefused({ message: "the channel is not healthy: the launcher offer is malformed" });
-  const retained = kept(offer.apkUrl, offer.versionCode);
-  const signer = offer.signerSha256 === reviewedSigner();
-  const served = retained && signer ? yield* port.read(offer.apkUrl, offer.sizeBytes) : undefined;
-  return { offer, signer, kept: retained, exact: served?.size === offer.sizeBytes && served.sha256 === offer.sha256 };
+  const offered = yield* attempt(() => parseLauncherOffer(text(manifest)));
+  const served = offered.kept && offered.signer ? yield* port.read(offered.offer.apkUrl, offered.offer.sizeBytes) : undefined;
+  return { ...offered, exact: exactOfferBytes(offered.offer, served) };
 });
 
 interface InstallerWindow {
