@@ -619,6 +619,37 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, snooze.replace("Snooze minutes", "Alarm time")));
         assertNull(ThinNotesObservation.offer(workflows, snooze.replace("Set alarm", "Snooze")));
         assertNull(ThinNotesObservation.offer(workflows, snooze.replace("\"label\":\"Snooze minutes\"", "\"label\":\"Snooze minutes\",\"value\":\"17\"")));
+        String showAlarms = """
+            {"role":"toggle","label":"Show alarms","id":"27b69e34-30ff-4693-a52e-e23413a82557"}
+            """.strip();
+        String dismiss = """
+            {"role":"toggle","label":"Dismiss","id":"22aebb88-b059-4bf4-a180-24178ca7c9b5"}
+            """.strip();
+        String setAlarm = """
+            {"role":"toggle","label":"Set alarm","id":"cd82d4e2-efde-4619-b997-13ab2ef43d40"}
+            """.strip();
+        String snoozeChoice = """
+            {"role":"toggle","label":"Snooze","id":"41a807ca-f61c-4361-99a8-4cc36f67a232"}
+            """.strip();
+        String fullAlarm = repeatDraft.replace("]}", "," + String.join(",", showAlarms, snoozeChoice, dismiss) + "]}");
+        assertEquals(13, ThinNotesObservation.offer(workflows, fullAlarm).controls().size());
+        assertNull(ThinNotesObservation.offer(workflows, fullAlarm.replace(showAlarms, setAlarm)));
+        String fullSnooze = snooze.replace("}]}", "}," + String.join(",", showAlarms, dismiss) + "]}");
+        assertEquals(4, ThinNotesObservation.offer(workflows, fullSnooze).controls().size());
+        for (String alternate : List.of(showAlarms, dismiss)) {
+            String fieldless = offered.replace("}]}", "}," + String.join(",", setAlarm, snoozeChoice, alternate) + "]}");
+            var controls = ThinNotesObservation.offer(workflows, fieldless).controls();
+            assertEquals(List.of("button", "toggle", "toggle", "toggle"), controls.stream().map(ThinNotesObservation.Control::role).toList());
+            assertTrue(controls.stream().allMatch(control -> control.id() != null && control.value() == null));
+            assertNull(ThinNotesObservation.offer(wrongCarrier, fieldless));
+            assertNull(ThinNotesObservation.offer(workflows, fieldless.replace("workflows-clock-alarms", "workflows-add")));
+            assertNull(ThinNotesObservation.offer(workflows, fieldless.replace(alternate, alternate.replace("\"toggle\"", "\"button\""))));
+            assertNull(ThinNotesObservation.offer(workflows, fieldless.replace(alternate, alternate.replace("\"id\"", "\"value\":\"on\",\"id\""))));
+            assertNull(ThinNotesObservation.offer(workflows, fieldless.replace(alternate, alternate.replace("\"id\"", "\"consequence\":\"outward\",\"id\""))));
+            assertNull(ThinNotesObservation.offer(workflows, fieldless.replace(alternate, alternate.replace("Show alarms", "Review Clock request")
+                .replace("Dismiss", "Confirm Clock request"))));
+            assertNull(ThinNotesObservation.offer(workflows, fieldless.replace("}]}", "}," + (alternate.equals(showAlarms) ? dismiss : showAlarms) + "]}")));
+        }
         for (String minutes : List.of("1", "17", "60")) {
             assertTrue(ThinNotesObservation.acceptsInput(workflows, snoozeOffer.layer(), "field", "Snooze minutes", minutes));
         }

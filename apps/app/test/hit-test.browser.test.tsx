@@ -1060,7 +1060,9 @@ describe("Browser hit-test", () => {
     const clockOffer = thinOffer();
     const clockControls = [
       { role: "button", label: "Close Clock", id: expect.any(String) as unknown },
+      { role: "toggle", label: "Show alarms", id: expect.any(String) as unknown },
       { role: "toggle", label: "Snooze", id: expect.any(String) as unknown },
+      { role: "toggle", label: "Dismiss", id: expect.any(String) as unknown },
       { role: "field", label: "Alarm time", id: expect.any(String) as unknown },
       { role: "field", label: "Alarm label", id: expect.any(String) as unknown },
       ...["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => ({

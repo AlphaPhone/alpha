@@ -247,7 +247,10 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
         scene.opened.push(`app-info ${target.packageName}`);
         return known(target) ? Promise.resolve() : Promise.reject(rejection("not-installed"));
       },
-      openClock: ({ action }) => scene.clockAnswer === undefined ? Promise.reject(rejection("unsupported")) : Promise.resolve({ action, status: scene.clockAnswer, message: "" }),
+      openClock: ({ action }) => {
+        scene.opened.push(`clock ${action}`);
+        return scene.clockAnswer === undefined ? Promise.reject(rejection("unsupported")) : Promise.resolve({ action, status: scene.clockAnswer, message: "" });
+      },
       crashLog: () => Promise.resolve({ entries: scene.crashes.map((entry) => ({ ...entry })), exitHistory: true }),
       recordRendererFailure: () => Promise.resolve(),
       clearCrashLog: () => {

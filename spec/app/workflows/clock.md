@@ -104,6 +104,13 @@ pure def historyRead(c: Clock, ticket: int, ok: bool, repeats: bool, lastKind: H
 
 Every change closes the review, which no longer counts.
 
+In standalone Workflows, Ask Alpha can press a visible alternate Clock
+draft kind after Clock history loads. This includes Set alarm, Show alarms,
+Snooze and Dismiss. A press is confirmed when the same form marks the
+chosen kind as selected. Show alarms and Dismiss have no draft fields.
+Switching keeps the alarm time, label, repeat days and snooze minutes, and
+does not send anything to Clock.
+
 ```quint
 pure def voided(r: V::Review): V::Review = V::dismiss(V::revise(r))
 
@@ -135,10 +142,9 @@ pure def setLabel(c: Clock, chars: int): Clock = { ...c, label: chars, review: v
 
 ### A snooze asks for 1 to 60 minutes
 
-In standalone Workflows, Ask Alpha can switch between the visible Set
-alarm and Snooze drafts after Clock history loads. It can fill Snooze
-minutes with a whole number from 1 to 60 and confirm that the same unsent
-draft displays it. Switching keeps the alarm time, label and repeat days.
+In standalone Workflows, Ask Alpha can fill the visible Snooze minutes
+field with a whole number from 1 to 60 and confirm that the same unsent
+draft displays it.
 The minutes value stays private when Alpha describes the view.
 
 ```quint

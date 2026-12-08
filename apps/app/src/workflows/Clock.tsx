@@ -30,6 +30,7 @@ function snoozeEdit(raw: string) {
 const actions = [
   ["SetAlarm", "Set alarm"], ["ShowAlarms", "Show alarms"], ["Snooze", "Snooze"], ["Dismiss", "Dismiss"],
 ] as const satisfies readonly (readonly [Handoff, string])[];
+const draftFieldSelector = 'input[aria-label="Alarm time"], input[aria-label="Alarm label"], input[aria-label="Snooze minutes"]';
 const week = [[2, "Mon"], [3, "Tue"], [4, "Wed"], [5, "Thu"], [6, "Fri"], [7, "Sat"], [1, "Sun"]] as const;
 type RepeatDay = typeof week[number][0];
 const picked = "aria-pressed:bg-foreground aria-pressed:text-background";
@@ -70,7 +71,7 @@ function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thi
   const hour = state?.hour;
   const minute = state?.minute;
   const kind = state?.kind;
-  const canDraft = thinClose !== undefined && (kind === "SetAlarm" || kind === "Snooze");
+  const canDraft = thinClose !== undefined && kind !== undefined;
   const canFill = canDraft && kind === "SetAlarm";
   const canSnooze = canDraft && kind === "Snooze";
   const canRepeat = canFill && state?.repeats === true;
@@ -90,7 +91,7 @@ function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thi
     && latest.handoff.id === handoff && latest.handoff.outcome === outcome;
   const pressRepeat = (day: RepeatDay, current?: (latest: Clock) => boolean) =>
     send({ type: "toggleDay", day }, current);
-  const offersKind = (wanted: Handoff) => canDraft && ((kind === "SetAlarm" && wanted === "Snooze") || (kind === "Snooze" && wanted === "SetAlarm"));
+  const offersKind = (wanted: Handoff) => canDraft && kind !== wanted;
   const captureKind = (button: HTMLButtonElement, wanted: Handoff) => {
     const panel = currentPanel(button);
     const before = read();
@@ -99,13 +100,16 @@ function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thi
       && sameDraft(latest) && canPick(latest, wanted) && button.getAttribute("aria-pressed") === "false"
       && !button.disabled && latest.review.revision === revision && localLabel.snapshot() === label;
     if (!current(before)) return undefined;
-    const field = wanted === "Snooze" ? "Snooze minutes" : "Alarm time";
+    const field = wanted === "Snooze" ? "Snooze minutes" : wanted === "SetAlarm" ? "Alarm time" : undefined;
     return { current, arrived: (anchor: Element) => {
       const after = read();
-      const input = anchor.querySelector(`input[aria-label="${field}"]:enabled`);
+      const input = field === undefined ? null : anchor.querySelector(`input[aria-label="${field}"]:enabled`);
+      const formMatches = field === undefined
+        ? anchor.querySelector(`${draftFieldSelector}, [data-alpha-clock-repeat]`) === null
+        : input instanceof HTMLInputElement && input.getClientRects().length > 0
+          && (wanted !== "Snooze" || input.value === String(before.snooze));
       return anchor === panel && currentPanel(button) === panel && button.getAttribute("aria-pressed") === "true"
-        && input instanceof HTMLInputElement && input.getClientRects().length > 0
-        && (wanted !== "Snooze" || input.value === String(before.snooze)) && sameDraft(after, wanted)
+        && button.getClientRects().length > 0 && formMatches && sameDraft(after, wanted)
         && after.review.revision === before.review.revision + 1 && after.hour === before.hour && after.minute === before.minute
         && after.days === before.days && after.label === before.label && after.snooze === before.snooze && localLabel.snapshot() === label;
     } };
