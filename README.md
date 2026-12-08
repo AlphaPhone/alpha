@@ -476,6 +476,11 @@ With signed Core from `a205cfd067` and Notes from `32ee781ce6`, **Press
 Close share** dismissed the owner-opened Share dialog and restored the same
 Note actions menu on the same saved checklist. Core confirmed the press.
 
+With signed Core from `d31d790de4` and native Notes from `2c2db43374`,
+**More options** and **Close note options** returned **Done.** Ask Alpha
+named only **Close note options** while the menu was open. Closing it
+restored the same editor with its draft unchanged.
+
 With signed Core and Notes from `52c963ccda`, the owner played a synthetic
 voice note in the Android 35 lab. Ask Alpha confirmed **Press Stop recording
 playback**, and the same 1:09 voice note showed **Play recording** again.
