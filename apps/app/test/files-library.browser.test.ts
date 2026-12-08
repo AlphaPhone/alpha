@@ -342,6 +342,60 @@ it('Closes Details and keeps the selected file (spec/app/files/index.md, "Story:
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it.each(["Launcher", "standalone Files"] as const)('Closes Share and keeps the selected file in %s (spec/app/files/index.md, "The owner opens the share sheet for a selection of one to a hundred files and no folder while none is open, shares from it, and Android says whether it could open it")', async (surface) => {
+  const operationId = "close-files-share";
+  const close = { type: "screen_press", label: "Close share" } as const;
+  try {
+    const launcher = surface === "Launcher" ? await openLauncherFiles(operationId, close) : undefined;
+    const world: FilesScene = launcher?.world ?? { ...scene(), phone: true, image: true };
+    if (!launcher) {
+      await page.viewport(390, 844);
+      await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } });
+    }
+    const { listed, notes } = await openDocumentsNotes(true);
+    const listing = listed.element();
+    const selected = notes.element();
+    const providerCalls = world.files.calls.length;
+    const shareButton = page.getByRole("toolbar", { name: "Selection actions", exact: true }).getByRole("button", { name: "Share", exact: true });
+    await shareButton.click();
+    const sheet = page.getByRole("dialog", { name: "Share", exact: true });
+    await expect.element(sheet.getByRole("button", { name: "Share to an app", exact: true })).toBeEnabled();
+    const portal = sheet.element();
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    let oldId: string | undefined;
+    const privateDetails = /notes\.txt|Internal storage|Documents|Share to an app|Email|Copy|Message Alpha/u;
+    if (launcher) {
+      const { alpha, review } = launcher;
+      await askInFilesDock(sheet, world, review, "Press Close share", "Returning to your selection.");
+      await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId })]);
+      expect(JSON.stringify(expectFilesButtonLayer(world, "Share", "Close share"))).not.toMatch(privateDetails);
+    } else {
+      const offer = bridge?.read()?.offer;
+      expect(offer).toMatchObject({ layer: "files-share", controls: [
+        { role: "button", label: "Close share", id: expect.any(String) },
+      ] });
+      expect(JSON.stringify(offer)).not.toMatch(privateDetails);
+      oldId = offer?.controls[0]?.id;
+      const result = bridge?.perform(oldId ?? "");
+      await expect.poll(() => result === "pending" ? bridge?.status(oldId ?? "") : result).toBe("applied");
+    }
+    await expect.element(sheet).not.toBeInTheDocument();
+    await expect.element(notes).toHaveAttribute("aria-pressed", "true");
+    expect([portal.isConnected, listed.element() === listing, notes.element() === selected, world.files.calls.slice(providerCalls)])
+      .toEqual([false, true, true, []]);
+    if (oldId !== undefined) {
+      await shareButton.click();
+      await expect.element(sheet).toBeVisible();
+      expect(bridge?.perform(oldId)).toBe("refused");
+      await sheet.getByRole("button", { name: "Close share", exact: true }).click();
+      await expect.element(sheet).not.toBeInTheDocument();
+    }
+  } finally {
+    await closeAll();
+  }
+});
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Cancels a Trash item card from its Ask Alpha dock (spec/app/files/trash.md, "Story: See what is in the Trash")', async () => {
   const name = "Old budget.txt";
   try {

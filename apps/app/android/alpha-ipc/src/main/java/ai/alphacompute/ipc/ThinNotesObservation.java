@@ -358,6 +358,7 @@ public final class ThinNotesObservation {
             boolean fileSelection = singleFileSelection || "files-selection".equals(layer) || "files-selection-empty".equals(layer);
             int filesControlLimit = singleFileSelection ? 4 : fileSelection ? 2 : 1;
             boolean fileSelectedDetails = "files-selection-details".equals(layer);
+            boolean fileShare = "files-share".equals(layer);
             boolean fileDestinationFolderDraft = "files-destination-folder-draft".equals(layer);
             String fileDestinationTitle = switch (layer) {
                 case "files-copy-to" -> "Copy to";
@@ -463,7 +464,7 @@ public final class ThinNotesObservation {
             if (fileOptions && (!files || !APP_ACTION.equals(profile.carrier()))) return null;
             if ((fileTrash || fileSelection || fileSelectedDetails || fileDestinationTitle != null) && (!files || !APP_ACTION.equals(profile.carrier())
                 || controls.length() < 1 || controls.length() > filesControlLimit)) return null;
-            if (fileTrashCancel && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if ((fileTrashCancel || fileShare) && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (fileDestinationFolderDraft && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 2)) return null;
             if ((scannerTitle != null || fileSearchableReview || fileScanCorrection) && (!files || !APP_ACTION.equals(profile.carrier())
                 || (fileSearchableReview ? controls.length() < 1 : fileScanCorrection ? controls.length() < 1 || controls.length() > 3
@@ -551,6 +552,7 @@ public final class ThinNotesObservation {
                 case "files-trash-empty-review", "files-trash-delete-review" -> trashReviewTitle;
                 case "files-selection", "files-selection-empty", "files-selection-single" -> "File selection";
                 case "files-copy-to", "files-move-to" -> fileDestinationTitle;
+                case "files-share" -> "Share";
                 case "files-scan-document", "files-scan-text" -> scannerTitle;
                 case SCAN_CORRECTION -> "Correct page edges";
                 case SCANNED_LINKS -> "Scanned links";
@@ -771,6 +773,9 @@ public final class ThinNotesObservation {
                     || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role)
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))
+                    || ((fileShare || files && "Close share".equals(label))
+                        && (!fileShare || control.length() != 3 || id == null || disabled || consequence != null
+                            || !"button".equals(role) || !"Close share".equals(label)))
                     || (scannerTitle != null && (id == null || disabled || consequence != null || !"button".equals(role)
                         || !("Searchable PDF".equals(label) || correctsScannerPage(layer, label) || reviewsScannerLinks(layer, label) || readsScannerPage(layer, label)
                             || controls.length() == 1 && navigatesFilesScanner(profile, layer, role, label))))

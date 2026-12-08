@@ -173,6 +173,7 @@ const cancelSelectionEvent = { type: "cancelSelection" } as const;
 const selectAllEvent = { type: "selectAll" } as const;
 const closeDestinationEvent = { type: "closeMoveTo" } as const;
 const closeDetailsEvent = { type: "closeDetails" } as const;
+const closeShareEvent = { type: "closeShare" } as const;
 const refreshEvent = { type: "refresh" } as const;
 const openTopEvent = { type: "openTop" } as const;
 const emptySelectionLayer = "files-selection-empty";
@@ -180,6 +181,8 @@ const singleSelectionLayer = "files-selection-single";
 const selectedDetailsLayer = "files-selection-details";
 const selectedDetailsDialog = `[role='dialog'][data-alpha-thin-layer='${selectedDetailsLayer}']`;
 const destinationLayers = { copy: "files-copy-to", move: "files-move-to" } as const;
+const shareLayer = "files-share";
+const shareDialog = `[role='dialog'][data-alpha-thin-layer='${shareLayer}']`;
 const destinationFolderDraftLayer = "files-destination-folder-draft";
 type ListingDisplay = Pick<FilesState, "layout" | "order" | "reversed">;
 type Sort = Pick<ListingDisplay, "order" | "reversed">;
@@ -339,6 +342,12 @@ function selectedFolderVisit(state: FilesState): string | undefined {
 function destinationReturnVisit(state: FilesState): string | undefined {
   if (!state.sheet.open || state.sheet.reading.status !== "Loaded") return undefined;
   return selectedFolderVisit(step(state, closeDestinationEvent, "Owner").state);
+}
+
+function shareReturn(state: FilesState): FilesState | undefined {
+  if (backLayer(state) !== "ShareLayer" || state.change.asker !== 0 || state.change.clash.showing) return undefined;
+  const returned = step(state, closeShareEvent, "Owner").state;
+  return backLayer(returned) === "SelectionLayer" && browse(returned) === "Showing" ? returned : undefined;
 }
 
 function selectedDetailsVisit(state: FilesState): string | undefined {
@@ -649,6 +658,33 @@ function captureFilesCancelDestination({ button, libraryRef, runtime, state, des
     const after = readFilesState(runtime);
     return anchor === library && !dialog.isConnected && library.dataset.alphaThinReady === filterVisit
       && selectedFolderVisit(after) === returnVisit && keepsSelection(after);
+  };
+  return { library, current, arrived };
+}
+
+function captureFilesCloseShare({ button, libraryRef, runtime, state, filterVisit }: {
+  readonly button: HTMLButtonElement;
+  readonly libraryRef: RefObject<HTMLDivElement | null>;
+  readonly runtime: FilesProps["runtime"];
+  readonly state: FilesState;
+  readonly filterVisit: string;
+}) {
+  const dialog = button.closest(shareDialog);
+  const library = libraryRef.current;
+  if (!dialog || !library) return undefined;
+  const rows = heldSelectionRows(library, state);
+  if (!rows) return undefined;
+  const keepsSelection = (current: FilesState) => libraryRef.current === library
+    && current.items === state.items && current.picked === state.picked && rows(current, "keep")
+    && library.dataset.alphaThinReady === filterVisit && libraryVisit(current) === filterVisit;
+  const current = (before: FilesState) => button.closest(shareDialog) === dialog && seeScreen(button.ownerDocument)?.root === dialog
+    && before.change.panel === state.change.panel && before.change.sharing === state.change.sharing
+    && shareReturn(before) !== undefined && keepsSelection(before);
+  if (!current(readFilesState(runtime))) return undefined;
+  const arrived = (anchor: Element) => {
+    const after = readFilesState(runtime);
+    return anchor === library && !dialog.isConnected && after.change.panel === 0
+      && after.change.sending === state.change.sending && keepsSelection(after) && backLayer(after) === "SelectionLayer";
   };
   return { library, current, arrived };
 }
@@ -1093,6 +1129,24 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const destinationCancel = returnVisit === undefined ? undefined : {
     layer: destinationLayer, destination: markedLayer, ref: bindCancelDestination, press: closeDestination,
   };
+  const afterShare = ordinaryFolder ? shareReturn(state) : undefined;
+  const captureShareClose = (button: HTMLButtonElement) => captureFilesCloseShare({ button, libraryRef, runtime, state, filterVisit });
+  const shareClose: ComponentProps<typeof SheetContent>["closeButtonProps"] = afterShare === undefined ? undefined : {
+    ref: (button) => button === null ? undefined
+      : thinScreenDestination(button, () => captureShareClose(button)?.arrived, state.change.sharing),
+    "data-alpha-thin-control": selectedFolderVisit(afterShare) === undefined ? "files-library" : markedLayer,
+    "data-screen-press-receipt": "",
+    onClick: (event) => {
+      event.preventDefault();
+      const button = event.currentTarget;
+      const press = captureShareClose(button);
+      if (!press) { reportScreenPress(button, Promise.resolve(false)); return; }
+      const closed = runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(closeShareEvent, From.owner, press.current)));
+      reportScreenPress(button, closed.then((exit) => Exit.isSuccess(exit)
+        ? () => seeScreen(button.ownerDocument)?.root?.contains(press.library) === true && press.arrived(press.library)
+        : false));
+    },
+  };
   const selectionCancel = <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing}
     ref={cancelSelectionVisit === undefined ? undefined : bindCancelSelection}
     data-screen-label={cancelSelectionVisit === undefined ? undefined : "Cancel selection"}
@@ -1177,7 +1231,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
         onMoved={() => setDestination("move")} picked={picked} naming={activeNaming}
         namingBack={activeNaming?.work === "Rename" && markedVisit !== undefined ? markedLayer : "files-library"}
         selectedDetailsClose={closeDetailsVisit === undefined ? undefined : { dialog: selectedDetailsRef, button: bindCloseDetails }}
-        closeDetails={closeDetails}
+        closeDetails={closeDetails} shareClose={shareClose}
         setNaming={setNaming} owner={owner} tell={tell} label={label} location={location} />
       <Preview runtime={runtime} day={day} />
       {scanner}
@@ -1270,6 +1324,7 @@ type FileLayersProps = {
   readonly namingBack: "files-library" | "files-selection" | typeof singleSelectionLayer;
   readonly selectedDetailsClose: { readonly dialog: RefObject<HTMLDivElement | null>; readonly button: RefCallback<HTMLButtonElement> } | undefined;
   readonly closeDetails: (button?: HTMLButtonElement) => void;
+  readonly shareClose: ComponentProps<typeof SheetContent>["closeButtonProps"];
   readonly setNaming: Dispatch<SetStateAction<Naming | undefined>>;
   readonly owner: (event: FilesEvent) => boolean;
   readonly tell: (event: FilesEvent) => void;
@@ -1281,7 +1336,7 @@ function seesDetails(dialog: Element): boolean {
   return dialog.querySelector('dl[aria-label="Details"]') !== null;
 }
 
-function FileLayers({ runtime, state, destination, destinationCancel, closeDestination, onMoved, picked, naming, namingBack, selectedDetailsClose, closeDetails, setNaming, owner, tell, label, location }: FileLayersProps & Pick<FilesProps, "runtime">) {
+function FileLayers({ runtime, state, destination, destinationCancel, closeDestination, onMoved, picked, naming, namingBack, selectedDetailsClose, closeDetails, shareClose, setNaming, owner, tell, label, location }: FileLayersProps & Pick<FilesProps, "runtime">) {
   const [details] = detailed(state);
   const { change } = state;
   const parent = naming?.destination;
@@ -1463,9 +1518,12 @@ function FileLayers({ runtime, state, destination, destinationCancel, closeDesti
           </div>
         </div>
       </FilesCard>
-      <Sheet open={change.panel !== 0} onOpenChange={(open) => { if (!open && owner({ type: "closeShare" })) tell({ type: "closeShare" }); }}>
-        <SheetContent title="Share">
-          <ListGroup surface="plain">
+      <Sheet open={change.panel !== 0} onOpenChange={(open) => { if (!open && owner(closeShareEvent)) tell(closeShareEvent); }}>
+        <SheetContent key={change.panel} title="Share" closeLabel={owner(closeShareEvent) ? "Close share" : undefined}
+          withAskAlpha={shareClose !== undefined} closeButtonProps={shareClose}
+          data-alpha-thin-layer={shareClose === undefined ? undefined : shareLayer}
+          data-screen-withheld={shareClose === undefined ? "" : undefined}>
+          <ListGroup surface="plain" data-screen-withheld="">
             {shares.map(([channel, name]) => owner({ type: "shareTo", channel }) && <ListRow key={channel} title={name} onClick={() => tell({ type: "shareTo", channel })} />)}
           </ListGroup>
         </SheetContent>

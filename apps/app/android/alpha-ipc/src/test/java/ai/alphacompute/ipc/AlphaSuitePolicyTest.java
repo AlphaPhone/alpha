@@ -1332,6 +1332,18 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, move.replace("Cancel", "Move here")));
         assertNull(ThinNotesObservation.offer(files, move.replace("Cancel", "Open private folder")));
         assertNull(ThinNotesObservation.offer(notes, move.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+
+        String share = copy.replace("files-copy-to", "files-share").replace("Cancel", "Close share");
+        var shareSheet = ThinNotesObservation.offer(files, share);
+        assertNotNull(shareSheet);
+        assertEquals("Share", shareSheet.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Close share", null, false)), shareSheet.controls());
+        assertNull(ThinNotesObservation.offer(files, share.replace("Close share", "Share to an app")));
+        assertNull(ThinNotesObservation.offer(files, share.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(files, share.replace("\"label\":\"Close share\"", "\"label\":\"Close share\",\"value\":\"private.txt\"")));
+        assertNull(ThinNotesObservation.offer(files, share.replace("files-share", "files-selection")));
+        assertNull(ThinNotesObservation.offer(notes, share.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), share));
     }
 
     @Test public void describesTheSettingsPrivacyNotificationsRoundTripWithOnlyItsNavigation() {

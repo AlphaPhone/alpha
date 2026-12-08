@@ -1323,6 +1323,11 @@ pure def stepOneRequestPerChange(before: Files, via: str, after: Files, out: Lis
 Whether an email account is set up is the mail area's fact. Android's
 share sheet takes at most a hundred files, and never a folder.
 
+Ask Alpha can press Close share in the Share sheet the owner opened on the
+current Files listing. It confirms once that sheet has closed and the same
+selection is visible. The offer names the sheet and the close button. File
+names, paths, and share destinations stay with the owner.
+
 ```quint
 pure val shareMost = 100
 
