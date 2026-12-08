@@ -8,8 +8,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   HEADLESS_CORE_APK_NAME,
   PIXEL_NATIVE_SUITE_ENTRIES,
+  THIRD_PARTY_SIGNAL_PIN_PATH,
   applyVerifiedSourcePatch,
   parseSuiteChecksums,
+  readThirdPartySignalPin,
+  readVerifiedApkSignerSha256s,
   rewritePartnerLayoutForNative,
   stagePixelNativeSuite,
 } from "../src/commands/pixel-native-suite.ts";
@@ -59,12 +62,42 @@ function writeExecutableScript(dir: string, name: string, script: string): strin
   return target;
 }
 
-function makeFakeTools(binDir: string, options: { readonly signer?: string; readonly includeHome?: boolean } = {}) {
+const signalPrimarySigner = "4be4f6cd5be844083e900279dc822af65a547fecc26aba7ff1f5203a45518cd8";
+const signalLegacySigner = "29f34e5f27f211b424bc5bf9d67162c0eafba2da35af35c16416fc446276ba26";
+
+interface FakeToolOptions {
+  readonly signer?: string;
+  readonly includeHome?: boolean;
+  readonly signalSigners?: readonly string[];
+  readonly signalPackage?: string;
+}
+
+function makeFakeTools(binDir: string, options: FakeToolOptions = {}) {
   const signer = options.signer ?? releaseSigner;
+  const signalSigners = options.signalSigners ?? [signalPrimarySigner, signalLegacySigner];
+  const signalPkg = options.signalPackage ?? "org.thoughtcrime.securesms";
+  const signalCertLines = signalSigners
+    .map((digest, idx) =>
+      idx === 0
+        ? `echo "Signer (minSdkVersion=33, maxSdkVersion=2147483647) certificate SHA-256 digest: ${digest}"`
+        : `echo "Signer (minSdkVersion=24, maxSdkVersion=32) certificate SHA-256 digest: ${digest}"`,
+    )
+    .join("\n");
   const apksigner = writeExecutableScript(
     binDir,
     "apksigner",
-    `#!/bin/sh\necho "Signer #1 certificate SHA-256 digest: ${signer}"\n`,
+    [
+      "#!/bin/sh",
+      'case "$3" in',
+      "  *signal.apk)",
+      signalCertLines,
+      "    ;;",
+      "  *)",
+      `    echo "Signer #1 certificate SHA-256 digest: ${signer}"`,
+      "    ;;",
+      "esac",
+      "",
+    ].join("\n"),
   );
   const homeLine = options.includeHome === true ? '          A: android:name="android.intent.category.HOME"' : "";
   const aapt = writeExecutableScript(
@@ -72,15 +105,26 @@ function makeFakeTools(binDir: string, options: { readonly signer?: string; read
     "aapt",
     [
       "#!/bin/sh",
-      'cat <<\'EOF\'',
-      'N: android=http://schemas.android.com/apk/res/android',
-      '  E: manifest',
+      'case "$3" in',
+      "  *signal.apk)",
+      "    cat <<'EOF'",
+      "N: android=http://schemas.android.com/apk/res/android",
+      "  E: manifest",
+      `    A: package="${signalPkg}"`,
+      "EOF",
+      "    ;;",
+      "  *)",
+      "    cat <<'EOF'",
+      "N: android=http://schemas.android.com/apk/res/android",
+      "  E: manifest",
       '    A: package="ai.alphacompute.alphaphone"',
-      '    E: application',
-      '      E: service',
+      "    E: application",
+      "      E: service",
       '        A: android:permission="android.permission.BIND_AUTOFILL_SERVICE"',
       homeLine,
       "EOF",
+      "    ;;",
+      "esac",
       "",
     ].join("\n"),
   );
@@ -169,10 +213,36 @@ function makeSignedSuiteDir(suiteDir: string): ReadonlyMap<string, string> {
   return digests;
 }
 
-function prepareStageFixture(
-  prefix: string,
-  toolOptions: { readonly signer?: string; readonly includeHome?: boolean } = {},
-) {
+function makeThirdPartySignalFixture(root: string, suiteDir: string): { readonly signalSha256: string; readonly pinPath: string } {
+  const thirdPartyDir = path.join(suiteDir, "third-party");
+  mkdirSync(thirdPartyDir, { recursive: true });
+  const signalSha256 = makeZipApk(path.join(thirdPartyDir, "signal.apk"), {
+    "AndroidManifest.xml": "org.thoughtcrime.securesms",
+    "lib/arm64-v8a/libsignal_jni.so": "signal-native-binary",
+  });
+  writeFileSync(path.join(thirdPartyDir, "SHA256SUMS.txt"), `${signalSha256}  signal.apk\n`);
+  const pinPath = path.join(root, "signal-pin.json");
+  writeFileSync(
+    pinPath,
+    `${JSON.stringify({
+      schema: 1,
+      id: "signal",
+      moduleName: "Signal",
+      packageName: "org.thoughtcrime.securesms",
+      launcherActivity: "org.thoughtcrime.securesms.RoutingActivity",
+      versionCode: 178601,
+      versionName: "8.37.3",
+      apkFilename: "signal.apk",
+      url: "https://updates.signal.org/android/Signal-Android-website-prod-universal-release-8.37.3.apk",
+      sha256: signalSha256,
+      signerSha256: signalPrimarySigner,
+      signerSha256s: [signalPrimarySigner, signalLegacySigner],
+    }, null, 2)}\n`,
+  );
+  return { signalSha256, pinPath };
+}
+
+function prepareStageFixture(prefix: string, toolOptions: FakeToolOptions = {}) {
   const root = makeTemp(prefix);
   const stagedDir = path.join(root, "vendor-alphaphone");
   const suiteDir = path.join(root, "suite-apks");
@@ -182,8 +252,9 @@ function prepareStageFixture(
   mkdirSync(binDir, { recursive: true });
   makeBasePixelStage(stagedDir);
   const digests = makeSignedSuiteDir(suiteDir);
+  const signal = makeThirdPartySignalFixture(root, suiteDir);
   const tools = makeFakeTools(binDir, toolOptions);
-  return { stagedDir, suiteDir, digests, tools };
+  return { stagedDir, suiteDir, digests, signal, tools };
 }
 
 async function runPixelReleaseCli(argv: readonly string[]): Promise<{ readonly code: number; readonly output: string }> {
@@ -199,13 +270,14 @@ async function runPixelReleaseCli(argv: readonly string[]): Promise<{ readonly c
 }
 
 describe("pixel-native-suite", () => {
-  it("stages verified Headless Core, Launcher3, 6 pure-native APKs, and 14 thin APKs onto Pixel 10a", () => {
-    const { stagedDir, suiteDir, digests, tools } = prepareStageFixture("alpha-native-stage-");
+  it("stages verified Headless Core, Launcher3, 6 pure-native APKs, 14 thin APKs, and Signal onto Pixel 10a", () => {
+    const { stagedDir, suiteDir, digests, signal, tools } = prepareStageFixture("alpha-native-stage-");
 
     const result = stagePixelNativeSuite({
       repoRoot,
       stagedDir,
       suiteApksDir: suiteDir,
+      thirdPartySignalPinPath: signal.pinPath,
       aapt: tools.aapt,
       apksigner: tools.apksigner,
     });
@@ -213,6 +285,18 @@ describe("pixel-native-suite", () => {
     expect(result.headlessCoreSha256).toBe(digests.get(HEADLESS_CORE_APK_NAME));
     expect(result.nativeApkCount).toBe(6);
     expect(result.thinApkCount).toBe(activeThinIds.length);
+    expect(result.thirdPartyApks).toEqual([
+      {
+        id: "signal",
+        moduleName: "Signal",
+        packageName: "org.thoughtcrime.securesms",
+        versionCode: 178601,
+        versionName: "8.37.3",
+        sha256: signal.signalSha256,
+        signerSha256s: [signalLegacySigner, signalPrimarySigner],
+        nativeLibCount: 1,
+      },
+    ]);
     expect(result.screenshotActionPatch).toBe("skipped");
     expect([...result.skippedThinIds].sort()).toEqual(["messages", "notes", "phone", "settings"]);
     expect(existsSync(path.join(stagedDir, "provisioning/preferred-apps/launcher-home.xml"))).toBe(false);
@@ -234,9 +318,28 @@ describe("pixel-native-suite", () => {
     expect(suiteMk).toContain("Launcher3QuickStep");
     expect(suiteMk).toContain("branding/branding.mk");
     expect(suiteMk).toContain("native-suite/native-suite.mk");
+    expect(suiteMk).toContain("third-party/third-party.mk");
     expect(suiteMk).toContain("launcher3/launcher3.mk");
     expect(suiteMk).not.toContain("overlay/config/config.xml");
     expect(existsSync(path.join(stagedDir, "alpha-next-suite/overlay-config/config.xml"))).toBe(false);
+
+    const thirdPartyBp = readFileSync(path.join(stagedDir, "alpha-next-suite/third-party/Android.bp"), "utf8");
+    expect(thirdPartyBp).toContain('name: "Signal"');
+    expect(thirdPartyBp).toContain("presigned: true");
+    expect(thirdPartyBp).toContain("preprocessed: true");
+    expect(thirdPartyBp).toContain("product_specific: true");
+    expect(thirdPartyBp).toContain("enabled: false");
+    expect(thirdPartyBp).toContain('name: "AlphaThirdPartySignalSysconfig"');
+    expect(thirdPartyBp).toContain('relative_install_path: "Signal/lib/arm64"');
+    expect(readFileSync(path.join(stagedDir, "alpha-next-suite/third-party/config.fs"), "utf8")).toContain(
+      "[product/app/Signal/lib/arm64/libsignal_jni.so]",
+    );
+    expect(readFileSync(path.join(stagedDir, "alpha-next-suite/third-party/sysconfig/signal-power-save.xml"), "utf8")).toContain(
+      'allow-in-power-save package="org.thoughtcrime.securesms"',
+    );
+    expect(readFileSync(path.join(stagedDir, "alpha-next-suite/third-party/third-party.mk"), "utf8")).toContain(
+      "TARGET_FS_CONFIG_GEN += $(alpha_third_party_dir)/config.fs",
+    );
 
     const layout = readFileSync(path.join(stagedDir, "alpha-next-suite/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
     expect(layout).toContain("ai.alphacompute.native.assistant");
@@ -244,19 +347,74 @@ describe("pixel-native-suite", () => {
     expect(layout).toContain("ai.alphacompute.native.messages");
     expect(layout).toContain("ai.alphacompute.native.notes");
     expect(layout).toContain("ai.alphacompute.os.settings");
+    expect(layout).toContain('packageName="org.thoughtcrime.securesms"');
+    expect(layout).toContain('className="org.thoughtcrime.securesms.RoutingActivity"');
     expect(layout).not.toContain('packageName="ai.alphacompute.phone"');
   });
 
   it("refuses a Headless Core APK that declares CATEGORY_HOME", () => {
-    const { stagedDir, suiteDir, tools } = prepareStageFixture("alpha-native-home-", { includeHome: true });
-    expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools })).toThrow(/CATEGORY_HOME/);
+    const { stagedDir, suiteDir, signal, tools } = prepareStageFixture("alpha-native-home-", { includeHome: true });
+    expect(() =>
+      stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, thirdPartySignalPinPath: signal.pinPath, ...tools }),
+    ).toThrow(/CATEGORY_HOME/);
   });
 
   it("refuses a suite APK signed by a mismatched certificate", () => {
-    const { stagedDir, suiteDir, tools } = prepareStageFixture("alpha-native-signer-", { signer: "f".repeat(64) });
-    expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools })).toThrow(
-      /does not match release-signer\.json/,
+    const { stagedDir, suiteDir, signal, tools } = prepareStageFixture("alpha-native-signer-", { signer: "f".repeat(64) });
+    expect(() =>
+      stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, thirdPartySignalPinPath: signal.pinPath, ...tools }),
+    ).toThrow(/does not match release-signer\.json/);
+  });
+
+  it("refuses tampered Signal SHA-256, signer rotation mismatch, or wrong package", () => {
+    const badSigner = prepareStageFixture("alpha-signal-signer-", { signalSigners: [signalPrimarySigner] });
+    expect(() =>
+      stagePixelNativeSuite({
+        repoRoot,
+        stagedDir: badSigner.stagedDir,
+        suiteApksDir: badSigner.suiteDir,
+        thirdPartySignalPinPath: badSigner.signal.pinPath,
+        ...badSigner.tools,
+      }),
+    ).toThrow(/pinned Signal certificates/);
+
+    const badPkg = prepareStageFixture("alpha-signal-pkg-", { signalPackage: "com.example.fake" });
+    expect(() =>
+      stagePixelNativeSuite({
+        repoRoot,
+        stagedDir: badPkg.stagedDir,
+        suiteApksDir: badPkg.suiteDir,
+        thirdPartySignalPinPath: badPkg.signal.pinPath,
+        ...badPkg.tools,
+      }),
+    ).toThrow(/does not declare package org\.thoughtcrime\.securesms/);
+
+    const badSha = prepareStageFixture("alpha-signal-sha-");
+    writeFileSync(path.join(badSha.suiteDir, "third-party/signal.apk"), "tampered");
+    expect(() =>
+      stagePixelNativeSuite({
+        repoRoot,
+        stagedDir: badSha.stagedDir,
+        suiteApksDir: badSha.suiteDir,
+        thirdPartySignalPinPath: badSha.signal.pinPath,
+        ...badSha.tools,
+      }),
+    ).toThrow(/SHA-256 mismatch/);
+  });
+
+  it("validates the committed Signal pin metadata, sysconfig XML, and v3.1 signer parsing", () => {
+    const pin = readThirdPartySignalPin(path.join(repoRoot, THIRD_PARTY_SIGNAL_PIN_PATH));
+    expect(pin.packageName).toBe("org.thoughtcrime.securesms");
+    expect(pin.launcherActivity).toBe("org.thoughtcrime.securesms.RoutingActivity");
+    expect(pin.signerSha256s).toEqual([signalPrimarySigner, signalLegacySigner]);
+    expect(readFileSync(path.join(repoRoot, "apps/app/aosp/third-party/sysconfig/signal-power-save.xml"), "utf8")).toContain(
+      '<allow-in-power-save package="org.thoughtcrime.securesms" />',
     );
+    const { suiteDir, tools } = prepareStageFixture("alpha-signal-certs-");
+    expect(readVerifiedApkSignerSha256s(path.join(suiteDir, "third-party/signal.apk"), tools.apksigner)).toEqual([
+      signalLegacySigner,
+      signalPrimarySigner,
+    ]);
   });
 
   it("rejects tampered SHA256SUMS.txt entries and unsafe paths", () => {

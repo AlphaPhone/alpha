@@ -295,6 +295,56 @@ jobs:
             --argjson apkCount "${#apks[@]}" \
             '{$schema,$run,$attempt,$sourceSha,$signerSha256,$headlessCoreApk,$headlessCoreSha256,$apkCount}' \
             > "$suite_dir/suite-receipt.json"
+      - name: Fetch and verify pinned third-party Signal APK
+        if: inputs.native_ui
+        run: |
+          set -euo pipefail
+          pin_file="apps/app/aosp/third-party/signal-pin.json"
+          test -s "$pin_file"
+          signal_url=$(jq -er '.url' "$pin_file")
+          signal_sha=$(jq -er '.sha256' "$pin_file" | tr '[:upper:]' '[:lower:]')
+          signal_pkg=$(jq -er '.packageName' "$pin_file")
+          signal_ver_code=$(jq -er '.versionCode | tostring' "$pin_file")
+          signal_ver_name=$(jq -er '.versionName' "$pin_file")
+          signal_file=$(jq -er '.apkFilename' "$pin_file")
+          [[ "$signal_url" == https://updates.signal.org/* ]] || { echo "Refusing non-official Signal URL: $signal_url" >&2; exit 1; }
+          [[ "$signal_sha" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$signal_file" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.apk$ ]]
+          expected_signers=$(jq -er '.signerSha256s | map(ascii_downcase) | sort | join("\n")' "$pin_file")
+          test -n "$expected_signers"
+          third_party_dir="$RUNNER_TEMP/suite-apks/third-party"
+          mkdir -p "$third_party_dir"
+          signal_apk="$third_party_dir/$signal_file"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 --retry 3 --retry-delay 5 \
+            -o "$signal_apk" "$signal_url"
+          actual_sha=$(sha256sum "$signal_apk" | cut -d ' ' -f 1)
+          if [[ "$actual_sha" != "$signal_sha" ]]; then
+            echo "Signal APK SHA-256 mismatch: expected $signal_sha, got $actual_sha" >&2
+            exit 1
+          fi
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          cert_output=$("$apksigner" verify --print-certs "$signal_apk")
+          actual_signers=$(printf '%s\n' "$cert_output" | sed -nE 's/^Signer (#[0-9]+|\([^)]+\)) certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F]{64})$/\2/p' | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort)
+          if [[ "$actual_signers" != "$expected_signers" ]]; then
+            echo "Signal APK signer set verification failed" >&2
+            exit 1
+          fi
+          badging=$("$aapt2" dump badging "$signal_apk")
+          pkg_line=$(printf '%s\n' "$badging" | grep -m1 '^package:' || true)
+          grep -Fq "name='$signal_pkg'" <<< "$pkg_line"
+          grep -Fq "versionCode='$signal_ver_code'" <<< "$pkg_line"
+          printf '%s  %s\n' "$actual_sha" "$signal_file" > "$third_party_dir/SHA256SUMS.txt"
+          (cd "$third_party_dir" && sha256sum -c SHA256SUMS.txt)
+          tmp_receipt="$RUNNER_TEMP/suite-apks/suite-receipt.tmp.json"
+          jq \
+            --arg pkg "$signal_pkg" \
+            --arg verName "$signal_ver_name" \
+            --arg sha "$actual_sha" \
+            --argjson verCode "$signal_ver_code" \
+            '. + {thirdPartySignal: {packageName: $pkg, versionCode: $verCode, versionName: $verName, sha256: $sha}}' \
+            "$RUNNER_TEMP/suite-apks/suite-receipt.json" > "$tmp_receipt"
+          mv "$tmp_receipt" "$RUNNER_TEMP/suite-apks/suite-receipt.json"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         if: inputs.native_ui
         with:

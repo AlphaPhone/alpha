@@ -117,6 +117,8 @@ case "$1" in
           "${remote[@]}" "sudo -n bash /srv/alpha-release/guest.sh prepare $PIXEL_SOURCE"
           if [[ -n "${3:-}" ]]; then
             test -d "$3"
+            test -s "$3/third-party/signal.apk"
+            test -s "$3/third-party/SHA256SUMS.txt"
             "${remote[@]}" 'sudo -n rm -rf /srv/alpha-release/suite-apks && sudo -n mkdir -m 700 /srv/alpha-release/suite-apks'
             tar -czf - -C "$3" . | "${remote[@]}" 'sudo -n tar --no-same-owner -xzf - -C /srv/alpha-release/suite-apks'
           fi

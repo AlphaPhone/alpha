@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "signal",
+  "moduleName": "Signal",
+  "packageName": "org.thoughtcrime.securesms",
+  "launcherActivity": "org.thoughtcrime.securesms.RoutingActivity",
+  "versionCode": 178601,
+  "versionName": "8.37.3",
+  "apkFilename": "signal.apk",
+  "url": "https://updates.signal.org/android/Signal-Android-website-prod-universal-release-8.37.3.apk",
+  "sha256": "20468c91c2ffa3ed18d84c675d10a999c207f69faecd7ffb06e6b2c1dcf0bc49",
+  "signerSha256": "4be4f6cd5be844083e900279dc822af65a547fecc26aba7ff1f5203a45518cd8",
+  "signerSha256s": [
+    "4be4f6cd5be844083e900279dc822af65a547fecc26aba7ff1f5203a45518cd8",
+    "29f34e5f27f211b424bc5bf9d67162c0eafba2da35af35c16416fc446276ba26"
+  ]
+}
