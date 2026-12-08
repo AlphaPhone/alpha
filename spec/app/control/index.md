@@ -26,7 +26,9 @@ lease is still the owner's to grant. The resident agent keeps this state; the
 > screens, act on stale or unreconciled screens, bypass human takeover on
 > sign-in/payment/permissions, or keep going after I tap Stop. When I ask
 > Alpha to fill a labeled field, I want it to report the change only when
-> Android confirms the requested value in that same field.
+> Android confirms the requested value in that same field. When I ask Alpha
+> to press a labeled control, use the control it observed and tell me what
+> the phone actually confirmed.
 
 ### The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch
 
@@ -100,6 +102,8 @@ pure def screenProtected(p: ScreenProtection): bool = p != ScreenClear
 pure def requiresSnapshot(op: ControlOp): bool =
   op != OpLaunchPackage and op != OpOpenUrl and op != OpFunctionsDiscover
 
+pure def requiresVerifiedTarget(op: ControlOp): bool = op == OpSetText or op == OpClick
+
 pure def leaseModeValid(tier: ControlTier, mode: ExecutionMode, displayId: int): bool =
   (mode == ModeForeground and displayId == 0)
     or (mode == ModeVirtualDisplay and tier == TierPrivileged and displayId > 0)
@@ -111,7 +115,7 @@ pure def leaseUsable(l: ControlLease, tier: ControlTier, appId: int, now: int): 
 pure val tierValues = Set(TierNone, TierAccessibility, TierPrivileged)
 pure val snapIdValues = Set(0, 1, 2)
 pure val readbackSnapIdValues = Set(0, 1, 2)
-pure val textVerifiedValues = Set(false, true)
+pure val targetVerifiedValues = Set(false, true)
 pure val appIdValues = Set(0, 1, 2)
 pure val leaseIdValues = Set(1, 2)
 pure val opIdValues = Set(1, 2)
@@ -250,8 +254,9 @@ pure def grantLease(
 Launching an app, opening an HTTPS URL, or discovering AppFunctions may run
 before the target app is foregrounded, provided the current screen is clear
 and unblocked; every UI observation or actuation operation binds the exact
-foreground app and live snapshot id. Text entry needs a visible foreground
-lease on the phone's default display.
+foreground app and live snapshot id. Text entry and named presses need a
+visible foreground lease on the phone's default display. A tap at explicit
+coordinates is a separate gesture and uses its own approved display.
 
 ```quint
 pure def canDispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId: int, now: int, by: Actor): bool =
@@ -259,7 +264,7 @@ pure def canDispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, app
     and not(c.needsReconcile) and c.takeover == TakeoverNone
     and opId > c.lastOpId and not(screenProtected(c.foreground.protection))
     and c.foreground.targetKind != BlockedApp and leaseUsable(c.lease, c.tier, appId, now)
-    and (op == OpSetText implies (c.lease.mode == ModeForeground and c.lease.displayId == 0))
+    and (requiresVerifiedTarget(op) implies (c.lease.mode == ModeForeground and c.lease.displayId == 0))
     and (requiresSnapshot(op) implies (
       c.foreground.targetKind == AllowedApp and c.foreground.appId == appId
         and snapId > 0 and snapId == c.foreground.snapId
@@ -297,19 +302,26 @@ separate action. If Android accepts the write and the phone cannot verify
 the value, the receipt reports uncertainty and a fresh observation is
 required before the agent can act again.
 
+A named button press uses the same visible, enabled control from the
+acknowledged capture. The phone asks Android to perform the control's
+advertised click once and confirms that Android accepted it and that the
+app's resulting screen was observed. A tap at coordinates cannot stand in
+for a named press. If the phone cannot confirm the press and its new screen,
+it reports uncertainty and waits for a fresh observation.
+
 ```quint
-pure def canFinish(c: ControlState, opId: int, verdict: ExecutionOutcome, readbackSnapId: int, textVerified: bool, by: Actor): bool =
+pure def canFinish(c: ControlState, opId: int, verdict: ExecutionOutcome, readbackSnapId: int, targetVerified: bool, by: Actor): bool =
   by == Phone and c.pending.active and c.pending.pendingId == opId and readbackSnapId >= 0
     and (verdict == OutcomeDone implies (
       not(requiresSnapshot(c.pending.op)) or readbackSnapId > c.pending.boundSnapId
     ))
-    and ((verdict == OutcomeDone and c.pending.op == OpSetText) implies (
-      textVerified and readbackSnapId == c.foreground.snapId and c.foreground.appId == c.pending.boundAppId
+    and ((verdict == OutcomeDone and requiresVerifiedTarget(c.pending.op)) implies (
+      targetVerified and readbackSnapId == c.foreground.snapId and c.foreground.appId == c.pending.boundAppId
         and c.foreground.targetKind == AllowedApp and c.foreground.protection == ScreenClear
     ))
-    and (verdict == OutcomeUnconfirmed implies c.pending.op == OpSetText)
+    and (verdict == OutcomeUnconfirmed implies requiresVerifiedTarget(c.pending.op))
 
-pure def finish(c: ControlState, opId: int, verdict: ExecutionOutcome, readbackSnapId: int, textVerified: bool, by: Actor): ControlMoved =
+pure def finish(c: ControlState, opId: int, verdict: ExecutionOutcome, readbackSnapId: int, targetVerified: bool, by: Actor): ControlMoved =
   val preempted = verdict == OutcomePreempted
   val releaseVd = preempted and c.lease.mode == ModeVirtualDisplay and c.lease.displayId > 0
   val haltOut = if (preempted) List(HaltBridge({ reason: "preempted" })) else List()
@@ -501,7 +513,7 @@ pure def stepKillSwitchHaltsImmediately(before: ControlState, via: str, after: C
           and d.mode == before.lease.mode
           and d.displayId == before.lease.displayId
           and leaseModeValid(before.tier, d.mode, d.displayId)
-          and (d.op == OpSetText implies (d.mode == ModeForeground and d.displayId == 0))
+          and (requiresVerifiedTarget(d.op) implies (d.mode == ModeForeground and d.displayId == 0))
           and (requiresSnapshot(d.op) implies (
             before.foreground.targetKind == AllowedApp
               and d.appId == before.foreground.appId
@@ -530,7 +542,7 @@ pure def lawKilledStateRefusesDispatch(c: ControlState, opId: int, op: ControlOp
   c.killed implies not(canDispatch(c, opId, op, snapId, appId, now, by))
 ```
 
-### Unreconciled interrupts and takeover pauses refuse dispatch, a virtual display needs the privileged tier, and completing a UI step requires observed readback and a verified value for a text entry
+### Unreconciled interrupts and takeover pauses refuse dispatch, a virtual display needs the privileged tier, and completing a UI step requires observed readback and verification for named presses and text entry
 
 ```quint
 pure def lawUnreconciledOrPausedRefusesDispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId: int, now: int, by: Actor): bool =
@@ -543,8 +555,8 @@ pure def lawUiCompletionRequiresObservedReadback(c: ControlState, opId: int, rea
   (c.pending.active and requiresSnapshot(c.pending.op) and readbackSnapId <= c.pending.boundSnapId)
     implies not(canFinish(c, opId, OutcomeDone, readbackSnapId, true, Phone))
 
-pure def lawTextCompletionRequiresVerifiedField(c: ControlState, opId: int, readbackSnapId: int): bool =
-  (c.pending.active and c.pending.op == OpSetText)
+pure def lawNamedCompletionRequiresVerifiedTarget(c: ControlState, opId: int, readbackSnapId: int): bool =
+  (c.pending.active and requiresVerifiedTarget(c.pending.op))
     implies not(canFinish(c, opId, OutcomeDone, readbackSnapId, false, Phone))
 ```
 
@@ -584,13 +596,13 @@ pure val eval_witness_sometimesVirtualDisplayActive = (
   ("setTier", TierPrivileged, Phone),
   ("observe", 1, 1, AllowedApp, ScreenClear, Phone),
   ("grantLease", 1, 1, 2, 4, 1, ModeVirtualDisplay, Owner),
-  ("dispatch", 1, OpClick, 1, 1, 1, Agent),
+  ("dispatch", 1, OpGesture, 1, 1, 1, Agent),
 )
 pure val eval_witness_sometimesTakeoverPaused = (
   ("setTier", TierPrivileged, Phone),
   ("observe", 1, 1, AllowedApp, ScreenClear, Phone),
   ("grantLease", 1, 1, 2, 4, 1, ModeVirtualDisplay, Owner),
-  ("dispatch", 1, OpClick, 1, 1, 1, Agent),
+  ("dispatch", 1, OpGesture, 1, 1, 1, Agent),
   ("pauseForTakeover", TakeoverAuth, Phone),
 )
 pure val eval_witness_sometimesLeaseExhausted = (

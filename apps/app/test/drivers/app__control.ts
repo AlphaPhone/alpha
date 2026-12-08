@@ -312,7 +312,7 @@ export const driver: Driver<ObservedControlView> = {
           protection: event.protection,
           windowCount: 1,
           nodes: [{
-            nodeId: "n1", role: "field", hintText: "Fixture name", editable: true,
+            nodeId: "n1", role: "field", hintText: "Fixture name", editable: true, clickable: true,
             bounds: { left: 10, top: 10, right: 100, bottom: 40 },
           }],
         }, 0);
@@ -347,12 +347,17 @@ export const driver: Driver<ObservedControlView> = {
       }
       case "finish": {
         if (by !== "Phone" || event.readbackSnapId < 0) return "refused";
+        const pending = coordinator.readState().pending?.op.type;
+        const text = pending === "ui_set_text";
+        const named = pending === "ui_click";
+        const witness = text ? "textVerified" : "pressAccepted";
+        const uncertainty = text ? "TEXT_FILL_UNCONFIRMED" : "NAMED_PRESS_UNCONFIRMED";
         const moved = coordinator.recordReceipt({
           opId: event.opId,
           outcome: OUTCOME_TO_WIRE[event.verdict],
           postSnapshotId: event.readbackSnapId,
-          ...(event.textVerified ? { textVerified: true } : {}),
-          ...(event.verdict === "OutcomeUnconfirmed" ? { refusalCode: "TEXT_FILL_UNCONFIRMED" } : {}),
+          ...(event.verdict === "OutcomeDone" && event.targetVerified && (text || named) ? { [witness]: true } : {}),
+          ...(event.verdict === "OutcomeUnconfirmed" ? { refusalCode: uncertainty } : {}),
         }, 0);
         if (!moved.ok) return "refused";
         entry.out = moved.effects.map(specEffectOf);

@@ -43,6 +43,7 @@ interface ControlStatePayload {
     readonly opId: number;
     readonly outcome: string;
     readonly postSnapshotId?: number;
+    readonly pressAccepted?: true;
   }[];
 }
 
@@ -222,12 +223,13 @@ it('keeps the external screen private before approving Phone Use and verifies th
     });
     postSnapshotId = refreshed.snapshotId;
 
-    const receipt = await mine.agentSays<{ readonly receipt: { readonly opId: number; readonly postSnapshotId?: number } }>("/api/alpha-control/receipt", {
+    const receipt = await mine.agentSays<{ readonly receipt: ControlStatePayload["recentReceipts"][number] }>("/api/alpha-control/receipt", {
       opId: queued.opId,
       outcome: "done",
       postSnapshotId,
+      pressAccepted: true,
     });
-    expect(receipt.receipt.postSnapshotId).toBe(postSnapshotId);
+    expect(receipt.receipt).toMatchObject({ postSnapshotId, pressAccepted: true });
   }, { timeout: 30_000, interval: 50 });
 
   await fill("Ask Alpha", prompt2);
@@ -244,6 +246,7 @@ it('keeps the external screen private before approving Phone Use and verifies th
     opId: observedOpId,
     outcome: "done",
     postSnapshotId,
+    pressAccepted: true,
   }));
 
   // spec/app/control/index.md, "Protected screens, blocked apps, stale snapshots, exhausted leases, and engaged kill-switches always refuse dispatch"

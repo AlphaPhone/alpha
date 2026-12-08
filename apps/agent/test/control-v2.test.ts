@@ -128,10 +128,12 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
     }, clock.now)).toMatchObject({ ok: true, lease: { mode: "ModeVirtualDisplay", displayId: 7 } });
 
     const clicked = action.handler(fakeRuntime, emptyMessage("turn off autoplay"), emptyState, {
-      parameters: { op: { type: "ui_click", snapshotId: before, expectedPackage: FIREFOX, nodeId: "autoplay_toggle" } },
+      parameters: { op: { type: "ui_click", snapshotId: before, expectedPackage: FIREFOX, displayId: 7, x: 210, y: 230 } },
     });
     const pending = coordinator.nextPending(clock.now);
-    expect(pending?.op.type).toBe("ui_click");
+    expect(pending?.op).toMatchObject({ type: "ui_click", displayId: 7, x: 210, y: 230 });
+    expect(coordinator.recordReceipt({ opId: pending!.opId, outcome: "refused", refusalCode: "NAMED_PRESS_UNCONFIRMED" }, clock.now + 90))
+      .toMatchObject({ ok: false, code: "INVALID_RECEIPT" });
     expect(coordinator.recordReceipt({ opId: pending!.opId, outcome: "done" }, clock.now + 100))
       .toMatchObject({ ok: false, code: "READBACK_REQUIRED" });
     const after = observeFirefox(coordinator, [autoplaySwitch("Autoplay: Off")], clock.now + 120);

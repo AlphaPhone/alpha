@@ -317,7 +317,7 @@ public final class AlphaControlPolicyTest {
         AtomicInteger nextSnap = new AtomicInteger(10);
         AlphaUiControlExecutor.NativeAgentTransport clickTransport = (method, path, body) -> {
             if ("GET".equals(method) && "/api/alpha-control/next".equals(path)) {
-                String json = "{\"op\":{\"opId\":201,\"boundSnapId\":10,\"expectedPackage\":\"org.mozilla.firefox\",\"op\":{\"type\":\"ui_click\",\"snapshotId\":10,\"expectedPackage\":\"org.mozilla.firefox\",\"nodeId\":\"w1_n0\"}}}";
+                String json = "{\"op\":{\"opId\":201,\"boundSnapId\":10,\"expectedPackage\":\"org.mozilla.firefox\",\"op\":{\"type\":\"ui_click\",\"snapshotId\":10,\"expectedPackage\":\"org.mozilla.firefox\",\"x\":120,\"y\":240}}}";
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, json.getBytes(StandardCharsets.UTF_8)));
             }
             if ("POST".equals(method) && "/api/alpha-control/receipt".equals(path)) {
@@ -341,8 +341,8 @@ public final class AlphaControlPolicyTest {
             0L
         );
         postSnapExecutor.pollOnce();
-        check(pushCount.get() == 1, "completed ui_click must trigger one post-actuation observation");
-        check(postSnapReceipts.size() == 1, "completed ui_click must post receipt");
+        check(pushCount.get() == 1, "completed coordinate click must trigger one post-actuation observation");
+        check(postSnapReceipts.size() == 1, "completed coordinate click must post receipt");
         check(postSnapReceipts.get(0).getInt("postSnapshotId") == 11, "receipt must include refreshed postSnapshotId");
 
         List<JSONObject> refusedReceipts = new ArrayList<>();
@@ -375,23 +375,25 @@ public final class AlphaControlPolicyTest {
         check(refusedPushCount.get() == 0, "refused ui_click must not run post-actuation observation");
         check(refusedReceipts.size() == 1 && !refusedReceipts.get(0).has("postSnapshotId"), "refused receipt omits postSnapshotId");
 
-        List<JSONObject> fillReceipts = new ArrayList<>();
-        AtomicInteger fillDispatches = new AtomicInteger();
-        AtomicInteger offeredFillId = new AtomicInteger(301);
-        AlphaUiControlExecutor fillExecutor = new AlphaUiControlExecutor(
+        List<JSONObject> targetReceipts = new ArrayList<>();
+        AtomicInteger targetDispatches = new AtomicInteger();
+        AtomicInteger offeredTargetId = new AtomicInteger(301);
+        AlphaUiControlExecutor targetExecutor = new AlphaUiControlExecutor(
             null,
             (method, path, body) -> {
                 try {
                     if ("/api/alpha-control/next".equals(path)) {
+                        boolean text = offeredTargetId.get() <= 302;
                         JSONObject operation = new JSONObject()
-                            .put("type", "ui_set_text").put("nodeId", "w1_n4").put("text", "private fixture input");
-                        JSONObject next = new JSONObject().put("opId", offeredFillId.get())
+                            .put("type", text ? "ui_set_text" : "ui_click").put("nodeId", "w1_n4");
+                        if (text) operation.put("text", "private fixture input");
+                        JSONObject next = new JSONObject().put("opId", offeredTargetId.get())
                             .put("boundSnapId", 10).put("expectedPackage", "org.mozilla.firefox").put("op", operation);
                         byte[] envelope = new JSONObject().put("op", next).toString().getBytes(StandardCharsets.UTF_8);
                         return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, envelope));
                     }
                     if ("/api/alpha-control/receipt".equals(path)) {
-                        fillReceipts.add(new JSONObject(new String(body, StandardCharsets.UTF_8)));
+                        targetReceipts.add(new JSONObject(new String(body, StandardCharsets.UTF_8)));
                     }
                     return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, null));
                 } catch (Exception failed) {
@@ -399,31 +401,48 @@ public final class AlphaControlPolicyTest {
                 }
             },
             (op, snapId, expectedPkg) -> {
-                fillDispatches.incrementAndGet();
-                return offeredFillId.get() == 301
-                    ? new AlphaUiControlExecutor.StepOutcome("done", null, null, 11)
-                    : new AlphaUiControlExecutor.StepOutcome("done", null, null, 12, true);
+                targetDispatches.incrementAndGet();
+                return switch (offeredTargetId.get()) {
+                    case 302 -> new AlphaUiControlExecutor.StepOutcome(
+                        "done", null, null, 12, AlphaUiControlExecutor.ReadbackEvidence.TEXT_VERIFIED
+                    );
+                    case 304 -> new AlphaUiControlExecutor.StepOutcome(
+                        "done", null, null, 14, AlphaUiControlExecutor.ReadbackEvidence.NAMED_PRESS_ACCEPTED
+                    );
+                    default -> new AlphaUiControlExecutor.StepOutcome("done", null, null, 11);
+                };
             },
             (includeNonInteractive, maxNodes, shot) -> {
-                throw new AssertionError("text entry must not fall back to an unrelated screen observation");
+                throw new AssertionError("a named target must not fall back to an unrelated screen observation");
             },
             () -> true,
             0L
         );
-        fillExecutor.pollOnce();
-        fillExecutor.pollOnce();
-        offeredFillId.incrementAndGet();
-        fillExecutor.pollOnce();
-        check(fillDispatches.get() == 2, "each offered fill runs only once even if its receipt is requested again");
-        check(fillReceipts.size() == 3, "both offers and the repeated receipt get an answer");
-        check("TEXT_FILL_UNCONFIRMED".equals(fillReceipts.get(0).getString("refusalCode"))
-            && !fillReceipts.get(0).has("postSnapshotId") && !fillReceipts.get(0).has("textVerified"),
+        targetExecutor.pollOnce();
+        targetExecutor.pollOnce();
+        offeredTargetId.incrementAndGet();
+        targetExecutor.pollOnce();
+        offeredTargetId.incrementAndGet();
+        targetExecutor.pollOnce();
+        offeredTargetId.incrementAndGet();
+        targetExecutor.pollOnce();
+        check(targetDispatches.get() == 4, "each named action runs only once even if its receipt is requested again");
+        check(targetReceipts.size() == 5, "all named operations and the repeated receipt get an answer");
+        check("TEXT_FILL_UNCONFIRMED".equals(targetReceipts.get(0).getString("refusalCode"))
+            && !targetReceipts.get(0).has("postSnapshotId") && !targetReceipts.get(0).has("textVerified"),
             "a newer observation alone cannot report a successful fill");
-        check(fillReceipts.get(0).toString().equals(fillReceipts.get(1).toString()), "repeated offers resend the same outcome");
-        JSONObject verifiedFill = fillReceipts.get(2);
+        check(targetReceipts.get(0).toString().equals(targetReceipts.get(1).toString()), "repeated offers resend the same outcome");
+        JSONObject verifiedFill = targetReceipts.get(2);
         check(verifiedFill.length() == 4 && verifiedFill.getInt("opId") == 302
             && "done".equals(verifiedFill.getString("outcome")) && verifiedFill.getInt("postSnapshotId") == 12
             && verifiedFill.getBoolean("textVerified"), "only operation, outcome, snapshot, and exact readback attestation are sent");
+        check("NAMED_PRESS_UNCONFIRMED".equals(targetReceipts.get(3).getString("refusalCode"))
+            && !targetReceipts.get(3).has("postSnapshotId") && !targetReceipts.get(3).has("pressAccepted"),
+            "a newer observation alone cannot report a successful named press");
+        JSONObject acceptedPress = targetReceipts.get(4);
+        check(acceptedPress.length() == 4 && acceptedPress.getInt("opId") == 304
+            && "done".equals(acceptedPress.getString("outcome")) && acceptedPress.getInt("postSnapshotId") == 14
+            && acceptedPress.getBoolean("pressAccepted"), "named press reports Android acceptance and current screen");
 
         CountDownLatch workerBlocked = new CountDownLatch(1);
         CountDownLatch releaseWorker = new CountDownLatch(1);

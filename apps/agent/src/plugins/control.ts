@@ -165,12 +165,10 @@ export type ControlOpPayload =
     readonly type: "ui_click";
     readonly snapshotId: number;
     readonly expectedPackage: string;
-    readonly nodeId?: string;
-    readonly x?: number;
-    readonly y?: number;
     readonly longClick?: boolean;
     readonly displayId?: number;
-  }
+  } & ({ readonly nodeId: string; readonly x?: never; readonly y?: never }
+    | { readonly nodeId?: never; readonly x: number; readonly y: number })
   | {
     readonly type: "ui_set_text";
     readonly snapshotId: number;
@@ -297,6 +295,7 @@ export interface ControlReceiptRecord {
   readonly refusalCode?: string;
   readonly postSnapshotId?: number;
   readonly textVerified?: true;
+  readonly pressAccepted?: true;
   readonly result?: Record<string, unknown>;
   readonly receivedAtMs: number;
 }
@@ -494,20 +493,17 @@ export function parseControlOp(input: unknown): ControlOpPayload | undefined {
       const x = rec.x === undefined ? undefined : parseIntInRange(rec.x, 0, 10_000);
       const y = rec.y === undefined ? undefined : parseIntInRange(rec.y, 0, 10_000);
       if ((rec.x !== undefined && x === undefined) || (rec.y !== undefined && y === undefined)) return undefined;
-      const hasCoords = x !== undefined && y !== undefined;
-      if ((x !== undefined) !== (y !== undefined)) return undefined;
-      if (nodeId === undefined && !hasCoords) return undefined;
       const longClick = readBoolean(rec, "longClick");
       if (rec.longClick !== undefined && longClick === undefined) return undefined;
       const displayId = parseOptionalDisplayId(rec.displayId);
       if (displayId === null) return undefined;
-      return {
-        type, snapshotId, expectedPackage,
-        ...(nodeId === undefined ? {} : { nodeId }),
-        ...(hasCoords ? { x, y } : {}),
+      const click = {
+        type: "ui_click" as const, snapshotId, expectedPackage,
         ...(longClick === undefined ? {} : { longClick }),
         ...(displayId === undefined ? {} : { displayId }),
       };
+      if (nodeId !== undefined) return x === undefined && y === undefined ? { ...click, nodeId } : undefined;
+      return x !== undefined && y !== undefined ? { ...click, x, y } : undefined;
     }
     case "ui_set_text": {
       const snapshotId = parsePositiveInt(rec.snapshotId);
@@ -1252,6 +1248,10 @@ export class AlphaControlCoordinator {
     if (op.type === "ui_set_text" && this.lease.mode !== "ModeForeground") {
       return { ok: false, code: "TEXT_FILL_REQUIRES_FOREGROUND", status: 409 };
     }
+    if (op.type === "ui_click" && op.nodeId !== undefined
+      && (this.lease.mode !== "ModeForeground" || (op.displayId ?? 0) !== 0)) {
+      return { ok: false, code: "NAMED_PRESS_REQUIRES_FOREGROUND", status: 409 };
+    }
     if (this.lease.usedOps >= this.lease.maxOps || nowMs >= this.lease.expiresAtMs) {
       return { ok: false, code: "LEASE_EXHAUSTED", status: 403 };
     }
@@ -1272,6 +1272,9 @@ export class AlphaControlCoordinator {
         }
         if (op.type === "ui_set_text" && targetNode?.editable !== true) {
           return { ok: false, code: "TEXT_FIELD_NOT_OBSERVED", status: 409 };
+        }
+        if (op.type === "ui_click" && targetNode?.clickable !== true) {
+          return { ok: false, code: "NAMED_PRESS_TARGET_NOT_OBSERVED", status: 409 };
         }
       }
     }
@@ -1323,19 +1326,26 @@ export class AlphaControlCoordinator {
     const completedOp = this.pending.op;
     const completedPkg = this.pending.expectedPackage;
     const textFill = completedOp.type === "ui_set_text";
+    const namedPress = completedOp.type === "ui_click" && completedOp.nodeId !== undefined;
     const textFillUnconfirmed = refusalCode === "TEXT_FILL_UNCONFIRMED";
-    if (textFillUnconfirmed && (!textFill || outcomeRaw !== "refused")) {
+    const namedPressUnconfirmed = refusalCode === "NAMED_PRESS_UNCONFIRMED";
+    if ((textFillUnconfirmed && (!textFill || outcomeRaw !== "refused"))
+      || (namedPressUnconfirmed && (!namedPress || outcomeRaw !== "refused"))
+      || (input.textVerified !== undefined && (!textFill || outcomeRaw !== "done"))
+      || (input.pressAccepted !== undefined && (!namedPress || outcomeRaw !== "done"))) {
       return { ok: false, code: "INVALID_RECEIPT", status: 400 };
     }
     const textVerified = textFill && outcomeRaw === "done" && input.textVerified === true;
+    const pressAccepted = namedPress && outcomeRaw === "done" && input.pressAccepted === true;
     const missingReadback = opRequiresSnapshot(completedOp) && (postSnapshotId === undefined || postSnapshotId <= this.pending.boundSnapId);
-    const unconfirmedFill = textFill && (!textVerified || postSnapshotId !== this.foreground.snapId
+    const fixedReceipt = textFill || namedPress;
+    const missingExactReadback = fixedReceipt && (!(textVerified || pressAccepted) || postSnapshotId !== this.foreground.snapId
       || completedPkg !== this.foreground.packageName || this.foreground.targetKind !== "AllowedApp"
       || this.foreground.protection !== "ScreenClear");
-    if (outcomeRaw === "done" && (missingReadback || unconfirmedFill)) {
+    if (outcomeRaw === "done" && (missingReadback || missingExactReadback)) {
       return { ok: false, code: "READBACK_REQUIRED", status: 409 };
     }
-    const result = !textFill && typeof input.result === "object" && input.result !== null && !Array.isArray(input.result)
+    const result = !fixedReceipt && typeof input.result === "object" && input.result !== null && !Array.isArray(input.result)
       ? (input.result as Record<string, unknown>)
       : undefined;
 
@@ -1347,6 +1357,7 @@ export class AlphaControlCoordinator {
       ...(refusalCode === undefined ? {} : { refusalCode }),
       ...(postSnapshotId !== undefined && postSnapshotId > 0 ? { postSnapshotId } : {}),
       ...(textVerified ? { textVerified: true } : {}),
+      ...(pressAccepted ? { pressAccepted: true } : {}),
       ...(result === undefined ? {} : { result }),
       receivedAtMs: nowMs,
     };
@@ -1374,7 +1385,7 @@ export class AlphaControlCoordinator {
           this.registerDiscoveredFunctions(pkg, discovered);
         }
       }
-    } else if (textFillUnconfirmed) {
+    } else if (textFillUnconfirmed || namedPressUnconfirmed) {
       this.needsReconcile = true;
     }
     this.pushReceipt(record);
@@ -1545,6 +1556,12 @@ function controlRefusalMessage(code: string, packageName?: string): string {
       return "External app control is paused for owner takeover.";
     case "READBACK_REQUIRED":
       return "UI action completion requires observed post-action screen readback.";
+    case "NAMED_PRESS_UNCONFIRMED":
+      return "The press may have changed the screen. Alpha needs a fresh screen observation before you can ask it to try again.";
+    case "NAMED_PRESS_REQUIRES_FOREGROUND":
+      return "Alpha can press a named control only when its app is on the phone’s main screen.";
+    case "NAMED_PRESS_TARGET_NOT_OBSERVED":
+      return "Alpha needs a fresh screen observation that shows the button before it can press it.";
     case "TEXT_FILL_UNCONFIRMED":
       return "The field may have changed. Alpha needs a fresh screen observation before you can ask it to try again.";
     case "TEXT_FILL_REQUIRES_FOREGROUND":
@@ -1593,7 +1610,7 @@ export function controlActions(
     parameters: [
       {
         name: "op",
-        description: "Typed control operation (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute, virtual_display_create, virtual_display_release, virtual_display_launch, profile_preview, profile_apply, profile_restore). ui_set_text only fills a field. Submitting requires a separate action on the visible control.",
+        description: "Typed control operation (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute, virtual_display_create, virtual_display_release, virtual_display_launch, profile_preview, profile_apply, profile_restore). ui_click takes either an observed nodeId or both coordinates x and y. ui_set_text only fills a field. Submitting requires a separate action on the visible control.",
         required: true,
         schema: { type: "object" },
       },
@@ -1637,9 +1654,11 @@ export function controlActions(
         };
       }
       const succeeded = receipt.outcome === "done";
-      const message = succeeded
-        ? `Completed ${parsed.type} in ${dispatched.pending.expectedPackage}${receipt.postSnapshotId === undefined ? "." : ` (snapshot ${receipt.postSnapshotId}).`}`
-        : controlRefusalMessage(receipt.refusalCode ?? receipt.outcome, dispatched.pending.expectedPackage);
+      const message = receipt.pressAccepted === true
+        ? "Android accepted the button press. Alpha observed the current screen."
+        : succeeded
+          ? `Completed ${parsed.type} in ${dispatched.pending.expectedPackage}${receipt.postSnapshotId === undefined ? "." : ` (snapshot ${receipt.postSnapshotId}).`}`
+          : controlRefusalMessage(receipt.refusalCode ?? receipt.outcome, dispatched.pending.expectedPackage);
       return {
         success: succeeded,
         text: message,
@@ -1651,6 +1670,7 @@ export function controlActions(
           ...(receipt.refusalCode === undefined ? {} : { code: receipt.refusalCode }),
           ...(receipt.postSnapshotId === undefined ? {} : { postSnapshotId: receipt.postSnapshotId }),
           ...(receipt.textVerified ? { textVerified: true } : {}),
+          ...(receipt.pressAccepted ? { pressAccepted: true } : {}),
           ...(receipt.result === undefined ? {} : { result: receipt.result }),
         },
       };

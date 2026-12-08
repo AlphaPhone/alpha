@@ -1166,6 +1166,8 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(parseControlOp({ ...fill, submit: true })).toBeUndefined();
     expect(parseControlOp({ type: "app_open_url", url: "http://insecure.example.org" })).toBeUndefined();
     expect(parseControlOp({ type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox" })).toBeUndefined();
+    expect(parseControlOp({ type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", nodeId: "n1", x: 120, y: 240 })).toBeUndefined();
+    expect(parseControlOp({ type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", x: 120 })).toBeUndefined();
     expect(parseControlOp({ type: "ui_key_event", snapshotId: 1, expectedPackage: "org.mozilla.firefox", keyCode: "POWER" })).toBeUndefined();
     expect(parseControlOp({ type: "ui_gesture", snapshotId: 1, expectedPackage: "org.mozilla.firefox", kind: "swipe", startX: 10, startY: 10, durationMs: 200 })).toBeUndefined();
     expect(parseControlOp({ type: "unknown_op" })).toBeUndefined();
@@ -1318,6 +1320,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
         { nodeId: "n_link", role: "Link", text: "More information", bounds: { left: 10, top: 200, right: 300, bottom: 260 }, clickable: true, editable: false, scrollable: false, sensitive: false },
         { nodeId: "n_pass", role: "EditText", text: "secret-password", bounds: { left: 10, top: 300, right: 300, bottom: 360 }, clickable: true, editable: true, scrollable: false, sensitive: true },
         { nodeId: "n_field", role: "EditText", hintText: "Project name", bounds: { left: 10, top: 400, right: 300, bottom: 460 }, clickable: true, editable: true, scrollable: false, sensitive: false },
+        { nodeId: "n_text", role: "Text", text: "Reference", bounds: { left: 10, top: 470, right: 300, bottom: 510 }, clickable: false, editable: false, scrollable: false, sensitive: false },
       ],
     };
     for (const packageName of [firefox, chrome]) {
@@ -1359,17 +1362,35 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(sensitiveClick?.success).toBe(false);
     expect((sensitiveClick?.data as { code: string }).code).toBe("SENSITIVE_VIEW");
 
-    const liveClick = await action.handler(runtime, emptyMessage("Click link"), emptyState, {
-      parameters: { op: { type: "ui_click", snapshotId: snapId, expectedPackage: "org.mozilla.firefox", nodeId: "n_link" } },
-    });
+    const namedPress = { type: "ui_click", snapshotId: snapId, expectedPackage: firefox, nodeId: "n_link" };
+    for (const [op, code] of [
+      [{ ...namedPress, nodeId: "n_missing" }, "NAMED_PRESS_TARGET_NOT_OBSERVED"],
+      [{ ...namedPress, nodeId: "n_text" }, "NAMED_PRESS_TARGET_NOT_OBSERVED"],
+      [{ ...namedPress, displayId: 42 }, "NAMED_PRESS_REQUIRES_FOREGROUND"],
+    ] as const) {
+      const refused = await action.handler(runtime, emptyMessage("Press a control"), emptyState, { parameters: { op } });
+      expect(refused).toMatchObject({ success: false, data: { code } });
+    }
+    expect((await callRoute(routes, "GET", "/api/alpha/control/state")).body.lease).toMatchObject({ usedOps: 1 });
+    const liveClick = await action.handler(runtime, emptyMessage("Click link"), emptyState, { parameters: { op: { ...namedPress, displayId: 0 } } });
     expect(liveClick?.success).toBe(true);
     const next2 = await callRoute(routes, "GET", "/api/alpha-control/next");
     const op2 = next2.body.op as { opId: number };
+    const postPress = { opId: op2.opId, outcome: "done", postSnapshotId: snapId + 1 };
+    expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: { ...postPress, pressAccepted: true } }))
+      .toMatchObject({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    expect(await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen }))
+      .toMatchObject({ status: 200, body: { snapshotId: postPress.postSnapshotId } });
+    for (const incomplete of [postPress, { ...postPress, pressAccepted: "true" }, { ...postPress, pressAccepted: true, postSnapshotId: snapId }]) {
+      expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: incomplete }))
+        .toMatchObject({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    }
+    expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toMatchObject({ opId: op2.opId });
     const receipt2 = await callRoute(routes, "POST", "/api/alpha-control/receipt", {
-      body: { opId: op2.opId, outcome: "done", postSnapshotId: snapId + 1 },
+      body: { ...postPress, pressAccepted: true, result: { label: "Private legacy press result" } },
     });
-    expect(receipt2.status).toBe(200);
-    expect((receipt2.body.receipt as { postSnapshotId?: number }).postSnapshotId).toBe(snapId + 1);
+    expect(receipt2).toMatchObject({ status: 200, body: { receipt: { ...postPress, pressAccepted: true } } });
+    expect(receipt2.body.receipt).not.toHaveProperty("result");
 
     const privateObs = await callRoute(routes, "POST", "/api/alpha-control/observe", {
       body: {
@@ -1525,11 +1546,28 @@ describe("Bounded external app control in the Alpha product plugin", () => {
       parameters: { op: { ...fill, snapshotId: reconciledSnap } },
     });
     expect(fillOnVirtual).toMatchObject({ success: false, data: { code: "TEXT_FILL_REQUIRES_FOREGROUND" } });
+    const pressOnVirtual = await action.handler(runtime, emptyMessage("Press the link on the virtual display"), emptyState, {
+      parameters: { op: { ...namedPress, snapshotId: reconciledSnap } },
+    });
+    expect(pressOnVirtual).toMatchObject({ success: false, data: { code: "NAMED_PRESS_REQUIRES_FOREGROUND" } });
     expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toBeNull();
     expect((await callRoute(routes, "POST", "/api/alpha/control/lease", { body: leaseOptions })).status).toBe(200);
 
+    const uncertainty = await action.handler(runtime, emptyMessage("Press the observed link again"), emptyState, {
+      parameters: { op: { ...namedPress, snapshotId: reconciledSnap } },
+    });
+    expect(uncertainty).toMatchObject({ success: true, data: { status: "queued" } });
+    const pendingPress = (await callRoute(routes, "GET", "/api/alpha-control/next")).body.op as { opId: number };
+    const refusedPress = { opId: pendingPress.opId, outcome: "refused", refusalCode: "NAMED_PRESS_UNCONFIRMED" };
+    expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: refusedPress }))
+      .toMatchObject({ status: 200, body: { receipt: refusedPress } });
+    const prematureRetry = await action.handler(runtime, emptyMessage("Try pressing again"), emptyState, {
+      parameters: { op: { ...namedPress, snapshotId: reconciledSnap } },
+    });
+    expect(prematureRetry).toMatchObject({ success: false, data: { code: "RECONCILIATION_REQUIRED" } });
+    const afterUncertainPress = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
     const scrollAgain = await action.handler(runtime, emptyMessage("Scroll after approving again"), emptyState, {
-      parameters: { op: { type: "ui_scroll", snapshotId: reconciledSnap, expectedPackage: firefox, direction: "down" } },
+      parameters: { op: { type: "ui_scroll", snapshotId: afterUncertainPress.body.snapshotId, expectedPackage: firefox, direction: "down" } },
     });
     expect(scrollAgain?.success).toBe(true);
     const stateRoute = await callRoute(routes, "GET", "/api/alpha/control/state");

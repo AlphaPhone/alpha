@@ -595,7 +595,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const controlsWithoutArticle = "What controls are visible on screen?";
     const inferredScreenAnswers: string[] = [];
     const firefoxToolResult = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({
-      status: Schema.Literal("done"), opId: Schema.Int, postSnapshotId: Schema.Int,
+      status: Schema.Literal("done"), opId: Schema.Int, postSnapshotId: Schema.Int, pressAccepted: Schema.Literal(true),
     }) }));
     let repeating: (typeof exactScreenRequests)[number] | undefined;
     let toolDispatched = false;
@@ -1317,6 +1317,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             opId: op.opId,
             outcome: "done",
             postSnapshotId: postSnap,
+            pressAccepted: true,
           });
           expect(receipt.status).toBe(200);
           break;
@@ -1329,7 +1330,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(controlResult.status).toBe(200);
       const controlReply = await readReplyStream(Readable.from([Buffer.from(controlResult.sseText)]));
       expect(controlReply).toMatchObject({ kind: "Done", text: "I clicked More information in Firefox completely offline.",
-        actionResults: [{ action: "DEVICE_CONTROL", data: { status: "done", ...expectedFirefox } }] });
+        actionResults: [{ action: "DEVICE_CONTROL", data: { status: "done", pressAccepted: true, ...expectedFirefox } }] });
 
       const deleted = await agentCall(agent, "POST", "/api/alpha/local-llm/delete", { modelId: "gemma-4-e2b-it-q4" });
       expect(deleted.status).toBe(200);
