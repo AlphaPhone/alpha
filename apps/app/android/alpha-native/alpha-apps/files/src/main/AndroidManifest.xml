@@ -23,8 +23,12 @@
 
     <queries>
         <package android:name="ai.alphacompute.alphaphone" />
+        <package android:name="ai.alphacompute.native.camera" />
         <package android:name="ai.alphacompute.os.overlay" />
         <package android:name="ai.alphacompute.native.assistant" />
+        <intent>
+            <action android:name="ai.alphacompute.action.SCAN_DOCUMENT" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="*/*" />

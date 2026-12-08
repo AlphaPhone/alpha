@@ -8,6 +8,8 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -29,6 +31,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -42,6 +46,29 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
     private var lastThumbnailBitmap: Bitmap? by mutableStateOf(null)
     private var isActivityResumed by mutableStateOf(false)
     private var countdownJob: Job? = null
+
+    private val scanCacheDir: File
+        get() = File(cacheDir, "doc_scans")
+
+    private val qrAnalyzer by lazy {
+        CameraQrAnalyzer(
+            isEnabled = {
+                val state = store.uiState.value
+                isActivityResumed &&
+                    state.hasCameraPermission &&
+                    state.qrScanEnabled &&
+                    state.mode == CameraMode.PHOTO &&
+                    !state.launchMode.isSecure &&
+                    !state.isCapturingPhoto &&
+                    state.countdownRemainingSec == null
+            },
+            onCodeDetected = { detected ->
+                runOnUiThread {
+                    store.onCodeDetected(detected)
+                }
+            },
+        )
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -76,6 +103,12 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
                     }
                 }
 
+                LaunchedEffect(uiState.detectedCode?.detectedAtMs) {
+                    val code = uiState.detectedCode ?: return@LaunchedEffect
+                    delay(8_000L)
+                    store.clearExpiredDetectedCode(System.currentTimeMillis(), ttlMs = 7_500L)
+                }
+
                 LaunchedEffect(
                     previewViewRef,
                     uiState.hasCameraPermission,
@@ -84,12 +117,18 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
                 ) {
                     val view = previewViewRef ?: return@LaunchedEffect
                     if (!uiState.hasCameraPermission) return@LaunchedEffect
+                    val analyzer = if (uiState.mode == CameraMode.PHOTO && !uiState.launchMode.isSecure) {
+                        qrAnalyzer
+                    } else {
+                        null
+                    }
                     cameraController.bind(
                         lifecycleOwner = this@CameraActivity,
                         previewView = view,
                         mode = uiState.mode,
                         lens = uiState.lens,
                         flashMode = uiState.flashMode,
+                        qrAnalyzer = analyzer,
                         onCapabilities = { hasBack, hasFront, hasFlash, minZoom, maxZoom, currentZoom ->
                             store.updateHardwareCapabilities(
                                 hasBackCamera = hasBack,
@@ -135,18 +174,30 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
                     onSwitchLens = { store.switchLens() },
                     onCycleFlash = { store.cycleFlash() },
                     onCycleTimer = { store.cycleTimer() },
+                    onCycleDocumentFilter = { store.cycleDocumentFilter() },
                     onSelectZoomPreset = { preset ->
                         val next = store.applyZoomPreset(preset)
                         cameraController.applyZoom(next)
                     },
+                    onExecuteDetectedCode = { code -> executeDetectedCodeAction(code) },
+                    onCopyDetectedCode = { code -> copyCodeToClipboard(code) },
+                    onDismissDetectedCode = { store.dismissDetectedCode() },
+                    onRemoveScannedPage = { pageId -> removeScannedPage(pageId) },
+                    onClearScannedPages = { clearAllScannedPages() },
+                    onSaveScannedPdf = { saveScannedPdf() },
+                    onOpenSavedPdf = { uriStr -> openSavedPdfInFiles(uriStr) },
                     onOpenGallery = { openPhotosGallery() },
                     onRequestPermissions = { requestCameraPermissions() },
                     onOpenAppSettings = { openAppSettings() },
                     onCancelExternalCapture = {
+                        clearAllScannedPages()
                         setResult(Activity.RESULT_CANCELED)
                         finish()
                     },
-                    onDismissStatus = { store.setStatusMessage(null) },
+                    onDismissStatus = {
+                        store.setStatusMessage(null)
+                        store.clearLastSavedPdfUri()
+                    },
                     onClearFocus = { store.clearFocusIndicator() },
                 )
 
@@ -195,6 +246,7 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
     override fun onDestroy() {
         cancelCountdown()
         cameraController.release()
+        runCatching { scanCacheDir.deleteRecursively() }
         contextPublisher.close()
         super.onDestroy()
     }
@@ -215,6 +267,8 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
         state = state,
         onTriggerShutter = ::triggerShutterAction,
         onOpenGallery = ::openPhotosGallery,
+        onSavePdf = ::saveScannedPdf,
+        onExecuteDetectedCode = ::executeDetectedCodeAction,
         onRequestPermission = {
             requestCameraPermissions()
             true
@@ -294,10 +348,15 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
 
     private fun triggerShutterAction(): Boolean {
         val state = store.uiState.value
-        if (!state.hasCameraPermission || state.isCapturingPhoto) return false
+        if (!state.hasCameraPermission || state.isCapturingPhoto || state.isSavingPdf) return false
 
         if (state.countdownRemainingSec != null) {
             cancelCountdown()
+            return true
+        }
+
+        if (state.mode == CameraMode.SCAN) {
+            captureDocumentPage()
             return true
         }
 
@@ -320,6 +379,178 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
             executePhotoCapture()
         }
         return true
+    }
+
+    private fun captureDocumentPage() {
+        val pageId = UUID.randomUUID().toString().take(8)
+        val filter = store.uiState.value.documentFilter
+        val rawTempFile = File(scanCacheDir, "raw_$pageId.jpg")
+        store.markPhotoCaptureStarted()
+        cameraController.captureToTempFile(
+            destinationFile = rawTempFile,
+            onCaptured = { file ->
+                lifecycleScope.launch {
+                    val processed = DocumentPdfExporter.processCapturedPage(
+                        rawImageFile = file,
+                        outputDir = scanCacheDir,
+                        filter = filter,
+                        pageId = pageId,
+                    )
+                    runCatching { file.delete() }
+                    if (processed != null) {
+                        store.addScannedPage(
+                            ScannedDocPage(
+                                id = pageId,
+                                filePath = processed.absolutePath,
+                                filter = filter,
+                                capturedAtMs = System.currentTimeMillis(),
+                            ),
+                        )
+                    } else {
+                        store.markPhotoCaptureFailed("Unable to process scanned page")
+                    }
+                }
+            },
+            onError = { message ->
+                runCatching { rawTempFile.delete() }
+                store.markPhotoCaptureFailed(message)
+            },
+        )
+    }
+
+    private fun removeScannedPage(pageId: String) {
+        val removed = store.removeScannedPage(pageId)
+        if (removed != null) {
+            runCatching { File(removed.filePath).delete() }
+        }
+    }
+
+    private fun clearAllScannedPages() {
+        val previous = store.clearScannedPages()
+        for (page in previous) {
+            runCatching { File(page.filePath).delete() }
+        }
+    }
+
+    private fun saveScannedPdf(): Boolean {
+        val state = store.uiState.value
+        if (state.scannedPages.isEmpty() || state.isSavingPdf) return false
+        val pageFiles = state.scannedPages.map { File(it.filePath) }
+        store.markPdfSavingStarted()
+        lifecycleScope.launch {
+            val savedUri = DocumentPdfExporter.exportPagesToMediaStorePdf(
+                context = applicationContext,
+                pageFiles = pageFiles,
+            )
+            if (savedUri != null) {
+                pageFiles.forEach { runCatching { it.delete() } }
+                store.markPdfSaved(savedUri.toString())
+                if (state.launchMode == CameraLaunchMode.DOCUMENT_SCAN) {
+                    val result = Intent().apply {
+                        data = savedUri
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    setResult(Activity.RESULT_OK, result)
+                    finish()
+                }
+            } else {
+                store.markPdfSaveFailed("Unable to export scanned PDF")
+            }
+        }
+        return true
+    }
+
+    private fun openSavedPdfInFiles(uriString: String) {
+        val uri = Uri.parse(uriString)
+        val nativeFiles = Intent(Intent.ACTION_VIEW).apply {
+            setPackage(NATIVE_FILES_PACKAGE)
+            setDataAndType(uri, "application/pdf")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        if (runCatching { startActivity(nativeFiles); true }.getOrDefault(false)) {
+            return
+        }
+        val fallback = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/pdf")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { startActivity(fallback) }
+    }
+
+    private fun executeDetectedCodeAction(code: DetectedCode): Boolean {
+        store.dismissDetectedCode()
+        return when (code.kind) {
+            DetectedCodeKind.URL -> launchPreferringPackage(
+                preferredPackage = NATIVE_BROWSER_PACKAGE,
+                intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
+            )
+            DetectedCodeKind.SIGNAL_LINK -> launchPreferringPackage(
+                preferredPackage = NATIVE_SIGNAL_PACKAGE,
+                intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
+            )
+            DetectedCodeKind.WIFI -> {
+                val wifi = code.wifi
+                if (wifi != null && wifi.password.isNotEmpty()) {
+                    copyText("Wi-Fi password", wifi.password)
+                    store.setStatusMessage("Copied password for ${wifi.ssid}")
+                }
+                val panelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                } else {
+                    Intent(Settings.ACTION_WIFI_SETTINGS)
+                }
+                runCatching { startActivity(panelIntent); true }.getOrElse {
+                    runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)); true }.getOrDefault(false)
+                }
+            }
+            DetectedCodeKind.PHONE -> launchPreferringPackage(
+                preferredPackage = NATIVE_PHONE_PACKAGE,
+                intentFactory = { Intent(Intent.ACTION_DIAL, Uri.parse(code.rawValue)) },
+            )
+            DetectedCodeKind.SMS -> launchPreferringPackage(
+                preferredPackage = NATIVE_MESSAGES_PACKAGE,
+                intentFactory = { Intent(Intent.ACTION_SENDTO, Uri.parse(code.rawValue)) },
+            )
+            DetectedCodeKind.EMAIL -> launchPreferringPackage(
+                preferredPackage = NATIVE_INBOX_PACKAGE,
+                intentFactory = { Intent(Intent.ACTION_SENDTO, Uri.parse(code.rawValue)) },
+            )
+            DetectedCodeKind.GEO -> launchPreferringPackage(
+                preferredPackage = NATIVE_MAPS_PACKAGE,
+                intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
+            )
+            DetectedCodeKind.BARCODE, DetectedCodeKind.TEXT -> {
+                copyCodeToClipboard(code)
+                true
+            }
+        }
+    }
+
+    private fun launchPreferringPackage(
+        preferredPackage: String,
+        intentFactory: () -> Intent,
+    ): Boolean {
+        val nativeIntent = intentFactory().setPackage(preferredPackage)
+        if (runCatching { startActivity(nativeIntent); true }.getOrDefault(false)) {
+            return true
+        }
+        val fallback = intentFactory()
+        val ok = runCatching { startActivity(fallback); true }.getOrDefault(false)
+        if (!ok) {
+            store.setStatusMessage("No app available to handle scanned code")
+        }
+        return ok
+    }
+
+    private fun copyCodeToClipboard(code: DetectedCode) {
+        val text = code.wifi?.password?.takeIf { it.isNotEmpty() } ?: code.rawValue
+        copyText(code.kind.badgeLabel, text)
+        store.setStatusMessage("Copied to clipboard")
+    }
+
+    private fun copyText(label: String, text: String) {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 
     private fun startCountdown(seconds: Int, onComplete: () -> Unit) {
@@ -445,5 +676,12 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
 
     companion object {
         const val NATIVE_PHOTOS_PACKAGE: String = "ai.alphacompute.native.photos"
+        const val NATIVE_FILES_PACKAGE: String = "ai.alphacompute.native.files"
+        const val NATIVE_BROWSER_PACKAGE: String = "ai.alphacompute.native.browser"
+        const val NATIVE_SIGNAL_PACKAGE: String = "ai.alphacompute.native.signal"
+        const val NATIVE_PHONE_PACKAGE: String = "ai.alphacompute.native.phone"
+        const val NATIVE_MESSAGES_PACKAGE: String = "ai.alphacompute.native.messages"
+        const val NATIVE_INBOX_PACKAGE: String = "ai.alphacompute.native.inbox"
+        const val NATIVE_MAPS_PACKAGE: String = "ai.alphacompute.native.maps"
     }
 }

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Folder
@@ -127,6 +128,7 @@ fun FilesScreen(
     onOpenNewFolder: () -> Unit,
     onConfirmNewFolder: (String) -> Unit,
     onDismissNewFolder: () -> Unit,
+    onScanDocument: () -> Unit,
     onOpenSafPicker: () -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     onRequestMediaPermissions: () -> Unit,
@@ -211,6 +213,32 @@ fun FilesScreen(
                             }
                         }
                     }
+                    if (!uiState.isOpenDocumentMode) {
+                        Surface(
+                            onClick = onScanDocument,
+                            shape = CircleShape,
+                            color = AlphaBlueFill,
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DocumentScanner,
+                                    contentDescription = FILES_SCAN_DOCUMENT_LABEL,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Scan",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                    }
                     Surface(
                         onClick = onOpenSafPicker,
                         shape = CircleShape,
@@ -230,7 +258,7 @@ fun FilesScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "SAF Picker",
+                                text = "SAF",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -415,6 +443,7 @@ fun FilesScreen(
                     FilesEmptyView(
                         section = uiState.section,
                         hasSearch = uiState.searchQuery.isNotBlank(),
+                        onScanDocument = onScanDocument,
                         onOpenSafPicker = onOpenSafPicker,
                     )
                 }
@@ -1196,6 +1225,7 @@ private fun NewFolderDialog(
 private fun FilesEmptyView(
     section: FilesSection,
     hasSearch: Boolean,
+    onScanDocument: () -> Unit,
     onOpenSafPicker: () -> Unit,
 ) {
     Box(
@@ -1230,19 +1260,31 @@ private fun FilesEmptyView(
                     text = if (hasSearch) {
                         "Try adjusting your search query or switching categories."
                     } else {
-                        "Files stored on this device or opened via the system SAF picker appear here."
+                        "Scan a paper document to PDF or open files via the system SAF picker."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                OutlinedButton(
-                    onClick = onOpenSafPicker,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = CircleShape,
-                ) {
-                    Text("Open with SAF Picker", color = MaterialTheme.colorScheme.onSurface)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onScanDocument,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AlphaBlueFill,
+                            contentColor = Color.White,
+                        ),
+                        shape = CircleShape,
+                    ) {
+                        Text(FILES_SCAN_DOCUMENT_LABEL)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenSafPicker,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = CircleShape,
+                    ) {
+                        Text("SAF Picker", color = MaterialTheme.colorScheme.onSurface)
+                    }
                 }
             }
         }

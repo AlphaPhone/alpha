@@ -331,6 +331,11 @@ sealed interface ParsedFilesIntent {
     data object OpenDocumentPicker : ParsedFilesIntent
 }
 
+object FilesScanContract {
+    const val ACTION_SCAN_DOCUMENT = "ai.alphacompute.action.SCAN_DOCUMENT"
+    const val NATIVE_CAMERA_PACKAGE = "ai.alphacompute.native.camera"
+}
+
 object FilesIntentParser {
     const val ACTION_VIEW = "android.intent.action.VIEW"
     const val ACTION_OPEN_DOCUMENT = "android.intent.action.OPEN_DOCUMENT"
@@ -556,13 +561,28 @@ object FilesContextBuilder {
 }
 
 object FilesAgentOpenHandler {
-    fun apply(store: FilesStore, verified: VerifiedAgentOpen): Boolean {
+    fun apply(
+        store: FilesStore,
+        verified: VerifiedAgentOpen,
+        onLaunchDocumentScan: () -> Boolean = { false },
+    ): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "files")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
         val first = target.firstSegment()?.lowercase(Locale.ROOT)
+        if (first == "scan" || first == "scanner") {
+            store.closePreview()
+            store.closeInfo()
+            val launched = onLaunchDocumentScan()
+            verified.reply(
+                launched,
+                """{"view":"files","action":"scan"}""",
+                if (launched) null else AlphaAgentOpenContract.FAIL_NOT_READY,
+            )
+            return launched
+        }
         FilesSection.fromWire(first)?.let { section ->
             store.closePreview()
             store.closeInfo()

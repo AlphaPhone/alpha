@@ -249,4 +249,52 @@ class FilesLogicTest {
         assertEquals("2.0 KB", FilesOrganizer.formatSize(2_048L))
         assertEquals("1.5 MB", FilesOrganizer.formatSize(1_572_864L))
     }
+
+    @Test
+    fun scanDocumentActionAndAgentOpenRouteInvokeScanner() = runTest {
+        val store = FilesStore()
+        var scanLaunchedCount = 0
+
+        val verified = VerifiedAgentOpen(
+            uri = "alpha://files/scan",
+            claimId = "scan-doc",
+            ticket = 1,
+            nonce = "n1",
+            payload = null,
+        )
+        assertTrue(
+            FilesAgentOpenHandler.apply(
+                store = store,
+                verified = verified,
+                onLaunchDocumentScan = {
+                    scanLaunchedCount++
+                    true
+                },
+            ),
+        )
+        assertEquals(1, scanLaunchedCount)
+        assertEquals("ai.alphacompute.action.SCAN_DOCUMENT", FilesScanContract.ACTION_SCAN_DOCUMENT)
+        assertEquals("ai.alphacompute.native.camera", FilesScanContract.NATIVE_CAMERA_PACKAGE)
+
+        val actions = ScreenActions<String, FilesUiState> { state ->
+            store.filesScreenSurface(
+                state = state,
+                onScanDocument = {
+                    scanLaunchedCount++
+                    true
+                },
+                onOpenSafPicker = { true },
+                onOpenExternal = { true },
+                onShare = { true },
+                onPreview = { true },
+                onPdfPageStep = { true },
+                onSelectSection = { true },
+                onNavigateUp = { false },
+            )
+        }
+        val offer = actions.offer("caller", store.uiState.value)!!
+        val scanBtn = offer.targets.first { it.label == FILES_SCAN_DOCUMENT_LABEL }
+        assertEquals(true, actions.perform("caller", store.uiState.value, scanBtn.id, ScreenInput.Press))
+        assertEquals(2, scanLaunchedCount)
+    }
 }

@@ -76,6 +76,20 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         }
     }
 
+    private val scanDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val savedUri = result.data?.data
+            store.selectSection(FilesSection.DOCUMENTS)
+            refreshActiveListing()
+            if (savedUri != null) {
+                store.setStatusMessage("Scanned PDF saved")
+                openUriInFiles(savedUri, fallbackMimeType = "application/pdf")
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
@@ -146,6 +160,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
                     onOpenNewFolder = { store.setNewFolderDialogOpen(true) },
                     onConfirmNewFolder = { name -> performCreateFolder(name) },
                     onDismissNewFolder = { store.setNewFolderDialogOpen(false) },
+                    onScanDocument = { launchDocumentScanner() },
                     onOpenSafPicker = { launchSafPicker() },
                     onRequestAllFilesAccess = { launchAllFilesAccessSettings() },
                     onRequestMediaPermissions = { requestMediaPermissions() },
@@ -198,6 +213,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
 
     override fun describeScreen(state: FilesUiState) = store.filesScreenSurface(
         state = state,
+        onScanDocument = ::launchDocumentScanner,
         onOpenSafPicker = ::launchSafPicker,
         onOpenExternal = ::openWithSystemViewer,
         onShare = ::shareEntry,
@@ -221,7 +237,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            if (FilesAgentOpenHandler.apply(store, verified)) {
+            if (FilesAgentOpenHandler.apply(store, verified, onLaunchDocumentScan = ::launchDocumentScanner)) {
                 refreshActiveListing()
             }
             return
@@ -456,6 +472,26 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         val clipboard = getSystemService(ClipboardManager::class.java)
         clipboard?.setPrimaryClip(ClipData.newPlainText("File preview", text))
         store.setStatusMessage("Copied to clipboard")
+    }
+
+    private fun launchDocumentScanner(): Boolean {
+        val targeted = Intent(FilesScanContract.ACTION_SCAN_DOCUMENT)
+            .setPackage(FilesScanContract.NATIVE_CAMERA_PACKAGE)
+        val launchedTargeted = runCatching {
+            scanDocumentLauncher.launch(targeted)
+            true
+        }.getOrDefault(false)
+        if (launchedTargeted) return true
+
+        val fallback = Intent(FilesScanContract.ACTION_SCAN_DOCUMENT)
+        val launchedFallback = runCatching {
+            scanDocumentLauncher.launch(fallback)
+            true
+        }.getOrDefault(false)
+        if (!launchedFallback) {
+            store.setStatusMessage("Alpha Camera scanner is not installed")
+        }
+        return launchedFallback
     }
 
     private fun launchSafPicker(): Boolean {

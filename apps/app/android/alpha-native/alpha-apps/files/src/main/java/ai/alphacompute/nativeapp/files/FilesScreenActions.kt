@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 
 internal const val FILES_SEARCH_LABEL = "Search files"
+internal const val FILES_SCAN_DOCUMENT_LABEL = "Scan document"
 internal const val FILES_OPEN_SAF_LABEL = "Pick document"
 internal const val FILES_UP_FOLDER_LABEL = "Parent folder"
 internal const val FILES_NEW_FOLDER_LABEL = "New folder"
@@ -19,6 +20,7 @@ internal const val FILES_DELETE_LABEL = "Delete"
 
 internal fun FilesStore.filesScreenSurface(
     state: FilesUiState,
+    onScanDocument: () -> Boolean = { false },
     onOpenSafPicker: () -> Boolean,
     onOpenExternal: (FileEntry) -> Boolean,
     onShare: (FileEntry) -> Boolean,
@@ -89,6 +91,7 @@ internal fun FilesStore.filesScreenSurface(
                 true
             })
         }
+        add(ScreenControl.Button(FILES_SCAN_DOCUMENT_LABEL) { onScanDocument() })
         add(ScreenControl.Button(FILES_OPEN_SAF_LABEL) { onOpenSafPicker() })
         if (state.canNavigateUp) {
             add(ScreenControl.Button(FILES_UP_FOLDER_LABEL) { onNavigateUp() })
