@@ -974,6 +974,7 @@ describe("Browser hit-test", () => {
     const preset = (minutes: number) => timers.getByRole("button", { name: `Start ${minutes}m timer`, exact: true });
     const remove = (minutes: number) => timers.getByRole("button", { name: `Delete ${minutes}m timer`, exact: true });
     const timerOffer = () => thinOffer()?.controls.find(({ role, label }) => role === "button" && label === "Pause");
+    const resumeOffer = () => thinOffer()?.controls.find(({ role, label }) => role === "button" && label === "Resume");
     await preset(5).click();
     const progress = timers.getByRole("progressbar", { name: "5m timer progress", exact: true });
     await expect.element(progress).toBeVisible();
@@ -1019,6 +1020,28 @@ describe("Browser hit-test", () => {
     expect(progress.element().getAttribute("aria-valuenow")).toBe(frozen);
     expect(thinBridge()?.perform(pauseId)).toBe("refused");
     await expect.poll(timerOffer).toBeUndefined();
+    await expect.poll(() => resumeOffer()?.id).toBeDefined();
+    const beforePausedNeighbor = resumeOffer()?.id ?? "";
+    await preset(1).click();
+    await timers.getByRole("button", { name: "Pause 1m timer", exact: true }).click();
+    await expect.element(timers.getByRole("button", { name: "Resume 1m timer", exact: true })).toBeEnabled();
+    expect(thinBridge()?.perform(beforePausedNeighbor)).toBe("refused");
+    await expect.poll(resumeOffer).toBeUndefined();
+    expect(progress.element().getAttribute("aria-valuenow")).toBe(frozen);
+    await remove(1).click();
+    await expect.element(secondTimer).not.toBeInTheDocument();
+    await expect.poll(() => resumeOffer()?.id).toBeDefined();
+    const resumedOffer = thinOffer();
+    expect(resumedOffer?.controls.find(({ label }) => label === "Resume"))
+      .toEqual({ role: "button", label: "Resume", id: expect.any(String) as unknown });
+    expect(JSON.stringify(resumedOffer)).not.toContain("5m timer");
+    const resumeId = await actThin("Resume");
+    await expect.element(timers.getByRole("button", { name: "Pause 5m timer", exact: true })).toBeEnabled();
+    await expect.element(timers.getByRole("img", { name: "Running", exact: true })).toBeVisible();
+    expect(progress.element()).toBe(originalProgress);
+    await later(clock.alpha, 2_000);
+    await expect.poll(() => progress.element().getAttribute("aria-valuenow")).not.toBe(frozen);
+    expect(thinBridge()?.perform(resumeId)).toBe("refused");
     await remove(5).click();
     await expect.element(progress).not.toBeInTheDocument();
 

@@ -1100,7 +1100,14 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(clock, template.formatted(pause + "," + pause)));
         assertNull(ThinNotesObservation.offer(clock, template.formatted(pause.replace("button", "field"))));
         assertNull(ThinNotesObservation.offer(clock, template.formatted("{\"role\":\"button\",\"label\":\"Pause\"}")));
-        for (String other : List.of("Pause Private title", "Start", "Resume", "Reset", "Delete timer", "Add 1 minute", "Open alarm settings")) {
+        String resume = pause.replace("Pause", "Resume").replace("c54c40df-7eb4-4cfe-ad11-6095294b63c2", "d1222868-ee84-4b79-8f3b-85504961a3b0");
+        var transitions = ThinNotesObservation.offer(clock, template.formatted(navigation + "," + pause + "," + resume));
+        assertNotNull(transitions);
+        assertEquals(List.of("Timers", "New timer", "Pause", "Resume"),
+            transitions.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(resume).replace("clock-timers", "clock-alarms")));
+        assertNotNull(ThinNotesObservation.offer(clock, template.formatted(resume).replace("clock-timers", "clock-stopwatch")));
+        for (String other : List.of("Pause Private title", "Resume Private title", "Start", "Reset", "Delete timer", "Add 1 minute", "Open alarm settings")) {
             assertNull(ThinNotesObservation.offer(clock, template.formatted(pause.replace("Pause", other))));
         }
         for (String extra : List.of("\"value\":\"Private title\"", "\"disabled\":true", "\"consequence\":\"outward\"")) {

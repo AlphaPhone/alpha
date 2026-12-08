@@ -553,7 +553,7 @@ public final class ThinNotesObservation {
                 && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (savedAlarm && controls.length() > 2) return null;
             if (cityPicker && controls.length() > 3) return null;
-            if (clockTimers && controls.length() > 6) return null;
+            if (clockTimers && controls.length() > 7) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
             if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -701,7 +701,7 @@ public final class ThinNotesObservation {
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
                 if (clockTimers && !validTimerTabControl(control, role, label, id)) return null;
-                if ("clock".equals(profile.app().id()) && "Pause".equals(label) && !clockTimers
+                if ("clock".equals(profile.app().id()) && ("Pause".equals(label) || "Resume".equals(label)) && !clockTimers
                     && !"clock-stopwatch".equals(layer)) return null;
                 if (remindersSortFilter) {
                     var row = RemindersMenuRow.of(label);
@@ -1231,7 +1231,7 @@ public final class ThinNotesObservation {
         return switch (label) {
             case "World", "Alarms", "Timers", "Stopwatch" -> "tab".equals(role);
             case "New timer" -> "button".equals(role);
-            case "Pause" -> "button".equals(role) && control.length() == 3 && id != null;
+            case "Pause", "Resume" -> "button".equals(role) && control.length() == 3 && id != null;
             default -> false;
         };
     }

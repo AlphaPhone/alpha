@@ -38,7 +38,9 @@ export effect function createTimer(durationMs: number, label: string, autoStart 
   return nextId
 }
 
-export interface TimerPauseSource {
+export type TimerMotion = "Running" | "Paused"
+
+export interface TimerTransitionSource {
   readonly timer: string
   readonly remoteId: string
 }
@@ -48,20 +50,20 @@ export function shownTimer(item: Timer): string {
   return JSON.stringify([item.id, item.revision, item.status, item.durationMs, item.remainingMs, item.startedAt, item.endAt, item.ringStartedAt])
 }
 
-/** A plain Pause request can name only one running timer. */
-export function onlyRunningTimer(items: readonly Timer[]): Timer | undefined {
-  const running = items.filter((item) => item.status === "Running")
-  return running.length === 1 ? running[0] : undefined
+/** A plain Pause or Resume request can name only one timer in that state. */
+export function soleTimerIn(items: readonly Timer[], status: TimerMotion): Timer | undefined {
+  const matching = items.filter((item) => item.status === status)
+  return matching.length === 1 ? matching[0] : undefined
 }
 
-effect function sendTimerUpdate(id: number, event: Event, label: string, source?: TimerPauseSource): (Timer | undefined)!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
+effect function sendTimerUpdate(id: number, event: Event, label: string, source?: TimerTransitionSource & { readonly status: TimerMotion }): (Timer | undefined)!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
   const machine = try Timers.Machine
   const records = try activeClockRecords()
   const now = try (try Time).now()
   const hadPrior = records.snapshot().timers.has(id)
   const prior = records.timer(id)
   const matches = source === undefined ? undefined : (state: Timers.Timers) => {
-    const timer = onlyRunningTimer(state.items)
+    const timer = soleTimerIn(state.items, source.status)
     return timer?.id === id && shownTimer(timer) === source.timer && records.snapshot().timers.has(id)
       && records.timer(id).remoteId === source.remoteId
   }
@@ -88,13 +90,13 @@ export effect function startTimer(id: number): boolean!!(Timers.Machine | Time |
 }
 
 /** Pause a running timer. */
-export effect function pauseTimer(id: number, source?: TimerPauseSource): (Timer | undefined)!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
-  return try sendTimerUpdate(id, { type: "pause", id, now: untimed }, "pausing a timer", source)
+export effect function pauseTimer(id: number, source?: TimerTransitionSource): (Timer | undefined)!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
+  return try sendTimerUpdate(id, { type: "pause", id, now: untimed }, "pausing a timer", source === undefined ? undefined : { ...source, status: "Running" })
 }
 
 /** Resume a paused timer. */
-export effect function resumeTimer(id: number): boolean!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
-  return (try sendTimerUpdate(id, { type: "resume", id, at: untimed }, "resuming a timer")) !== undefined
+export effect function resumeTimer(id: number, source?: TimerTransitionSource): (Timer | undefined)!!(Timers.Machine | Time | KeyValueStore.KeyValueStore) {
+  return try sendTimerUpdate(id, { type: "resume", id, at: untimed }, "resuming a timer", source === undefined ? undefined : { ...source, status: "Paused" })
 }
 
 /** Add time (default +1:00) to a running, paused, or ringing timer. */
