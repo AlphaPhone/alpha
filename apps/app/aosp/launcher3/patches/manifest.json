@@ -3,7 +3,7 @@
   "project": "packages/apps/Launcher3",
   "revision": "c612e6ece389f21c40f8cb9cd9a4b44239f00009",
   "patch": "alpha-foreground-actions.patch",
-  "patchSha256": "77cd10ff6d25bab0d5425c10aff980c46791211603532b41f683596edcb4efbe",
+  "patchSha256": "ac09b92ab96bf862855860788f6565a51fe7e0092a616e4ddc21416fa31154d6",
   "files": [
     {
       "path": "quickstep/AndroidManifest-launcher.xml",
@@ -14,7 +14,7 @@
     {
       "path": "quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java",
       "beforeSha256": null,
-      "afterSha256": "a880752eb4bece30530eb4495adf7effe2861ecc8acdae67e3f6f3ee30696dc2",
+      "afterSha256": "a4ff70a6902339f1a256f74b28b058a56223418cc494e36dc06728dbeafcff59",
       "url": null
     },
     {

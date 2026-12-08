@@ -535,7 +535,7 @@ For the optional AOSP Home, Android must identify the selected, preinstalled
 Launcher3 activity, and Launcher3 verifies the attached Alpha assistant.
 The mounted workspace menu can offer Apps list. The app drawer can offer
 Search apps from its mounted local search editor. A successful press confirms
-the drawer appeared. A successful fill confirms the field changed in that
+the drawer appeared. A successful fill confirms the requested value in that
 same drawer. The offer shares no existing query, installed apps, or results.
 
 Nothing hidden is described: not what is not drawn, what a page or sheet

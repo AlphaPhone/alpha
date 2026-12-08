@@ -15,7 +15,7 @@ index d6aa886..5b64e23 100644
          android:fullBackupOnly="true"
 diff --git a/quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java b/quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java
 new file mode 100644
-index 0000000..efa71d5
+index 0000000..8e544bd
 --- /dev/null
 +++ b/quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java
 @@ -0,0 +1,279 @@
@@ -65,7 +65,7 @@ index 0000000..efa71d5
 +            "7b/Kyx2miQCL9OfWdRdsMC3s+DFhqHfrix3k/64ERe0=";
 +    private static final long OFFER_LIFETIME_MS = 180_000;
 +    private static final long PANE_TRANSITION_TIMEOUT_MS = 3_000;
-+    private static final int MAX_SEARCH_QUERY_LENGTH = 240;
++    private static final int MAX_SEARCH_QUERY_LENGTH = 4_000;
 +
 +    private sealed interface Target {
 +        String layer();
