@@ -182,13 +182,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final String NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser";
     private static final String LEGACY_BROWSER_PACKAGE = "ai.alphacompute.browser";
 
-    private final SpeechDispatch speechDispatchOverride;
+    private volatile SpeechDispatch speechDispatchOverride;
     private final Supplier<byte[]> screenJpegOverride;
     private final AlphaVoiceNoiseGate.LevelBargeInGuard bargeInGuard = new AlphaVoiceNoiseGate.LevelBargeInGuard();
     private AlphaCoreSpeechHost speechHost;
     private volatile String conversationId = "";
     private volatile String conversationRoom = "";
     private volatile VoiceCapture voiceCapture;
+    private volatile String pendingForkContext = "";
+    private volatile String activeRecordingId = "";
     private volatile String foregroundAppMode = "standard";
     private volatile float lastAdjustedVoiceLevel = 0f;
 
@@ -211,6 +213,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         this.bridgeClient = new AlphaControlBridgeClient(this.appContext);
         this.speechDispatchOverride = speechDispatchOverride;
         this.screenJpegOverride = screenJpegOverride;
+    }
+
+    void setSpeechDispatchForTest(SpeechDispatch speechDispatchOverride) {
+        this.speechDispatchOverride = speechDispatchOverride;
     }
 
     /** Captures a policy-gated snapshot of the underlying application before sheet expansion. */
@@ -370,12 +376,79 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     /** Sends a prompt over the resident agent UDS stream, optionally enriching with screen context and vision. */
     void sendPrompt(String rawPrompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
         CoreScreenAccess coreScreen) {
+        sendPrompt(rawPrompt, screen, seeScreen, speakReply, notes, coreScreen, List.of(), "");
+    }
+
+    /** Sends a prompt with optional user attachments and quoted message context over the resident agent stream. */
+    void sendPrompt(
+        String rawPrompt,
+        ScreenSnapshot screen,
+        boolean seeScreen,
+        boolean speakReply,
+        NotesReader notes,
+        CoreScreenAccess coreScreen,
+        List<AlphaOverlayAttachments.AttachmentItem> userAttachments,
+        String quotedText
+    ) {
         if (closed.get()) return;
         String prompt = rawPrompt == null ? "" : rawPrompt.trim();
-        if (prompt.isEmpty()) return;
+        List<AlphaOverlayAttachments.AttachmentItem> safeAttachments =
+            userAttachments == null || userAttachments.isEmpty() ? List.of() : List.copyOf(userAttachments);
+        String safeQuote = quotedText == null ? "" : quotedText.trim();
+        if (prompt.isEmpty() && safeAttachments.isEmpty()) return;
         cancelActiveTurn();
         long turnGen = activeTurnGeneration.incrementAndGet();
-        worker.execute(() -> runTurn(turnGen, prompt, screen, seeScreen, speakReply, notes, coreScreen));
+        worker.execute(() -> runTurn(
+            turnGen,
+            prompt,
+            screen,
+            seeScreen,
+            speakReply,
+            notes,
+            coreScreen,
+            safeAttachments,
+            safeQuote
+        ));
+    }
+
+    /** Resets conversation state for a forked chat starting from the selected message context. */
+    void resetConversationForFork(String forkContextSummary) {
+        cancelActiveTurn();
+        conversationId = "";
+        conversationRoom = "";
+        pendingForkContext = forkContextSummary == null ? "" : truncate(forkContextSummary.trim(), 2400);
+    }
+
+    /** Captures a bounded JPEG screenshot attachment of the underlying non-sensitive screen off the UI thread. */
+    void captureScreenshotAttachment(ScreenSnapshot screen, Consumer<AlphaOverlayAttachments.AttachmentItem> callback) {
+        if (callback == null) return;
+        if (closed.get()) {
+            callback.accept(null);
+            return;
+        }
+        worker.execute(() -> {
+            AlphaOverlayAttachments.AttachmentItem item = null;
+            try {
+                byte[] jpeg = captureScreenJpegForPrompt(screen);
+                if (jpeg != null && jpeg.length > 0 && jpeg.length <= MAX_SCREEN_JPEG_BYTES) {
+                    item = AlphaOverlayAttachments.fromJpegBytes(jpeg, "screenshot.jpg");
+                }
+            } catch (RuntimeException ignored) {
+            }
+            callback.accept(item);
+        });
+    }
+
+    /** Reads an individual assistant message aloud via local TTS regardless of prior Talk mute state. */
+    boolean readMessageAloud(String text) {
+        if (closed.get() || text == null || text.isBlank()) return false;
+        speakerMuted.set(false);
+        return speakText(text);
+    }
+
+    /** Stops active TTS playback without tearing down any active turn or microphone state. */
+    void stopSpeakingOnly() {
+        stopSpeech(latestSpeechRequest.getAndSet(null));
     }
 
     /** Cancels any in-flight assistant stream. */
@@ -642,8 +715,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return !closed.get() && activeTurnGeneration.get() == turnGen;
     }
 
-    private void runTurn(long turnGen, String prompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
-        CoreScreenAccess coreScreen) {
+    private void runTurn(
+        long turnGen,
+        String prompt,
+        ScreenSnapshot screen,
+        boolean seeScreen,
+        boolean speakReply,
+        NotesReader notes,
+        CoreScreenAccess coreScreen,
+        List<AlphaOverlayAttachments.AttachmentItem> userAttachments,
+        String quotedText
+    ) {
         if (!isTurnCurrent(turnGen)) return;
         try {
             boolean readingScreen = AlphaIpcContract.isExplicitScreenRead(prompt);
@@ -670,7 +752,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             AgentChannel channel = AgentService.channel();
             long epoch = channel.policy().servingEpoch();
-            AlphaNativeScreen.Description description = seeScreen && notes != null ? readNotes(channel, epoch, notes) : null;
+            boolean hasUserAttachments = userAttachments != null && !userAttachments.isEmpty();
+            AlphaNativeScreen.Description description =
+                seeScreen && notes != null && !hasUserAttachments ? readNotes(channel, epoch, notes) : null;
             if (!isTurnCurrent(turnGen)) return;
             if (readingScreen && description != null && !description.summary().isBlank() && !closed.get()
                 && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
@@ -694,11 +778,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(unavailable, speakReply);
                 return;
             }
+            String forkContext = pendingForkContext;
+            if (!forkContext.isEmpty()) {
+                pendingForkContext = "";
+            }
             JSONObject payload = null;
             if (!readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
-                payload = new JSONObject().put("text", prompt).put("metadata", description.metadata());
+                payload = buildDescriptionPayload(prompt, description.metadata(), quotedText, forkContext);
             } else if (!readingScreen || !ownedScreen) {
-                payload = existingTurnPayload(prompt, screen, seeScreen, readingScreen);
+                payload = existingTurnPayload(prompt, screen, seeScreen, readingScreen, userAttachments, quotedText, forkContext);
             }
             if (!isTurnCurrent(turnGen)) return;
             if (payload == null) {
@@ -722,6 +810,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     static String unsupportedAospHomeReply(String prompt, boolean seeScreen) {
         return seeScreen && prompt.length() <= MAX_SCREEN_REQUEST_UNITS && !SCREEN_REQUEST_BREAK.matcher(prompt).find()
             && AOSP_HOME_REQUEST.matcher(prompt).matches() ? "Ask Alpha can’t use controls on this Launcher build." : null;
+    }
+
+    private JSONObject buildDescriptionPayload(String prompt, JSONObject metadata, String quotedText, String forkContext) throws JSONException {
+        JSONObject metaCopy = metadata == null ? new JSONObject() : new JSONObject(metadata.toString());
+        if (quotedText != null && !quotedText.isBlank()) {
+            metaCopy.put("quote", truncate(quotedText.trim(), 500));
+        }
+        String text = applyQuoteAndForkContext(prompt, quotedText, forkContext);
+        return new JSONObject().put("text", text).put("metadata", metaCopy);
     }
 
     static String missingOwnedScreenReply(String prompt, boolean ownedScreen, boolean seeScreen) {
@@ -756,39 +853,113 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     JSONObject existingTurnPayload(String prompt, ScreenSnapshot screen, boolean seeScreen) throws JSONException {
-        return existingTurnPayload(prompt, screen, seeScreen, false);
+        return existingTurnPayload(prompt, screen, seeScreen, false, List.of(), "", "");
     }
 
     JSONObject existingTurnPayload(String prompt, ScreenSnapshot screen, boolean seeScreen, boolean readingScreen) throws JSONException {
-        if (!seeScreen || screen == null || !screen.canShare()) {
-            return readingScreen ? null : new JSONObject().put("text", prompt);
+        return existingTurnPayload(prompt, screen, seeScreen, readingScreen, List.of(), "", "");
+    }
+
+    JSONObject existingTurnPayload(
+        String prompt,
+        ScreenSnapshot screen,
+        boolean seeScreen,
+        List<AlphaOverlayAttachments.AttachmentItem> userAttachments,
+        String quotedText
+    ) throws JSONException {
+        return existingTurnPayload(prompt, screen, seeScreen, false, userAttachments, quotedText, "");
+    }
+
+    JSONObject existingTurnPayload(
+        String prompt,
+        ScreenSnapshot screen,
+        boolean seeScreen,
+        List<AlphaOverlayAttachments.AttachmentItem> userAttachments,
+        String quotedText,
+        String forkContext
+    ) throws JSONException {
+        return existingTurnPayload(prompt, screen, seeScreen, false, userAttachments, quotedText, forkContext);
+    }
+
+    JSONObject existingTurnPayload(
+        String prompt,
+        ScreenSnapshot screen,
+        boolean seeScreen,
+        boolean readingScreen,
+        List<AlphaOverlayAttachments.AttachmentItem> userAttachments,
+        String quotedText,
+        String forkContext
+    ) throws JSONException {
+        List<AlphaOverlayAttachments.AttachmentItem> safeUser =
+            userAttachments == null ? List.of() : userAttachments;
+        boolean shareScreen = seeScreen && screen != null && screen.canShare();
+        if (readingScreen && !shareScreen) {
+            return null;
         }
-        byte[] capturedJpeg = shouldAttachScreenVisual(prompt, screen) ? captureScreenJpegForPrompt(screen) : null;
+        boolean roomForScreenVisual = safeUser.size() < AlphaOverlayAttachments.MAX_ATTACHMENTS;
+        byte[] capturedJpeg = (shareScreen && roomForScreenVisual && shouldAttachScreenVisual(prompt, screen))
+            ? captureScreenJpegForPrompt(screen)
+            : null;
         String vision = capturedJpeg != null && capturedJpeg.length > 0 ? describeScreenBytes(capturedJpeg) : "";
-        if (readingScreen && screen.readableNodes == 0 && vision.isEmpty()) return null;
-        String context = screen.summary;
-        if (!vision.isEmpty()) context += (context.isEmpty() ? "" : "\n") + "Visual description: " + vision;
-        String text = context.isEmpty() ? prompt : "[Screen context]\n" + context + "\n[/Screen context]\n\n" + prompt;
-        JSONObject meta = new JSONObject()
-            .put("packageName", screen.packageName)
-            .put("appLabel", screen.appLabel)
-            .put("appMode", foregroundAppMode);
-        if (screen.webUri != null && !screen.webUri.isBlank()) meta.put("webUri", screen.webUri);
-        JSONObject payload = new JSONObject().put("text", text).put("metadata", new JSONObject().put("overlayContext", meta));
-        if (capturedJpeg != null && capturedJpeg.length > 0 && capturedJpeg.length <= MAX_SCREEN_JPEG_BYTES) {
+        if (readingScreen && screen.readableNodes == 0 && vision.isEmpty()) {
+            return null;
+        }
+        String baseText = applyQuoteAndForkContext(prompt, quotedText, forkContext);
+        String text = baseText;
+        if (shareScreen) {
+            String context = screen.summary == null ? "" : screen.summary;
+            if (!vision.isEmpty()) context += (context.isEmpty() ? "" : "\n") + "Visual description: " + vision;
+            if (!context.isEmpty()) text = "[Screen context]\n" + context + "\n[/Screen context]\n\n" + baseText;
+        }
+        JSONObject payload = new JSONObject().put("text", text);
+        JSONObject metadata = new JSONObject();
+        if (shareScreen) {
+            JSONObject meta = new JSONObject()
+                .put("packageName", screen.packageName)
+                .put("appLabel", screen.appLabel)
+                .put("appMode", foregroundAppMode);
+            if (screen.webUri != null && !screen.webUri.isBlank()) meta.put("webUri", screen.webUri);
+            metadata.put("overlayContext", meta);
+        }
+        if (quotedText != null && !quotedText.isBlank()) {
+            metadata.put("quote", truncate(quotedText.trim(), 500));
+        }
+        if (metadata.length() > 0) {
+            payload.put("metadata", metadata);
+        }
+
+        JSONArray images = AlphaOverlayAttachments.toTurnImagesJson(safeUser);
+        if (shareScreen
+            && capturedJpeg != null && capturedJpeg.length > 0 && capturedJpeg.length <= MAX_SCREEN_JPEG_BYTES
+            && images.length() < AlphaOverlayAttachments.MAX_ATTACHMENTS) {
             String encoded = Base64.encodeToString(capturedJpeg, Base64.NO_WRAP);
             if (encoded != null && !encoded.isEmpty()) {
-                JSONArray images = new JSONArray();
                 images.put(
                     new JSONObject()
                         .put("data", encoded)
                         .put("mimeType", "image/jpeg")
                         .put("name", "screen.jpg")
                 );
-                payload.put("images", images);
             }
         }
+        if (images.length() > 0) {
+            payload.put("images", images);
+        }
         return payload;
+    }
+
+    private static String applyQuoteAndForkContext(String prompt, String quotedText, String forkContext) {
+        StringBuilder sb = new StringBuilder();
+        if (forkContext != null && !forkContext.isBlank()) {
+            sb.append("[Prior conversation context]\n").append(forkContext.trim()).append("\n[/Prior conversation context]\n\n");
+        }
+        if (quotedText != null && !quotedText.isBlank()) {
+            sb.append("[Replying to]\n").append(truncate(quotedText.trim(), 500)).append("\n[/Replying to]\n\n");
+        }
+        if (prompt != null) {
+            sb.append(prompt);
+        }
+        return sb.toString();
     }
 
     private AlphaNativeScreen.Description readNotes(AgentChannel channel, long epoch, NotesReader notes) throws InterruptedException {
@@ -1301,9 +1472,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    void speakText(String text) {
-        if (closed.get() || speakerMuted.get() || text == null || text.isBlank()) return;
-        SpeechDispatch dispatcher = speechDispatch();
+    boolean speakText(String text) {
+        if (closed.get() || speakerMuted.get() || text == null || text.isBlank()) return false;
+        SpeechDispatch dispatcher;
+        try {
+            dispatcher = speechDispatch();
+        } catch (RuntimeException failed) {
+            Log.w(TAG, "Speech host unavailable for TTS: " + failed.getMessage());
+            return false;
+        }
         String requestId = "overlay-tts-" + UUID.randomUUID();
         stopSpeech(latestSpeechRequest.getAndSet(requestId));
         setSpeakingState(true);
@@ -1314,40 +1491,59 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             opts.put("replace", true);
         } catch (JSONException ignored) {
         }
-        dispatcher.dispatch(
-            VOICE_CAPTURE_PLUGIN,
-            "synthesizeLocal",
-            requestId,
-            opts,
-            result -> {
-                String playbackId = result == null ? "" : result.optString("playbackId", "");
-                if (playbackId.isEmpty() || !requestId.equals(latestSpeechRequest.get())) {
-                    if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
-                    return;
-                }
-                JSONObject playOpts = new JSONObject();
-                try {
-                    playOpts.put("playbackId", playbackId);
-                    playOpts.put("replace", true);
-                } catch (JSONException ignored) {
-                }
-                dispatcher.dispatch(
-                    VOICE_CAPTURE_PLUGIN,
-                    "play",
-                    "overlay-play-" + requestId,
-                    playOpts,
-                    r -> {
+        boolean accepted;
+        try {
+            accepted = dispatcher.dispatch(
+                VOICE_CAPTURE_PLUGIN,
+                "synthesizeLocal",
+                requestId,
+                opts,
+                result -> {
+                    String playbackId = result == null ? "" : result.optString("playbackId", "");
+                    if (playbackId.isEmpty() || !requestId.equals(latestSpeechRequest.get())) {
                         if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
-                    },
-                    (c, m) -> {
-                        if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
+                        return;
                     }
-                );
-            },
-            (code, message) -> {
-                if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
-            }
-        );
+                    JSONObject playOpts = new JSONObject();
+                    try {
+                        playOpts.put("playbackId", playbackId);
+                        playOpts.put("replace", true);
+                    } catch (JSONException ignored) {
+                    }
+                    boolean playAccepted;
+                    try {
+                        playAccepted = dispatcher.dispatch(
+                            VOICE_CAPTURE_PLUGIN,
+                            "play",
+                            "overlay-play-" + requestId,
+                            playOpts,
+                            r -> {
+                                if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
+                            },
+                            (c, m) -> {
+                                if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
+                            }
+                        );
+                    } catch (RuntimeException failed) {
+                        playAccepted = false;
+                    }
+                    if (!playAccepted && requestId.equals(latestSpeechRequest.get())) {
+                        latestSpeechRequest.compareAndSet(requestId, null);
+                        setSpeakingState(false);
+                    }
+                },
+                (code, message) -> {
+                    if (requestId.equals(latestSpeechRequest.get())) setSpeakingState(false);
+                }
+            );
+        } catch (RuntimeException failed) {
+            accepted = false;
+        }
+        if (!accepted && requestId.equals(latestSpeechRequest.get())) {
+            latestSpeechRequest.compareAndSet(requestId, null);
+            setSpeakingState(false);
+        }
+        return accepted;
     }
 
     private static String extractNestedText(JSONObject obj) {

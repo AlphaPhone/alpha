@@ -30,18 +30,24 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Canonical OG Alpha motion tokens matching packages/design-system/tokens.json. */
 object AlphaOverlayMotion {
     const val DURATION_FAST_MS: Int = 120
     const val DURATION_BASE_MS: Int = 250
+    const val DURATION_SHEET_SETTLE_MS: Int = 420
     const val DURATION_RISE_MS: Int = 460
     const val SWEEP_DURATION_MS: Int = 1_000
     const val BLINK_DURATION_MS: Int = 1_200
     const val BREATHING_RING_MS: Int = 1_400
 
     val EaseStandard: CubicBezierEasing = CubicBezierEasing(0.19f, 1f, 0.22f, 1f)
+    val EaseSheetSettle: CubicBezierEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
     val EaseEmphasized: CubicBezierEasing = CubicBezierEasing(0.83f, 0f, 0.17f, 1f)
 
     fun isReducedMotionScale(scale: Float): Boolean = !scale.isFinite() || scale <= 0f
@@ -55,6 +61,129 @@ object AlphaOverlayMotion {
         val shifted = (progress + stagger) % 1f
         val pulse = ((sin(shifted * 2.0 * PI - PI / 2.0) + 1.0) * 0.5).toFloat()
         return 0.2f + 0.8f * pulse
+    }
+}
+
+enum class ChatSheetDetent {
+    HALF,
+    FULL,
+}
+
+data class ChatSheetBounds(
+    val fullDp: Float,
+    val halfDp: Float,
+)
+
+data class ChatDragSample(
+    val yDp: Float,
+    val timeMs: Long,
+)
+
+sealed interface ChatSheetRelease {
+    data object ExpandFull : ChatSheetRelease
+    data class SettleSheet(val heightDp: Float, val keptShare: Float?) : ChatSheetRelease
+    data object Dismiss : ChatSheetRelease
+}
+
+/**
+ * Pure-Kotlin 1:1 port of OG `chat-overlay-motion.ts` drag physics:
+ * continuous finger-tracked sheet height, 100ms release velocity window with 80ms hold gate,
+ * 1dp/ms flick threshold, 120dp snap zone, collapseShare opacity fade, and 30dp -> 0dp radius morph.
+ */
+object ChatSheetDragPhysics {
+    const val TAP_SLOP_DP: Float = 8f
+    const val SHEET_MIN_HEIGHT_DP: Float = 200f
+    const val SHEET_TOP_MARGIN_DP: Float = 72f
+    const val CHAT_SNAP_ZONE_DP: Float = 120f
+    const val CHAT_FLICK_VELOCITY_DP_PER_MS: Float = 1.0f
+    const val FLICK_WINDOW_MS: Long = 100L
+    const val FLICK_HOLD_MS: Long = 80L
+    const val FLOOR_HEIGHT_DP: Float = 90f
+    const val KEPT_SAMPLES: Int = 32
+    const val BASE_TOP_RADIUS_DP: Float = 30f
+
+    fun clamp01(value: Float): Float = min(1f, max(0f, value))
+
+    fun sheetBounds(viewportHeightDp: Float): ChatSheetBounds {
+        val safeViewport = max(viewportHeightDp, SHEET_MIN_HEIGHT_DP)
+        val upperHalf = max(SHEET_MIN_HEIGHT_DP, safeViewport - SHEET_TOP_MARGIN_DP)
+        val sixtyPercent = max(SHEET_MIN_HEIGHT_DP, (safeViewport * 0.6f).roundToInt().toFloat())
+        val half = min(upperHalf, sixtyPercent)
+        return ChatSheetBounds(fullDp = safeViewport, halfDp = half)
+    }
+
+    fun clampSheetHeight(heightDp: Float, bounds: ChatSheetBounds): Float =
+        min(bounds.fullDp, max(heightDp, min(SHEET_MIN_HEIGHT_DP, bounds.halfDp)))
+
+    fun restingHeight(keptShare: Float?, bounds: ChatSheetBounds): Float {
+        if (keptShare == null || !keptShare.isFinite() || keptShare <= 0f) {
+            return bounds.halfDp
+        }
+        return clampSheetHeight((keptShare * bounds.fullDp).roundToInt().toFloat(), bounds)
+    }
+
+    fun releaseVelocityDpPerMs(samples: List<ChatDragSample>, releaseTimeMs: Long): Float {
+        val last = samples.lastOrNull() ?: return 0f
+        if (releaseTimeMs - last.timeMs > FLICK_HOLD_MS) return 0f
+        val end = last.timeMs
+        val first = samples.firstOrNull { end - it.timeMs <= FLICK_WINDOW_MS } ?: return 0f
+        val runMs = end - first.timeMs
+        if (runMs <= 0L) return 0f
+        return (first.yDp - last.yDp) / runMs.toFloat()
+    }
+
+    fun collapseShare(
+        heightDp: Float,
+        floorDp: Float = FLOOR_HEIGHT_DP,
+        fullDp: Float,
+    ): Float {
+        val zone = min(CHAT_SNAP_ZONE_DP, max(1f, (fullDp - floorDp) / 3f))
+        return clamp01((floorDp + zone - heightDp) / max(1f, zone))
+    }
+
+    fun sheetTopRadiusDp(
+        heightDp: Float,
+        fullDp: Float,
+        baseRadiusDp: Float = BASE_TOP_RADIUS_DP,
+    ): Float {
+        val remaining = fullDp - heightDp
+        if (remaining <= 0.5f) return 0f
+        val morphSpan = 36f
+        if (remaining >= morphSpan) return baseRadiusDp
+        return baseRadiusDp * clamp01(remaining / morphSpan)
+    }
+
+    fun resolveRelease(
+        currentHeightDp: Float,
+        startHeightDp: Float,
+        bounds: ChatSheetBounds,
+        samples: List<ChatDragSample>,
+        releaseTimeMs: Long,
+        floorDp: Float = FLOOR_HEIGHT_DP,
+    ): ChatSheetRelease {
+        val velocity = releaseVelocityDpPerMs(samples, releaseTimeMs)
+        if (velocity >= CHAT_FLICK_VELOCITY_DP_PER_MS) {
+            return ChatSheetRelease.ExpandFull
+        }
+        if (velocity <= -CHAT_FLICK_VELOCITY_DP_PER_MS) {
+            val startedFull = startHeightDp >= bounds.fullDp - 16f
+            val stillInUpperHalf = currentHeightDp >= bounds.halfDp * 0.85f
+            return if (startedFull && stillInUpperHalf) {
+                ChatSheetRelease.SettleSheet(bounds.halfDp, keptShare = null)
+            } else {
+                ChatSheetRelease.Dismiss
+            }
+        }
+        val dismissThreshold = floorDp + min(CHAT_SNAP_ZONE_DP, max(1f, (bounds.fullDp - floorDp) / 3f))
+        if (currentHeightDp <= dismissThreshold) {
+            return ChatSheetRelease.Dismiss
+        }
+        if (currentHeightDp >= bounds.fullDp - CHAT_SNAP_ZONE_DP) {
+            return ChatSheetRelease.ExpandFull
+        }
+        val clamped = clampSheetHeight(currentHeightDp, bounds)
+        val share = if (abs(clamped - bounds.halfDp) <= 12f) null else clamped / max(1f, bounds.fullDp)
+        return ChatSheetRelease.SettleSheet(clamped, keptShare = share)
     }
 }
 

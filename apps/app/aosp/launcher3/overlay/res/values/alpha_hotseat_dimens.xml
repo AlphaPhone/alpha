@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Lift the AOSP Launcher3 hotseat row 24dp above the floating Ask Alpha dock bar. -->
+    <!-- AOSP DisplayOption.kt reads hotseat_qsb_space_default via Resources.getFloat(), so it must remain a unitless float dimen. -->
+    <item name="hotseat_qsb_space_default" type="dimen" format="float">24</item>
+</resources>

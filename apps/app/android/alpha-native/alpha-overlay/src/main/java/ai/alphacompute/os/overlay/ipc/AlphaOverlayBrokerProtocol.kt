@@ -837,10 +837,13 @@ object AlphaOverlayBrokerProtocol {
         availableAppFunctions: Int = 0,
     ): ActiveAppContext? {
         val cleanUri = webUri?.trim().orEmpty()
+        val rawPkg = packageName?.trim().orEmpty()
+        val sensitivePkg = rawPkg.isNotEmpty() &&
+            NotificationPrivacyFilter.classifyPackage(rawPkg) != NotificationPrivacyFilter.Sensitivity.CLEAR
         if (cleanUri.isNotEmpty()) {
             val host = runCatching { URI(cleanUri).host?.removePrefix("www.") }.getOrNull().orEmpty()
             if (host.isNotEmpty()) {
-                val pkg = packageName?.trim().orEmpty().ifEmpty { "android.intent.category.BROWSABLE" }
+                val pkg = rawPkg.ifEmpty { "android.intent.category.BROWSABLE" }
                 return ActiveAppContext(
                     appName = host,
                     packageName = pkg,
@@ -848,11 +851,12 @@ object AlphaOverlayBrokerProtocol {
                     availableAppFunctions = availableAppFunctions,
                     usesAppFunctions = availableAppFunctions > 0,
                     webUri = cleanUri,
+                    isSensitive = sensitivePkg,
                 )
             }
         }
 
-        val cleanPkg = packageName?.trim().orEmpty()
+        val cleanPkg = rawPkg
         if (cleanPkg.isEmpty() || cleanPkg in IGNORED_CONTEXT_PACKAGES) return null
 
         val label = appLabel?.trim().orEmpty().ifEmpty { humanizePackageName(cleanPkg) }
@@ -868,6 +872,7 @@ object AlphaOverlayBrokerProtocol {
             pillLabel = pillLabel,
             availableAppFunctions = availableAppFunctions,
             usesAppFunctions = usesFunctions,
+            isSensitive = sensitivePkg,
         )
     }
 

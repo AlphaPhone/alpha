@@ -99,13 +99,15 @@ class OverlayReceiptStore(
                     )
                 }
                 val cleanAnswer = AntiSlopPolicy.stripCannedAckPrefix(turn.answer)
-                array.put(
-                    JSONObject()
-                        .put("id", turn.id)
-                        .put("userPrompt", turn.userPrompt)
-                        .put("receipts", receiptsArray)
-                        .put("answer", cleanAnswer),
-                )
+                val obj = JSONObject()
+                    .put("id", turn.id)
+                    .put("userPrompt", turn.userPrompt)
+                    .put("receipts", receiptsArray)
+                    .put("answer", cleanAnswer)
+                if (!turn.quotedText.isNullOrBlank()) {
+                    obj.put("quotedText", turn.quotedText)
+                }
+                array.put(obj)
             }
             return array.toString()
         }
@@ -136,6 +138,7 @@ class OverlayReceiptStore(
                 }
                 val answer = AntiSlopPolicy.stripCannedAckPrefix(obj.optString("answer", ""))
                 val prompt = obj.optString("userPrompt", "").trim()
+                val quoted = obj.optString("quotedText", "").trim().takeIf { it.isNotEmpty() }
                 if (prompt.isNotEmpty()) {
                     result.add(
                         AssistTurn(
@@ -143,6 +146,7 @@ class OverlayReceiptStore(
                             userPrompt = prompt,
                             receipts = receipts,
                             answer = answer,
+                            quotedText = quoted,
                         ),
                     )
                 }

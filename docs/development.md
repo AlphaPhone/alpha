@@ -866,6 +866,25 @@ package versions, package digests and platform certificate digest. Record
 them in the [Cuttlefish descriptor](../apps/app/aosp/cuttlefish.json) when
 they are reviewed. Record development Cuttlefish boots as smoke evidence.
 
+On a fresh Pixel 10a installation, Developer options and USB debugging start
+enabled. The phone still requires its Android authorization prompt for a new
+USB host. Wireless debugging starts off, and OTA updates preserve saved
+debugging settings.
+
+The Pixel build and signing guests use the same reviewed platform patches.
+When releasing the OS with an earlier launcher publication, pass
+`os_ci_run` and `os_ci_attempt` for the green main commit with the new patch.
+
+For device acceptance, boot the signed image on a designated clean Pixel and
+connect a USB host that the phone has never authorized. Confirm the host is
+listed as `unauthorized` by `adb devices`. Unlock the phone and approve it.
+Read `adb shell settings get global development_settings_enabled` and
+`adb shell settings get global adb_enabled` for `1`, and read
+`adb shell settings get global adb_wifi_enabled` for `0`. Check that
+`adb logcat -b all -d` captures logs. Disable USB debugging in Settings,
+reboot, and confirm it stays off in Settings and the USB connection no longer
+offers ADB. Check the same off state after updating an existing release over OTA.
+
 For a manual full-image run on the controlled signing host, check out the exact
 Alpha commit in the [Pixel compute workflow](../.github/workflows/pixel-compute.yml)
 under `jobs.sign.uses`. The host bake installs that signer revision’s SDK before

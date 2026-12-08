@@ -314,7 +314,7 @@ public final class AlphaFloatingOverlayControllerTest {
 
             EditText composer = root.findViewById(R.id.alpha_overlay_input);
             View send = root.findViewById(R.id.alpha_overlay_send);
-            TextView sharing = root.findViewById(R.id.alpha_overlay_see_screen);
+            TextView privacyBadge = root.findViewById(R.id.alpha_overlay_privacy_badge);
             LinearLayout messages = getField(overlay, "messagesList");
             assertTrue(composer.isAttachedToWindow() && composer.isShown());
             assertEquals("Message Alpha", composer.getContentDescription());
@@ -331,10 +331,10 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(literal, watched.get());
             assertEquals(literal.length(), composer.getSelectionStart());
             assertEquals(1, messages.getChildCount());
-            assertEquals("Filled Message Alpha.", ((TextView) messages.getChildAt(0)).getText());
+            assertEquals("Filled Message Alpha.", messageText(messages.getChildAt(0)));
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
-            assertTrue(sharing.performClick());
+            overlay.setSeeScreenEnabledForTest(false);
             String protectedCommand = "Fill Message Alpha with local fixture when hidden";
             composer.setText(protectedCommand);
             assertTrue(send.performClick());
@@ -342,7 +342,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(1, messages.getChildCount());
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
-            assertTrue(sharing.performClick());
+            overlay.setSeeScreenEnabledForTest(true);
             setField(session, "coreAssistVisit", null);
             String staleCommand = "Fill Message Alpha with stale local fixture";
             composer.setText(staleCommand);
@@ -357,29 +357,22 @@ public final class AlphaFloatingOverlayControllerTest {
             overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
             shadowOf(Looper.getMainLooper()).idle();
             assertTrue(composer.isAttachedToWindow() && composer.isShown());
-            assertEquals("Screen hidden", sharing.getText());
+            assertEquals(View.GONE, privacyBadge.getVisibility());
             String fallbackLiteral = "Local draft while the app screen is hidden";
             composer.setText("Fill Message Alpha with " + fallbackLiteral);
             assertTrue(send.performClick());
             assertEquals(fallbackLiteral, composer.getText().toString());
             assertEquals(fallbackLiteral, watched.get());
             assertEquals(2, messages.getChildCount());
-            assertEquals("Filled Message Alpha.", ((TextView) messages.getChildAt(1)).getText());
+            assertEquals("Filled Message Alpha.", messageText(messages.getChildAt(1)));
             assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
-            setField(overlay, "capturedScreen", new AlphaOverlayChatClient.ScreenSnapshot(
-                "com.example.foreground", "", null, false, false, "", 0));
-            callInstanceMethod(overlay, "updateSeeScreenChip");
-            composer.setText("Press See screen");
-            assertTrue(send.performClick());
-            assertEquals("Screen off", sharing.getText());
-            assertEquals("", composer.getText().toString());
-            assertEquals("See screen is off.", ((TextView) messages.getChildAt(2)).getText());
-
+            overlay.setSeeScreenEnabledForTest(false);
             composer.setText(protectedCommand);
             assertTrue(send.performClick());
             assertEquals(protectedCommand, composer.getText().toString());
-            assertEquals(3, messages.getChildCount());
+            assertEquals(2, messages.getChildCount());
+            overlay.setSeeScreenEnabledForTest(true);
 
             AlphaOverlayChatClient initialClient = getField(overlay, "chatClient");
             initialClient.close();
@@ -399,42 +392,42 @@ public final class AlphaFloatingOverlayControllerTest {
                 return true;
             })) {
                 setField(overlay, "chatClient", speech);
-                View mic = getField(overlay, "sheetMicButton");
                 TextView voiceStatus = getField(overlay, "voiceStatusView");
+                View sheetVoiceBar = getField(overlay, "sheetVoiceBar");
                 String dictation = "Press Voice dictation";
-                mic.setEnabled(false);
+                send.setEnabled(false);
                 composer.setText(dictation);
-                assertTrue(send.performClick());
+                assertFalse(send.performClick());
                 assertEquals(dictation, composer.getText().toString());
                 assertTrue(voiceCalls.isEmpty());
 
-                mic.setEnabled(true);
+                send.setEnabled(true);
                 permissionDenied.set(true);
                 assertTrue(send.performClick());
                 shadowOf(Looper.getMainLooper()).idle();
                 assertEquals("", composer.getText().toString());
-                assertEquals("Microphone permission denied.", voiceStatus.getText());
+                assertEquals("Microphone permission denied.", voiceStatus.getText().toString());
                 assertEquals(List.of("startRecording"), voiceCalls);
-                assertEquals(3, messages.getChildCount());
+                assertEquals(2, messages.getChildCount());
 
                 permissionDenied.set(false);
                 composer.setText(dictation);
                 assertTrue(send.performClick());
                 shadowOf(Looper.getMainLooper()).idle();
                 assertEquals("", composer.getText().toString());
-                assertEquals("Listening...", voiceStatus.getText());
-                assertTrue(mic.performClick());
-                recognized.get(0).accept(new JSONObject(Map.of("text", "Press See screen")));
-                assertEquals("Press See screen", composer.getText().toString());
-                assertEquals("Screen off", sharing.getText());
-                assertEquals(3, messages.getChildCount());
+                assertEquals(View.VISIBLE, sheetVoiceBar.getVisibility());
+                callInstanceMethod(overlay, "toggleCurrentVoice");
+                shadowOf(Looper.getMainLooper()).idle();
+                recognized.get(0).accept(new JSONObject(Map.of("text", "What controls are on the Ask Alpha sheet?")));
+                assertEquals("What controls are on the Ask Alpha sheet?", composer.getText().toString());
+                assertEquals(2, messages.getChildCount());
 
                 assertTrue(send.performClick());
-                assertEquals("See screen", sharing.getText());
-                assertEquals("See screen is on.", ((TextView) messages.getChildAt(3)).getText());
+                assertTrue(messageText(messages.getChildAt(3)).contains("Message Alpha"));
+                assertEquals("", composer.getText().toString());
 
-                assertTrue(mic.performClick());
-                assertTrue(mic.performClick());
+                callInstanceMethod(overlay, "toggleCurrentVoice");
+                callInstanceMethod(overlay, "toggleCurrentVoice");
                 assertTrue(hide.performClick());
                 assertFalse(composer.isShown());
                 recognized.get(1).accept(new JSONObject(Map.of("text", "old transcript")));
@@ -445,16 +438,17 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(talk.performClick());
                 shadowOf(Looper.getMainLooper()).idle();
                 assertTrue(composer.isShown());
-                assertTrue(mic.performClick());
+                callInstanceMethod(overlay, "toggleCurrentVoice");
+                shadowOf(Looper.getMainLooper()).idle();
                 recognized.get(1).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
                 assertTrue(composer.isShown());
                 assertEquals("", composer.getText().toString());
 
                 recognized.get(2).accept(new JSONObject(Map.of("text", "What controls are on the Ask Alpha sheet?")));
-                assertTrue(((TextView) messages.getChildAt(5)).getText().toString().contains("Message Alpha"));
+                assertTrue(messageText(messages.getChildAt(5)).contains("Message Alpha"));
                 assertEquals("", composer.getText().toString());
-                assertTrue(mic.performClick());
-                assertTrue(mic.performClick());
+                callInstanceMethod(overlay, "toggleCurrentVoice");
+                callInstanceMethod(overlay, "toggleCurrentVoice");
                 composer.setText("Typed draft");
                 recognized.get(3).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
                 assertTrue(composer.isShown());
@@ -464,16 +458,15 @@ public final class AlphaFloatingOverlayControllerTest {
                 int nextCall = voiceCalls.size();
                 composer.setText(dictation);
                 assertTrue(send.performClick());
-                composer.setText(dictation);
-                assertTrue(send.performClick());
+                callInstanceMethod(overlay, "toggleCurrentVoice");
                 assertEquals(List.of("startRecording", "stopRecording", "transcribeLocalRecording"),
                     voiceCalls.subList(nextCall, voiceCalls.size()));
                 recognized.get(4).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
                 assertTrue(composer.isShown());
                 assertEquals("", composer.getText().toString());
 
-                assertTrue(mic.performClick());
-                assertTrue(mic.performClick());
+                callInstanceMethod(overlay, "toggleCurrentVoice");
+                callInstanceMethod(overlay, "toggleCurrentVoice");
                 int afterRecognition = voiceCalls.size();
                 recognized.get(5).accept(new JSONObject(Map.of("text", dictation)));
                 assertEquals(dictation, composer.getText().toString());
@@ -494,7 +487,7 @@ public final class AlphaFloatingOverlayControllerTest {
                     assertEquals("Owner's unsent draft", composer.getText().toString());
                     return;
                 }
-                assertEquals("Listening...", voiceStatus.getText());
+                assertEquals(View.VISIBLE, sheetVoiceBar.getVisibility());
                 assertTrue(hide.performClick());
                 shadowOf(Looper.getMainLooper()).idle();
                 assertFalse(composer.isShown());
@@ -508,5 +501,16 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
             }
         }
+    }
+
+    private static String messageText(View view) {
+        if (view instanceof TextView text) return String.valueOf(text.getText());
+        if (view instanceof android.view.ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                String nested = messageText(group.getChildAt(i));
+                if (!nested.isEmpty()) return nested;
+            }
+        }
+        return "";
     }
 }

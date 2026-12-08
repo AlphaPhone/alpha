@@ -213,6 +213,7 @@
   <activity android:name=".overlay.AlphaOverlayIntakeActivity" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
    <intent-filter><action android:name="ai.alphacompute.action.STAGE_ATTACHMENT" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
   </activity>
+  <activity android:name=".overlay.AlphaOverlayMediaPickerActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="${applicationId}.overlaypicker" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   <receiver android:name=".widget.AlphaDayWidgetProvider" android:label="@string/alpha_day_widget_label" android:exported="true">
    <intent-filter>
     <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
