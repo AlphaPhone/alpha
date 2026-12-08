@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.model
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.ipc.OverlayChatTransport
 
@@ -31,6 +32,7 @@ data class AssistTurn(
     val isPending: Boolean = false,
     val isError: Boolean = false,
     val attachments: List<ScreenshotAttachment> = emptyList(),
+    val isLocal: Boolean = false,
 )
 
 /** Immutable state for the pure native Ask Alpha System Bottom Sheet. */
@@ -104,6 +106,12 @@ internal class OwnerComposerVisit {
  * `/api/chat` replies. Never fabricates tool receipts or fake success answers when offline.
  */
 object AssistSheetReducer {
+    internal enum class SubmissionOrigin { Owner, Launch }
+
+    internal sealed interface Submission {
+        data class Local(val state: AssistSheetState) : Submission
+        data class Broker(val state: AssistSheetState, val turnId: Int) : Submission
+    }
 
     fun updateComposer(state: AssistSheetState, text: String): AssistSheetState =
         state.copy(composerText = text)
@@ -141,6 +149,11 @@ object AssistSheetReducer {
             activeContextIndex = 0,
         )
     }
+
+    internal fun incomingContext(state: AssistSheetState, context: ActiveAppContext?, newLaunch: Boolean): AssistSheetState =
+        if (context != null) withForegroundContext(state, context)
+        else if (newLaunch && state.contexts.isNotEmpty()) state.copy(contexts = emptyList(), activeContextIndex = 0)
+        else state
 
     fun applySharedPayload(
         state: AssistSheetState,
@@ -188,19 +201,39 @@ object AssistSheetReducer {
         return state.copy(activeContextIndex = (state.activeContextIndex + 1) % state.contexts.size)
     }
 
-    /** Appends a pending user turn and clears composer before invoking `POST /api/chat`. */
-    fun beginSubmission(
+    internal fun answersScreenReadLocally(state: AssistSheetState, prompt: String, origin: SubmissionOrigin): Boolean =
+        AlphaIpcContract.isExplicitScreenRead(prompt) && (origin == SubmissionOrigin.Launch ||
+            state.attachedScreenshots.isEmpty() && state.sharedAttachments.none { it.isNotBlank() })
+
+    internal fun beginSubmission(
         state: AssistSheetState,
         rawPrompt: String = state.composerText,
-    ): Pair<AssistSheetState, Int>? {
+        origin: SubmissionOrigin = SubmissionOrigin.Owner,
+    ): Submission? {
         if (state.isSending) return null
         val trimmed = rawPrompt.trim()
         val screenshots = state.attachedScreenshots
         if (trimmed.isEmpty() && screenshots.isEmpty()) return null
+        val nextId = (state.turns.maxOfOrNull { it.id } ?: 0) + 1
+        if (answersScreenReadLocally(state, rawPrompt, origin)) {
+            val local = AssistTurn(
+                id = nextId,
+                userPrompt = trimmed,
+                receipts = emptyList(),
+                answer = "I couldn’t see the active app screen from this Ask Alpha sheet.",
+                isLocal = true,
+            )
+            val fromOwner = origin == SubmissionOrigin.Owner
+            return Submission.Local(state.copy(
+                turns = state.turns + local,
+                composerText = if (fromOwner) "" else state.composerText,
+                isVoiceListening = state.isVoiceListening && !fromOwner,
+                statusMessage = null,
+            ))
+        }
         val effectivePrompt = trimmed.ifEmpty {
             ScreenshotAttachmentCodec.defaultPromptForAttachments(screenshots.size)
         }
-        val nextId = (state.turns.maxOfOrNull { it.id } ?: 0) + 1
         val pendingTurn = AssistTurn(
             id = nextId,
             userPrompt = effectivePrompt,
@@ -219,7 +252,7 @@ object AssistSheetReducer {
             isSending = true,
             statusMessage = null,
         )
-        return nextState to nextId
+        return Submission.Broker(nextState, nextId)
     }
 
     /** Settles a pending turn with a live `/api/chat` response from Alpha Core. */
@@ -290,10 +323,14 @@ object AssistSheetReducer {
         transport: OverlayChatTransport,
         rawPrompt: String = state.composerText,
     ): AssistSheetState {
+        val started = when (val submission = beginSubmission(state, rawPrompt)) {
+            null -> return state
+            is Submission.Local -> return submission.state
+            is Submission.Broker -> submission
+        }
         val images = state.attachedScreenshots.map { it.toWireImage() }
         val attachments = state.sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val activeContext = state.activeContext
-        val started = beginSubmission(state, rawPrompt) ?: return state
         val (pendingState, turnId) = started
         val prompt = pendingState.turns.lastOrNull { it.id == turnId }?.userPrompt ?: rawPrompt.trim()
         return when (

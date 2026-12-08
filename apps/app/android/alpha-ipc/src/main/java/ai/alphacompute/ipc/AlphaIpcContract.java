@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Shared IPC constants, authorities, actions, size limits, and signature verification for the Alpha NEXT app suite. */
 public final class AlphaIpcContract {
@@ -103,7 +104,17 @@ public final class AlphaIpcContract {
     public static final String SECURE_DENIED = "denied";
     public static final String SECURE_UNAVAILABLE = "unavailable";
 
+    private static final Pattern EXPLICIT_SCREEN_READ = Pattern.compile(
+        "(?i)(?:(?:Please |Can you )?Describe (?:the|this|my|the current) screen"
+            + "|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on)"
+            + " (?:the|this|my|the current) screen|Look at my screen|What do you see)[?.!]?"
+    );
+
     private AlphaIpcContract() {}
+
+    public static boolean isExplicitScreenRead(String request) {
+        return request != null && EXPLICIT_SCREEN_READ.matcher(request.trim()).matches();
+    }
 
     /** Whether {@code key} is one of the writable shared cross-app preference keys. */
     public static boolean isSharedPreferenceKey(String key) {

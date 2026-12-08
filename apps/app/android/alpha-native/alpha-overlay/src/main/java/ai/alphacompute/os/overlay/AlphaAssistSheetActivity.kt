@@ -20,6 +20,8 @@ import androidx.lifecycle.lifecycleScope
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
+import ai.alphacompute.os.overlay.model.AssistSheetReducer.Submission
+import ai.alphacompute.os.overlay.model.AssistSheetReducer.SubmissionOrigin
 import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
@@ -134,7 +136,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     val queued = pendingInitialPrompt
                     if (queued != null) {
                         pendingInitialPrompt = null
-                        submitAndPersist(queued)
+                        submitAndPersist(queued, SubmissionOrigin.Launch)
                     }
                 }
             }
@@ -143,7 +145,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             val queued = pendingInitialPrompt
             if (queued != null) {
                 pendingInitialPrompt = null
-                submitAndPersist(queued)
+                submitAndPersist(queued, SubmissionOrigin.Launch)
             }
         }
     }
@@ -244,12 +246,20 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         return !keyguard.isDeviceLocked && !keyguard.isKeyguardLocked
     }
 
-    private fun submitAndPersist(prompt: String) {
+    private fun submitAndPersist(prompt: String, origin: SubmissionOrigin = SubmissionOrigin.Owner) {
         ownerComposer.retire()
-        val images = sheetState.attachedScreenshots.map { it.toWireImage() }
-        val attachments = sheetState.sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val activeContext = sheetState.activeContext
-        val started = AssistSheetReducer.beginSubmission(sheetState, prompt) ?: return
+        val before = sheetState
+        val started = when (val submission = AssistSheetReducer.beginSubmission(before, prompt, origin)) {
+            null -> return
+            is Submission.Local -> {
+                sheetState = submission.state
+                return
+            }
+            is Submission.Broker -> submission
+        }
+        val images = before.attachedScreenshots.map { it.toWireImage() }
+        val attachments = before.sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val activeContext = before.activeContext
         val (pendingState, turnId) = started
         val resolvedPrompt = pendingState.turns.lastOrNull { it.id == turnId }?.userPrompt ?: prompt.trim()
         sheetState = pendingState
@@ -280,10 +290,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     AssistSheetReducer.failSubmission(sheetState, turnId, outcome.message)
             }
             sheetState = settled
-            val persistable = settled.turns.filter { !it.isPending && !it.isError }
-            if (persistable.isNotEmpty()) {
-                receiptStore.saveTurns(persistable)
-            }
+            receiptStore.saveTurns(settled.turns)
         }
     }
 
@@ -304,6 +311,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             sourcePackage = sourcePackage,
         )
         if (screenshotIntent != null && (screenshotIntent.isScreenshotAction || screenshotIntent.imageUris.isNotEmpty())) {
+            pendingInitialPrompt = null
             if (!screenshotIntent.blockedSelfCapture && screenshotIntent.imageUris.isNotEmpty()) {
                 if (screenshotIntent.draftText.isNotEmpty()) {
                     sheetState = AssistSheetReducer.updateComposer(sheetState, screenshotIntent.draftText)
@@ -336,6 +344,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             streamUris = streamUris,
         )
         if (sharedPayload != null) {
+            pendingInitialPrompt = null
             sheetState = AssistSheetReducer.applySharedPayload(sheetState, sharedPayload)
             return
         }
@@ -346,13 +355,11 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             ?: referrer?.takeIf { it.scheme == "android-app" }?.host
         val resolvedLabel = explicitPackage?.let { agentClient.resolveInstalledAppLabel(it) }
 
-        AlphaOverlayBrokerProtocol.extractAssistContext(
+        val incomingContext = AlphaOverlayBrokerProtocol.extractAssistContext(
             webUri = webUri,
             packageName = explicitPackage,
             appLabel = resolvedLabel,
-        )?.let { extracted ->
-            sheetState = AssistSheetReducer.withForegroundContext(sheetState, extracted)
-        }
+        )
 
         val launchRequest = parseLaunchRequest(
             promptExtra = intent.getStringExtra(EXTRA_INITIAL_PROMPT),
@@ -362,9 +369,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             legacyStartVoiceExtra = intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false),
         )
         val initialQuery = launchRequest.initialPrompt
+        val newLaunch = isNewAssistLaunch(intent.action) || initialQuery != null || launchRequest.startVoice
+        if (newLaunch || incomingContext != null) pendingInitialPrompt = null
+        sheetState = AssistSheetReducer.incomingContext(sheetState, incomingContext, newLaunch)
         if (!initialQuery.isNullOrEmpty()) {
-            if (agentClient.connected.value) {
-                submitAndPersist(initialQuery)
+            if (agentClient.connected.value || AssistSheetReducer.answersScreenReadLocally(sheetState, initialQuery, SubmissionOrigin.Launch)) {
+                submitAndPersist(initialQuery, SubmissionOrigin.Launch)
             } else {
                 pendingInitialPrompt = initialQuery
             }
@@ -457,6 +467,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 .setClassName(CORE_PACKAGE, CORE_OVERLAY_SERVICE)
                 .putExtra(EXTRA_HANDOFF_SOURCE, source)
         const val ACTION_TEXT_ASK: String = "ai.alphacompute.alphaphone.TEXT_ASK"
+        private const val ACTION_OPEN_ASK_ALPHA: String = "ai.alphacompute.os.overlay.ASK_ALPHA"
+
+        internal fun isNewAssistLaunch(action: String?): Boolean =
+            action == null || action == Intent.ACTION_MAIN || action == Intent.ACTION_ASSIST ||
+                action == ACTION_TEXT_ASK || action == ACTION_OPEN_ASK_ALPHA
+
         const val EXTRA_INITIAL_PROMPT: String = "prompt"
         const val EXTRA_LEGACY_PROMPT: String = "alpha.prompt"
         const val EXTRA_LEGACY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"

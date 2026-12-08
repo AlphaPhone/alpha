@@ -513,6 +513,7 @@ class OverlayStateTest {
         assertFalse(assist.isSending)
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun assistSheet_executesRealBrokerChatAndSurfacesHonestDisconnectedOrErrorState() = runBlocking {
         val sentPrompts = mutableListOf<String>()
@@ -574,6 +575,37 @@ class OverlayStateTest {
         assertEquals(1, sentPrompts.size)
         assertEquals(listOf("content://media/1/photo-a.jpg", "content://media/1/photo-b.jpg"), sentAttachments.single())
         assertTrue(settled.sharedAttachments.isEmpty())
+
+        val rem = ActiveAppContext("Reminders", "ai.alphacompute.reminders", "Reminders", 0, false)
+        val previous = AssistSheetReducer.withForegroundContext(settled, rem)
+        val request = previous.copy(composerText = "  Please describe the screen!  ")
+        val typed = AssistSheetReducer.executeChatTurn(request, liveTransport)
+        assertEquals("", typed.composerText)
+        assertEquals(rem, typed.activeContext)
+        val restarted = AssistSheetReducer.incomingContext(
+            typed,
+            null,
+            AlphaAssistSheetActivity.isNewAssistLaunch(AlphaAssistSheetActivity.ACTION_TEXT_ASK),
+        )
+        assertNull(restarted.activeContext)
+        val spoken = AssistSheetReducer.executeChatTurn(restarted, liveTransport, "What do you see?")
+        assertEquals(listOf("Please describe the screen!", "What do you see?"), spoken.turns.filter { it.isLocal }.map { it.userPrompt })
+        assertTrue(spoken.turns.filter { it.isLocal }.all { !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
+        assertEquals(1, sentPrompts.size)
+
+        val stagedRead = AssistSheetReducer.beginSubmission(prepared, "Look at my screen", AssistSheetReducer.SubmissionOrigin.Launch)
+            as AssistSheetReducer.Submission.Local
+        assertEquals(prepared.composerText, stagedRead.state.composerText)
+        assertEquals(prepared.sharedAttachments, stagedRead.state.sharedAttachments)
+        assertEquals(prepared.activeContext, AssistSheetReducer.incomingContext(prepared, null, newLaunch = false).activeContext)
+        AssistSheetReducer.executeChatTurn(prepared, liveTransport, "Describe the screen")
+        assertEquals(prepared.sharedAttachments, sentAttachments.last())
+
+        val ordinary = AssistSheetReducer.executeChatTurn(spoken, liveTransport, "Describe the screen door in the story")
+        assertEquals(listOf("Describe the screen", "Describe the screen door in the story"), sentPrompts.takeLast(2))
+        val localStore = OverlayReceiptStore(InMemoryOverlayStore())
+        localStore.saveTurns(ordinary.turns)
+        assertEquals(listOf(turn.userPrompt, "Describe the screen door in the story"), localStore.loadTurns()?.map { it.userPrompt })
 
         val offlineTransport = object : OverlayChatTransport {
             override suspend fun sendChat(

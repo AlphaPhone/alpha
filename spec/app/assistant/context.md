@@ -918,6 +918,12 @@ Submitting that command replaces it with the literal in the same field and
 leaves it as a draft. A retired edit or an unavailable field leaves the
 draft unchanged. The fill sends no turn and uses no attachments or screen
 capture. Launch intents and voice use their regular prompt paths.
+The split fallback sheet answers an explicit screen read locally when it
+has no current screen description. The owner can still ask about an image
+or file they submit from the sheet. An explicit screen read from a new
+launch does not send attachments staged in an earlier visit. A new launch
+with no foreground context clears an earlier app label. Typing, voice and
+sharing within the sheet keep the context that belongs to that interaction.
 When the signed standalone Assistant is in front and See screen is on, an
 explicit request can name its current public navigation controls locally.
 **Press Threads** opens its actual drawer and **Press Close threads**
