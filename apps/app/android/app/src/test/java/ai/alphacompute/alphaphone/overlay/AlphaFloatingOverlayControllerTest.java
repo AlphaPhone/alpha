@@ -290,7 +290,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals("", composer.getText().toString());
                 assertEquals(before + 1, messages.getChildCount());
                 assertEquals("Open the Assistant app and ask from there to fill its draft.",
-                    ((TextView) messages.getChildAt(before)).getText());
+                    messageText(messages.getChildAt(before)));
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
             }
         }
@@ -353,6 +353,7 @@ public final class AlphaFloatingOverlayControllerTest {
 
             View hide = getField(overlay, "hideSheetControl");
             assertTrue(hide.performClick());
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
             assertFalse(composer.isShown());
             overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
             shadowOf(Looper.getMainLooper()).idle();
