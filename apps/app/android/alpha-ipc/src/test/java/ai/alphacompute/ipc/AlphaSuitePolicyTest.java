@@ -1498,6 +1498,39 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(photos, offer.replace("\"button\"", "\"field\"")));
             assertNull(ThinNotesObservation.offer(photos, offer.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
         }
+        String soundShape = shape.replace("\"button\"", "\"toggle\"");
+        String id = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        for (String label : List.of("Mute video", "Unmute video")) {
+            String offer = soundShape.formatted(label);
+            var sound = ThinNotesObservation.offer(photos, offer);
+            assertNotNull(sound);
+            assertEquals("Video", sound.publicTitle());
+            assertEquals(List.of(new ThinNotesObservation.Control(id, "toggle", label, null, false, null)), sound.controls());
+            assertFalse(ThinNotesObservation.needsActionFocus(photos, sound.layer(), "toggle", label));
+            assertFalse(ThinNotesObservation.startsMediaPlayback(photos, sound.layer(), "toggle", label));
+            assertNull(ThinNotesObservation.offer(wrongCarrier, offer));
+            assertNull(ThinNotesObservation.offer(photos, offer.replace("\"view\":\"photos\"", "\"view\":\"camera\"")));
+            assertNull(ThinNotesObservation.offer(photos, offer.replace("photos-clip-viewer", "photos-clip-editor")));
+            assertNull(ThinNotesObservation.offer(photos, offer.replace("photos-clip-viewer", "photos-still-viewer")));
+            assertNull(ThinNotesObservation.offer(files, offer.replace("\"photos\"", "\"files\"").replace("photos-clip-viewer", "files-library")));
+            assertNull(ThinNotesObservation.offer(photos, offer.replace("\"toggle\"", "\"button\"")));
+            assertNull(ThinNotesObservation.offer(photos, offer.replace("\"toggle\"", "\"field\"")));
+            assertNull(ThinNotesObservation.offer(photos, offer.replace(",\"id\":\"" + id + "\"", "")));
+            assertNull(ThinNotesObservation.offer(photos, offer.replace(id, "private-video.mp4")));
+            for (String extra : List.of("\"value\":\"on\"", "\"consequence\":\"outward\"", "\"disabled\":false", "\"disabled\":true")) {
+                assertNull(ThinNotesObservation.offer(photos, offer.replace("\"id\":", extra + ",\"id\":")));
+            }
+        }
+        String muted = soundShape.formatted("Mute video");
+        assertNull(ThinNotesObservation.offer(photos, muted.replace("Mute video", "mute video")));
+        assertNull(ThinNotesObservation.offer(files, muted.replace("\"photos\"", "\"files\"")
+            .replace("photos-clip-viewer", "files-library").replace("Mute video", "UNMUTE VIDEO")));
+        String playback = muted.replace("}]}", "},{\"role\":\"button\",\"label\":\"Play video\",\"id\":\"dc477777-58ab-4100-964a-8c8678f5dacd\"}]}");
+        var withPlayback = ThinNotesObservation.offer(photos, playback);
+        assertNotNull(withPlayback);
+        assertEquals(List.of("Mute video", "Play video"), withPlayback.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(photos, playback.replace("\"button\",\"label\":\"Play video\"",
+            "\"toggle\",\"label\":\"Unmute video\"")));
     }
 
     @Test public void admitsFixedFileMenuTitlesAndTheirControls() {

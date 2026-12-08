@@ -1163,10 +1163,14 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-clip-viewer", controls: [
     { label: "Back from photo", role: "button", id: expect.any(String) as unknown },
     { label: "Play video", role: "button", id: expect.any(String) as unknown },
+    { label: "Mute video", role: "toggle", id: expect.any(String) as unknown },
     { label: "Edit video", role: "button", id: expect.any(String) as unknown },
     { label: "Video info", role: "button", id: expect.any(String) as unknown },
   ] });
-  expect(JSON.stringify(offer())).not.toMatch(/Clip\.mp4|Replay video|Video position|Mute video/u);
+  expect(offer()?.controls.find(({ label }) => label === "Mute video")).toEqual({
+    label: "Mute video", role: "toggle", id: expect.any(String) as unknown,
+  });
+  expect(JSON.stringify(offer())).not.toMatch(/Clip\.mp4|Replay video|Video position|Unmute video/u);
   const original = document.querySelector("video");
   if (!original) throw new Error("The original Photos player did not mount");
   const before = await runtime.runPromise(Viewer.use((machine) => machine.get()));
@@ -1205,6 +1209,56 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   expect(original.currentTime).toBeGreaterThan(playingFrom);
   expect(bridge?.perform(playedOriginal)).toBe("refused");
   expect(bridge?.perform(pauseOriginal)).toBe("refused");
+
+  const mute = page.getByRole("button", { name: "Mute video", exact: true });
+  const unmute = page.getByRole("button", { name: "Unmute video", exact: true });
+  const muteAt = original.currentTime;
+  const originalSource = original.getAttribute("src");
+  const muteSeek = vi.spyOn(original, "currentTime", "set");
+  try {
+    expect(original.muted).toBe(false);
+    const muteId = offeredId("Mute video") ?? "";
+    let heldMute: boolean | undefined;
+    const muteWrite = vi.spyOn(original, "muted", "set").mockImplementation((muted) => { heldMute = muted; });
+    try {
+      expect(bridge?.perform(muteId)).toBe("pending");
+      await expect.poll(() => heldMute).toBe(true);
+      await expect.element(unmute).toHaveAttribute("aria-pressed", "true");
+      expect(original.muted).toBe(false);
+      expect(bridge?.status(muteId)).toBe("pending");
+    } finally {
+      muteWrite.mockRestore();
+    }
+    original.muted = true;
+    await expect.poll(() => bridge?.status(muteId)).toBe("applied");
+    expect(original.muted).toBe(true);
+    const muted = offer();
+    expect(muted?.controls.find(({ label }) => label === "Unmute video")).toEqual({
+      label: "Unmute video", role: "toggle", id: expect.any(String) as unknown,
+    });
+    expect(muted?.controls.some(({ label }) => label === "Mute video")).toBe(false);
+    await apply("Unmute video");
+    await expect.element(mute).toHaveAttribute("aria-pressed", "false");
+    expect(original.muted).toBe(false);
+
+    const staleMute = offeredId("Mute video") ?? "";
+    expect(staleMute).not.toBe("");
+    await mute.click();
+    await expect.element(unmute).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => original.muted).toBe(true);
+    expect(bridge?.perform(staleMute)).toBe("refused");
+    expect(original.muted).toBe(true);
+    await unmute.click();
+    await expect.poll(() => original.muted).toBe(false);
+    expect(muteSeek).not.toHaveBeenCalled();
+    const afterMute = await runtime.runPromise(Viewer.use((machine) => machine.get()));
+    expect([document.querySelector("video") === original, original.getAttribute("src"), original.paused, original.currentTime, original.seeking,
+      afterMute.open, afterMute.read.ticket, afterMute.revision, afterMute.muted, afterMute.playing, saved])
+      .toEqual([true, originalSource, true, muteAt, false, before.open, before.read.ticket, before.revision, false, false, 0]);
+  } finally {
+    muteSeek.mockRestore();
+  }
+
   const retiredPlay = offeredId("Play video") ?? "";
   const close = page.getByRole("button", { name: "Close video editor", exact: true });
   let retiredClose: string;

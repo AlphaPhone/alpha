@@ -322,7 +322,13 @@ shows the corresponding control. The action stays pending while the
 same player's control is being redrawn. Leaving that view retires the
 confirmation. The screen description uses the fixed
 Video title and the available playback label. The owner keeps the
-clip's file details and other playback controls.
+clip's file details.
+
+Ask Alpha can press **Mute video** or **Unmute video** on the current
+decoded original clip in the owner's library. Confirmation waits for the
+same mounted player's sound state and visible toggle to agree. The action
+leaves playback and its position alone. The standalone offer names the
+current toggle without including the clip's details.
 
 In standalone Photos, Ask Alpha can press Preview trim or Pause preview
 on the current loaded video edit. The press is confirmed only when the

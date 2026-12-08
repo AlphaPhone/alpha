@@ -17,7 +17,7 @@ import { Device } from "../platform/index.vibe";
 import { fadeIn } from "../shell/ui.tsx";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
-import { claimScreenPress, type OwnedScreenFill } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, claimScreenPress, screenFullyVisible, type OwnedScreenFill } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
@@ -31,6 +31,14 @@ type ClipEditSource = {
   readonly read: () => ViewerState | undefined;
 };
 type ClipEditReceipt = { readonly run: () => Promise<boolean>; readonly confirmed: () => boolean };
+type VideoSoundControl = {
+  readonly ready: boolean;
+  readonly thin: boolean;
+  readonly bind: RefCallback<HTMLButtonElement>;
+  readonly press: (button: HTMLButtonElement) => void;
+};
+const toggleMute = { type: "toggleMute" } as const;
+const muteLabel = (muted: boolean) => muted ? "Unmute video" : "Mute video";
 const messages = {
   NoRefusal: "", Animated: "Animated photo", TooLarge: "Too large to edit", TooLong: "Too long to edit",
   NoRoom: "Not enough storage", NoEditor: "Can’t edit here",
@@ -257,7 +265,7 @@ type ViewerControlHandlers = {
   readonly control: (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => React.ReactNode;
 };
 
-function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeekClip, seek, before, after, inTrash, allows, action, editAction, control, offersClipOpening, offersStillOpening, thinClip, clipOpening, stillPreview, keepInfoButton, infoLabel, openInfoLayer }: ViewerControlHandlers & {
+function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeekClip, seek, before, after, inTrash, allows, action, editAction, control, offersClipOpening, offersStillOpening, thinClip, clipOpening, stillPreview, keepInfoButton, infoLabel, openInfoLayer, videoSound }: ViewerControlHandlers & {
   readonly runtime: Props["runtime"];
   readonly state: ViewerState;
   readonly showing: boolean;
@@ -276,6 +284,7 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
   readonly keepInfoButton: RefCallback<HTMLButtonElement>;
   readonly infoLabel: string;
   readonly openInfoLayer: string | undefined;
+  readonly videoSound: VideoSoundControl;
 }) {
   return (
     <>
@@ -287,8 +296,13 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
             onValueChange={(value) => seek(value)} />
           <div className="flex items-center gap-3">
             <span aria-live="off" className="flex-1 tabular-nums">{clipTime(position)} / {clipTime(state.duration)}</span>
-            {allows({ type: "toggleMute" }) && <Button variant="ghost" className="h-11 rounded-full bg-foreground/15 px-4 font-normal" aria-pressed={state.muted}
-              onClick={() => action({ type: "toggleMute" })}>{state.muted ? "Unmute video" : "Mute video"}</Button>}
+            {allows(toggleMute) && <Button ref={videoSound.bind} variant="ghost" className="h-11 rounded-full bg-foreground/15 px-4 font-normal"
+              aria-label={muteLabel(state.muted)} aria-pressed={state.muted}
+              data-alpha-thin-control={videoSound.thin ? "" : undefined}
+              data-alpha-thin-ready={videoSound.thin ? String(state.muted) : undefined}
+              data-screen-press-receipt={videoSound.ready && !videoSound.thin ? "" : undefined}
+              data-screen-observe-only={videoSound.ready ? undefined : ""}
+              onClick={(event) => videoSound.press(event.currentTarget)}>{muteLabel(state.muted)}</Button>}
           </div>
         </>}</AtPosition>
       </div>}
@@ -536,6 +550,48 @@ function useClipThinBindings({
       return (await finished) === true ? () => exact(!state.playing) : false;
     });
   };
+  const soundReady = ownerLibraryClip && thinClip === "photos-clip-viewer" && chrome && !state.info && decodingLoaded && allows(toggleMute);
+  const soundVisit = useMemo(() => ({ clipEditVisit, muted: state.muted }), [clipEditVisit, state.muted]);
+  const sendMute = (current?: (live: ViewerState) => boolean) =>
+    runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(toggleMute, From.owner, current)));
+  const prepareSound = (button: HTMLButtonElement) => {
+    const source = soundReady ? mountedClip(button) : undefined;
+    if (!source) return undefined;
+    const drawn = (live: ViewerState, muted: boolean) => source.currentClip(live) && live.openedBy === "Owner" && live.origin === "LibraryItem"
+      && !live.editing && !live.info && live.chrome && !live.unavailable && live.muted === muted && source.viewer.contains(button)
+      && screenFullyVisible(button) && source.player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && source.player.muted === muted
+      && button.getAttribute("aria-pressed") === String(muted) && button.getAttribute("aria-label") === muteLabel(muted);
+    const current = (live: ViewerState) => drawn(live, soundVisit.muted);
+    const before = source.read();
+    if (!before || !current(before)) return undefined;
+    return {
+      run: async () => Exit.isSuccess(await sendMute(current)),
+      confirmed: () => {
+        const live = source.read();
+        return live !== undefined && drawn(live, !soundVisit.muted);
+      },
+    };
+  };
+  const videoSound: VideoSoundControl = {
+    ready: soundReady,
+    thin: standalone && soundReady,
+    bind: (button) => {
+      if (!button || !soundReady) return undefined;
+      if (!standalone) return bindScreenControlVisit(button, soundVisit);
+      return thinScreenConfirmation(button, JSON.stringify(soundVisit), async (press) => {
+        const plan = prepareSound(button);
+        const attempt: { done?: Promise<boolean> } = {};
+        if (!plan || !press(() => { attempt.done = plan.run(); })) return false;
+        return await attempt.done === true ? plan.confirmed : false;
+      });
+    },
+    press: (button) => {
+      if (!claimScreenPress(button, async () => {
+        const plan = prepareSound(button);
+        return plan !== undefined && await plan.run() ? plan.confirmed : false;
+      })) void sendMute();
+    },
+  };
   const runEdit = (event: ClipEditEvent, currentDraft?: (live: ViewerState) => boolean) =>
     runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(event, From.owner, currentDraft)));
   const screenEdits = stillScreenAllowed && !state.secure && (!standalone || ordinaryOwnerClip && thinEditReady);
@@ -643,7 +699,7 @@ function useClipThinBindings({
   };
   return {
     thinClip, thinEditReady, thinOpeningReady, canPlayOrPause, canPreview,
-    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel,
+    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel, videoSound,
     ownerCrop: ownerPress({ type: "crop" }), cropControl: bindEdit({ type: "crop" }),
     ownerRotate: ownerPress({ type: "rotate" }), rotateControl: bindEdit({ type: "rotate" }),
     ownerTrim, prepareTrim, pressReceipt: screenEdits,
@@ -827,7 +883,7 @@ function MediaViewerOpen({
   const edited = preview !== undefined && preview.revision === state.preview.revision && state.editing && !state.unavailable ? preview : undefined;
   const {
     thinClip, thinEditReady, thinOpeningReady, canPlayOrPause, canPreview,
-    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel,
+    originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel, videoSound,
     ownerCrop, cropControl, ownerRotate, rotateControl, ownerTrim, prepareTrim, pressReceipt,
   } = useClipThinBindings({
     runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera,
@@ -926,7 +982,7 @@ function MediaViewerOpen({
       <ViewerActionBars runtime={runtime} state={state} showing={showing} chrome={chrome} positionId={positionId} canSeekClip={canSeekClip}
         seek={seek} before={before} after={after} inTrash={inTrash} allows={allows} action={action} editAction={editAction} control={control}
         offersClipOpening={offersClipOpening} offersStillOpening={offersStillOpening} thinClip={thinClip} clipOpening={clipOpening}
-        stillPreview={stillPreview} keepInfoButton={keepInfoButton} infoLabel={infoLabel} openInfoLayer={openInfoLayer} />
+        stillPreview={stillPreview} keepInfoButton={keepInfoButton} infoLabel={infoLabel} openInfoLayer={openInfoLayer} videoSound={videoSound} />
       </div>
       <InfoSheet open={state.info && loadedRow !== undefined} infoLabel={infoLabel} day={day} time={date && formatTime.format(date)}
         facts={facts} privateDetails={standalone} infoRef={infoRef}

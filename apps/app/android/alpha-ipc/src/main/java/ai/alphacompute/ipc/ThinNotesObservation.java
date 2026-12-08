@@ -54,6 +54,8 @@ public final class ThinNotesObservation {
     private static final Pattern FILES_LIBRARY_POSITION_LABEL = Pattern.compile(
         "(?:" + FILES_FOLDER_POSITION + "|" + FILES_PDF_POSITION + "|" + FILES_ANCESTOR_POSITION + ") [1-9][0-9]{0,8}");
     private static final Pattern CLIP_TRIM_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
+    private static final String MUTE_VIDEO = "Mute video";
+    private static final String UNMUTE_VIDEO = "Unmute video";
     private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
@@ -717,6 +719,7 @@ public final class ThinNotesObservation {
             List<Control> allowed = new ArrayList<>();
             var singleRemindersRows = EnumSet.noneOf(RemindersMenuRow.class);
             var clockRows = clockTimers || clockAlarms ? new ClockRows() : null;
+            boolean videoSoundSeen = false;
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
@@ -750,6 +753,11 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                if (MUTE_VIDEO.equalsIgnoreCase(label) || UNMUTE_VIDEO.equalsIgnoreCase(label)) {
+                    if (videoSoundSeen || !photos || !"photos-clip-viewer".equals(layer) || !"toggle".equals(role)
+                        || !(MUTE_VIDEO.equals(label) || UNMUTE_VIDEO.equals(label)) || control.length() != 3 || id == null) return null;
+                    videoSoundSeen = true;
+                }
                 boolean cityResult = label.regionMatches(true, 0, CLOCK_CITY_RESULT_PREFIX, 0, CLOCK_CITY_RESULT_PREFIX.length());
                 if (cityResult && (!cityPicker || !"button".equals(role) || control.length() != 3 || id == null
                     || disabled || consequence != null || !CLOCK_CITY_RESULT_LABEL.matcher(label).matches())) return null;
