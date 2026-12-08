@@ -283,8 +283,9 @@ it('Ask to open a finished run from Launcher history (spec/app/workflows/sheet.m
   expect(runReads).toEqual([runPath]);
 
   if (openConversation.query() !== null) await openConversation.click();
-  await message.fill("What controls are available on this screen?");
+  await message.fill("Tell me how to navigate Workflows from here.");
   world.ask.nextReplyChunks = ["Here are the available controls."];
+  world.ask.nextActions = () => [];
   await send.click();
   await expect.poll(() => world.ask.metadata?.length).toBe(2);
   const opened = world.ask.metadata.at(-1);
