@@ -186,6 +186,11 @@ Add pass** opened the manual pass form on Android 35. Ask Alpha named
 Pass title with Alpha Prototype Pass** set the exact value in the same
 unsaved draft. Core reported that it could not confirm the action. A
 read of the mounted field verified the value.
+With Wallet from `105bb23223` and signed Core from `cc1d1d0cc2`, Ask
+Alpha opened the manual form through **Add pass** and filled **Pass title**
+with **Alpha Device Synthetic Pass**. It confirmed both actions. Android
+showed the exact title in the unsaved draft. The owner closed the form
+and returned to **Passes & Cards**.
 `pnpm cli qa surface` lists which capabilities have journeys and model
 matrix cases. A model matrix run needs a model or a queued inference
 fixture that generates the expected tool calls. The default scripted
