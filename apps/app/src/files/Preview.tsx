@@ -1,7 +1,7 @@
 // spec/app/files/preview.md, "Story: Look at a file"; spec/app/files/preview.md, "Story: Act on the file I am looking at"; spec/app/files/preview.md, "Story: Get a file back when access was lost"; spec/app/files/recent.md, "Story: Find what I opened lately"; spec/app/files/preview.md, "The caption and Details show facts for the exact document held"; spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 import { Alert, Button, cn, dockClearance, FilesCard, filesCardCancel, FilesRow, Input, LogoMark, Menu, MenuContent, MenuItem, MenuTrigger, Spinner } from "@repo/ui";
 import { Effect, Option, type ManagedRuntime } from "effect";
-import { memo, type SyntheticEvent, useCallback, useMemo, useRef, useState } from "react";
+import { memo, type RefObject, type SyntheticEvent, useCallback, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Ellipsis, ExternalLink, FileText, FolderInput, Info, Mail, MessageCircle, Pause, Pencil, Play, Share2, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import type { Machine as Browser } from "../../gen/app__files.effect.vibe";
 import { previewActionReady, type Files } from "../../gen/app__files.ts";
@@ -17,13 +17,13 @@ import type { Machine as Drafts } from "../../gen/app__inbox__drafts.effect.vibe
 import { useMachine as useDrafts } from "../../gen/app__inbox__drafts.react.ts";
 import { changedOn, folderLocation, parentPath, sized, validFileName } from "./entries.vibe";
 import { Handles } from "./handles.vibe";
-import { Opened, emailAccount, pictureFits } from "./preview.vibe";
+import { type Content, type Grant, Opened, emailAccount, pictureFits } from "./preview.vibe";
 import { bindScreenControlVisit, claimScreenPress, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { isAndroidNative } from "../platform/index.vibe";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { shallow, useStore } from "../runtime/ui.tsx";
-import { From } from "../runtime/index.vibe";
+import { From, type Shelf } from "../runtime/index.vibe";
 
 /** Develop's File actions: a 220px panel under the header, ringed, with 44px rows and 20px icons. */
 const actionsPanel = "w-55 min-w-0 rounded-tile p-1.5 ring-1 ring-border shadow-popup dark:shadow-popup-dark";
@@ -88,17 +88,6 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const detailsRef = useRef<HTMLDivElement>(null);
   const [details, setDetails] = useState<DetailsVisit>();
   const [rename, setRename] = useState<{ readonly viewer: number; readonly revision: number; readonly name: string }>();
-  const mediaRef = useRef<HTMLMediaElement | null>(null);
-  const attachMedia = useCallback((player: HTMLMediaElement | null) => { mediaRef.current = player; }, []);
-  const [loadedMedia, setLoadedMedia] = useState<LoadedMedia>();
-  const player = loadedMedia?.player;
-  const source = loadedMedia?.source;
-  const muted = loadedMedia?.muted;
-  const fileVisit = useMemo(() => ({ viewer: state?.viewer, item: state?.item, revision: state?.revision, ticket: state?.content.ticket,
-    grant: recent.state?.shown.grant, player, source }),
-  [state?.viewer, state?.item, state?.revision, state?.content.ticket, recent.state?.shown.grant, player, source]);
-  const mediaVisit = useMemo(() => ({ fileVisit, playing: state?.playing }), [fileVisit, state?.playing]);
-  const soundVisit = useMemo(() => ({ fileVisit, muted }), [fileVisit, muted]);
   const focusOnOpen = useCallback((node: HTMLElement | null) => {
     previewRef.current = node;
     node?.focus({ preventScroll: true });
@@ -118,123 +107,6 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const mediaSource = mine && media !== undefined ? content.uri : undefined;
   const mediaLayer = media === undefined || privateFile ? undefined : `files-preview-${media}`;
   const previewLayer = privateFile ? undefined : mediaLayer ?? "files-preview";
-  const playbackLabel = (playing: boolean) => `${playing ? "Pause" : "Play"} ${media ?? "media"}`;
-  const soundLabel = (muted: boolean) => `${muted ? "Unmute" : "Mute"} ${media ?? "media"}`;
-  const sameMedia = (player: HTMLMediaElement, current: PreviewState) => player === mediaRef.current && player.isConnected
-    && mediaSource !== undefined && player.getAttribute("src") === mediaSource && player.currentSrc === player.src
-    && current.viewer === state.viewer && current.item === state.item && current.revision === state.revision
-    && current.content.ticket === state.content.ticket && current.kind === "Media" && loaded(current)
-    && contentShelf.get().uri === mediaSource && contentShelf.get().viewer === state.viewer;
-  const readPreview = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
-  const observeMedia = (player: HTMLMediaElement) => {
-    if (mediaSource === undefined || !sameMedia(player, readPreview())
-      || player.error || player.readyState < HTMLMediaElement.HAVE_METADATA) return;
-    const muted = player.muted;
-    setLoadedMedia((loaded) => loaded?.player === player && loaded.source === mediaSource && loaded.muted === muted
-      ? loaded : { player, source: mediaSource, muted });
-  };
-  const setMediaMuted = (player: HTMLMediaElement, muted: boolean) => {
-    if (!sameMedia(player, readPreview())) return false;
-    player.muted = muted;
-    observeMedia(player);
-    return player.muted === muted;
-  };
-  const recordPlayback = async (player: HTMLMediaElement, playing: boolean) => {
-    const agrees = (latest: PreviewState) => sameMedia(player, latest)
-      && (playing ? !player.paused && !player.ended && !player.error : player.paused || player.ended || player.error !== null);
-    const current = readPreview();
-    if (!agrees(current)) return false;
-    if (current.playing !== playing) await runtime.runPromiseExit(Effect.flatMap(Machine, (machine) =>
-      machine.send(play, From.owner, (latest) => agrees(latest) && latest.playing !== playing)));
-    const settled = readPreview();
-    return agrees(settled) && settled.playing === playing;
-  };
-  const startPlayback = async (player: HTMLMediaElement, playing: boolean) => {
-    if (!sameMedia(player, readPreview())) return false;
-    if (playing) {
-      if (!await player.play().then(() => true, () => false)) return false;
-    } else player.pause();
-    return recordPlayback(player, playing);
-  };
-  const offeredMedia = mediaLayer !== undefined && loadedMedia !== undefined && source === mediaSource && grant > 0
-    && file !== undefined && owner(play);
-  const captureMedia = (button: HTMLButtonElement) => {
-    const parent = previewRef.current;
-    if (!offeredMedia || parent === null || player === undefined) return undefined;
-    const read = () => {
-      const { current, shown, held } = runtime.runSync(Effect.gen(function* () {
-        const current = yield* Effect.flatMap(Machine, (machine) => machine.get());
-        const { shown } = yield* Effect.flatMap(RecentMachine, (machine) => machine.get());
-        const held = yield* Effect.flatMap(Opened, (opened) => opened.grant(grant));
-        return { current, shown, held: Option.getOrUndefined(held) };
-      }));
-      return sameMedia(player, current) && !current.secret && shown.key === current.item && shown.grant === grant
-        && held === file && !player.error && player.readyState >= HTMLMediaElement.HAVE_METADATA
-        && previewRef.current === parent && parent.contains(player) && parent.contains(button) && screenFullyVisible(button)
-        && seeScreen(button.ownerDocument)?.root === parent ? current : undefined;
-    };
-    return { player, read };
-  };
-  const capturePlayback = (button: HTMLButtonElement) => {
-    const mounted = captureMedia(button);
-    if (mounted === undefined) return undefined;
-    const { player, read } = mounted;
-    const exact = (playing: boolean) => read()?.playing === playing && player.paused !== playing
-      && (!playing || !player.ended && player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)
-      && button.getAttribute("aria-label") === playbackLabel(playing);
-    if (!exact(state.playing)) return undefined;
-    return { run: () => startPlayback(player, !state.playing), confirmed: () => exact(!state.playing) };
-  };
-  const captureSound = (button: HTMLButtonElement) => {
-    const mounted = captureMedia(button);
-    if (mounted === undefined || muted === undefined) return undefined;
-    const { player, read } = mounted;
-    const exact = (value: boolean) => read() !== undefined && player.muted === value
-      && button.getAttribute("aria-pressed") === String(value) && button.getAttribute("aria-label") === soundLabel(value);
-    if (!exact(muted)) return undefined;
-    return { run: () => setMediaMuted(player, !muted), confirmed: () => exact(!muted) };
-  };
-  const bindPlayback = (button: HTMLButtonElement | null) => {
-    if (!button) return;
-    const disposeVisit = bindScreenControlVisit(button, offeredMedia ? mediaVisit : false);
-    if (!offeredMedia) return disposeVisit;
-    const witness = JSON.stringify([state.viewer, state.item, state.revision, state.content.ticket, grant, state.playing]);
-    const disposeConfirmation = thinScreenConfirmation(button, witness, async (press) => {
-      const mounted = capturePlayback(button);
-      if (mounted === undefined) return false;
-      let result: Promise<boolean> | undefined;
-      if (!press(() => { result = mounted.run(); })) return false;
-      return await result === true ? mounted.confirmed : false;
-    });
-    return () => { disposeVisit(); disposeConfirmation(); };
-  };
-  const bindSound = (button: HTMLButtonElement | null) => {
-    if (!button || !offeredMedia || muted === undefined) return;
-    const disposeVisit = bindScreenControlVisit(button, soundVisit);
-    const witness = JSON.stringify([state.viewer, state.item, state.revision, state.content.ticket, grant, muted]);
-    const disposeConfirmation = thinScreenConfirmation(button, witness, async (press) => {
-      const mounted = captureSound(button);
-      let applied = false;
-      return mounted !== undefined && press(() => { applied = mounted.run(); }) && applied ? mounted.confirmed : false;
-    });
-    return () => { disposeVisit(); disposeConfirmation(); };
-  };
-  const mediaProps = {
-    "aria-label": name,
-    "data-screen-withheld": "",
-    controls: true,
-    preload: "metadata",
-    onLoadedMetadata: (event: SyntheticEvent<HTMLMediaElement>) => observeMedia(event.currentTarget),
-    onVolumeChange: (event: SyntheticEvent<HTMLMediaElement>) => observeMedia(event.currentTarget),
-    onPlaying: (event: SyntheticEvent<HTMLMediaElement>) => { void recordPlayback(event.currentTarget, true); },
-    onPause: (event: SyntheticEvent<HTMLMediaElement>) => { void recordPlayback(event.currentTarget, false); },
-    onEnded: (event: SyntheticEvent<HTMLMediaElement>) => { void recordPlayback(event.currentTarget, false); },
-    onError: (event: SyntheticEvent<HTMLMediaElement>) => {
-      if (sameMedia(event.currentTarget, readPreview())) setLoadedMedia(undefined);
-      void recordPlayback(event.currentTarget, false);
-    },
-    ref: attachMedia,
-  } as const;
   const askAlpha = owner({ type: "askAlpha" });
   const openElsewhere = owner({ type: "openElsewhere" });
   const forget = owner({ type: "forget" });
@@ -368,29 +240,9 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
           {state.drawing.status === "Failed" && <Alert variant="warn">{state.why === "Unsealed" ? "Page blocked" : "Can't preview page"}</Alert>}
           {mine && content.text !== undefined && <TextCards name={name} text={content.text} />}
           {mine && state.kind === "Photo" && content.uri !== undefined && <img alt={name} src={content.uri} decoding="async" className="mx-auto w-full max-h-[55dvh] object-contain" />}
-          {mediaSource !== undefined && (media === "audio" ? <audio {...mediaProps} src={mediaSource} className="w-full" /> : <video {...mediaProps} playsInline src={mediaSource} className="mx-auto w-full max-h-[55dvh]" />)}
-          {mediaSource !== undefined && owner(play) && <div className="mt-2 flex items-center justify-center gap-2">
-            <Button ref={bindPlayback} variant="ghost" size="icon" aria-label={playbackLabel(state.playing)}
-              data-screen-viewport-only="" data-alpha-thin-row="" data-alpha-thin-control={offeredMedia ? "" : undefined} data-screen-press-receipt=""
-              onClick={(event) => {
-                const button = event.currentTarget;
-                if (claimScreenPress(button, async () => {
-                  const mounted = capturePlayback(button);
-                  return mounted !== undefined && await mounted.run() ? mounted.confirmed : false;
-                })) return;
-                if (mediaRef.current !== null) void startPlayback(mediaRef.current, !state.playing);
-              }}>{state.playing ? <Pause /> : <Play />}</Button>
-            {offeredMedia && muted !== undefined && <Button ref={bindSound} variant="ghost" aria-label={soundLabel(muted)} aria-pressed={muted}
-              data-screen-viewport-only="" data-alpha-thin-row="" data-alpha-thin-control="" data-alpha-thin-ready={String(muted)}
-              data-screen-press-receipt="" className="min-h-11" onClick={(event) => {
-                const button = event.currentTarget;
-                if (claimScreenPress(button, async () => {
-                  const mounted = captureSound(button);
-                  return mounted !== undefined && mounted.run() ? mounted.confirmed : false;
-                })) return;
-                if (player !== undefined) setMediaMuted(player, !player.muted);
-              }}>{muted ? <VolumeX /> : <Volume2 />}{soundLabel(muted)}</Button>}
-          </div>}
+          {media !== undefined && mediaSource !== undefined && file !== undefined && <MediaPreview
+            runtime={runtime} state={state} media={media} mediaSource={mediaSource} name={name} file={file} grant={grant}
+            previewRef={previewRef} contentShelf={contentShelf} screenAllowed={mediaLayer !== undefined} canPlay={owner(play)} />}
           {pdfDrawing && <div className="overflow-hidden rounded-lg bg-alpha-foreground shadow-md ring-1 ring-border"><img alt={`Page ${state.page} of ${state.pages}`} src={pdfDrawing.image} decoding="async" data-alpha-files-pdf-page={offeredPdf?.mark} className="block h-auto w-full" /></div>}
           {state.kind === "Pdf" && state.pages > 1 && (
             <div className="mt-3 flex items-center justify-between gap-2 text-muted-foreground">
@@ -457,6 +309,174 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
     </section>
   );
 });
+
+type MediaPreviewProps = Pick<PreviewProps, "runtime"> & {
+  readonly state: PreviewState;
+  readonly media: "audio" | "video";
+  readonly mediaSource: string;
+  readonly name: string;
+  readonly file: Grant;
+  readonly grant: number;
+  readonly previewRef: RefObject<HTMLElement | null>;
+  readonly contentShelf: Shelf<Content>;
+  readonly screenAllowed: boolean;
+  readonly canPlay: boolean;
+};
+
+function MediaPreview({ runtime, state, media, mediaSource, name, file, grant, previewRef, contentShelf, screenAllowed, canPlay }: MediaPreviewProps) {
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const attachMedia = useCallback((player: HTMLMediaElement | null) => { mediaRef.current = player; }, []);
+  const [loadedMedia, setLoadedMedia] = useState<LoadedMedia>();
+  const player = loadedMedia?.player;
+  const source = loadedMedia?.source;
+  const muted = loadedMedia?.muted;
+  const fileVisit = useMemo(() => ({ viewer: state.viewer, item: state.item, revision: state.revision, ticket: state.content.ticket,
+    grant, player, source }),
+  [state.viewer, state.item, state.revision, state.content.ticket, grant, player, source]);
+  const mediaVisit = useMemo(() => ({ fileVisit, playing: state.playing }), [fileVisit, state.playing]);
+  const soundVisit = useMemo(() => ({ fileVisit, muted }), [fileVisit, muted]);
+  const playbackLabel = (playing: boolean) => `${playing ? "Pause" : "Play"} ${media}`;
+  const soundLabel = (muted: boolean) => `${muted ? "Unmute" : "Mute"} ${media}`;
+  const sameMedia = (player: HTMLMediaElement, current: PreviewState) => player === mediaRef.current && player.isConnected
+    && player.getAttribute("src") === mediaSource && player.currentSrc === player.src
+    && current.viewer === state.viewer && current.item === state.item && current.revision === state.revision
+    && current.content.ticket === state.content.ticket && current.kind === "Media" && loaded(current)
+    && contentShelf.get().uri === mediaSource && contentShelf.get().viewer === state.viewer;
+  const readPreview = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const observeMedia = (player: HTMLMediaElement) => {
+    if (!sameMedia(player, readPreview())
+      || player.error || player.readyState < HTMLMediaElement.HAVE_METADATA) return;
+    const muted = player.muted;
+    setLoadedMedia((loaded) => loaded?.player === player && loaded.source === mediaSource && loaded.muted === muted
+      ? loaded : { player, source: mediaSource, muted });
+  };
+  const setMediaMuted = (player: HTMLMediaElement, muted: boolean) => {
+    if (!sameMedia(player, readPreview())) return false;
+    player.muted = muted;
+    observeMedia(player);
+    return player.muted === muted;
+  };
+  const recordPlayback = async (player: HTMLMediaElement, playing: boolean) => {
+    const agrees = (latest: PreviewState) => sameMedia(player, latest)
+      && (playing ? !player.paused && !player.ended && !player.error : player.paused || player.ended || player.error !== null);
+    const current = readPreview();
+    if (!agrees(current)) return false;
+    if (current.playing !== playing) await runtime.runPromiseExit(Effect.flatMap(Machine, (machine) =>
+      machine.send(play, From.owner, (latest) => agrees(latest) && latest.playing !== playing)));
+    const settled = readPreview();
+    return agrees(settled) && settled.playing === playing;
+  };
+  const startPlayback = async (player: HTMLMediaElement, playing: boolean) => {
+    if (!sameMedia(player, readPreview())) return false;
+    if (playing) {
+      if (!await player.play().then(() => true, () => false)) return false;
+    } else player.pause();
+    return recordPlayback(player, playing);
+  };
+  const offeredMedia = screenAllowed && loadedMedia !== undefined && source === mediaSource && grant > 0 && canPlay;
+  const captureMedia = (button: HTMLButtonElement) => {
+    const parent = previewRef.current;
+    if (!offeredMedia || parent === null || player === undefined) return undefined;
+    const read = () => {
+      const { current, shown, held } = runtime.runSync(Effect.gen(function* () {
+        const current = yield* Effect.flatMap(Machine, (machine) => machine.get());
+        const { shown } = yield* Effect.flatMap(RecentMachine, (machine) => machine.get());
+        const held = yield* Effect.flatMap(Opened, (opened) => opened.grant(grant));
+        return { current, shown, held: Option.getOrUndefined(held) };
+      }));
+      return sameMedia(player, current) && !current.secret && shown.key === current.item && shown.grant === grant
+        && held === file && !player.error && player.readyState >= HTMLMediaElement.HAVE_METADATA
+        && previewRef.current === parent && parent.contains(player) && parent.contains(button) && screenFullyVisible(button)
+        && seeScreen(button.ownerDocument)?.root === parent ? current : undefined;
+    };
+    return { player, read };
+  };
+  const capturePlayback = (button: HTMLButtonElement) => {
+    const mounted = captureMedia(button);
+    if (mounted === undefined) return undefined;
+    const { player, read } = mounted;
+    const exact = (playing: boolean) => read()?.playing === playing && player.paused !== playing
+      && (!playing || !player.ended && player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)
+      && button.getAttribute("aria-label") === playbackLabel(playing);
+    if (!exact(state.playing)) return undefined;
+    return { run: () => startPlayback(player, !state.playing), confirmed: () => exact(!state.playing) };
+  };
+  const captureSound = (button: HTMLButtonElement) => {
+    const mounted = captureMedia(button);
+    if (mounted === undefined || muted === undefined) return undefined;
+    const { player, read } = mounted;
+    const exact = (value: boolean) => read() !== undefined && player.muted === value
+      && button.getAttribute("aria-pressed") === String(value) && button.getAttribute("aria-label") === soundLabel(value);
+    if (!exact(muted)) return undefined;
+    return { run: () => setMediaMuted(player, !muted), confirmed: () => exact(!muted) };
+  };
+  const bindPlayback = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    const disposeVisit = bindScreenControlVisit(button, offeredMedia ? mediaVisit : false);
+    if (!offeredMedia) return disposeVisit;
+    const witness = JSON.stringify([state.viewer, state.item, state.revision, state.content.ticket, grant, state.playing]);
+    const disposeConfirmation = thinScreenConfirmation(button, witness, async (press) => {
+      const mounted = capturePlayback(button);
+      if (mounted === undefined) return false;
+      let result: Promise<boolean> | undefined;
+      if (!press(() => { result = mounted.run(); })) return false;
+      return await result === true ? mounted.confirmed : false;
+    });
+    return () => { disposeVisit(); disposeConfirmation(); };
+  };
+  const bindSound = (button: HTMLButtonElement | null) => {
+    if (!button || !offeredMedia || muted === undefined) return;
+    const disposeVisit = bindScreenControlVisit(button, soundVisit);
+    const witness = JSON.stringify([state.viewer, state.item, state.revision, state.content.ticket, grant, muted]);
+    const disposeConfirmation = thinScreenConfirmation(button, witness, (press) => new Promise((resolve) => {
+      const mounted = captureSound(button);
+      let applied = false;
+      resolve(mounted !== undefined && press(() => { applied = mounted.run(); }) && applied ? mounted.confirmed : false);
+    }));
+    return () => { disposeVisit(); disposeConfirmation(); };
+  };
+  const mediaProps = {
+    "aria-label": name,
+    "data-screen-withheld": "",
+    controls: true,
+    preload: "metadata",
+    onLoadedMetadata: (event: SyntheticEvent<HTMLMediaElement>) => observeMedia(event.currentTarget),
+    onVolumeChange: (event: SyntheticEvent<HTMLMediaElement>) => observeMedia(event.currentTarget),
+    onPlaying: (event: SyntheticEvent<HTMLMediaElement>) => { void recordPlayback(event.currentTarget, true); },
+    onPause: (event: SyntheticEvent<HTMLMediaElement>) => { void recordPlayback(event.currentTarget, false); },
+    onEnded: (event: SyntheticEvent<HTMLMediaElement>) => { void recordPlayback(event.currentTarget, false); },
+    onError: (event: SyntheticEvent<HTMLMediaElement>) => {
+      if (sameMedia(event.currentTarget, readPreview())) setLoadedMedia(undefined);
+      void recordPlayback(event.currentTarget, false);
+    },
+    ref: attachMedia,
+  } as const;
+  return (<>
+    {media === "audio" ? <audio {...mediaProps} src={mediaSource} className="w-full" /> : <video {...mediaProps} playsInline src={mediaSource} className="mx-auto w-full max-h-[55dvh]" />}
+    {canPlay && <div className="mt-2 flex items-center justify-center gap-2">
+      <Button ref={bindPlayback} variant="ghost" size="icon" aria-label={playbackLabel(state.playing)}
+        data-screen-viewport-only="" data-alpha-thin-row="" data-alpha-thin-control={offeredMedia ? "" : undefined} data-screen-press-receipt=""
+        onClick={(event) => {
+          const button = event.currentTarget;
+          if (claimScreenPress(button, async () => {
+            const mounted = capturePlayback(button);
+            return mounted !== undefined && await mounted.run() ? mounted.confirmed : false;
+          })) return;
+          if (mediaRef.current !== null) void startPlayback(mediaRef.current, !state.playing);
+        }}>{state.playing ? <Pause /> : <Play />}</Button>
+      {offeredMedia && muted !== undefined && <Button ref={bindSound} variant="ghost" aria-label={soundLabel(muted)} aria-pressed={muted}
+        data-screen-viewport-only="" data-alpha-thin-row="" data-alpha-thin-control="" data-alpha-thin-ready={String(muted)}
+        data-screen-press-receipt="" className="min-h-11" onClick={(event) => {
+          const button = event.currentTarget;
+          if (claimScreenPress(button, () => new Promise((resolve) => {
+            const mounted = captureSound(button);
+            resolve(mounted !== undefined && mounted.run() ? mounted.confirmed : false);
+          }))) return;
+          if (player !== undefined) setMediaMuted(player, !player.muted);
+        }}>{muted ? <VolumeX /> : <Volume2 />}{soundLabel(muted)}</Button>}
+    </div>}
+  </>);
+}
 
 /**
  * A text file as v119's live preview drew it (selection-adapter.ts:272-283, template.html:3259-3270 at 45f6bed30): white

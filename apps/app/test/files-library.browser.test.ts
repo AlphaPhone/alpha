@@ -225,12 +225,17 @@ it.each([
         await dock.getByRole("button", { name: "Send", exact: true }).click();
         await deviceReceipts(launcher.alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
         const metadata = world.ask.metadata?.at(-1);
-        expect(metadata).toMatchObject({ screen: { view: "files", layer: title, controls: expect.arrayContaining([expect.objectContaining({ role, label })]) } });
+        const control: unknown = expect.objectContaining({ role, label });
+        const controls: unknown = expect.arrayContaining([control]);
+        expect(metadata).toMatchObject({ screen: { view: "files", layer: title, controls } });
         expect(JSON.stringify(metadata)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:(?:audio|video)/u);
         return undefined;
       }
       const offer = () => bridge?.read()?.offer;
-      await expect.poll(offer).toMatchObject({ layer, controls: expect.arrayContaining([expect.objectContaining({ role, label, id: expect.any(String) })]) });
+      const idShape: unknown = expect.any(String);
+      const control: unknown = expect.objectContaining({ role, label, id: idShape });
+      const controls: unknown = expect.arrayContaining([control]);
+      await expect.poll(offer).toMatchObject({ layer, controls });
       const observed = offer();
       expect(JSON.stringify(observed)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:(?:audio|video)/u);
       const id = observed?.controls.find((control) => control.label === label)?.id;
