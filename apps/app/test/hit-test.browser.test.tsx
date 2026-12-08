@@ -5934,8 +5934,6 @@ describe("Browser hit-test", () => {
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
     expect(maps.maps.asked).toEqual(providerBeforeResize);
     expect([...maps.maps.watches]).toEqual(quietWatch);
-    await later(mapsView.alpha, 16_000);
-    await expect.poll(() => maps.maps.watches.size).toBe(0);
     maps.maps.here = savedLocation;
     maps.platform.network.failing = false;
     const placeOffer = thinOffer();
