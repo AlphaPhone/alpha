@@ -303,6 +303,16 @@ Both turns finished and the Browser confirmed both presses. The visible
 match moved from **1 of 2** to **2 of 2** for `domain`, then the Find bar
 closed and the same `example.com` page stayed open. This test pairing leaves
 the official Eliza pin unchanged.
+
+In a subsequent Android 35 run, signed Core from `79ffbd889e` and Browser
+from `e8aaad027a` opened Find and filled its **Find in page** field.
+Ask Alpha named the field, both arrows and **Close find in page**, keeping
+the query, position and page address private. **Previous match** and
+**Next match** moved the displayed position from **1 of 2** to **2 of 2**
+and back to **1 of 2**. **Close find in page** closed the bar and kept the
+same public page open. The Browser APK uses the lab Eliza build from
+`68bdd807b6`. At the Alpha production pin `32593d70b1`, native match
+steps are absent and the renderer keeps the arrows out of Ask Alpha.
 [Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
 
 The launcher and its optional per-view Android tasks share the React
