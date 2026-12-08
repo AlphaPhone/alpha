@@ -526,12 +526,20 @@ The recorded launcher version and original commit identify the tag. The
 production Pixel signing receipt identifies the actual OS source, which has
 its own successful main-push CI and may be a later commit: when the
 launcher's commit carries other Pixel release inputs (the board's release
-configuration, the eliza pin, the Pixel descriptor, channel, enrollment or
-signing records) than the release
-controller, the automatic build takes the newest such commit after the
+configuration, Node and pnpm versions, the eliza pin, the selected AOSP
+patch files and manifests, the source-request code, Pixel descriptor, channel,
+enrollment or signing records) than the release controller, the automatic build takes the newest such commit after the
 launcher whose inputs match the controller's. The APK inside the signed
 image must match the published launcher. Private qualification images cannot
 satisfy this check.
+
+For a new publication, the protected signing receipt identifies the signed
+target files, factory, whole OTA and release record by SHA-256. Its count
+and digest of SELinux policy files must match the SDK-verified paths and
+digests in that release record, including the platform policy. The signer
+checks these policies inside the finished factory and matches the partition
+bytes reconstructed from the OTA. A completed older release remains available
+for readback and comparison with its successor.
 
 Before the bundle becomes public, the OS update must have been published to
 its channel; no recovery drill or other person's step is waited on. The
@@ -549,7 +557,7 @@ channel and the existing test-key OS pilot keep their own publication and enroll
 
 ```quint
 type PixelDownloads = {
-  osCommit: str, embeddedApk: str, productionSigned: bool,
+  osCommit: str, embeddedApk: str, productionSigned: bool, finalPolicyVerified: bool,
   publishedOta: str, signedOta: str, otaBytes: int, assetsMatch: bool,
 }
 type BundlePage = LauncherVersion | PixelBuildNumber
@@ -562,17 +570,21 @@ pure def readyForDownload(wanted: VersionSource, found: VersionSource, launcherC
   page: DownloadPage, recorded: int, publishedApk: str, pixelCheck: MainCheck, pixel: PixelDownloads): bool =
   page != PageAbsent and versionDraft(wanted, launcherCheck, page, found) == ReuseVersion
   and recorded == wanted.version and publishedApk != "" and pixel.embeddedApk == publishedApk
-  and checkedMain(pixel.osCommit, pixelCheck) and pixel.productionSigned
+  and checkedMain(pixel.osCommit, pixelCheck) and pixel.productionSigned and pixel.finalPolicyVerified
   and pixel.signedOta != "" and pixel.publishedOta == pixel.signedOta and O::osGithubBytesFit(pixel.otaBytes) and pixel.assetsMatch
 
 pure def lawTwoGreenSourcesCanCompleteTheSameRelease(wanted: VersionSource, osSource: str): bool =
   (wanted.version > 0 and wanted.commit != "" and osSource != "") implies
     readyForDownload(wanted, wanted, { commit: wanted.commit, successfulMainPush: true }, PageDraft, wanted.version,
       "apk", { commit: osSource, successfulMainPush: true }, { osCommit: osSource, embeddedApk: "apk",
-        productionSigned: true, publishedOta: "ota", signedOta: "ota", otaBytes: 1, assetsMatch: true })
+        productionSigned: true, finalPolicyVerified: true, publishedOta: "ota", signedOta: "ota", otaBytes: 1, assetsMatch: true })
 
 pure def lawOnlyAnotherBuildOfAPublishedLauncherGetsAnOsTag(page: DownloadPage, sameBuild: bool): bool =
   (bundlePage(page, sameBuild) == PixelBuildNumber) == (page == PagePublic and not(sameBuild))
+
+pure def lawUnverifiedFactoryPolicyPreventsPublication(wanted: VersionSource, found: VersionSource, launcherCheck: MainCheck,
+  page: DownloadPage, recorded: int, publishedApk: str, pixelCheck: MainCheck, pixel: PixelDownloads): bool =
+  not(readyForDownload(wanted, found, launcherCheck, page, recorded, publishedApk, pixelCheck, { ...pixel, finalPolicyVerified: false }))
 
 pure def lawAConflictingFileCannotCompleteTheRelease(wanted: VersionSource, found: VersionSource, launcherCheck: MainCheck,
   page: DownloadPage, recorded: int, publishedApk: str, pixelCheck: MainCheck, pixel: PixelDownloads): bool =
@@ -634,7 +646,7 @@ pure val pageValues = Set(PageAbsent, PageDraft, PagePublic)
 pure val recordedValues = Set(77, 78)
 pure val publishedApkValues = Set("", "apk")
 pure val osSourceValues = Set("", "first", "second")
-pure val pixelValues = Set({ osCommit: "second", embeddedApk: "apk", productionSigned: true,
+pure val pixelValues = Set({ osCommit: "second", embeddedApk: "apk", productionSigned: true, finalPolicyVerified: true,
   publishedOta: "ota", signedOta: "ota", otaBytes: 1, assetsMatch: true })
 pure val numberValues = Set(70, 76, 77, 78)
 pure val blockersValues = Set(clear).union(Set({ ...clear, mocks: true })).union(Set({ ...clear, voice: true }))

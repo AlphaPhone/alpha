@@ -509,6 +509,18 @@ sys.exit(2)
     }
   }, 20_000);
 
+  const macPermissions = {
+    "VENDOR/etc/selinux/vendor_mac_permissions.xml": "a".repeat(64),
+    "SYSTEM/etc/selinux/plat_mac_permissions.xml": "b".repeat(64),
+  };
+  const finalImagePolicy = (files: { targetFiles: { sha256: string }; image: { sha256: string }; ota: { sha256: string }; record: { sha256: string } }) => ({
+    schema: 1, policyCount: 2, targetFilesSha256: files.targetFiles.sha256, factorySha256: files.image.sha256, otaSha256: files.ota.sha256,
+    releaseRecordSha256: files.record.sha256, macPermissionsSha256: createHash("sha256").update(JSON.stringify({
+      "SYSTEM/etc/selinux/plat_mac_permissions.xml": macPermissions["SYSTEM/etc/selinux/plat_mac_permissions.xml"],
+      "VENDOR/etc/selinux/vendor_mac_permissions.xml": macPermissions["VENDOR/etc/selinux/vendor_mac_permissions.xml"],
+    })).digest("hex"),
+  });
+
   test('Download the published launcher and signed Pixel for a green source, then publish a later OS using that launcher (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-download-"));
     const source = "a".repeat(40), pixel = "c".repeat(40), sdk = "d".repeat(40), inventory = "b".repeat(64);
@@ -536,10 +548,12 @@ sys.exit(2)
       const objectAttempt = signAttempt ?? "1";
       const prefix = pixelObjectPrefix("release", run, "1", objectAttempt) + "/sign/";
       const key = pixelOtaAttemptKey(run, "1", objectAttempt);
-      const signed = { ...shared, ...(signAttempt ? { buildAttempt: buildAttempt ?? "1", signAttempt } : {}), schema: "alpha-pixel-signing/v1", fingerprint, launcherSha256: digest(apk),
+      const files = { targetFiles: stored(prefix + "signed-target-files.zip", Buffer.from("signed target files " + run)),
         image: stored(prefix + "fastboot-image.zip", Buffer.from("signed fastboot image " + run)),
-        record: stored(prefix + "release-record.json", Buffer.from(JSON.stringify({ build: { fingerprint } }))),
+        record: stored(prefix + "release-record.json", Buffer.from(JSON.stringify({ build: { fingerprint }, macPermissions }))),
         avb: stored(prefix + "avb_pkmd.bin", avb), ota: stored("signed/os-ota/" + digest(ota) + "/" + key + "/ota.zip", ota) };
+      const signed = { ...shared, ...(signAttempt ? { buildAttempt: buildAttempt ?? "1", signAttempt } : {}), schema: "alpha-pixel-signing/v1", fingerprint,
+        launcherSha256: digest(apk), ...files, finalImagePolicy: finalImagePolicy(files) };
       put("pins.json", { run, attempt: "1", signAttempt: signAttempt ?? "2", launcher: source, source: pixel, sdk, inventory, avb: digest(avb), otaObject: signed.ota.object, otaGeneration: "77" });
       put("manifest.json", { schema: 1, product: "alpha_stallion_phone", device: "stallion", sizeBytes: ota.length, sha256: digest(ota), buildFingerprint: fingerprint,
         url: "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/approved.zip" });
@@ -811,11 +825,13 @@ sys.exit(2)
       const signedTargetFiles = storeGcs(prefix + "signed-target-files.zip", Buffer.from(`signed-tf-${run}`));
       const delivery = { ...storeGcs(`delivered/31-1/alpha-phone-${version}.apk`, apk), number: version, public: false };
       const releaseRecord = storeGcs(prefix + "release-record.json", Buffer.from(JSON.stringify({
-        inputs: { sourceLockSha256: inventory, unsignedTargetFilesSha256: targetFiles.sha256 },
+        macPermissions, inputs: { sourceLockSha256: inventory, unsignedTargetFilesSha256: targetFiles.sha256 },
         build: { fingerprint, dateUtc: timestamp },
         artifacts: { signedTargetFiles: { sha256: signedTargetFiles.sha256 }, ota: { sha256: otaSha, sizeBytes: otaBytesOverride ?? otaBytes.length, type: "full" } },
       })));
       const otaStored = { ...storeGcs(`signed/os-ota/${otaSha}/${otaKey}/ota.zip`, otaBytes), bytes: otaBytesOverride ?? otaBytes.length };
+      const signedFiles = { targetFiles: signedTargetFiles, image: storeGcs(prefix + "fastboot-image.zip", Buffer.from(`fastboot-${run}`)),
+        avb: storeGcs(prefix + "avb_pkmd.bin", avb), record: releaseRecord, ota: otaStored };
       const localOta = path.join(dir, `ota-${run}.zip`);
       fs.writeFileSync(localOta, otaBytes);
       const publication: PixelPublication = {
@@ -824,8 +840,7 @@ sys.exit(2)
         build: { schema: "alpha-pixel-build/v1", commit: pixel, sdkCommit: sdk, run, attempt: "1", buildNumber, sourceLockSha256: inventory, launcherSha256: digest(apk), targetFiles },
         sign: {
           schema: "alpha-pixel-signing/v1", commit: pixel, sdkCommit: sdk, run, attempt: "1", buildNumber, fingerprint, launcherSha256: digest(apk),
-          targetFiles: signedTargetFiles, image: storeGcs(prefix + "fastboot-image.zip", Buffer.from(`fastboot-${run}`)),
-          avb: storeGcs(prefix + "avb_pkmd.bin", avb), record: releaseRecord, ota: otaStored,
+          ...signedFiles, finalImagePolicy: finalImagePolicy(signedFiles),
         },
         manifest: {
           schema: 1, product: "alpha_stallion_phone", device: "stallion", buildFingerprint: fingerprint, buildTimestamp: timestamp,
@@ -960,6 +975,15 @@ sys.exit(2)
     const { dir, digest, readGithub, buildCandidate, runAppTool } = harness;
     try {
       const first = buildCandidate(1009, "77", 1796400001);
+      const beforePolicyAdmission = readGithub();
+      const proof = first.publication.sign.finalImagePolicy;
+      if (!proof || typeof proof !== "object") throw new Error("Incomplete Pixel signing fixture");
+      for (const invalid of [undefined, { ...proof, schema: 2 }, { ...proof, policyCount: 3 }, { ...proof, macPermissionsSha256: "f".repeat(64) },
+        ...["targetFilesSha256", "factorySha256", "otaSha256", "releaseRecordSha256"].map(name => ({ ...proof, [name]: "f".repeat(64) }))]) {
+        const incoming = { ...first.publication, sign: { ...first.publication.sign, finalImagePolicy: invalid } };
+        await expect(stableRollout(dir, templateRoot, incoming, first.localOta, { otaAssetName: first.assetName, runAppTool })).rejects.toThrow(/Pixel.*policy/);
+        expect(readGithub()).toEqual(beforePolicyAdmission);
+      }
       const manifest1Out = path.join(dir, "published-1.json");
       await stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, manifestOut: manifest1Out, runAppTool });
       const written1 = JSON.parse(fs.readFileSync(manifest1Out, "utf8")) as { url: string; sha256: string };

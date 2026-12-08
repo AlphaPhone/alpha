@@ -348,6 +348,26 @@ async function linkOrCopy(source: string, destination: string) {
   }
 }
 
+async function stageVerifiedPolicyRecord(dir: string, sign: Json, input: ReturnType<typeof pixelBundleInputs>) {
+  if (!input.signedRecord || !sign.finalImagePolicy) throw new Error("Missing final Pixel factory and OTA policy verification");
+  const proof = record(sign.finalImagePolicy);
+  const signedTargets = stored(sign.targetFiles, path.posix.join(path.posix.dirname(input.image.object), "signed-target-files.zip"), "signed-target-files.zip");
+  if (proof.schema !== 1 || proof.targetFilesSha256 !== signedTargets.sha256 || proof.factorySha256 !== input.image.sha256 ||
+      proof.otaSha256 !== input.ota.sha256 || proof.releaseRecordSha256 !== input.signedRecord.sha256) {
+    throw new Error("Final Pixel policy verification names different signed outputs");
+  }
+  await getObject(input.signedRecord, dir);
+  const data = await json(path.join(dir, input.signedRecord.name));
+  const policies = record(data.macPermissions);
+  const names = Object.keys(policies).sort();
+  if (proof.policyCount !== names.length || !names.includes("SYSTEM/etc/selinux/plat_mac_permissions.xml") ||
+      !names.every(name => /^(?:SYSTEM|PRODUCT|SYSTEM_EXT|VENDOR|ODM)\/(?:[a-z_]+\/)*etc\/selinux\/[\w.-]*mac_permissions\.xml$/.test(name))) {
+    throw new Error("Invalid final Pixel policy inventory");
+  }
+  const ordered = Object.fromEntries(names.map(name => [name, string(policies[name], sha, "signed policy digest")]));
+  if (proof.macPermissionsSha256 !== hash(Buffer.from(JSON.stringify(ordered)))) throw new Error("Final Pixel policy digest differs from the signed release record");
+}
+
 async function finalize(dir: string, root: string, publication: PixelPublication, operation: "check" | "publish" | "readback", localOta?: string) {
   const { pins } = publication;
   const { input, launcher, green, marker, verified, attempt, targetTag, needsOsRelease, source } = await readGreenRelease(dir, root, publication);
@@ -355,6 +375,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
   if (ota.hostedOnVersioned && ota.tag !== targetTag) {
     throw new Error("Signed OTA URL tag does not match its versioned Pixel release");
   }
+  if (operation !== "readback") await stageVerifiedPolicyRecord(dir, publication.sign, input);
   let release = green;
   if (needsOsRelease) {
     const found = releaseFor(root, targetTag, source);
@@ -400,7 +421,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
   const needed = BigInt(apk.bytes + image.bytes + avb.bytes + (input.signedRecord?.bytes ?? 0) +
     Math.min(image.bytes, partBytes) + (needOtaUpload && localOta === undefined ? ota.bytes : 0));
   if (space.bavail * space.bsize < needed) throw new Error("Insufficient space for the signed downloads");
-  for (const file of [apk, image, avb, ...records]) await getObject(file, dir);
+  for (const file of [apk, image, avb, ...(operation === "readback" ? records : [])]) await getObject(file, dir);
   if (needOtaUpload && otaAsset !== undefined) {
     if (localOta !== undefined) {
       if (await transfer(createReadStream(localOta), ota.bytes) !== ota.sha256) throw new Error("Local signed OTA differs from the signed receipt");
