@@ -385,16 +385,16 @@ export function scanSecurityInvariants(rootDir: string): readonly SecurityInvari
     "apps/app/aosp/launcher3",
   ];
   const observer = path.join(rootDir, "apps/app/android/alpha-app-runtime/src/main/java/ai/alphacompute/runtime/AlphaBaseActivity.java");
-  const observationMethod = /\bprivate boolean observationCurrent\([^{}]*\)\s*\{[^{}]*\}/;
-  const packagedOrigins = /return "https"\.equals\(origin\.getScheme\(\)\) && "localhost"\.equals\(origin\.getEncodedAuthority\(\)\)\s*&& "https"\.equals\(current\.getScheme\(\)\) && "localhost"\.equals\(current\.getEncodedAuthority\(\)\)/;
+  const captureHandoff = path.join(rootDir, "apps/app/android/alpha-ipc/src/main/java/ai/alphacompute/ipc/AlphaCameraCaptureHandoff.java");
+  const captureOrigin = /\bpublic static final String PHOTOS_CAPTURE_HOST = "alpha-camera-capture\.localhost";/;
+  const packagedOrigin = /\bprivate boolean webIsLocal\(Uri uri\) \{\s*String host = isCameraCaptureTask\(\) \? AlphaCameraCaptureHandoff\.PHOTOS_CAPTURE_HOST : "localhost";\s*return "https"\.equals\(uri\.getScheme\(\)\) && host\.equals\(uri\.getEncodedAuthority\(\)\);\s*\}/;
   const localhostPattern = /\b(?:127\.0\.0\.1|localhost)\b|InetAddress\.getLoopbackAddress|ServerSocket\b/;
   for (const relBase of ipcScanRoots) {
     const files = walkFiles(path.join(rootDir, relBase), (file) => /\.(?:java|kt|aidl|ts|xml)$/.test(file));
     for (const file of files) {
       const source = fs.readFileSync(file, "utf8");
-      const ipc = file === observer ? source.replace(observationMethod, (method) =>
-        method.includes("String local = bridge.getLocalUrl();") && method.includes("String url = page.getUrl();")
-          ? method.replace(packagedOrigins, "") : method) : source;
+      const ipc = file === observer ? source.replace(packagedOrigin, "")
+        : file === captureHandoff ? source.replace(captureOrigin, "") : source;
       if (localhostPattern.test(ipc)) {
         localhostFindings.push(path.relative(rootDir, file).split(path.sep).join("/"));
       }

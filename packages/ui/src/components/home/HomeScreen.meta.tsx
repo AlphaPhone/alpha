@@ -31,7 +31,7 @@ export const meta: ComponentMeta<HomeScreenProps> = {
     },
     "Add to Home": async () => {
       const sheet = await screen.findByRole("dialog", { name: "Add to Home" });
-      await expect(within(sheet).getAllByRole("button").map((row) => row.textContent)).toEqual(["Notes", "Files", "Workflows"]);
+      await expect(within(sheet).getAllByRole("button").map((row) => row.getAttribute("aria-label") ?? row.textContent)).toEqual(["Close Add to Home", "Notes", "Files", "Workflows"]);
     },
     "Assistant only": ({ canvasElement }: { canvasElement: HTMLElement }) =>
       expect([within(canvasElement).queryAllByRole("button"), within(canvasElement).queryByRole("region")]).toEqual([[], null]),
