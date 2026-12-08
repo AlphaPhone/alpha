@@ -36,7 +36,7 @@ type ScanLinksOrigin = {
 
 function showsEmptyDocument(state: Scanner): boolean {
   return state.open && state.origin === "Document" && state.pages.length === 0
-    && state.keeping.loading.status === "Loaded" && !state.keeping.broken && state.keeping.saved.length === 0
+    && state.keeping.loading.status === "Loaded" && !state.keeping.broken
     && state.keeping.draft.sync === "Kept" && !state.keeping.overwrite.showing && state.keeping.discard.outcome !== "Sent"
     && state.pdf.outcome !== "Recorded" && state.pdf.outcome !== "Sent" && state.search.stage === "SearchClosed";
 }

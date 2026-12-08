@@ -506,13 +506,21 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/scan.md, "Story: Leave the scan and come back"
-it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files tools in %s (spec/app/files/scan.md, "Story: Arrange the pages")', async (surface) => {
+it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] as const)('Scan and close from Files tools in %s (spec/app/files/scan.md, "Story: Leave the scan and come back")', async (surface) => {
   await page.viewport(390, 844);
-  const standalone = surface === "standalone Files";
+  const standalone = surface !== "Launcher";
+  const withSavedDraft = surface === "standalone Files with a saved draft";
   const prior = await Effect.runPromise(readDraft());
   if (prior === "damaged") throw new Error("The scanner fixture cannot read its initial draft");
   if (prior?.pages.length) expect((await changeDraft(prior.revision, undefined)).landed).toBe(true);
-  const emptyDraft = await Effect.runPromise(readDraft());
+  const empty = await Effect.runPromise(readDraft());
+  if (empty === "damaged") throw new Error("The scanner fixture cannot start empty");
+  if (withSavedDraft) {
+    const save = await changeDraft(empty?.revision ?? 0, [{ blob: await scannedPage(60), width: 60, height: 50,
+      page: { image: 1, camera: false, text: 0, blank: false, edits: 0, links: 0 } }]);
+    expect(save.landed).toBe(true);
+  }
+  const draftBefore = await Effect.runPromise(readDraft());
   const world = { ...scene(), phone: true, image: true };
   if (!standalone) holdHomeRole(world);
   world.camera.permission = "denied";
@@ -575,6 +583,7 @@ it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files to
     await expect.element(scanner).toBeVisible();
     await expect.element(scanner.getByText("No pages", { exact: true })).toBeVisible();
     await until(alpha, filesArea.runtime(alpha), Scan, (state) => state.keeping.loading.status === "Loaded");
+    if (withSavedDraft) await expect.element(scanner.getByRole("button", { name: "Resume draft", exact: true })).toBeVisible();
     let pastClose: string | undefined;
     if (standalone) {
       expect(offer()).toMatchObject({ layer: "files-scan-document", controls: [
@@ -599,13 +608,15 @@ it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files to
       expect(bridge?.perform(pastClose)).toBe("refused");
       await scanner.getByRole("button", { name: "Close document", exact: true }).click();
     }
-    expect(await Effect.runPromise(readDraft())).toEqual(emptyDraft);
+    expect(await Effect.runPromise(readDraft())).toEqual(draftBefore);
     expect([world.files.stored, world.camera.photos, world.camera.preview]).toEqual([storage, [], undefined]);
     expect(world.files.calls.slice(since)).not.toEqual(expect.arrayContaining([expect.stringMatching(/picker|write|capture|openExternal/i)]));
   } finally {
     await closeAll();
     const held = await Effect.runPromise(readDraft());
-    if (held !== "damaged" && prior?.pages.length) await changeDraft(held?.revision ?? 0, prior.pages);
+    if (held !== "damaged" && (withSavedDraft || prior?.pages.length)) {
+      await changeDraft(held?.revision ?? 0, prior?.pages.length ? prior.pages : undefined);
+    }
   }
 }, 75_000);
 

@@ -744,8 +744,10 @@ Closing while the PDF is still being drawn sends nothing, so it can be
 exported again; once the phone was asked, its answer still counts.
 
 Ask Alpha can press Close document in the same empty scanner after its
-draft read settles. It confirms when that scanner is gone and the same
-top-level Files view returns. Page and draft details stay with the owner.
+draft read settles, including when a saved draft has not been resumed.
+It confirms when that scanner is gone and the same top-level Files view
+returns. A saved draft is unchanged. Its presence, contents and controls
+for resuming or deleting it stay with the owner.
 
 ```quint
 pure def closed(by: Actor, s: Scan): Scan =
