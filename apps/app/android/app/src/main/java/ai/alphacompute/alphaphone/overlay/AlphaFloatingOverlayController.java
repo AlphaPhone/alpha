@@ -615,6 +615,10 @@ public final class AlphaFloatingOverlayController implements
         return mode == Mode.SHEET;
     }
 
+    boolean allowsCameraRetarget(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+        return coreAssistVisit == visit && isSheetExpanded() && seeScreenEnabled && isRootVisible();
+    }
+
     boolean isSensitiveHidden() {
         return sensitiveHidden;
     }
@@ -1347,7 +1351,10 @@ public final class AlphaFloatingOverlayController implements
         seeChip.setOnClickListener(view -> {
             if (coreAssistVisit == null && capturedScreen != null && !capturedScreen.canShare()) return;
             seeScreenEnabled = !seeScreenEnabled;
-            if (!seeScreenEnabled) finishScreenReview(false);
+            if (!seeScreenEnabled) {
+                if (coreAssistVisit != null) coreAssistVisit.cancelCameraRetarget();
+                finishScreenReview(false);
+            }
             updateSeeScreenChip();
         });
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(

@@ -266,7 +266,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var picker = new ComponentName(packageName, "com.android.launcher3.QuickstepWidgetPickerActivity");
         var home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
         var packages = Shadows.shadowOf(app.getPackageManager());
-        var screen = new AlphaNativeScreen(null, app, null);
+        var screen = new AlphaNativeScreen(null, app, null, arrival -> {});
         var signer = releaseCertificate("releasekey");
         var wrongSigner = releaseCertificate("alphaphone_app");
         var expected = launcherPackage(launcher, apk, List.of(signer));

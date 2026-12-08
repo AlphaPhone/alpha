@@ -533,6 +533,7 @@ final class AlphaNativeScreen {
     private final VoiceInteractionSession session;
     private final Context context;
     private final Handler handler;
+    private final Consumer<CameraArrival> cameraArrived;
     private final Set<ActivityId> visibleActivities = new HashSet<>();
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -552,10 +553,11 @@ final class AlphaNativeScreen {
     private Runnable cancelAction;
     private CameraTransition cameraTransition;
 
-    AlphaNativeScreen(VoiceInteractionSession session, Context context, Handler handler) {
+    AlphaNativeScreen(VoiceInteractionSession session, Context context, Handler handler, Consumer<CameraArrival> cameraArrived) {
         this.session = session;
         this.context = context;
         this.handler = handler;
+        this.cameraArrived = cameraArrived;
     }
 
     static boolean isOwnedScreenPackage(String packageName) {
@@ -925,7 +927,7 @@ final class AlphaNativeScreen {
             return;
         }
         if (cameraReturn) {
-            returnToCamera(action, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
+            returnToCamera(offered, action, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
             return;
         }
         long timeout = ThinNotesObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
@@ -966,7 +968,8 @@ final class AlphaNativeScreen {
                 reply.accept(false);
                 return;
             }
-            CameraTransition pending = new CameraTransition(claim, CameraReceipt.DRAWN, currentTurn, restoreFocus, reply, unconfirmed);
+            var arrival = new CameraArrival(CameraDestination.BORROWED_PHOTOS, offered.target().activity());
+            CameraTransition pending = new CameraTransition(claim, arrival, currentTurn, restoreFocus, reply, unconfirmed);
             cameraTransition = pending;
             handler.postDelayed(pending.timeout, CAMERA_DESTINATION_TIMEOUT_MS);
             if (!AlphaCorePluginDispatch.launchCameraCapture(context, claim, kind, source, pending.callback)) {
@@ -978,10 +981,11 @@ final class AlphaNativeScreen {
         });
     }
 
-    private void returnToCamera(OfferedAction action, BooleanSupplier currentTurn,
+    private void returnToCamera(Lease offered, OfferedAction action, BooleanSupplier currentTurn,
         Runnable restoreFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
         String nonce = UUID.randomUUID().toString();
-        CameraTransition pending = new CameraTransition(nonce, CameraReceipt.RETURNED, currentTurn, restoreFocus, reply, unconfirmed);
+        var arrival = new CameraArrival(CameraDestination.CAMERA, offered.target().activity());
+        CameraTransition pending = new CameraTransition(nonce, arrival, currentTurn, restoreFocus, reply, unconfirmed);
         cameraTransition = pending;
         handler.postDelayed(pending.timeout, CAMERA_DESTINATION_TIMEOUT_MS);
         Bundle arguments = action.arguments(null, false);
@@ -997,18 +1001,43 @@ final class AlphaNativeScreen {
         }
     }
 
-    private record CameraReceipt(String fromPackage, String exactResult) {
-        private static final CameraReceipt DRAWN = new CameraReceipt(
-            AlphaCameraCaptureHandoff.PHOTOS_PACKAGE, AlphaCameraCaptureHandoff.DRAWN_RESULT);
-        private static final CameraReceipt RETURNED = new CameraReceipt(
-            AlphaCameraCaptureHandoff.CAMERA_PACKAGE, AlphaCameraCaptureHandoff.RETURNED_RESULT);
+    enum CameraDestination {
+        BORROWED_PHOTOS(AlphaCameraCaptureHandoff.PHOTOS_PACKAGE, AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_ACTIVITY,
+            AlphaCameraCaptureHandoff.DRAWN_RESULT),
+        CAMERA(AlphaCameraCaptureHandoff.CAMERA_PACKAGE, AlphaSuitePolicy.THIN_ACTIVITY,
+            AlphaCameraCaptureHandoff.RETURNED_RESULT);
+
+        final ComponentName component;
+        final String receipt;
+
+        CameraDestination(String packageName, String className, String receipt) {
+            this.component = new ComponentName(packageName, className);
+            this.receipt = receipt;
+        }
+    }
+
+    record CameraArrival(CameraDestination destination, ActivityId source) {}
+
+    private record CameraVisibility(ActivityId source, ActivityId destination, Consumer<Boolean> complete) {}
+
+    void awaitCameraVisibility(ActivityId source, ActivityId destination, Consumer<Boolean> complete) {
+        if (visibility == null) {
+            complete.accept(false);
+            return;
+        }
+        visibility.camera = new CameraVisibility(source, destination, complete);
+        visibility.settleCameraVisibility();
+    }
+
+    void cancelCameraVisibility() {
+        if (visibility != null) visibility.camera = null;
     }
 
     private enum CaptureResult { APPLIED, REFUSED, UNCERTAIN }
 
     private final class CameraTransition {
         private final String claim;
-        private final CameraReceipt expected;
+        private final CameraArrival arrival;
         private final CancellationSignal signal = new CancellationSignal();
         private final BooleanSupplier currentTurn;
         private final Runnable restoreFocus;
@@ -1018,16 +1047,16 @@ final class AlphaNativeScreen {
         private final IAlphaActionCallback callback = new IAlphaActionCallback.Stub() {
             @Override public void onResult(String id, boolean switched, String result, String error) {
                 if (!claim.equals(id) || !AlphaCameraCaptureHandoff.signedOnlyPackage(
-                    context, Binder.getCallingUid(), expected.fromPackage())) return;
-                boolean confirmed = switched && (error == null || error.isEmpty()) && expected.exactResult().equals(result);
+                    context, Binder.getCallingUid(), arrival.destination().component.getPackageName())) return;
+                boolean confirmed = switched && (error == null || error.isEmpty()) && arrival.destination().receipt.equals(result);
                 handler.post(() -> finish(confirmed ? CaptureResult.APPLIED : CaptureResult.UNCERTAIN));
             }
         };
 
-        private CameraTransition(String claim, CameraReceipt expected, BooleanSupplier currentTurn, Runnable restoreFocus,
+        private CameraTransition(String claim, CameraArrival arrival, BooleanSupplier currentTurn, Runnable restoreFocus,
             Consumer<Boolean> reply, Runnable unconfirmed) {
             this.claim = claim;
-            this.expected = expected;
+            this.arrival = arrival;
             this.currentTurn = currentTurn;
             this.restoreFocus = restoreFocus;
             this.reply = reply;
@@ -1039,9 +1068,11 @@ final class AlphaNativeScreen {
             cameraTransition = null;
             handler.removeCallbacks(timeout);
             signal.cancel();
+            boolean confirmed = outcome == CaptureResult.APPLIED && currentTurn.getAsBoolean() && allowsForegroundObservation();
+            if (confirmed) cameraArrived.accept(arrival);
             restoreFocus.run();
             if (outcome == CaptureResult.REFUSED) reply.accept(false);
-            else if (outcome == CaptureResult.APPLIED && currentTurn.getAsBoolean() && allowsForegroundObservation()) reply.accept(true);
+            else if (confirmed) reply.accept(true);
             else unconfirmed.run();
         }
     }
@@ -1088,7 +1119,7 @@ final class AlphaNativeScreen {
         return allowsForegroundObservation() && hasOwnerSignature(app.activity());
     }
 
-    private boolean allowsForegroundObservation() {
+    boolean allowsForegroundObservation() {
         return visibility != null && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0
             && unlockedOwner() && !PasswordSurfaces.visible();
     }
@@ -1153,6 +1184,7 @@ final class AlphaNativeScreen {
     private final class Visibility implements VoiceInteractionSession.VisibleActivityCallback {
         private ActivityId underlay;
         private ActivityId unsupportedAospHome;
+        private CameraVisibility camera;
         private boolean retiredHud;
 
         private void watchUnsupportedAospHome(ActivityId activity) {
@@ -1191,6 +1223,15 @@ final class AlphaNativeScreen {
             if (foreground != null && foreground.roots() == Roots.HUD_WITH_UNDERLAY) forgetForeground();
         }
 
+        private void settleCameraVisibility() {
+            CameraVisibility waiting = camera;
+            if (waiting == null) return;
+            boolean other = visibleActivities.stream().anyMatch(id -> !id.equals(waiting.source()) && !id.equals(waiting.destination()));
+            if (!other && (visibleActivities.size() != 1 || !visibleActivities.contains(waiting.destination()))) return;
+            camera = null;
+            waiting.complete().accept(!other);
+        }
+
         @Override public void onVisible(VisibleActivityInfo info) {
             if (visibility != this) return;
             ActivityId visible = info.getActivityId();
@@ -1200,10 +1241,12 @@ final class AlphaNativeScreen {
                 else retireUnsupportedAospHome();
             }
             if (visibleActivities.size() > 2) retireHud();
-            if (foreground == null) return;
-            if (foreground.roots() == Roots.HUD_WITH_UNDERLAY) {
-                if (!acceptsHud(foreground.activity())) retireHud();
-            } else if (!foreground.activity().equals(visible)) forgetForeground();
+            if (foreground != null) {
+                if (foreground.roots() == Roots.HUD_WITH_UNDERLAY) {
+                    if (!acceptsHud(foreground.activity())) retireHud();
+                } else if (!foreground.activity().equals(visible)) forgetForeground();
+            }
+            settleCameraVisibility();
         }
 
         @Override public void onInvisible(ActivityId invisible) {
@@ -1211,6 +1254,7 @@ final class AlphaNativeScreen {
             if (invisible.equals(unsupportedAospHome)) retireUnsupportedAospHome();
             if (visibleActivities.remove(invisible)) retireHud();
             if (foreground != null && invisible.equals(foreground.activity())) forgetForeground();
+            settleCameraVisibility();
         }
     }
 }

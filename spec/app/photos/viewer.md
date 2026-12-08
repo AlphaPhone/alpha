@@ -215,6 +215,12 @@ confirms only when that same Camera activity is foreground and its live
 viewfinder is drawn. A manual Back or a different activity does not confirm
 the agent's turn.
 
+When a signed Camera or Photos handoff completes while Ask Alpha is open,
+the same sheet can take a fresh Android Assist observation of the focused
+destination for the next turn. The old screen's offers expire on the switch.
+While See screen is off or the destination is protected, the sheet takes
+no fresh observation. A missing observation does not undo the handoff.
+
 For an ordinary photo or video the owner opened in standalone Photos,
 Ask Alpha can press Back from photo when its Library or album grid is still
 mounted. The press is confirmed when that exact grid is showing again.
