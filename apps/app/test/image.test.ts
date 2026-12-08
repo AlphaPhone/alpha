@@ -532,8 +532,9 @@ describe("Ship what Alpha is built from, with its licences (spec/app/image/licen
     expect(found.notices.some((notice) => notice.name.startsWith("@elizaos/") || notice.name.startsWith("@repo/"))).toBe(false);
     // spec/app/image/licences.md, "A licence identifier belongs to one family, and each family has its flags": what the Android classpath cannot name is flagged unknown, never dropped.
     expect(entry("com.google.android.gms:play-services-auth")).toMatchObject({ license: "UNKNOWN", flags: ["unknown-licence"] });
-    const sbom = join(scratch(), "sbom.json");
-    licences(["--sbom", sbom]);
+    const directory = scratch();
+    const sbom = join(directory, "sbom.json");
+    licences(["--into", directory, "--sbom", sbom]);
     const bill = JSON.parse(readFileSync(sbom, "utf8")) as { bomFormat: string; components: { name: string; properties: unknown[] }[] };
     expect([bill.bomFormat, bill.components.length]).toEqual(["CycloneDX", found.notices.length]);
     expect(bill.components.find((component) => component.name === "Denton typeface")?.properties).toEqual([{ name: "alpha:licence-flag", value: "proprietary-licence-held-outside-repo" }]);
