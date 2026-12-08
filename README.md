@@ -909,6 +909,17 @@ Alpha opened the Compose **Keypad**, entered **2**, and pressed
 same activity. Android's stock Dialer kept its role, and the native Phone
 APK's call permission stayed denied.
 
+With signed Core from `d68380d52d` and native Phone from `13768faae2`,
+**Press Add to contacts** opened the mounted contact editor with the synthetic
+Keypad number prefilled. Ask Alpha filled **Name**, **Phone** and **Label
+(optional)** and the editor showed each exact value before its confirmation.
+**Describe the screen** named the fields and **Cancel** while withholding the
+draft values and the contact **Save** button. After cancellation, **Press
+Save** on an expanded synthetic Recents row opened a separate prefilled
+draft and **Press Cancel** returned to the same Phone activity. The lab
+removed the synthetic call-log row and restored its read grant. Contact
+write and call placement permissions stayed denied.
+
 Native Phone's **Add to contacts** on Keypad and **Save** on an expanded,
 unmatched recent call open the same prefilled **New contact** draft. Ask
 Alpha confirms the mounted draft while keeping the number on the phone.
