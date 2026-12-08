@@ -73,6 +73,15 @@ internal fun CallLogEntry.matchesRecentSearch(query: String): Boolean =
         phoneNumber.lowercase().contains(query) || agentInsight?.label?.lowercase()?.contains(query) == true ||
         agentInsight?.detail?.lowercase()?.contains(query) == true
 
+internal data class PositionedRecentCall(val entry: CallLogEntry, val position: Int)
+
+internal fun recentCallGroups(recents: List<CallLogEntry>, searchQuery: String): Map<String, List<PositionedRecentCall>> {
+    val query = searchQuery.trim().lowercase()
+    var position = 0
+    return recents.filter { it.matchesRecentSearch(query) }.groupBy { it.groupLabel }
+        .mapValues { (_, entries) -> entries.map { PositionedRecentCall(it, ++position) } }
+}
+
 data class ActiveCallState(
     val displayName: String,
     val phoneNumber: String,
@@ -353,10 +362,22 @@ class PhoneStore(
     }
 
     fun toggleExpandedRecent(entryId: String) {
-        _uiState.update { state ->
-            state.copy(expandedRecentId = if (state.expandedRecentId == entryId) null else entryId)
+        toggleExpandedRecent(entryId) { true }
+    }
+
+    internal fun toggleExpandedRecent(entryId: String, current: (PhoneUiState) -> Boolean): PhoneUiState? {
+        while (true) {
+            val before = _uiState.value
+            if (!current(before)) return null
+            val after = before.copy(expandedRecentId = entryId.takeUnless { before.expandedRecentId == it })
+            if (_uiState.compareAndSet(before, after)) return after
         }
     }
+
+    internal fun canUseRecentRows(state: PhoneUiState): Boolean =
+        state.selectedTab == PhoneTab.RECENTS && state.recentsSource == PhoneDataSource.SYSTEM_PROVIDER &&
+            state.permissions.readCallLog && state.contactDetail == null && state.newContactDraft == null &&
+            state.activeCall == null && TelecomCallBridge.liveCall.value == null && systemProvider.permissionsSnapshot().readCallLog
 
     fun openContactDetail(contact: ContactEntry) {
         openContactDetail { contact }

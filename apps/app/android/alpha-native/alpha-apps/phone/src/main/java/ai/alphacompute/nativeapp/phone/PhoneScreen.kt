@@ -12,6 +12,7 @@ import android.graphics.Rect
 import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -115,6 +116,7 @@ internal fun PhoneScreen(
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onToggleExpandRecent: (String) -> Unit,
+    onRecentRowDrawn: (MountedRecentRow, DrawnRecentRow?) -> Unit,
     onEnrichRecent: (String) -> Unit,
     onSelectContact: (ContactEntry) -> Unit,
     onOpenRecentContact: (RecentContactTarget) -> Unit,
@@ -269,6 +271,7 @@ internal fun PhoneScreen(
                     onToggleExpandRecent(id)
                     onEnrichRecent(id)
                 },
+                onRecentRowDrawn = onRecentRowDrawn,
                 onCall = onStartCall,
                 onOpenContact = onOpenRecentContact,
                 onContactDrawn = onRecentContactDrawn,
@@ -382,6 +385,7 @@ private fun RecentsTab(
     onRequestPermissions: () -> Unit,
     expandedRecentId: String?,
     onToggleExpand: (String) -> Unit,
+    onRecentRowDrawn: (MountedRecentRow, DrawnRecentRow?) -> Unit,
     onCall: (String, String?) -> Unit,
     onOpenContact: (RecentContactTarget) -> Unit,
     onContactDrawn: (MountedRecentContact, Boolean) -> Unit,
@@ -390,11 +394,7 @@ private fun RecentsTab(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val filtered = remember(recents, searchQuery) {
-        val query = searchQuery.trim().lowercase()
-        recents.filter { it.matchesRecentSearch(query) }
-    }
-    val grouped = remember(filtered) { filtered.groupBy { it.groupLabel } }
+    val grouped = remember(recents, searchQuery) { recentCallGroups(recents, searchQuery) }
 
     LazyColumn(
         modifier = modifier,
@@ -448,10 +448,32 @@ private fun RecentsTab(
             item(key = "header-$group") {
                 AlphaSectionLabel(text = group)
             }
-            items(entries, key = { it.id }) { entry ->
+            items(entries, key = { it.entry.id }) { (entry, position) ->
                 val isExpanded = entry.id == expandedRecentId
                 val title = entry.displayName ?: entry.agentInsight?.label ?: entry.phoneNumber
                 val matchedContact = entry.contactId?.let { id -> contacts.firstOrNull { it.id == id } }
+                val geometry = remember(entry.id, position) { RecentRowGeometry() }
+                val mount = remember(geometry) {
+                    MountedRecentRow(entry.id, position, geometry::headlineVisible, geometry::panelDrawn)
+                }
+                val transition = remember(mount) { MutableTransitionState(isExpanded) }
+                val settled = transition.isIdle && transition.currentState == isExpanded
+                val publishRow: () -> Unit = {
+                    if (geometry.active && geometry.headline != null) {
+                        val panel = if (!settled) null else if (isExpanded) RecentPanel.OPEN else RecentPanel.CLOSED
+                        onRecentRowDrawn(mount, DrawnRecentRow(mount, geometry.headlineVisible(), panel, panel?.let(geometry::panelDrawn) == true))
+                    }
+                }
+                DisposableEffect(mount) {
+                    onDispose {
+                        geometry.active = false
+                        onRecentRowDrawn(mount, null)
+                    }
+                }
+                SideEffect {
+                    transition.targetState = isExpanded
+                    publishRow()
+                }
 
                 Column(
                     modifier = Modifier
@@ -460,7 +482,10 @@ private fun RecentsTab(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().onGloballyPositioned {
+                            geometry.headline = it
+                            publishRow()
+                        },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ContactMonogramAvatar(name = title, size = 44.dp)
@@ -555,10 +580,20 @@ private fun RecentsTab(
                         }
                     }
 
-                    AnimatedVisibility(visible = isExpanded) {
+                    AnimatedVisibility(visibleState = transition) {
+                        DisposableEffect(mount) {
+                            onDispose {
+                                geometry.panel = null
+                                publishRow()
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onGloballyPositioned {
+                                    geometry.panel = it
+                                    publishRow()
+                                }
                                 .padding(top = 10.dp, start = 58.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -613,6 +648,19 @@ private fun RecentsTab(
                 }
             }
         }
+    }
+}
+
+private class RecentRowGeometry {
+    var active = true
+    var headline: LayoutCoordinates? = null
+    var panel: LayoutCoordinates? = null
+
+    fun headlineVisible(): Boolean = active && headline?.fullyVisible() == true
+
+    fun panelDrawn(disclosure: RecentPanel): Boolean {
+        val placed = panel?.takeIf { it.isAttached }
+        return active && (if (disclosure == RecentPanel.OPEN) placed?.boundsInWindow()?.isEmpty == false else placed == null)
     }
 }
 

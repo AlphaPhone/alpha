@@ -96,6 +96,13 @@ pure val weight_press = 3
 > and to be told plainly when there are none, when they could not be read
 > and when Alpha has no access to the call log.
 
+In standalone Phone, Ask Alpha can expand or collapse the actions on a
+fully visible Recents row by naming its position in the current filtered
+list. Positions count calls in their displayed order across date groups.
+The offer keeps names, numbers, times, and call details on the device.
+Phone confirms the same row's action panel appeared or closed. This press
+does not look up the caller, send a message, place a call, or save a contact.
+
 ### Phone reads the call log whenever Recents comes to the front
 
 Showing Phone on Recents, or picking the Recents tab while Phone is in front, starts a new read. The Contacts tab can choose a Phone tab before the shell returns to Phone.

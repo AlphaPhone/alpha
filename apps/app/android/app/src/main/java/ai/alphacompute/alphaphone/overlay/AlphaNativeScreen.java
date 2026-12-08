@@ -77,6 +77,8 @@ final class AlphaNativeScreen {
     private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
     private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
     private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
+    private static final String NATIVE_PHONE_RECENTS = "phone-recents";
+    private static final Pattern NATIVE_RECENT_POSITION = Pattern.compile("(Expand|Collapse) recent call in position ([1-9]|[1-5][0-9]|60)");
     private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
     private static final String NATIVE_NEW_CONVERSATION = "messages-new-conversation";
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
@@ -188,7 +190,7 @@ final class AlphaNativeScreen {
                     new Control("button", "Mist tint"), new Control("button", "Terracotta tint")))),
         new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
-                "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "Contact"),
+                NATIVE_PHONE_RECENTS, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "Contact"),
                     new Control("button", "Save")),
                 "phone-contacts", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "New contact")),
                 NATIVE_PHONE_KEYPAD, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, new Control("button", "Backspace"),
@@ -236,6 +238,15 @@ final class AlphaNativeScreen {
             if (!(role instanceof String kind) || !(label instanceof String name)) return null;
             return ("field".equals(kind) || "button".equals(kind)) && !name.isBlank() && name.length() <= 120
                 ? new Control(kind, name) : null;
+        }
+    }
+
+    private record RecentPosition(int position, boolean expanded) {
+        static RecentPosition parse(App app, String layer, Control control) {
+            if (!NATIVE_PHONE.equals(app.activity().getPackageName()) || !NATIVE_PHONE_RECENTS.equals(layer)
+                || control == null || !"button".equals(control.role())) return null;
+            var label = NATIVE_RECENT_POSITION.matcher(control.label());
+            return label.matches() ? new RecentPosition(Integer.parseInt(label.group(2)), "Collapse".equals(label.group(1))) : null;
         }
     }
 
@@ -292,6 +303,8 @@ final class AlphaNativeScreen {
             if (thin != null) return thinWeb(app, thin, actions, generation);
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             Set<String> ids = new HashSet<>();
+            Set<Integer> recentPositions = new HashSet<>();
+            boolean expandedRecent = false;
             long revision = -1;
             String layer = null;
             List<NativeSettingsScreen.Choice> choices = null;
@@ -304,7 +317,12 @@ final class AlphaNativeScreen {
                     || !(extras.get("revision") instanceof Long version)
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
-                if (!admitted(app, place, control) || byControl.containsKey(control)) return null;
+                var recent = RecentPosition.parse(app, place, control);
+                if ((recent == null && !admitted(app, place, control)) || byControl.containsKey(control)) return null;
+                if (recent != null) {
+                    if (extras.size() != 6 || !recentPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
+                    expandedRecent |= recent.expanded();
+                }
                 var panel = NativeSettingsScreen.Panel.at(place);
                 if (panel != null && extras.containsKey(NativeSettingsScreen.CHOICES)) {
                     var decoded = NativeSettingsScreen.decode(panel, extras.get(NativeSettingsScreen.CHOICES));

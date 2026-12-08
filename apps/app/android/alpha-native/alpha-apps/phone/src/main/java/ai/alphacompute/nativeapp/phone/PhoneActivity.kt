@@ -77,6 +77,10 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                         currentScreen()
                     },
                     onToggleExpandRecent = store::toggleExpandedRecent,
+                    onRecentRowDrawn = { mount, row ->
+                        mounts.recentRow(mount, row)
+                        currentScreen()
+                    },
                     onEnrichRecent = { entryId ->
                         lifecycleScope.launch { store.enrichRecentInsight(entryId) }
                     },
@@ -175,10 +179,13 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         val state = store.uiState.value.takeIf {
             it === renderedState && TelecomCallBridge.liveCall.value == null
         }
-        return mounts.frame(state).also(::screenRendered)
+        return mounts.frame(state, state != null && store.canUseRecentRows(state)).also(::screenRendered)
     }
 
-    protected override fun onAppBarForegroundChanged(topResumed: Boolean) = foregroundAppBar.setTopResumed(topResumed)
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        mounts.recentForegroundChanged(topResumed)
+        foregroundAppBar.setTopResumed(topResumed)
+    }
 
     override fun describeScreen(state: PhoneScreenFrame) = store.phoneScreenSurface(state, mounts)
 

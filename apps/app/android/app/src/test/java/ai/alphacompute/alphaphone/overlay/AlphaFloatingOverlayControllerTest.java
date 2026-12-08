@@ -166,7 +166,24 @@ public final class AlphaFloatingOverlayControllerTest {
         assertTrue(keypadOffer.summary().contains("Add to contacts"));
         var recentsOffer = AlphaNativeScreen.Offer.parse(phone, List.of(save), 1);
         assertEquals("Visible controls include Save.", recentsOffer.summary());
-        for (var opener : List.of(add, save)) {
+        var expand = nativeAction("phone", recents, "button", "Expand recent call in position 1");
+        var collapse = nativeAction("phone", recents, "button", "Collapse recent call in position 60");
+        var positions = AlphaNativeScreen.Offer.parse(phone, List.of(save, expand, collapse), 1);
+        assertEquals(3, positions.actions().size());
+        assertTrue(positions.summary().contains("Expand recent call in position 1"));
+        assertTrue(positions.summary().contains("Collapse recent call in position 60"));
+        for (String label : List.of("Expand recent call in position 0", "Expand recent call in position 01",
+            "Expand recent call in position 61", "Collapse recent call in position 60 private", "Expand recent call in position 1 ")) {
+            assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", recents, "button", label)), 1));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(expand, nativeAction("phone", recents, "button", "Collapse recent call in position 1")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(collapse, nativeAction("phone", recents, "button", "Collapse recent call in position 2")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", keypad, "button", "Expand recent call in position 1")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", recents, "field", "Expand recent call in position 1")), 1));
+        var privatePosition = nativeAction("phone", recents, "button", "Expand recent call in position 1");
+        privatePosition.getExtras().putString("value", "Private call identity");
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(privatePosition), 1));
+        for (var opener : List.of(add, save, expand, collapse)) {
             assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(opener), 1));
             assertNull(AlphaNativeScreen.Offer.parse(new ComponentName("ai.alphacompute.phone", phone.getClassName()), List.of(opener), 1));
         }
