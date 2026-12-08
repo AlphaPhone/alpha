@@ -1231,11 +1231,7 @@ public final class AlphaFloatingOverlayController implements
         ImageButton mic = pillControl(hostContext, "Talk", R.drawable.alpha_widget_mic);
         mic.setId(R.id.alpha_overlay_mic);
         mic.setOnClickListener(view -> {
-            if (voiceListening) {
-                chatClient.toggleAmbientVoiceInput(this::deliverAmbientVoice);
-            } else {
-                openPill(PillAction.TALK);
-            }
+            if (!chatClient.finishAmbientRecording()) openPill(PillAction.TALK);
         });
         addPillControl(pill, mic, true);
         pillMicButton = mic;
@@ -1791,7 +1787,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void updatePillAppearance() {
         if (pillLabel == null || pillActiveDot == null || pillCancelButton == null || pillTypeButton == null || pillMicButton == null) return;
-        boolean showingVoice = !controlActive && (voiceListening || voiceSpeaking);
+        boolean showingVoice = !controlActive && (voiceListening || voiceSpeaking || mode == Mode.VOICE_ACTIVE);
         int progressVisibility = controlActive || showingVoice ? View.VISIBLE : View.GONE;
         pillLabel.setVisibility(progressVisibility);
         pillActiveDot.setVisibility(progressVisibility);
@@ -1806,7 +1802,7 @@ public final class AlphaFloatingOverlayController implements
             String progress = controlMaxOps > 0 ? " (" + controlUsedOps + "/" + controlMaxOps + ")" : "";
             pillLabel.setText("Acting in " + target + progress);
         } else if (showingVoice) {
-            pillLabel.setText(voiceListening ? "Listening..." : "Speaking...");
+            pillLabel.setText(voiceListening ? "Listening..." : voiceSpeaking ? "Speaking..." : "Transcribing...");
         }
     }
 

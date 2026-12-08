@@ -262,6 +262,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         toggleVoiceInput(VoiceScope.AMBIENT, deliver);
     }
 
+    boolean finishAmbientRecording() {
+        VoiceCapture capture = voiceCapture;
+        if (capture == null || capture.scope != VoiceScope.AMBIENT || !capture.recording) return false;
+        stopVoiceCapture(capture);
+        return true;
+    }
+
     private void toggleVoiceInput(VoiceScope scope, Consumer<String> deliver) {
         if (closed.get()) return;
         VoiceCapture capture = voiceCapture;
