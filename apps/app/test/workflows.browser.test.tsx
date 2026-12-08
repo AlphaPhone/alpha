@@ -313,7 +313,8 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   repeat("Mon").element().scrollIntoView({ block: "center" });
   await expect.element(repeat("Mon")).toBeVisible();
   const choices = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  const drawnDays = () => fields()?.controls.filter(({ role }) => role === "toggle").map(({ label, value }) => ({ label, value }));
+  const drawnDays = () => fields()?.controls.filter(({ role, label }) => role === "toggle" && label.startsWith("Repeat on "))
+    .map(({ label, value }) => ({ label, value }));
   expect(drawnDays()).toEqual(choices.map((day) => ({ label: `Repeat on ${day}`, value: "off" })));
   const selectedDays = () => choices.filter((day) => repeat(day).element().getAttribute("aria-pressed") === "true");
   expect(selectedDays()).toEqual([]);
@@ -348,6 +349,40 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   expect(bridge?.perform(staleVisit)).toBe("refused");
   expect(selectedDays()).toEqual(["Mon"]);
   expect(drawnDays()).toEqual(choices.map((day) => ({ label: `Repeat on ${day}`, value: day === "Mon" ? "on" : "off" })));
+  const snooze = clock.getByRole("button", { name: "Snooze", exact: true });
+  const setAlarm = clock.getByRole("button", { name: "Set alarm", exact: true });
+  const minutes = clock.getByRole("spinbutton", { name: "Snooze minutes", exact: true });
+  const sameClock = clock.element();
+  snooze.element().scrollIntoView({ block: "center" });
+  const alarmField = handle("Alarm time");
+  await perform("Snooze");
+  await expect.element(snooze).toHaveAttribute("aria-pressed", "true");
+  await expect.element(minutes).toBeVisible();
+  expect(bridge?.perform(alarmField, "09:00")).toBe("refused");
+  expect(fields()?.controls.map(({ label }) => label)).toEqual(["Close Clock", "Set alarm", "Snooze minutes"]);
+  const priorMinutes = handle("Snooze minutes");
+  await setAlarm.click();
+  await snooze.click();
+  await expect.element(minutes).toBeVisible();
+  expect(bridge?.perform(priorMinutes, "44")).toBe("refused");
+  for (const invalid of ["0", "61", "2.5", "5e1"]) {
+    expect(bridge?.perform(handle("Snooze minutes"), invalid)).toBe("refused");
+  }
+  await perform("Snooze minutes", "17");
+  await expect.element(minutes).toHaveValue(17);
+  expect(fields()?.controls.find(({ label }) => label === "Snooze minutes")).not.toHaveProperty("value");
+  const staleSnooze = handle("Snooze minutes");
+  await clock.getByRole("button", { name: "Review Clock request", exact: true }).click();
+  await expect.element(clock.getByRole("button", { name: "Confirm Clock request", exact: true })).toBeVisible();
+  expect(fields()?.layer).not.toBe("workflows-clock-alarms");
+  expect(bridge?.perform(staleSnooze, "25")).toBe("refused");
+  await clock.getByRole("button", { name: "Cancel Clock review", exact: true }).click();
+  setAlarm.element().scrollIntoView({ block: "center" });
+  await perform("Set alarm");
+  expect(clock.element()).toBe(sameClock);
+  await expect.element(time).toHaveValue("06:35");
+  await expect.element(label).toHaveValue("Private new words");
+  expect(selectedDays()).toEqual(["Mon"]);
   expect(world.clock.alarms).toEqual([]);
   expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
 });

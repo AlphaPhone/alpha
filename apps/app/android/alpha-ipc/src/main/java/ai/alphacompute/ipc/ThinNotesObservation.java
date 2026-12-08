@@ -30,9 +30,11 @@ public final class ThinNotesObservation {
     private static final String PHOTO_SCAN_RETURN = "photos-scan-return";
     private static final String PHOTO_SEARCHABLE_PDF = "photos-scan-searchable-review";
     private static final String WORKFLOWS_CLOCK = "workflows-clock-alarms";
+    private static final Set<String> WORKFLOWS_CLOCK_KINDS = Set.of("Snooze", "Set alarm");
     private static final Set<String> WORKFLOWS_REPEAT_DAYS = Set.of("Repeat on Mon", "Repeat on Tue",
         "Repeat on Wed", "Repeat on Thu", "Repeat on Fri", "Repeat on Sat", "Repeat on Sun");
     private static final Pattern CLOCK_DRAFT_TIME = Pattern.compile("(?:[01][0-9]|2[0-3]):[0-5][0-9]");
+    private static final Pattern CLOCK_DRAFT_MINUTES = Pattern.compile("(?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
@@ -507,7 +509,7 @@ public final class ThinNotesObservation {
             if (directions && (!maps(profile) || controls.length() > 6)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
-            if (workflowsClock && (!workflows || controls.length() < 1 || controls.length() > 3 + WORKFLOWS_REPEAT_DAYS.size())) return null;
+            if (workflowsClock && (!workflows || controls.length() < 1 || controls.length() > 4 + WORKFLOWS_REPEAT_DAYS.size())) return null;
             if ((workflowsInput || workflowsOperation) && !workflows) return null;
             if (workflowsReview && (!workflows || controls.length() < 1 || controls.length() > 2)) return null;
             if (workflowsGenerated && (!workflows || controls.length() > 2)) return null;
@@ -718,6 +720,8 @@ public final class ThinNotesObservation {
                     && "button".equals(role) && "Close Clock".equals(label) && !control.has("value");
                 boolean fillsWorkflowClock = id != null && !disabled && consequence == null && !control.has("value")
                     && workflowClockField(profile, layer, role, label);
+                boolean picksWorkflowClockKind = workflows && workflowsClock && "toggle".equals(role)
+                    && WORKFLOWS_CLOCK_KINDS.contains(label) && id != null && !disabled && consequence == null && !control.has("value");
                 String repeatValue = workflows && workflowsClock && control.opt("value") instanceof String choice
                     && ("on".equals(choice) || "off".equals(choice)) ? choice : null;
                 boolean repeatsWorkflowDay = workflows && workflowsClock && "toggle".equals(role)
@@ -883,11 +887,12 @@ public final class ThinNotesObservation {
                     || (telegramApp && "Close profile".equals(label) && !closesTelegramProfile)
                     || (telegramFile && !closesTelegramFile)
                     || (telegramApp && "Close file".equals(label) && !closesTelegramFile)
-                    || (workflowsClock && !(repeatsWorkflowDay || fillsWorkflowClock || (index == 0 && closesWorkflowClock)))
+                    || (workflowsClock && !(picksWorkflowClockKind || repeatsWorkflowDay || fillsWorkflowClock || (index == 0 && closesWorkflowClock)))
                     || ("Clock alarms".equals(label) && (!workflows || !("workflows-add".equals(layer) || "workflows-add-more".equals(layer))
                         || !"button".equals(role) || id == null || disabled || consequence != null || control.has("value")))
                     || ("workflows".equals(profile.app().id()) && "Close Clock".equals(label) && !closesWorkflowClock)
                     || ("workflows".equals(profile.app().id()) && workflowClockLabel(label) && !fillsWorkflowClock)
+                    || ("workflows".equals(profile.app().id()) && WORKFLOWS_CLOCK_KINDS.contains(label) && !picksWorkflowClockKind)
                     || ("workflows".equals(profile.app().id()) && WORKFLOWS_REPEAT_DAYS.contains(label) && !repeatsWorkflowDay)
                     || (telegramApp && (("New chat".equals(label) && !opensTelegramChat)
                         || (("Username or phone number".equals(label) || "Close new chat".equals(label)) && !telegramChatDraft)))
@@ -953,6 +958,9 @@ public final class ThinNotesObservation {
                 || allowed.stream().noneMatch(control -> "Close chat search".equals(control.label())))) return null;
             if (telegramList && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
+            if (workflowsClock && allowed.stream().anyMatch(control -> "Set alarm".equals(control.label()) || "Snooze minutes".equals(control.label()))
+                && allowed.stream().anyMatch(control -> "Snooze".equals(control.label()) || "Alarm time".equals(control.label())
+                    || "Alarm label".equals(control.label()) || WORKFLOWS_REPEAT_DAYS.contains(control.label()))) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
             if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
             if (workflowsReview && allowed.stream().noneMatch(control -> "Cancel".equals(control.label()))) return null;
@@ -1071,9 +1079,11 @@ public final class ThinNotesObservation {
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
         if (WORKFLOWS_CLOCK.equals(layer)) {
-            return workflowClockField(profile, layer, role, label) && ("Alarm time".equals(label)
-                ? CLOCK_DRAFT_TIME.matcher(value).matches()
-                : value.length() <= 200 && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029));
+            return workflowClockField(profile, layer, role, label) && switch (label) {
+                case "Alarm time" -> CLOCK_DRAFT_TIME.matcher(value).matches();
+                case "Snooze minutes" -> CLOCK_DRAFT_MINUTES.matcher(value).matches();
+                default -> value.length() <= 200 && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029);
+            };
         }
         boolean walletPassField = fillsWalletPassField(profile, layer, role, label);
         boolean note = VIEW.equals(profile.app().id());
@@ -1103,7 +1113,7 @@ public final class ThinNotesObservation {
     }
 
     private static boolean workflowClockLabel(String label) {
-        return "Alarm label".equals(label) || "Alarm time".equals(label);
+        return "Alarm label".equals(label) || "Alarm time".equals(label) || "Snooze minutes".equals(label);
     }
 
     private static boolean workflowClockField(Profile profile, String layer, String role, String label) {

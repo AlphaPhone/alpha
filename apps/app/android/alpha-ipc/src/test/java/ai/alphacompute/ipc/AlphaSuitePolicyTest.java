@@ -591,6 +591,29 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, repeatDraft.replace("\"value\":\"on\"", "\"value\":\"on\",\"consequence\":\"outward\"")));
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"button\",\"value\":\"on\"")));
         assertFalse(ThinNotesObservation.acceptsInput(workflows, offer.layer(), "toggle", "Repeat on Mon", "true"));
+
+        String chooseSnooze = dayOnly.replace("Repeat on Mon", "Snooze");
+        assertNotNull(ThinNotesObservation.offer(workflows, chooseSnooze));
+        assertNull(ThinNotesObservation.offer(workflows, chooseSnooze.replace("workflows-clock-alarms", "workflows-add")));
+        assertNull(ThinNotesObservation.offer(workflows, chooseSnooze.replace("\"toggle\"", "\"button\"")));
+        String snooze = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-clock-alarms","revision":14,"controls":[
+            {"role":"toggle","label":"Set alarm","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+            {"role":"field","label":"Snooze minutes","id":"bdeca617-7afb-4242-905f-ca38754fbceb"}]}
+            """;
+        var snoozeOffer = ThinNotesObservation.offer(workflows, snooze);
+        assertNotNull(snoozeOffer);
+        assertEquals(List.of("Set alarm", "Snooze minutes"), snoozeOffer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, snooze));
+        assertNull(ThinNotesObservation.offer(workflows, snooze.replace("Snooze minutes", "Alarm time")));
+        assertNull(ThinNotesObservation.offer(workflows, snooze.replace("Set alarm", "Snooze")));
+        assertNull(ThinNotesObservation.offer(workflows, snooze.replace("\"label\":\"Snooze minutes\"", "\"label\":\"Snooze minutes\",\"value\":\"17\"")));
+        for (String minutes : List.of("1", "17", "60")) {
+            assertTrue(ThinNotesObservation.acceptsInput(workflows, snoozeOffer.layer(), "field", "Snooze minutes", minutes));
+        }
+        for (String minutes : List.of("0", "61", "2.5", "1e1", "")) {
+            assertFalse(ThinNotesObservation.acceptsInput(workflows, snoozeOffer.layer(), "field", "Snooze minutes", minutes));
+        }
     }
 
     @Test public void admitsOnlyTheSignedWorkflowStepSourceField() {

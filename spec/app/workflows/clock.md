@@ -135,6 +135,12 @@ pure def setLabel(c: Clock, chars: int): Clock = { ...c, label: chars, review: v
 
 ### A snooze asks for 1 to 60 minutes
 
+In standalone Workflows, Ask Alpha can switch between the visible Set
+alarm and Snooze drafts after Clock history loads. It can fill Snooze
+minutes with a whole number from 1 to 60 and confirm that the same unsent
+draft displays it. Switching keeps the alarm time, label and repeat days.
+The minutes value stays private when Alpha describes the view.
+
 ```quint
 pure def canSetSnooze(c: Clock, minutes: int): bool =
   editable(c) and c.kind == Snooze and 1 <= minutes and minutes <= maxSnooze
