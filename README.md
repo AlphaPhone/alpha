@@ -212,6 +212,12 @@ All five actions returned **Done.** The mounted picker and draft field
 showed both exact values before closing. Closing returned to the same Add
 page without a Clock handoff.
 
+With signed Core from `1f89fed317` and Workflows from `be57378605` on
+Android 35, Ask Alpha opened the same Clock alarms draft and pressed
+**Repeat on Mon**, **Repeat on Tue**, then **Repeat on Mon** again. Each
+press returned **Done.** The mounted controls showed Tuesday alone selected.
+**Close Clock** confirmed the return to the same Add page without a handoff.
+
 On Android 13 and later, standalone activities publish their current
 controls through the elected Assistant's Direct Actions session. The apps
 verify each other's signer and bind each offer to the foreground activity,
