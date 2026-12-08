@@ -299,8 +299,8 @@ class MessagesLogicTest {
         val reentering = async(start = CoroutineStart.UNDISPATCHED) {
             perform(requireNotNull(offer()).id("Start chat"), ScreenInput.Press)
         }
-        val reopened = MountedNewChat(currentDraft().visit, MountedMessageControl { true })
-        drawChat(reopened)
+        val reopenedChat = MountedNewChat(currentDraft().visit, MountedMessageControl { true })
+        drawChat(reopenedChat)
         assertTrue(reentering.await())
         val reopenedDialog = requireNotNull(offer())
         assertFalse(perform(beforeClose.id("Message (optional)"), ScreenInput.Fill("Wrong visit")))
@@ -308,7 +308,7 @@ class MessagesLogicTest {
             perform(reopenedDialog.id("Cancel"), ScreenInput.Press)
         }
         assertFalse(recancelling.isCompleted)
-        mounts.retireNewChat(reopened)
+        mounts.retireNewChat(reopenedChat)
         assertTrue(recancelling.await())
         assertEquals(originalThreads, store.uiState.value.threads)
         assertTrue(provider.markedReadThreads.isEmpty())
