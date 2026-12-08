@@ -12,6 +12,35 @@ internal const val CANCEL_DRAFT_LABEL = "Cancel"
 internal fun ContactsStore.contactsScreenSurface(state: ContactsUiState): ScreenSurface? {
     if (state.pendingDeleteContactId != null) return null
 
+    state.pendingDisambiguation?.let { disambig ->
+        val nameCounts = disambig.choices.groupingBy { it.contact.displayName }.eachCount()
+        val controls = buildList {
+            for (choice in disambig.choices) {
+                val label = if ((nameCounts[choice.contact.displayName] ?: 0) > 1 && choice.phone != null) {
+                    "${choice.contact.displayName} (${choice.phone.number})"
+                } else {
+                    choice.contact.displayName
+                }
+                add(
+                    ScreenControl.Button(label) {
+                        selectDisambiguatedContact(choice.contact.id)
+                    },
+                )
+            }
+            add(
+                ScreenControl.Button(CANCEL_DRAFT_LABEL) {
+                    dismissDisambiguation()
+                    uiState.value.pendingDisambiguation == null
+                },
+            )
+        }
+        return ScreenSurface(
+            view = "contacts",
+            layer = "contacts-disambiguation",
+            controls = controls,
+        )
+    }
+
     state.draft?.let { draft ->
         return ScreenSurface(
             view = "contacts",

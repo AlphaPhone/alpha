@@ -58,8 +58,15 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
                     }
                 }
 
-                BackHandler(enabled = uiState.draft != null || uiState.selectedContactId != null) {
+                BackHandler(
+                    enabled = uiState.pendingDeleteContactId != null ||
+                        uiState.pendingDisambiguation != null ||
+                        uiState.draft != null ||
+                        uiState.selectedContactId != null,
+                ) {
                     when {
+                        uiState.pendingDeleteContactId != null -> store.cancelDeleteContact()
+                        uiState.pendingDisambiguation != null -> store.dismissDisambiguation()
                         uiState.draft != null -> store.closeDraft()
                         uiState.selectedContactId != null -> store.closeDetail()
                     }
@@ -89,6 +96,8 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
                     onRequestDelete = { store.requestDeleteContact(it) },
                     onCancelDelete = store::cancelDeleteContact,
                     onConfirmDelete = { store.confirmDeleteContact(it) },
+                    onSelectDisambiguation = { store.selectDisambiguatedContact(it) },
+                    onDismissDisambiguation = store::dismissDisambiguation,
                     onCallNumber = { number -> ContactsActionLauncher.dialNumber(this, number) },
                     onMessageNumber = { number -> ContactsActionLauncher.messageNumber(this, number) },
                     onEmailAddress = { email -> ContactsActionLauncher.sendEmail(this, email) },
