@@ -1447,7 +1447,7 @@ describe("Files on a phone", () => {
       const first = await onFiles(world);
       await until(first.alpha, first.runtime, Browser, (state) => state.open && state.storage.status === "Loaded");
 
-      await drawn(() => first.alpha.runtime.runPromise(startScan()));
+      await drawn(() => first.runtime.runPromise(startScan()));
       await until(first.alpha, first.runtime, Scan, (state) => state.open && state.keeping.loading.status === "Loaded");
       const png = new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
       await drawn(() => first.runtime.runPromise(Effect.gen(function* () {

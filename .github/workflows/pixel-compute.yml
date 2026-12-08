@@ -147,13 +147,13 @@ jobs:
   sign:
     needs: [host, build, finish-build]
     if: >-
-      ${{ !cancelled() && !inputs.native_ui && needs.build.result == 'success' &&
+      ${{ !cancelled() && needs.build.result == 'success' &&
       (needs.build.outputs.ready == 'true' || needs.finish-build.result == 'success') }}
     permissions:
       actions: read
       contents: read
       id-token: write
-    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@68576b550c3179d8467df8ebcfaa4ad07c29a647
+    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@4ee78a882581e10a81ffcb3a5c8dc6f0ad724f00
     secrets: inherit
     with:
       source: ${{ inputs.source }}
@@ -163,10 +163,11 @@ jobs:
       host_image_id: ${{ needs.host.outputs.image_id }}
       os_ci_run: ${{ inputs.os_ci_run }}
       os_ci_attempt: ${{ inputs.os_ci_attempt }}
+      native_ui: ${{ inputs.native_ui }}
 
   release-downloads:
     needs: sign
-    if: ${{ !cancelled() && !inputs.native_ui && needs.sign.result == 'success' && inputs.purpose != 'qualification' }}
+    if: ${{ !cancelled() && needs.sign.result == 'success' && inputs.purpose != 'qualification' }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write

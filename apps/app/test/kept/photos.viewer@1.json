@@ -1,9 +1,9 @@
 {
   "key": "alpha/app/photos/viewer@1",
   "spec": "spec/app/photos/viewer.md",
-  "shape": "7e144c86ddbc9a90",
+  "shape": "e519b745b47a6d7e",
   "sealed": {
-    "shape": "7e144c86ddbc9a90",
+    "shape": "e519b745b47a6d7e",
     "state": "74ebfdcdc50f39b6"
   },
   "state": {

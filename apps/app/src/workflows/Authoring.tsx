@@ -17,7 +17,7 @@ import { bindScreenFill, reportScreenPress, seeScreen } from "../assistant/scree
 import { thinScreenConfirmation, thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, generatedDraftReview, keepMyDraft, textWorkflowSaveReview, removeDraftStep, renameDraft, saveReviewedWorkflow, takeSavedDraft } from "./authoring.vibe";
-import { weekdayNames } from "./when.ts";
+import { weekdayNames, workflowTimeEdit } from "./when.ts";
 
 interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | GenerateMachine | RunsMachine | DraftWords>, "runtime"> {
   readonly owner: number;
@@ -40,11 +40,6 @@ const inputChoicesLayer = "workflows-step-input-options";
 const operationChoicesLayer = "workflows-step-operation-options";
 const saveReviewLayer = "workflows-save-review";
 const defaultOperations = new Set<DraftOperation>(["supplied_text", "compose_draft"]);
-
-function scheduleTime(value: string): Extract<Event, { type: "setTime" }> | undefined {
-  const parts = /^(\d{2}):(\d{2})$/u.exec(value);
-  return parts ? { type: "setTime", hour: Number(parts[1]), minute: Number(parts[2]) } : undefined;
-}
 
 const draftScope = (state: Builder) => [state.owner, state.workflow, state.version, state.offer.ticket].join("/");
 const draftStamp = (state: Builder) => `${draftScope(state)}/${state.draft.base}/${state.draft.edits}`;
@@ -467,7 +462,7 @@ function useAuthoringScreenBindings({
   const bindTime = (input: HTMLInputElement | null) => {
     if (input === null || !thinSchedule) return;
     return bindScreenFill(input, (value) => {
-      const edit = scheduleTime(value);
+      const edit = workflowTimeEdit(value);
       const before = readBuilder();
       const form = builderRef.current;
       if (!edit || !form?.contains(input) || draftStamp(before) !== draftRevision
@@ -674,7 +669,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
           <Input ref={thinSchedule ? bindTime : undefined} type="time" value={clock} disabled={!canEditTime}
             aria-label={thinSchedule ? "Time" : undefined} data-alpha-thin-control={thinSchedule ? "" : undefined}
             data-screen-value-withheld={thinSchedule ? "" : undefined} onChange={(event) => {
-            const edit = scheduleTime(event.currentTarget.value);
+            const edit = workflowTimeEdit(event.currentTarget.value);
             if (edit) tell(edit);
           }} />
         </label>}

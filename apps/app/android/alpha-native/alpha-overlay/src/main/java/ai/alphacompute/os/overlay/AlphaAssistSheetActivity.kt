@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.assist.AssistContent
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -22,16 +23,22 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
+import ai.alphacompute.os.overlay.model.AssistSheetReducer.Submission
+import ai.alphacompute.os.overlay.model.AssistSheetReducer.SubmissionOrigin
 import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
+import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.model.SeeScreenPreferenceSync
 import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
@@ -53,6 +60,8 @@ import kotlinx.coroutines.withContext
 class AlphaAssistSheetActivity : ComponentActivity() {
 
     private var sheetState by mutableStateOf(AssistSheetState.defaultState())
+    private val ownerComposer = OwnerComposerVisit()
+    private var topResumed = false
     private lateinit var receiptStore: OverlayReceiptStore
     private lateinit var agentClient: AlphaOverlayAgentClient
     private lateinit var voiceController: OverlayVoiceController
@@ -122,7 +131,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
 
@@ -140,6 +149,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 sheetState = updated
             },
             onPartialTranscript = { partial ->
+                ownerComposer.retire()
                 sheetState = AssistSheetReducer.setVoicePhase(
                     AssistSheetReducer.updateComposer(sheetState, partial),
                     sheetState.voicePhase,
@@ -164,14 +174,15 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
         setContent {
             AlphaOverlayTheme {
+                val usesLightSurface = LocalAlphaDarkTheme.current == false
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView)
+                        .isAppearanceLightNavigationBars = usesLightSurface
+                }
                 AssistSheetScreen(
                     state = sheetState,
-                    onComposerChanged = { text ->
-                        sheetState = AssistSheetReducer.updateComposer(sheetState, text)
-                    },
-                    onSubmitPrompt = {
-                        submitAndPersist(sheetState.composerText)
-                    },
+                    onComposerChanged = { text -> sheetState = ownerComposer.edit(sheetState, text) },
+                    onSubmitPrompt = ::submitOwnerComposer,
                     onToggleVoice = {
                         handleVoiceToggle()
                     },
@@ -279,7 +290,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     val queued = pendingInitialPrompt
                     if (queued != null) {
                         pendingInitialPrompt = null
-                        submitAndPersist(queued)
+                        submitAndPersist(queued, SubmissionOrigin.Launch)
                     }
                 }
             }
@@ -288,7 +299,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             val queued = pendingInitialPrompt
             if (queued != null) {
                 pendingInitialPrompt = null
-                submitAndPersist(queued)
+                submitAndPersist(queued, SubmissionOrigin.Launch)
             }
         }
     }
@@ -302,6 +313,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        topResumed = false
+        ownerComposer.retire()
         SeeScreenPreferenceSync.unregisterObserver(this, seeScreenObserver)
         seeScreenObserver = null
         connectionObserverJob?.cancel()
@@ -340,6 +353,13 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         activeChatJob = null
     }
 
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        topResumed = isTopResumedActivity
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(isTopResumedActivity)
+        if (!topResumed) ownerComposer.retire()
+    }
+
     private fun handoffVoiceToPersistentOverlay() {
         runCatching {
             startForegroundService(buildVoiceHandoffIntent("alpha-overlay"))
@@ -369,10 +389,10 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     override fun onProvideAssistContent(outContent: AssistContent) {
         super.onProvideAssistContent(outContent)
-        val activePkg = sheetState.effectiveActiveContext?.packageName.orEmpty()
-        if (activePkg.isNotBlank()) {
-            outContent.webUri = Uri.parse("android-app://$activePkg")
-        }
+        outContent.intent = Intent()
+        outContent.clipData = null
+        outContent.webUri = null
+        outContent.structuredData = null
     }
 
     private fun launchPhotoLibraryPicker() {
@@ -610,6 +630,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     private fun handleVoiceToggle() {
+        ownerComposer.retire()
         stopReadAloud()
         if (sheetState.isVoiceListening) {
             voiceController.stop()
@@ -622,14 +643,38 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
     }
 
-    private fun submitAndPersist(prompt: String) {
+    private fun submitOwnerComposer() {
+        when (val submission = ownerComposer.submit(sheetState, ::isLocalComposerForeground)) {
+            OwnerComposerVisit.Submission.Send -> submitAndPersist(sheetState.composerText)
+            is OwnerComposerVisit.Submission.KeepDraft -> sheetState = submission.state
+        }
+    }
+
+    private fun isLocalComposerForeground(): Boolean {
+        if (!topResumed || !hasWindowFocus() || isFinishing || isDestroyed ||
+            pendingInitialPrompt != null || attachmentDecodeJobs.any { it.isActive }
+        ) return false
+        val keyguard = getSystemService(KeyguardManager::class.java) ?: return false
+        return !keyguard.isDeviceLocked && !keyguard.isKeyguardLocked
+    }
+
+    private fun submitAndPersist(prompt: String, origin: SubmissionOrigin = SubmissionOrigin.Owner) {
+        ownerComposer.retire()
         stopReadAloud()
-        val images = sheetState.attachedScreenshots.map { it.toWireImage() }
-        val attachments = sheetState.sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val activeContext = sheetState.effectiveActiveContext
-        val pendingQuote = sheetState.replyQuoteText
-        val wasEditing = sheetState.editingTurnId != null
-        val started = AssistSheetReducer.beginSubmission(sheetState, prompt) ?: return
+        val before = sheetState
+        val started = when (val submission = AssistSheetReducer.beginSubmission(before, prompt, origin)) {
+            null -> return
+            is Submission.Local -> {
+                sheetState = submission.state
+                return
+            }
+            is Submission.Broker -> submission
+        }
+        val images = before.attachedScreenshots.map { it.toWireImage() }
+        val attachments = before.sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val activeContext = before.effectiveActiveContext
+        val pendingQuote = before.replyQuoteText
+        val wasEditing = before.editingTurnId != null
         val (pendingState, turnId) = started
         val pendingTurn = pendingState.turns.lastOrNull { it.id == turnId }
         val basePrompt = pendingTurn?.userPrompt ?: prompt.trim()
@@ -679,7 +724,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     AssistSheetReducer.failSubmission(sheetState, turnId, outcome.message)
             }
             sheetState = settled
-            val persistable = settled.turns.filter { !it.isPending && !it.isError }
+            val persistable = settled.turns.filter { !it.isPending && !it.isError && !it.isLocal }
             if (persistable.isNotEmpty()) {
                 receiptStore.saveTurns(persistable)
             } else if (wasEditing) {
@@ -690,6 +735,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun applyIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        ownerComposer.retire()
 
         val streamUris = extractStreamUris(intent)
         val sourcePackage = intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
@@ -704,6 +750,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             sourcePackage = sourcePackage,
         )
         if (screenshotIntent != null && (screenshotIntent.isScreenshotAction || screenshotIntent.imageUris.isNotEmpty())) {
+            pendingInitialPrompt = null
             if (!screenshotIntent.blockedSelfCapture && screenshotIntent.imageUris.isNotEmpty()) {
                 if (screenshotIntent.draftText.isNotEmpty()) {
                     sheetState = AssistSheetReducer.updateComposer(sheetState, screenshotIntent.draftText)
@@ -736,6 +783,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             streamUris = streamUris,
         )
         if (sharedPayload != null) {
+            pendingInitialPrompt = null
             sheetState = AssistSheetReducer.applySharedPayload(sheetState, sharedPayload)
             return
         }
@@ -746,13 +794,11 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             ?: referrer?.takeIf { it.scheme == "android-app" }?.host
         val resolvedLabel = explicitPackage?.let { agentClient.resolveInstalledAppLabel(it) }
 
-        AlphaOverlayBrokerProtocol.extractAssistContext(
+        val incomingContext = AlphaOverlayBrokerProtocol.extractAssistContext(
             webUri = webUri,
             packageName = explicitPackage,
             appLabel = resolvedLabel,
-        )?.let { extracted ->
-            sheetState = AssistSheetReducer.withForegroundContext(sheetState, extracted)
-        }
+        )
 
         val launchRequest = parseLaunchRequest(
             promptExtra = intent.getStringExtra(EXTRA_INITIAL_PROMPT),
@@ -762,9 +808,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             legacyStartVoiceExtra = intent.getBooleanExtra(EXTRA_LEGACY_START_VOICE, false),
         )
         val initialQuery = launchRequest.initialPrompt
+        val newLaunch = isNewAssistLaunch(intent.action) || initialQuery != null || launchRequest.startVoice
+        if (newLaunch || incomingContext != null) pendingInitialPrompt = null
+        sheetState = AssistSheetReducer.incomingContext(sheetState, incomingContext, newLaunch)
         if (!initialQuery.isNullOrEmpty()) {
-            if (agentClient.connected.value) {
-                submitAndPersist(initialQuery)
+            if (agentClient.connected.value || AssistSheetReducer.answersScreenReadLocally(sheetState, initialQuery, SubmissionOrigin.Launch)) {
+                submitAndPersist(initialQuery, SubmissionOrigin.Launch)
             } else {
                 pendingInitialPrompt = initialQuery
             }
@@ -894,6 +943,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 .putExtra(EXTRA_HANDOFF_SOURCE, source)
 
         const val ACTION_TEXT_ASK: String = "ai.alphacompute.alphaphone.TEXT_ASK"
+        private const val ACTION_OPEN_ASK_ALPHA: String = "ai.alphacompute.os.overlay.ASK_ALPHA"
+
+        internal fun isNewAssistLaunch(action: String?): Boolean =
+            action == null || action == Intent.ACTION_MAIN || action == Intent.ACTION_ASSIST ||
+                action == ACTION_TEXT_ASK || action == ACTION_OPEN_ASK_ALPHA
+
         const val EXTRA_INITIAL_PROMPT: String = "prompt"
         const val EXTRA_LEGACY_PROMPT: String = "alpha.prompt"
         const val EXTRA_LEGACY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"

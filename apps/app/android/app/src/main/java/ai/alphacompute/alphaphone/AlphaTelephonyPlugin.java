@@ -36,6 +36,27 @@ import org.json.JSONObject;
 public final class AlphaTelephonyPlugin extends TelephonyPlugin {
  private static final Pattern LEGACY_DRAFT_REQUEST_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
 
+ private boolean loaded;
+
+ @Override public void load() {
+  if (loaded || !AlphaImageCapability.verified(getContext())) return;
+  super.load();
+  loaded = true;
+ }
+
+ void refreshImageAdmission(boolean admitted) {
+  if (admitted) {
+   load();
+   if (loaded && getActivity().getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) handleOnResume();
+  } else if (loaded) {
+   super.handleOnPause();
+  }
+ }
+
+ @Override protected void handleOnDestroy() {
+  if (loaded) super.handleOnDestroy();
+ }
+
  @Override protected SmsTelephonyConfiguration configuration() { return AlphaTelephony.CONFIGURATION; }
 
  @Override protected void checkSmsDispatch() {
@@ -208,6 +229,7 @@ public final class AlphaTelephonyPlugin extends TelephonyPlugin {
  }
 
  @Override protected void handleOnResume() {
+  if (!loaded || !AlphaImageCapability.verified(getContext())) return;
   super.handleOnResume();
   if (admitted() && unlockedForeground() && SmsNoticeOpenRequest.current() != null) {
    // The signal carries no thread data. The renderer reads it after the foreground check.

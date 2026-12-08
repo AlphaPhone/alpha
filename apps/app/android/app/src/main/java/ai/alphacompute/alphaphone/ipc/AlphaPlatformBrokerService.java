@@ -6,8 +6,12 @@ import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaActionCallback;
+import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
@@ -261,6 +265,15 @@ public final class AlphaPlatformBrokerService extends Service {
             );
         }
 
+        @Override public boolean openCameraCapture(String claim, String kind, IAlphaCameraCaptureSource source) {
+            if (destroyed || !AlphaCameraCaptureHandoff.signedOnlyPackage(
+                AlphaPlatformBrokerService.this, Binder.getCallingUid(), AlphaCameraCaptureHandoff.CAMERA_PACKAGE)) return false;
+            return AlphaCorePluginDispatch.launchCameraCapture(AlphaPlatformBrokerService.this, claim, kind, source,
+                new IAlphaActionCallback.Stub() {
+                    @Override public void onResult(String id, boolean switched, String result, String error) {}
+                });
+        }
+
         @Override public boolean openAlphaOverlay(String entrySource, String initialQuery, boolean startVoice) {
             requireAuthorizedPackage();
             return AlphaCorePluginDispatch.openAlphaOverlay(
@@ -269,6 +282,13 @@ public final class AlphaPlatformBrokerService extends Service {
                 initialQuery,
                 startVoice
             );
+        }
+
+        @Override public boolean openAlphaQuickSettingsAssist() {
+            if (!AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(requireAuthorizedPackage())) {
+                throw new SecurityException("Only the OS overlay can open Quick Settings assist");
+            }
+            return !destroyed && AlphaVoiceInteractionService.requestQuickSettingsAssist(AlphaPlatformBrokerService.this);
         }
     };
 

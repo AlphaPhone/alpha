@@ -41,8 +41,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +53,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 
 private const val CONTROL_TIER = "tier_group"
@@ -86,7 +89,6 @@ internal fun PhoneUseScreen(
     current: () -> Boolean,
 ) {
     val currentState by rememberUpdatedState(state)
-    val previewAnchor = remember { BringIntoViewRequester() }
     val openPreview: suspend (ProfilePreview) -> Boolean? = { preset ->
         val expected = onPreviewProfile(preset.id, true)
         if (expected == null) false else {
@@ -227,13 +229,27 @@ internal fun PhoneUseScreen(
                 val preview = state.previewingProfile
                 if (preview != null) {
                     item {
+                        val previewAnchor = remember(preview.visit) { BringIntoViewRequester() }
+                        val headingAnchor = remember(preview.visit) { BringIntoViewRequester() }
+                        var previewHeight by remember(preview.visit) { mutableIntStateOf(0) }
                         DisposableEffect(preview.visit) {
                             onDispose { if (previewVisit.heading == preview.visit) previewVisit.heading = null }
                         }
-                        LaunchedEffect(preview.visit) { previewAnchor.bringIntoView() }
+                        LaunchedEffect(preview.visit) {
+                            snapshotFlow {
+                                val viewportHeight = choices.listState.layoutInfo.viewportSize.height
+                                when {
+                                    previewHeight == 0 || viewportHeight == 0 -> null
+                                    previewHeight <= viewportHeight -> previewAnchor
+                                    else -> headingAnchor
+                                }
+                            }.filterNotNull().first().bringIntoView()
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .bringIntoViewRequester(previewAnchor)
+                                .onGloballyPositioned { previewHeight = it.size.height }
                                 .padding(horizontal = 20.dp, vertical = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -245,7 +261,7 @@ internal fun PhoneUseScreen(
                                 Text(
                                     text = "Preview: ${preview.displayName}",
                                     style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.bringIntoViewRequester(previewAnchor).onGloballyPositioned { heading ->
+                                    modifier = Modifier.bringIntoViewRequester(headingAnchor).onGloballyPositioned { heading ->
                                         val bounds = heading.boundsInWindow()
                                         if (currentState.previewingProfile?.visit == preview.visit) {
                                             previewVisit.heading = preview.visit.takeIf {

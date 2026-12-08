@@ -47,6 +47,9 @@ include(
     ":alpha-apps:wallet",
 )
 
+include(":alpha-ipc")
+project(":alpha-ipc").projectDir = file("../alpha-ipc")
+
 // Phase 1 pure Android OS bridges & Settings APK (auto-included once Control v2 + Phase 1
 // bridges from Slices 2-3 are present beside alpha-native/, keeping Slice 1 standalone on develop).
 val hasPhase1Bridges =
@@ -58,9 +61,6 @@ val hasPhase1Bridges =
 if (hasPhase1Bridges) {
     include(":native-ipc")
     include(":alpha-os-settings")
-
-    include(":alpha-ipc")
-    project(":alpha-ipc").projectDir = file("../alpha-ipc")
 
     include(":alpha-control")
     project(":alpha-control").projectDir = file("../alpha-control")

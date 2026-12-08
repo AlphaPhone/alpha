@@ -4,6 +4,7 @@ import type { View } from "../../gen/app__shell.ts"
 import { Schemas as ShellSchemas } from "../../gen/app__shell.effect.vibe"
 import { parseView } from "../surface.ts"
 import { registered } from "./device.vibe"
+import type { CameraCaptureDescriptor } from "./camera.vibe"
 
 /** Bounded foreground context snapshot published by a standalone Alpha app to `AlphaCore`. */
 export interface ForegroundContextSnapshot {
@@ -19,6 +20,7 @@ export const DEFAULT_CONTEXT_LEASE_MS = 120_000
 
 module bridge {
   import { plugin as capacitorPlugin } from "./capacitor.ts"
+  import type { CameraCaptureDescriptor } from "./camera.vibe"
 
   /** Maximum byte budget enforced before publishing foreground context across Binder. */
   export const MAX_CONTEXT_SNAPSHOT_BYTES = 32_768
@@ -141,6 +143,7 @@ module bridge {
       readonly extras?: Record<string, unknown>
       readonly extrasJson?: string
     }): Promise<{ readonly launched?: boolean }>
+    openCameraCapture?(options: CameraCaptureDescriptor): Promise<{ readonly launched?: boolean }>
     showFront?(options: { readonly view?: string }): Promise<void>
     frontDrawn?(options: { readonly ticket: number }): Promise<void>
     currentFront?(): Promise<unknown>
@@ -473,6 +476,10 @@ const NativeScreen = Schema.Struct({
 })
 const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }))
 const NativeScreenActionReply = Schema.decodeUnknownOption(Schema.Struct({ applied: Schema.Boolean }))
+const nativeScreenLayers = new Map<string, ReadonlySet<string>>([
+  ["launcher", new Set(["launcher-home-menu", "launcher-apps"])],
+  ["phone-use-hud", new Set(["phone-use-hud-collapsed", "phone-use-hud-phone", "phone-use-hud-digest"])],
+])
 
 export type NativeScreenOffer = typeof NativeScreen.Type
 
@@ -483,8 +490,9 @@ export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
   const offered = NativeScreenReply(response)
   if (Option.isNone(offered)) return undefined
   const screen = offered.value.screen
-  return screen.revision > 0 && parseView(screen.view)?.toLowerCase() === screen.view
-    && screen.layer.startsWith(`${screen.view}-`) && screen.controls.length > 0
+  const nativeScreen = nativeScreenLayers.get(screen.view)?.has(screen.layer) === true
+  const appScreen = parseView(screen.view)?.toLowerCase() === screen.view && screen.layer.startsWith(`${screen.view}-`)
+  return screen.revision > 0 && (nativeScreen || appScreen) && screen.controls.length > 0
     && [...screen.actionable ?? [], ...screen.reviewable ?? [], ...screen.requiresOwnerReview ?? []]
       .every((index) => index >= 0 && index < screen.controls.length)
     ? screen : undefined
@@ -619,6 +627,15 @@ export effect function launchSiblingApp(target: string, uri?: string, extrasJson
     ...(extras === undefined ? {} : { extras }),
     ...(extrasJson === undefined || extrasJson.length === 0 ? {} : { extrasJson }),
   })) catch () => undefined
+  return reply?.launched === true
+}
+
+/** Opens the same exact saved capture from the owner's standalone Camera thumbnail. */
+export effect function openCameraCapture(capture: CameraCaptureDescriptor): boolean!! {
+  if (!registered(deviceName)) return false
+  const open = deviceBridgePlugin().openCameraCapture
+  if (typeof open !== "function") return false
+  const reply = tryPromise(() => open(capture)) catch () => undefined
   return reply?.launched === true
 }
 

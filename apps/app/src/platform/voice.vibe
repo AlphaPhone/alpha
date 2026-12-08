@@ -244,7 +244,7 @@ export service VoiceBridge {
   /** Shut the microphone; `keep` keeps the words the relay still holds for the turn, and otherwise they are dropped. */
   closeMic(session: number, keep: boolean): void!VoiceBridgeFailed
   awaitSpeechOutputWarmup(session: number): void!!
-  playSentence(session: number, turn: number, text: string, append: boolean): ((() => void!!) | undefined)!VoiceBridgeFailed
+  playSentence(session: number, turn: number, text: string, append: boolean, screenCurrent?: boolean!!): ((() => void!!) | undefined)!VoiceBridgeFailed
   /** Speak a turn's acknowledgment in place of anything playing, running `started` at its first audible playback (never at synthesis); settles once it has played, failed or was hushed. */
   playCue(session: number, turn: number, text: string, started: () => void): void!VoiceBridgeFailed
   setSpeakerMuted(session: number, muted: boolean): boolean!!
@@ -1276,8 +1276,8 @@ effect function phonePlayback(
     return requestId
   }
 
-  effect function playSentence(session: number, turn: number, text: string, append: boolean): ((() => void!!) | undefined)!VoiceBridgeFailed {
-    if (readActiveSession() !== session) return undefined
+  effect function playSentence(session: number, turn: number, text: string, append: boolean, screenCurrent?: boolean!!): ((() => void!!) | undefined)!VoiceBridgeFailed {
+    if (readActiveSession() !== session || (screenCurrent !== undefined && !(try screenCurrent))) return undefined
     activePlaybackSession = session
     speech.track(turn)
     if (try speakCloud(session, text, () => undefined)) return undefined
@@ -1294,7 +1294,7 @@ effect function phonePlayback(
     }
     const prepared = onInterrupt(
       tryPromise({
-        try: () => localPlugin().synthesizeLocal({ requestId, text, append, replace: !append }),
+        try: () => localPlugin().synthesizeLocal({ requestId, text, append: append && screenCurrent === undefined, replace: !append }),
         catch: (cause) => new VoiceBridgeFailed({ method: "synthesizeLocal", cause }),
       }),
       () => sync(settleRef),
@@ -1303,6 +1303,11 @@ effect function phonePlayback(
       throw failure
     }
     const playbackId = prepared.playbackId
+    if (screenCurrent !== undefined && !(try screenCurrent)) {
+      try ignore(stopPlaybackOf([requestId]))
+      settleRef()
+      return undefined
+    }
     if (readActiveSession() !== session || latestLocalRequest !== requestId || playbackId === undefined || playbackId === "") {
       settleRef()
       return undefined
@@ -1886,7 +1891,10 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     openMic,
     closeMic,
     awaitSpeechOutputWarmup: () => Effect.void,
-    playSentence: (session, turn, text) => Effect.as(speak(session, turn, text, () => undefined), undefined),
+    playSentence: effect (session, turn, text, _append, screenCurrent) => {
+      if (screenCurrent === undefined || (try screenCurrent)) try speak(session, turn, text, () => undefined)
+      return undefined
+    },
     playCue: (session, turn, text, started) => speech.withCue((stop) => Effect.raceFirst(speak(session, turn, text, started), Deferred.await(stop))),
     setSpeakerMuted,
     hush,

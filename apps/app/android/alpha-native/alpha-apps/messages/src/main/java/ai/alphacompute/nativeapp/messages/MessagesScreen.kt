@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import android.content.ClipData
@@ -68,7 +69,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,6 +97,7 @@ internal fun MessagesScreen(
     uiState: MessagesUiState,
     mounts: MessagesScreenMounts,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
     onCloseThread: () -> Unit,
     onComposerChange: (String) -> Unit,
@@ -109,6 +115,7 @@ internal fun MessagesScreen(
         ConversationListScreen(
             uiState = uiState,
             onSearchChange = onSearchChange,
+            onSearchPillPlaced = onSearchPillPlaced,
             onOpenThread = onOpenThread,
             onDismissDigest = onDismissDigest,
             onNewChatClick = { onNewChatDialogChange(true) },
@@ -134,6 +141,7 @@ internal fun MessagesScreen(
     uiState.newChatDraft?.let { draft ->
         NewChatDialog(
             draft = draft,
+            mounts = mounts,
             onDraftChange = onNewChatDraftChange,
             onDismiss = { onNewChatDialogChange(false) },
             onCreate = onStartChat,
@@ -145,6 +153,7 @@ internal fun MessagesScreen(
 private fun ConversationListScreen(
     uiState: MessagesUiState,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
     onDismissDigest: () -> Unit,
     onNewChatClick: () -> Unit,
@@ -171,6 +180,7 @@ private fun ConversationListScreen(
                     query = uiState.searchQuery,
                     onQueryChange = onSearchChange,
                     placeholder = MESSAGES_SEARCH_LABEL,
+                    onPlaced = onSearchPillPlaced,
                 )
             }
         },
@@ -865,10 +875,15 @@ private fun MessageComposerBar(
 @Composable
 private fun NewChatDialog(
     draft: NewChatDraft,
+    mounts: MessagesScreenMounts,
     onDraftChange: (NewChatField, String) -> Unit,
     onDismiss: () -> Unit,
     onCreate: (name: String, phone: String, initialMessage: String) -> Unit,
 ) {
+    var messageVisible by remember(draft.visit) { mutableStateOf(false) }
+    DisposableEffect(draft.visit) {
+        onDispose { mounts.newChat(draft, false) }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New conversation") },
@@ -889,9 +904,14 @@ private fun NewChatDialog(
                 OutlinedTextField(
                     value = draft.message,
                     onValueChange = { onDraftChange(NewChatField.MESSAGE, it) },
-                    label = { Text("Message (optional)") },
+                    label = { Text(MESSAGES_OPTIONAL_MESSAGE_LABEL) },
+                    modifier = Modifier.onGloballyPositioned {
+                        messageVisible = it.fullyVisible()
+                        if (!messageVisible) mounts.newChat(draft, false)
+                    },
                     maxLines = 3,
                 )
+                SideEffect { mounts.newChat(draft, messageVisible) }
             }
         },
         confirmButton = {

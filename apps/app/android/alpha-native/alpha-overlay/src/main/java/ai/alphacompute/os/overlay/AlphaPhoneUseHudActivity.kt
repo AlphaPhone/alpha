@@ -2,8 +2,9 @@ package ai.alphacompute.os.overlay
 
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.view.Display
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -11,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.HudSheetTab
@@ -30,9 +32,10 @@ import kotlinx.coroutines.launch
  * Binder IPC (`/api/alpha/control/{state,lease,stop}` and read-only `/api/notifications`),
  * presenting honest idle/disconnected states when no resident broker or active lease is present.
  */
-class AlphaPhoneUseHudActivity : ComponentActivity() {
+class AlphaPhoneUseHudActivity : ScreenActionActivity<HudScreenFrame>() {
 
     private var hudState by mutableStateOf(PhoneUseHudState.idleState())
+    private val navigation = HudScreenNavigation(::paneForActions, ::toggleSheetExpanded, ::selectTab, ::screenRendered)
     private lateinit var agentClient: AlphaOverlayAgentClient
     private var brokerPollJob: Job? = null
     private var connectionObserverJob: Job? = null
@@ -53,14 +56,11 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
                 PhoneUseHudScreen(
                     state = hudState,
                     onInstantStop = { dispatchControlStop() },
-                    onToggleSheetExpanded = {
-                        hudState = PhoneUseHudReducer.toggleSheetExpanded(hudState)
-                    },
-                    onSelectTab = { tab ->
-                        hudState = PhoneUseHudReducer.selectTab(hudState, tab)
-                    },
+                    onToggleSheetExpanded = ::toggleSheetExpanded,
+                    onSelectTab = ::selectTab,
+                    onHudRendered = navigation::rendered,
                     onOwnerTakeOver = {
-                        hudState = PhoneUseHudReducer.ownerTakeOver(hudState)
+                        updateHud(PhoneUseHudReducer.ownerTakeOver(hudState))
                     },
                     onReconcileAndResume = { dispatchControlResume() },
                     onDismiss = { finish() },
@@ -69,14 +69,47 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
         }
     }
 
+    override fun currentScreen() = navigation.current()
+
+    override fun describeScreen(state: HudScreenFrame) = navigation.describe(state)
+
+    private fun paneForActions(): HudPane? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            display?.displayId == Display.DEFAULT_DISPLAY && !isInMultiWindowMode &&
+            !isInPictureInPictureMode
+        ) hudState.navigationPane() else null
+
+    private fun updateHud(next: PhoneUseHudState) {
+        val nextPane = next.navigationPane()
+        val changesPane = hudState.navigationPane() != nextPane
+        hudState = next
+        if (changesPane) {
+            if (nextPane == null) navigation.hide()
+            else navigation.current()
+        }
+    }
+
+    private fun toggleSheetExpanded() {
+        updateHud(PhoneUseHudReducer.toggleSheetExpanded(hudState))
+    }
+
+    private fun selectTab(tab: HudSheetTab) {
+        updateHud(PhoneUseHudReducer.selectTab(hudState, tab))
+    }
+
     override fun onStart() {
         super.onStart()
         observeBrokerConnection()
         if (agentClient.bind()) {
             startBrokerPolling()
         } else {
-            hudState = PhoneUseHudReducer.setBrokerConnected(hudState, false)
+            updateHud(PhoneUseHudReducer.setBrokerConnected(hudState, false))
         }
+    }
+
+    override fun onPause() {
+        navigation.retire()
+        super.onPause()
     }
 
     override fun onStop() {
@@ -93,6 +126,7 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        navigation.retire()
         applyIntentExtras(intent)
     }
 
@@ -100,7 +134,7 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
         connectionObserverJob?.cancel()
         connectionObserverJob = lifecycleScope.launch {
             agentClient.connected.collect { connected ->
-                hudState = PhoneUseHudReducer.setBrokerConnected(hudState, connected)
+                updateHud(PhoneUseHudReducer.setBrokerConnected(hudState, connected))
                 if (connected) {
                     refreshFromBroker()
                 }
@@ -126,14 +160,14 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
             resolveAppLabel = agentClient::resolveInstalledAppLabel,
         ) { reduce ->
             if (agentClient.connected.value) {
-                hudState = reduce(hudState)
+                updateHud(reduce(hudState))
             }
         }
         PhoneUseHudReducer.refreshNotificationsDigest(
             transport = agentClient,
         ) { reduce ->
             if (agentClient.connected.value) {
-                hudState = reduce(hudState)
+                updateHud(reduce(hudState))
             }
         }
     }
@@ -146,7 +180,7 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
                 reason = AlphaOverlayBrokerProtocol.DEFAULT_STOP_REASON,
                 resolveAppLabel = agentClient::resolveInstalledAppLabel,
             ) { reduce ->
-                hudState = reduce(hudState)
+                updateHud(reduce(hudState))
             }
         }
     }
@@ -158,7 +192,7 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
                 transport = agentClient,
                 resolveAppLabel = agentClient::resolveInstalledAppLabel,
             ) { reduce ->
-                hudState = reduce(hudState)
+                updateHud(reduce(hudState))
             }
         }
     }
@@ -167,7 +201,7 @@ class AlphaPhoneUseHudActivity : ComponentActivity() {
         if (intent == null) return
         val tabExtra = intent.getStringExtra(EXTRA_TAB)?.lowercase(Locale.ROOT) ?: return
         val targetTab = if (tabExtra == "digest") HudSheetTab.NOTIFICATION_DIGEST else HudSheetTab.PHONE_USE
-        hudState = PhoneUseHudReducer.selectTab(hudState, targetTab)
+        selectTab(targetTab)
     }
 
     companion object {

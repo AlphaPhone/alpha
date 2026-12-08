@@ -15,8 +15,8 @@ export type AddToHomeSheetProps = {
   apps: readonly Omit<HomeTileItem, "badge">[];
   /** Puts an app back on Home; left out while a change is being saved, so the rows refuse. */
   onAdd?: (id: string, control: HTMLButtonElement) => void;
-  /** Closes the sheet: Back, Escape or a press outside. */
-  onClose: () => void;
+  /** Closes the sheet. A handled press of the close button returns true. */
+  onClose: (control?: HTMLButtonElement) => boolean | void;
 };
 
 /** The sheet, while Home is being edited, of Alpha's own apps that can be put back on Home. */
@@ -25,6 +25,13 @@ export function AddToHomeSheet({ open, visit, inFrame, apps, onAdd, onClose }: A
     <Sheet open={open} modal={!inFrame} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent
         title="Add to Home"
+        closeLabel="Close Add to Home"
+        closeButtonProps={visit === undefined ? undefined : {
+          "data-screen-press-receipt": "",
+          onClick: (event) => {
+            if (onClose(event.currentTarget) || !event.isTrusted) event.preventDefault();
+          },
+        }}
         data-home-add-visit={visit}
         data-alpha-own-gesture=""
         withAskAlpha={!inFrame && visit !== undefined}

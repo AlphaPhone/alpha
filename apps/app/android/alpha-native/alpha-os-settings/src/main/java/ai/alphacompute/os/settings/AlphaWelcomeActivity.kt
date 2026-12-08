@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings
 
 import ai.alphacompute.nativeipc.LocalAiJsonParser
+import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.LocalAiModelItem
 import ai.alphacompute.nativeipc.LocalAiState
@@ -274,7 +275,7 @@ private fun AlphaWelcomeWizardScreen(
     onSaveVoiceKey: () -> Unit,
     onRemoveVoiceKey: () -> Unit,
     onDownloadLocalModel: (String, Boolean) -> Unit,
-    onDismissMeteredPrompt: () -> Unit,
+    onDismissMeteredPrompt: (LocalAiMeteredPrompt) -> Unit,
     onCancelLocalDownload: (String) -> Unit,
     onActivateLocalModel: (String) -> Unit,
     onRefreshLocalAi: () -> Unit,
@@ -732,7 +733,7 @@ private fun PowerYourAiStepContent(
     onSaveVoiceKey: () -> Unit,
     onRemoveVoiceKey: () -> Unit,
     onDownloadLocalModel: (String, Boolean) -> Unit,
-    onDismissMeteredPrompt: () -> Unit,
+    onDismissMeteredPrompt: (LocalAiMeteredPrompt) -> Unit,
     onCancelLocalDownload: (String) -> Unit,
     onActivateLocalModel: (String) -> Unit,
     onRefreshLocalAi: () -> Unit,
@@ -1041,14 +1042,15 @@ private fun LocalAiOobeSetupBody(
     localAiState: LocalAiState,
     model: LocalAiModelItem?,
     onDownload: (String, Boolean) -> Unit,
-    onDismissMeteredPrompt: () -> Unit,
+    onDismissMeteredPrompt: (LocalAiMeteredPrompt) -> Unit,
     onCancelDownload: (String) -> Unit,
     onActivate: (String) -> Unit,
     onRefresh: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (!localAiState.meteredPromptModelId.isNullOrBlank()) {
-            val pendingId = localAiState.meteredPromptModelId.orEmpty()
+        val meteredPrompt = localAiState.meteredPrompt
+        if (meteredPrompt != null) {
+            val pendingId = meteredPrompt.modelId
             Text(
                 text = "Cellular network detected. Download model over cellular data?",
                 style = MaterialTheme.typography.bodySmall,
@@ -1059,7 +1061,7 @@ private fun LocalAiOobeSetupBody(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedButton(
-                    onClick = onDismissMeteredPrompt,
+                    onClick = { onDismissMeteredPrompt(meteredPrompt) },
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("Cancel")

@@ -565,6 +565,7 @@ function RemindersDetail({
 }
 
 const sortFilterLayer = "reminders-sort-filter";
+const sortFilterTitle = "Sort and filter";
 const listMark = ({ owner, view, sort, filter }: Pick<RemindersState, "owner" | "view" | "sort" | "filter">) => JSON.stringify([owner, view, sort, filter]);
 type ThinSortFilter = {
   readonly mark: string;
@@ -625,21 +626,28 @@ function SortFilterMenu({
   readonly onSelectPriority: (priority: Priority) => void;
   readonly onClearCompleted: () => void;
 }) {
+  const choiceProps = (selected: boolean, ref: RefCallback<HTMLDivElement> | undefined) => ({
+    ref,
+    role: "menuitemradio" as const,
+    "aria-checked": selected,
+    "data-alpha-thin-control": ref !== undefined ? "reminders-items" : selected && thinSortFilter !== undefined ? "" : undefined,
+    "data-screen-observe-only": selected ? "" : undefined,
+  });
   return (
     <Menu>
       <MenuTrigger asChild>
-        <Button ref={thinSortFilter?.trigger} type="button" variant="ghost" size="icon" aria-label="Sort and filter"
+        <Button ref={thinSortFilter?.trigger} type="button" variant="ghost" size="icon" aria-label={sortFilterTitle}
           data-alpha-thin-control={thinSortFilter === undefined ? undefined : sortFilterLayer}>
           <SlidersHorizontal />
         </Button>
       </MenuTrigger>
-      <MenuContent data-alpha-thin-layer={thinSortFilter === undefined ? undefined : sortFilterLayer} data-alpha-thin-ready={thinSortFilter?.mark}>
+      <MenuContent aria-label={sortFilterTitle} data-alpha-thin-layer={thinSortFilter === undefined ? undefined : sortFilterLayer} data-alpha-thin-ready={thinSortFilter?.mark}>
         {SORT_KEYS.map((key) => {
-          const ref = thinSortFilter?.sort(key);
+          const selected = sort === key;
           return (
-            <MenuItem key={key} ref={ref} data-alpha-thin-control={ref === undefined ? undefined : "reminders-items"} onSelect={() => onSelectSort(key)}>
+            <MenuItem key={key} {...choiceProps(selected, thinSortFilter?.sort(key))} onSelect={() => onSelectSort(key)}>
               <span className="flex-1">Sort by {SORT_LABELS[key]}</span>
-              {sort === key ? <Check aria-hidden className="size-4 text-primary" /> : null}
+              {selected ? <Check aria-hidden className="size-4 text-primary" /> : null}
             </MenuItem>
           );
         })}
@@ -647,11 +655,11 @@ function SortFilterMenu({
           <span className="flex-1">{showCompleted ? "Hide completed" : "Show completed"}</span>
         </MenuItem>
         {PRIORITY_FILTERS.map(({ value, label }) => {
-          const ref = thinSortFilter?.priority(value);
+          const selected = priorityFilter === value;
           return (
-            <MenuItem key={value} ref={ref} data-alpha-thin-control={ref === undefined ? undefined : "reminders-items"} onSelect={() => onSelectPriority(value)}>
+            <MenuItem key={value} {...choiceProps(selected, thinSortFilter?.priority(value))} onSelect={() => onSelectPriority(value)}>
               <span className="flex-1">{label}</span>
-              {priorityFilter === value ? <Check aria-hidden className="size-4 text-primary" /> : null}
+              {selected ? <Check aria-hidden className="size-4 text-primary" /> : null}
             </MenuItem>
           );
         })}

@@ -42,6 +42,7 @@
  <uses-feature android:name="android.hardware.wifi" android:required="false" />
  <queries>
   <package android:name="com.android.systemui" />
+  <package android:name="com.android.launcher3" />
   <package android:name="ai.alphacompute.alphaphone.sense" />
   <package android:name="proton.android.pass" />
   <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>

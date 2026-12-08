@@ -11,7 +11,14 @@ restart recovery, and sync with the resident agent.
 
 In the packaged Clock, Ask Alpha can open Timers and its custom timer draft,
 fill Hours, Minutes, and Seconds by their displayed labels, fill Timer
-label, and go back to Timers. The owner starts the timer.
+label, and go back to Timers. The owner starts the timer. Ask Alpha can
+press **Pause** for the only running timer and **Resume** for the only
+paused timer when their rows are fully visible. With several timers in the
+same state, use **Pause timer in row 2** or **Resume timer in row 2**, using
+their positions in the full displayed timer order. Scrolling keeps those
+positions. Clock rechecks that the same row is fully visible in the same
+position before acting and confirms when it shows the requested state.
+The offer keeps timer titles and countdown values on the phone.
 
 ### Timers are bounded and keep positive durations, non-negative remaining times, and coherent endpoints
 

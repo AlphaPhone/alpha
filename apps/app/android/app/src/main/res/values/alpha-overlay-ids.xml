@@ -5,6 +5,7 @@
     <item type="id" name="alpha_overlay_input" />
     <item type="id" name="alpha_overlay_send" />
     <item type="id" name="alpha_overlay_mic" />
+    <item type="id" name="alpha_overlay_type" />
     <item type="id" name="alpha_overlay_see_screen" />
     <item type="id" name="alpha_overlay_messages" />
     <item type="id" name="alpha_overlay_cancel_control" />
