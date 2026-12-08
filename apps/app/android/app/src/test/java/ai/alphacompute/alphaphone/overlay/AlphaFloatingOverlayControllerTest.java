@@ -25,6 +25,7 @@ import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import java.util.ArrayList;
@@ -277,8 +278,17 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
                 composer.setText("Owner's unsent draft");
+                String originalVoiceStatus = voiceStatus.getText().toString();
+                int originalVoiceCalls = voiceCalls.size();
                 overlay.continueVoiceFromHandoff("standalone-assistant");
                 shadowOf(Looper.getMainLooper()).idle();
+                if (!BuildConfig.ALPHA_CORE_HEADLESS) {
+                    assertEquals(originalVoiceStatus, voiceStatus.getText().toString());
+                    assertEquals(originalVoiceCalls, voiceCalls.size());
+                    assertTrue(composer.isShown());
+                    assertEquals("Owner's unsent draft", composer.getText().toString());
+                    return;
+                }
                 assertEquals("Listening...", voiceStatus.getText());
                 assertTrue(hide.performClick());
                 shadowOf(Looper.getMainLooper()).idle();
