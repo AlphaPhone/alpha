@@ -78,11 +78,12 @@ internal class PhoneScreenMounts(private val canOpenContactDraft: (PhoneUiState,
     val drawn: StateFlow<PhoneScreenAnchors> get() = placement
     private var presented: PhoneScreenFrame? = null
     private var contactOrigin: PhoneContactOrigin? = null
-    val searchPills = SearchPillFrames<PhoneUiState>()
+    val searchPills = SearchPillFrames<PhoneUiState> { it.searchQuery }
 
     fun frame(state: PhoneUiState?, allowsRecentRows: Boolean = false, allowsContactRows: Boolean = false): PhoneScreenFrame? {
         val search = searchPills.capture(state?.takeIf {
-            it.showsPhoneSearch && it.activeCall == null && it.contactDetail == null && it.newContactDraft == null
+            it.showsPhoneSearch && it.activeCall == null && TelecomCallBridge.liveCall.value == null &&
+                it.contactDetail == null && it.newContactDraft == null
         })
         return state?.let { current ->
             val placement = drawn.value
@@ -103,6 +104,7 @@ internal class PhoneScreenMounts(private val canOpenContactDraft: (PhoneUiState,
 
     fun foregroundChanged(visible: Boolean) {
         placement.update { it.copy(foreground = if (visible) it.foreground ?: PhoneForegroundVisit() else null) }
+        searchPills.foregroundChanged(visible)
     }
 
     fun recentRow(mount: MountedRecentRow, row: DrawnRecentRow?) {
@@ -195,12 +197,9 @@ internal fun PhoneStore.phoneScreenSurface(frame: PhoneScreenFrame, mounts: Phon
         PhoneTab.KEYPAD -> "phone-keypad"
     }
     val controls = buildList {
-        if (state.showsPhoneSearch) {
-            add(ScreenControl.Field(PHONE_SEARCH_LABEL) { value ->
-                updateSearch(value)
-                uiState.value.searchQuery == value
-            })
-            if (state.searchQuery.isNotEmpty()) frame.anchors.search?.clearButton(uiState, state.copy(searchQuery = ""))?.let(::add)
+        frame.anchors.search?.let { search ->
+            add(search.fillField(PHONE_SEARCH_LABEL, uiState, ::replaceSearch))
+            search.clearButton(uiState, ::replaceSearch)?.let(::add)
         }
         for (tab in PhoneTab.entries) {
             add(ScreenControl.Button(tab.label) {

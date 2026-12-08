@@ -366,7 +366,17 @@ class PhoneStore(
     }
 
     fun updateSearch(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        replaceSearch(null, query)
+    }
+
+    internal fun replaceSearch(before: PhoneUiState?, query: String): PhoneUiState? {
+        while (true) {
+            val state = _uiState.value
+            if (before != null && state !== before) return null
+            if (state.searchQuery == query) return state
+            val written = state.copy(searchQuery = query)
+            if (_uiState.compareAndSet(state, written)) return written
+        }
     }
 
     fun appendDialChar(ch: String) {

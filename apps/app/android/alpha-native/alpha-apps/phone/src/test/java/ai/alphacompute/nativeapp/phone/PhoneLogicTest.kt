@@ -27,6 +27,11 @@ import org.junit.Test
 
 class PhoneLogicTest {
 
+    private class SearchPillView {
+        var drawing: SearchPillDrawing? = SearchPillDrawing("", emptyHintVisible = true)
+        val mount = MountedSearchPill { drawing }
+    }
+
     private class ContactDraftView(visit: Long) {
         val mount = MountedContactDraft(visit)
         var clippedFields = emptySet<NewContactField>()
@@ -188,6 +193,8 @@ class PhoneLogicTest {
         val assistant = Any()
         val mounts = PhoneScreenMounts(store::canOpenContactDraft)
         mounts.foregroundChanged(true)
+        val searchView = SearchPillView()
+        mounts.searchPills.placed(searchView.mount, true)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
         fun frame() = store.uiState.value.let {
             mounts.frame(it, allowsRecentRows = store.canUseRecentRows(it), allowsContactRows = store.canReadContactRows(it))
@@ -330,33 +337,7 @@ class PhoneLogicTest {
         val returned = requireNotNull(offer())
         assertEquals(recents.layer, returned.layer)
         assertEquals(false, actions.perform(Any(), frame(), returned.id(search), ScreenInput.Fill("Maya")))
-        assertFalse(perform(returned.id(search), ScreenInput.Press))
-        assertFalse(perform(returned.id(search), ScreenInput.Fill("Maya\nLin")))
-        assertTrue(perform(returned.id(search), ScreenInput.Fill("Maya")))
-        assertEquals("Maya", store.uiState.value.searchQuery)
-        assertFalse(perform(returned.id("Contacts"), ScreenInput.Press))
-
-        var searchDrawing = SearchPillDrawing.CLEARABLE
-        val pill = MountedSearchPill({ searchDrawing }) { store.updateSearch("") }
-        mounts.searchPills.placed(pill, true)
-        suspend fun clearDrawnSearch(id: String) {
-            val clearing = async(start = CoroutineStart.UNDISPATCHED) { perform(id, ScreenInput.Press) }
-            assertEquals("", store.uiState.value.searchQuery)
-            assertFalse(clearing.isCompleted)
-            searchDrawing = SearchPillDrawing.EMPTY
-            frame()
-            assertTrue(clearing.await())
-            assertTrue(requireNotNull(offer()).targets.none { it.label == CLEAR_SEARCH_LABEL })
-        }
-        clearDrawnSearch(requireNotNull(offer()).id(CLEAR_SEARCH_LABEL))
-        assertTrue(perform(requireNotNull(offer()).id(search), ScreenInput.Fill("Maya")))
-        searchDrawing = SearchPillDrawing.CLEARABLE
-
-        val filtered = requireNotNull(offer())
-        assertTrue(perform(filtered.id("Contacts"), ScreenInput.Press))
-        assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
-        assertFalse(perform(filtered.id(CLEAR_SEARCH_LABEL), ScreenInput.Press))
-        clearDrawnSearch(requireNotNull(offer()).id(CLEAR_SEARCH_LABEL))
+        checkDrawnSearch(store, mounts, searchView, ::offer) { id, input -> actions.perform(assistant, frame(), id, input) }
         val contacts = requireNotNull(offer())
         assertEquals("phone-contacts", contacts.layer)
         val contact = store.uiState.value.contacts.first()
@@ -519,6 +500,69 @@ class PhoneLogicTest {
         assertEquals(listOf(existing), systemContacts)
         assertEquals(listOf(existing), store.uiState.value.contacts)
         assertTrue(provider.placedNumbers.isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun TestScope.checkDrawnSearch(
+        store: PhoneStore,
+        mounts: PhoneScreenMounts,
+        view: SearchPillView,
+        offer: () -> ScreenActions.Offer?,
+        perform: suspend (String, ScreenInput) -> Boolean?,
+    ) {
+        fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+        fun current() = requireNotNull(offer())
+        fun draw(text: String, clearVisible: Boolean = text.isNotEmpty()) {
+            view.drawing = SearchPillDrawing(text, clearVisible, emptyHintVisible = text.isEmpty())
+            current()
+        }
+        suspend fun settle(label: String, input: ScreenInput, written: String) {
+            val id = current().id(label)
+            val filling = async(start = CoroutineStart.UNDISPATCHED) { perform(id, input) }
+            assertEquals(written, store.uiState.value.searchQuery)
+            assertFalse(filling.isCompleted)
+            assertTrue(current().targets.none { it.label == PHONE_SEARCH_LABEL || it.label == CLEAR_SEARCH_LABEL })
+            draw(written)
+            runCurrent()
+            assertTrue(filling.isCompleted)
+            assertEquals(true, filling.await())
+        }
+
+        val returned = current()
+        assertEquals(false, perform(returned.id(PHONE_SEARCH_LABEL), ScreenInput.Press))
+        assertEquals(false, perform(returned.id(PHONE_SEARCH_LABEL), ScreenInput.Fill("Maya\nLin")))
+        settle(PHONE_SEARCH_LABEL, ScreenInput.Fill("Maya"), "Maya")
+        assertEquals(false, perform(returned.id("Contacts"), ScreenInput.Press))
+        draw("Maya", clearVisible = false)
+        assertTrue(current().targets.none { it.label == CLEAR_SEARCH_LABEL })
+        assertEquals(true, perform(current().id(PHONE_SEARCH_LABEL), ScreenInput.Fill("Maya")))
+
+        val clipped = current().id(PHONE_SEARCH_LABEL)
+        view.drawing = null
+        assertEquals(false, perform(clipped, ScreenInput.Fill("Hidden field")))
+        assertEquals("Maya", store.uiState.value.searchQuery)
+        draw("Maya")
+
+        val changing = current().id(PHONE_SEARCH_LABEL)
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { perform(changing, ScreenInput.Fill("Pending filter")) }
+        assertEquals("Pending filter", store.uiState.value.searchQuery)
+        assertFalse(pending.isCompleted)
+        mounts.foregroundChanged(false)
+        mounts.foregroundChanged(true)
+        draw("Pending filter")
+        runCurrent()
+        assertTrue(pending.isCompleted)
+        assertNull(pending.await())
+
+        settle(CLEAR_SEARCH_LABEL, ScreenInput.Press, "")
+        assertTrue(current().targets.none { it.label == CLEAR_SEARCH_LABEL })
+        settle(PHONE_SEARCH_LABEL, ScreenInput.Fill("Maya"), "Maya")
+        val filtered = current()
+        assertEquals(true, perform(filtered.id("Contacts"), ScreenInput.Press))
+        assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
+        assertEquals(false, perform(filtered.id(CLEAR_SEARCH_LABEL), ScreenInput.Press))
+        settle(CLEAR_SEARCH_LABEL, ScreenInput.Press, "")
+        assertTrue(current().targets.none { it.label == CLEAR_SEARCH_LABEL })
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

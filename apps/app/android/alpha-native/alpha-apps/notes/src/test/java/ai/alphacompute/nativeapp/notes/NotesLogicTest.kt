@@ -19,10 +19,12 @@ import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -196,6 +198,7 @@ class NotesLogicTest {
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun namedActionsWorkOnlyOnTheCurrentNotesListAndOnlyOnce() = runTest {
         val persistence = InMemoryNotesPersistence()
@@ -212,6 +215,11 @@ class NotesLogicTest {
         suspend fun perform(caller: Any, id: String, input: ScreenInput) =
             requireNotNull(actions.perform(caller, frame(), id, input))
         fun ScreenActions.Offer.target(role: String) = targets.single { it.role == role }
+        fun ScreenActions.Offer.layoutTarget() = targets.single { it.label == "Single column view" || it.label == "Grid view" }
+        var searchDrawing: SearchPillDrawing? = SearchPillDrawing("", emptyHintVisible = true)
+        val pill = MountedSearchPill { searchDrawing }
+        frames.searchPills.foregroundChanged(true)
+        frames.searchPills.placed(pill, true)
         val list = requireNotNull(offer())
         assertEquals(list, offer())
 
@@ -220,54 +228,83 @@ class NotesLogicTest {
         assertFalse(perform(assistant, list.target("field").id, ScreenInput.Fill("sourdough\nextra")))
         assertFalse(perform(assistant, list.target("field").id, ScreenInput.Fill("x".repeat(4001))))
         assertEquals("", store.uiState.value.searchQuery)
-        assertTrue(perform(assistant, list.target("field").id, ScreenInput.Fill("sourdough")))
+        val filling = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(assistant, list.target("field").id, ScreenInput.Fill("sourdough"))
+        }
+        assertEquals("sourdough", store.uiState.value.searchQuery)
+        assertFalse(filling.isCompleted)
+        searchDrawing = SearchPillDrawing("sourdough", clearVisible = true)
+        frame()
+        assertTrue(filling.await())
         val filtered = NotesOrganizer.filterAndPartition(store.uiState.value.notes, store.uiState.value.searchQuery)
         assertEquals(listOf("note-groceries"), (filtered.pinned + filtered.others).map { it.id })
         assertFalse(perform(assistant, list.target("field").id, ScreenInput.Fill("replay")))
 
+        val clippedField = requireNotNull(offer()).target("field").id
+        searchDrawing = null
+        assertFalse(perform(assistant, clippedField, ScreenInput.Fill("outside the viewport")))
+        assertEquals("sourdough", store.uiState.value.searchQuery)
+        searchDrawing = SearchPillDrawing("sourdough", clearVisible = true)
+        val staleField = requireNotNull(offer()).target("field").id
+        val leaving = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), staleField, ScreenInput.Fill("design"))
+        }
+        assertEquals("design", store.uiState.value.searchQuery)
+        assertFalse(leaving.isCompleted)
+        frames.searchPills.foregroundChanged(false)
+        assertNull(leaving.await())
+        store.updateSearch("sourdough")
+        frames.searchPills.foregroundChanged(true)
         val filteredList = requireNotNull(offer())
         store.openNote("note-groceries")
-        assertFalse(perform(assistant, filteredList.target("button").id, ScreenInput.Press))
+        assertFalse(perform(assistant, filteredList.layoutTarget().id, ScreenInput.Press))
         store.closeEditor()
-        assertFalse(perform(assistant, filteredList.target("button").id, ScreenInput.Press))
+        assertFalse(perform(assistant, filteredList.layoutTarget().id, ScreenInput.Press))
         assertTrue(store.uiState.value.isGridMode)
 
         store.openNote("note-groceries")
         assertNull(offer())
         store.closeEditor()
         val reopened = requireNotNull(offer())
-        assertTrue(perform(assistant, reopened.target("button").id, ScreenInput.Press))
+        assertTrue(perform(assistant, reopened.layoutTarget().id, ScreenInput.Press))
         assertFalse(store.uiState.value.isGridMode)
         val singleColumn = requireNotNull(offer())
-        assertEquals("Grid view", singleColumn.target("button").label)
-        assertFalse(perform(assistant, reopened.target("button").id, ScreenInput.Press))
-        assertTrue(perform(assistant, singleColumn.target("button").id, ScreenInput.Press))
+        assertEquals("Grid view", singleColumn.layoutTarget().label)
+        assertFalse(perform(assistant, reopened.layoutTarget().id, ScreenInput.Press))
+        assertTrue(perform(assistant, singleColumn.layoutTarget().id, ScreenInput.Press))
         assertTrue(store.uiState.value.isGridMode)
 
         val beforePause = requireNotNull(offer())
         actions.invalidate()
         assertFalse(perform(assistant, beforePause.target("field").id, ScreenInput.Fill("")))
         val visible = requireNotNull(offer())
-        assertTrue(perform(assistant, visible.target("field").id, ScreenInput.Fill("")))
+        val emptying = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(assistant, visible.target("field").id, ScreenInput.Fill(""))
+        }
         assertEquals("", store.uiState.value.searchQuery)
+        assertFalse(emptying.isCompleted)
+        searchDrawing = SearchPillDrawing("", clearVisible = true)
+        frame()
+        runCurrent()
+        assertFalse(emptying.isCompleted)
+        searchDrawing = SearchPillDrawing("", emptyHintVisible = true)
+        frame()
+        assertTrue(emptying.await())
 
-        var searchDrawing: SearchPillDrawing? = SearchPillDrawing.EMPTY
-        val pill = MountedSearchPill({ searchDrawing }) { store.updateSearch("") }
-        frames.searchPills.placed(pill, true)
         fun clearSearch() = requireNotNull(offer()).targets.singleOrNull { it.label == CLEAR_SEARCH_LABEL }
         assertNull(clearSearch())
         store.updateSearch(" ")
-        searchDrawing = SearchPillDrawing.CLEARABLE
+        searchDrawing = SearchPillDrawing(" ", clearVisible = true)
         val clippedClear = requireNotNull(clearSearch())
         searchDrawing = null
         assertFalse(perform(assistant, clippedClear.id, ScreenInput.Press))
         assertEquals(" ", store.uiState.value.searchQuery)
-        searchDrawing = SearchPillDrawing.CLEARABLE
+        searchDrawing = SearchPillDrawing(" ", clearVisible = true)
         val clear = requireNotNull(clearSearch())
         val clearing = async(start = CoroutineStart.UNDISPATCHED) { perform(assistant, clear.id, ScreenInput.Press) }
         assertEquals("", store.uiState.value.searchQuery)
         assertFalse(clearing.isCompleted)
-        searchDrawing = SearchPillDrawing.EMPTY
+        searchDrawing = SearchPillDrawing("", emptyHintVisible = true)
         frame()
         assertTrue(clearing.await())
         assertNull(clearSearch())

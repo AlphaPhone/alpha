@@ -144,7 +144,10 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         return mounts.frame(store.uiState.value.takeIf { it === renderedState }).also(::screenRendered)
     }
 
-    protected override fun onAppBarForegroundChanged(topResumed: Boolean) = foregroundAppBar.setTopResumed(topResumed)
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        mounts.searchPills.foregroundChanged(topResumed)
+        foregroundAppBar.setTopResumed(topResumed)
+    }
 
     override fun describeScreen(state: MessagesScreenFrame) = store.messagesScreenSurface(state, mounts)
 

@@ -8,8 +8,10 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 import org.junit.Assert.assertEquals
@@ -130,6 +132,7 @@ class MessagesLogicTest {
     )
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun namedControlsWorkOnTheListAndLocalDraftWithoutSending() = runTest {
         val otpThread = MessageThread(
@@ -165,22 +168,37 @@ class MessagesLogicTest {
         fun currentDraft() = requireNotNull(store.uiState.value.newChatDraft)
 
         drawList()
+        var searchDrawing: SearchPillDrawing? = null
+        val pill = MountedSearchPill { searchDrawing }
+        mounts.searchPills.foregroundChanged(true)
+        mounts.searchPills.placed(pill, true)
+        assertTrue(requireNotNull(offer()).targets.none { it.label == "Search messages" })
+        searchDrawing = SearchPillDrawing("", emptyHintVisible = true)
         val list = requireNotNull(offer())
         assertEquals("messages-list", list.layer)
         assertEquals(setOf("Search messages" to "field", "Start chat" to "button"), list.targets.map { it.label to it.role }.toSet())
-        assertTrue(perform(list.id("Search messages"), ScreenInput.Fill("Maya")))
+        val search = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(list.id("Search messages"), ScreenInput.Fill("Maya"))
+        }
         assertEquals("Maya", store.uiState.value.searchQuery)
+        assertFalse(search.isCompleted)
+        searchDrawing = SearchPillDrawing("M", clearVisible = true)
+        frame()
+        runCurrent()
+        assertFalse(search.isCompleted)
+        searchDrawing = SearchPillDrawing("Maya", clearVisible = true)
+        frame()
+        assertTrue(search.await())
         assertFalse(perform(list.id("Start chat"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("Search messages"), ScreenInput.Fill("Maya")))
 
-        var searchDrawing = SearchPillDrawing.CLEARABLE
-        val pill = MountedSearchPill({ searchDrawing }) { store.updateSearch("") }
-        mounts.searchPills.placed(pill, true)
         val beforeReplace = requireNotNull(offer()).id(CLEAR_SEARCH_LABEL)
         store.updateSearch("New owner filter")
         assertFalse(perform(beforeReplace, ScreenInput.Press))
         assertEquals("New owner filter", store.uiState.value.searchQuery)
+        searchDrawing = SearchPillDrawing("New owner filter", clearVisible = true)
         val beforeRemount = requireNotNull(offer()).id(CLEAR_SEARCH_LABEL)
-        val remounted = MountedSearchPill({ searchDrawing }) { store.updateSearch("") }
+        val remounted = MountedSearchPill { searchDrawing }
         mounts.searchPills.placed(remounted, true)
         mounts.searchPills.placed(pill, false)
         assertFalse(perform(beforeRemount, ScreenInput.Press))
@@ -189,13 +207,14 @@ class MessagesLogicTest {
         }
         assertEquals("", store.uiState.value.searchQuery)
         assertFalse(clearing.isCompleted)
-        searchDrawing = SearchPillDrawing.EMPTY
+        searchDrawing = SearchPillDrawing("", emptyHintVisible = true)
         drawList()
         frame()
         assertTrue(clearing.await())
         assertTrue(requireNotNull(offer()).targets.none { it.label == CLEAR_SEARCH_LABEL })
 
         store.updateSearch("Maya")
+        searchDrawing = SearchPillDrawing("Maya", clearVisible = true)
         drawList()
         val clippedOpener = requireNotNull(offer()).id("Start chat")
         startDrawn = false

@@ -341,7 +341,19 @@ class MessagesStore(
     }
 
     fun updateSearch(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        replaceSearch(query)
+    }
+
+    internal fun replaceSearchOnScreen(before: MessagesUiState, query: String): MessagesUiState? =
+        replaceSearch(query, before)
+
+    private fun replaceSearch(query: String, expected: MessagesUiState? = null): MessagesUiState? {
+        while (true) {
+            val before = _uiState.value
+            if (expected != null && before !== expected) return null
+            val after = if (before.searchQuery == query) before else before.copy(searchQuery = query)
+            if (_uiState.compareAndSet(before, after)) return after
+        }
     }
 
     fun openThread(threadId: String) {

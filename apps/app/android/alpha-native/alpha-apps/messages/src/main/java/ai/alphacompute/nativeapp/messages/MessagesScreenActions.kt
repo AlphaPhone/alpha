@@ -62,7 +62,7 @@ internal data class MessageScreenAnchors(
 internal class MessagesScreenMounts {
     val drawn = MutableStateFlow(MessageScreenAnchors())
     private var presented: MessagesScreenFrame? = null
-    val searchPills = SearchPillFrames<MessagesUiState>()
+    val searchPills = SearchPillFrames<MessagesUiState> { it.searchQuery }
 
     fun frame(state: MessagesUiState?): MessagesScreenFrame? {
         val search = searchPills.capture(state?.takeIf { it.activeThreadId == null && it.newChatDraft == null })
@@ -146,11 +146,10 @@ internal fun MessagesStore.messagesScreenSurface(frame: MessagesScreenFrame, mou
         })
     }
     return ScreenSurface("messages", "messages-list", buildList {
-        add(ScreenControl.Field(MESSAGES_SEARCH_LABEL) { value ->
-            updateSearch(value)
-            uiState.value.searchQuery == value
-        })
-        if (state.searchQuery.isNotEmpty()) frame.anchors.search?.clearButton(uiState, state.copy(searchQuery = ""))?.let(::add)
+        frame.anchors.search?.let { search ->
+            add(search.fillField(MESSAGES_SEARCH_LABEL, uiState, ::replaceSearchOnScreen))
+            search.clearButton(uiState, ::replaceSearchOnScreen)?.let(::add)
+        }
         val list = anchors.list
         if (list != null && list.query == state.searchQuery && list.startDrawn && list.mount.startChat.stillDrawn()) {
             add(ScreenControl.Button(MESSAGES_START_CHAT_LABEL) { openDrawnNewChat(state, list, mounts) })
