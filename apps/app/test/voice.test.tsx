@@ -3012,14 +3012,32 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const world = { ...scene(), phone: true, signedIn: false };
     world.voice.permission = "prompt";
     world.voice.grantOnRequest = false;
+    const ownerRequested = Promise.withResolvers<void>();
+    const ownerVerified = Promise.withResolvers<void>();
+    world.notes.beforeOwnerCapabilities = () => {
+      ownerRequested.resolve();
+      return ownerVerified.promise;
+    };
     const { alpha, area } = await onComposer(world);
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.warmed);
-    await coverLifted(alpha);
-    await settleComposer(alpha, () => button("Talk") !== undefined);
+    try {
+      await ownerRequested.promise;
+      await drawnUntil(alpha, area, Voice.Machine, (s) => s.warmed);
+      await coverLifted(alpha);
+      await settleComposer(alpha, () => button("Talk") !== undefined);
+      const writing = await area.runPromise(Effect.flatMap(Composer, (m) => m.get()));
+      expect(writing.slot).toBe("Closed");
+      await drawn(() => area.runPromise(dictate()));
+      expect([button("Start recording"), world.voice.permission]).toEqual([undefined, "prompt"]);
+    } finally {
+      delete world.notes.beforeOwnerCapabilities;
+      await drawn(() => ownerVerified.resolve());
+    }
 
+    await drawnUntil(alpha, area, Composer, (s) => s.binding.owner > 0 && s.slot === "Open" && s.away === "Free");
+    await raiseSheet(alpha);
     await drawn(() => document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]")?.focus());
-    await drawn(() => area.runPromise(dictate()));
-    await settleComposer(alpha, () => button("Start recording") !== undefined);
+    await dictating(alpha, area);
+    expect(button("Start recording")?.disabled).toBe(false);
     await press("Start recording");
     await settleComposer(alpha, () => button("Talk") !== undefined);
     const after = await area.runPromise(Effect.flatMap(Voice.Machine, (m) => m.get()));
