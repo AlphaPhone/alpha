@@ -1,0 +1,571 @@
+package ai.alphacompute.nativeapp.photos
+
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+enum class PhotosTab(val label: String, val wireId: String) {
+    ALL("All", "all"),
+    ALBUMS("Albums", "albums"),
+    VIDEOS("Videos", "videos"),
+}
+
+enum class MediaKind(val wireId: String) {
+    IMAGE("image"),
+    VIDEO("video"),
+}
+
+enum class PhotosPermissionState {
+    FULL,
+    PARTIAL,
+    DENIED,
+}
+
+data class PhotoItem(
+    val id: Long,
+    val uriString: String,
+    val displayName: String,
+    val mimeType: String,
+    val kind: MediaKind,
+    val dateTakenMs: Long,
+    val sizeBytes: Long,
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationMs: Long = 0L,
+    val bucketId: String = "default",
+    val bucketName: String = "Library",
+    val relativePath: String = "",
+)
+
+data class PhotoAlbum(
+    val bucketId: String,
+    val name: String,
+    val coverItem: PhotoItem,
+    val itemCount: Int,
+    val videoCount: Int,
+)
+
+data class PhotoExifMetadata(
+    val cameraMake: String? = null,
+    val cameraModel: String? = null,
+    val aperture: String? = null,
+    val shutterSpeed: String? = null,
+    val iso: String? = null,
+    val focalLength: String? = null,
+    val dateTimeOriginal: String? = null,
+    val gpsSummary: String? = null,
+    val dimensionsLabel: String? = null,
+    val megapixelsLabel: String? = null,
+) {
+    val cameraSummary: String?
+        get() {
+            val make = cameraMake?.trim().orEmpty()
+            val model = cameraModel?.trim().orEmpty()
+            return when {
+                make.isEmpty() && model.isEmpty() -> null
+                model.startsWith(make, ignoreCase = true) -> model
+                make.isEmpty() -> model
+                model.isEmpty() -> make
+                else -> "$make $model"
+            }
+        }
+}
+
+data class PhotosDateGroup(
+    val label: String,
+    val items: List<PhotoItem>,
+)
+
+data class PhotosUiState(
+    val items: List<PhotoItem> = emptyList(),
+    val selectedTab: PhotosTab = PhotosTab.ALL,
+    val selectedAlbumId: String? = null,
+    val searchQuery: String = "",
+    val activeViewerUri: String? = null,
+    val externalViewItem: PhotoItem? = null,
+    val isPickMode: Boolean = false,
+    val isInfoSheetOpen: Boolean = false,
+    val activeExif: PhotoExifMetadata? = null,
+    val isLoadingExif: Boolean = false,
+    val isLoadingLibrary: Boolean = false,
+    val permissionState: PhotosPermissionState = PhotosPermissionState.DENIED,
+    val permissionPermanentlyDenied: Boolean = false,
+    val statusMessage: String? = null,
+) {
+    val visibleItems: List<PhotoItem>
+        get() = PhotosOrganizer.visibleItems(
+            items = items,
+            tab = selectedTab,
+            selectedAlbumId = selectedAlbumId,
+            searchQuery = searchQuery,
+            imagesOnly = isPickMode,
+        )
+
+    val albums: List<PhotoAlbum>
+        get() = PhotosOrganizer.buildAlbums(
+            items = if (isPickMode) items.filter { it.kind == MediaKind.IMAGE } else items,
+            searchQuery = searchQuery,
+        )
+
+    val selectedAlbumName: String?
+        get() = selectedAlbumId?.let { id ->
+            items.firstOrNull { it.bucketId == id }?.bucketName
+        }
+
+    val activeViewerItem: PhotoItem?
+        get() {
+            val uri = activeViewerUri ?: return null
+            if (externalViewItem?.uriString == uri) return externalViewItem
+            return visibleItems.firstOrNull { it.uriString == uri }
+                ?: items.firstOrNull { it.uriString == uri }
+        }
+}
+
+object PhotosOrganizer {
+    fun visibleItems(
+        items: List<PhotoItem>,
+        tab: PhotosTab,
+        selectedAlbumId: String?,
+        searchQuery: String,
+        imagesOnly: Boolean = false,
+    ): List<PhotoItem> {
+        val query = searchQuery.trim().lowercase(Locale.ROOT)
+        return items.asSequence()
+            .filter { item -> !imagesOnly || item.kind == MediaKind.IMAGE }
+            .filter { item ->
+                when {
+                    selectedAlbumId != null -> item.bucketId == selectedAlbumId
+                    tab == PhotosTab.VIDEOS -> item.kind == MediaKind.VIDEO
+                    else -> true
+                }
+            }
+            .filter { item ->
+                if (query.isEmpty()) {
+                    true
+                } else {
+                    item.displayName.lowercase(Locale.ROOT).contains(query) ||
+                        item.bucketName.lowercase(Locale.ROOT).contains(query) ||
+                        item.relativePath.lowercase(Locale.ROOT).contains(query)
+                }
+            }
+            .sortedByDescending { it.dateTakenMs }
+            .toList()
+    }
+
+    fun buildAlbums(items: List<PhotoItem>, searchQuery: String = ""): List<PhotoAlbum> {
+        val query = searchQuery.trim().lowercase(Locale.ROOT)
+        return items
+            .groupBy { it.bucketId }
+            .mapNotNull { (bucketId, bucketItems) ->
+                val sorted = bucketItems.sortedByDescending { it.dateTakenMs }
+                val cover = sorted.firstOrNull() ?: return@mapNotNull null
+                val name = cover.bucketName.ifBlank { "Library" }
+                if (query.isNotEmpty() && !name.lowercase(Locale.ROOT).contains(query)) {
+                    return@mapNotNull null
+                }
+                PhotoAlbum(
+                    bucketId = bucketId,
+                    name = name,
+                    coverItem = cover,
+                    itemCount = sorted.size,
+                    videoCount = sorted.count { it.kind == MediaKind.VIDEO },
+                )
+            }
+            .sortedByDescending { it.coverItem.dateTakenMs }
+    }
+
+    fun groupByDate(items: List<PhotoItem>, nowMs: Long = System.currentTimeMillis()): List<PhotosDateGroup> {
+        if (items.isEmpty()) return emptyList()
+        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val todayYear = nowCal.get(Calendar.YEAR)
+        val todayDay = nowCal.get(Calendar.DAY_OF_YEAR)
+        val yesterdayCal = Calendar.getInstance().apply {
+            timeInMillis = nowMs
+            add(Calendar.DAY_OF_YEAR, -1)
+        }
+        val yesterdayYear = yesterdayCal.get(Calendar.YEAR)
+        val yesterdayDay = yesterdayCal.get(Calendar.DAY_OF_YEAR)
+        val sameYearFormat = SimpleDateFormat("EEE, MMM d", Locale.US)
+        val olderFormat = SimpleDateFormat("MMM d, yyyy", Locale.US)
+
+        val buckets = LinkedHashMap<String, MutableList<PhotoItem>>()
+        for (item in items) {
+            val itemCal = Calendar.getInstance().apply { timeInMillis = item.dateTakenMs }
+            val year = itemCal.get(Calendar.YEAR)
+            val day = itemCal.get(Calendar.DAY_OF_YEAR)
+            val label = when {
+                item.dateTakenMs <= 0L -> "Undated"
+                year == todayYear && day == todayDay -> "Today"
+                year == yesterdayYear && day == yesterdayDay -> "Yesterday"
+                year == todayYear -> sameYearFormat.format(Date(item.dateTakenMs))
+                else -> olderFormat.format(Date(item.dateTakenMs))
+            }
+            buckets.getOrPut(label) { mutableListOf() }.add(item)
+        }
+        return buckets.map { (label, list) -> PhotosDateGroup(label = label, items = list) }
+    }
+
+    fun formatDuration(durationMs: Long): String {
+        val totalSec = (durationMs.coerceAtLeast(0L) / 1_000L)
+        val hours = totalSec / 3600L
+        val minutes = (totalSec % 3600L) / 60L
+        val seconds = totalSec % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%d:%02d", minutes, seconds)
+        }
+    }
+
+    fun formatFileSize(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe < 1_024L -> "$safe B"
+            safe < 1_024L * 1_024L -> String.format(Locale.US, "%.1f KB", safe / 1_024.0)
+            safe < 1_024L * 1_024L * 1_024L -> String.format(Locale.US, "%.1f MB", safe / (1_024.0 * 1_024.0))
+            else -> String.format(Locale.US, "%.2f GB", safe / (1_024.0 * 1_024.0 * 1_024.0))
+        }
+    }
+
+    fun formatMegapixels(width: Int, height: Int): String? {
+        if (width <= 0 || height <= 0) return null
+        val mp = (width.toLong() * height.toLong()) / 1_000_000.0
+        return if (mp >= 1.0) {
+            String.format(Locale.US, "%.1f MP", mp)
+        } else {
+            "${width} x ${height}"
+        }
+    }
+
+    fun formatShutterSpeed(rawExposureSeconds: String?): String? {
+        val seconds = rawExposureSeconds?.trim()?.toDoubleOrNull() ?: return null
+        if (seconds <= 0.0) return null
+        return if (seconds >= 1.0) {
+            String.format(Locale.US, "%.1f s", seconds)
+        } else {
+            val denom = (1.0 / seconds).roundToInt().coerceAtLeast(1)
+            "1/$denom s"
+        }
+    }
+
+    fun formatDateTime(epochMs: Long): String {
+        if (epochMs <= 0L) return "Unknown date"
+        val formatter = SimpleDateFormat("MMM d, yyyy 'at' h:mm a", Locale.US)
+        return formatter.format(Date(epochMs))
+    }
+
+    fun buildAskAlphaPrompt(item: PhotoItem): String {
+        val label = item.displayName.trim().ifEmpty { "this photo" }
+        return "Tell me about this photo ($label)."
+    }
+}
+
+sealed interface ParsedPhotosIntent {
+    data object PickImage : ParsedPhotosIntent
+    data class ViewMedia(val uriString: String, val mimeType: String?) : ParsedPhotosIntent
+}
+
+object PhotosIntentParser {
+    const val ACTION_VIEW = "android.intent.action.VIEW"
+    const val ACTION_PICK = "android.intent.action.PICK"
+
+    fun parse(action: String?, dataUri: String?, mimeType: String?): ParsedPhotosIntent? {
+        return when (action) {
+            ACTION_PICK -> ParsedPhotosIntent.PickImage
+            ACTION_VIEW -> {
+                val cleanUri = dataUri?.trim().orEmpty()
+                if (cleanUri.isEmpty()) null else ParsedPhotosIntent.ViewMedia(cleanUri, mimeType)
+            }
+            else -> null
+        }
+    }
+}
+
+class PhotosStore(
+    initialState: PhotosUiState = PhotosUiState(),
+) {
+    private val _uiState = MutableStateFlow(initialState)
+    val uiState: StateFlow<PhotosUiState> = _uiState.asStateFlow()
+
+    fun setPermissionState(state: PhotosPermissionState, permanentlyDenied: Boolean = false) {
+        _uiState.update {
+            it.copy(
+                permissionState = state,
+                permissionPermanentlyDenied = if (state == PhotosPermissionState.DENIED) permanentlyDenied else false,
+            )
+        }
+    }
+
+    fun setLoadingLibrary(loading: Boolean) {
+        _uiState.update { it.copy(isLoadingLibrary = loading) }
+    }
+
+    fun replaceItems(items: List<PhotoItem>) {
+        _uiState.update { state ->
+            val currentViewer = state.activeViewerUri
+            val stillValid = currentViewer == null ||
+                state.externalViewItem?.uriString == currentViewer ||
+                items.any { it.uriString == currentViewer }
+            state.copy(
+                items = items.sortedByDescending { it.dateTakenMs },
+                isLoadingLibrary = false,
+                activeViewerUri = if (stillValid) currentViewer else null,
+            )
+        }
+    }
+
+    fun selectTab(tab: PhotosTab) {
+        _uiState.update {
+            it.copy(
+                selectedTab = tab,
+                selectedAlbumId = null,
+                statusMessage = null,
+            )
+        }
+    }
+
+    fun openAlbum(bucketId: String) {
+        _uiState.update {
+            it.copy(
+                selectedTab = PhotosTab.ALBUMS,
+                selectedAlbumId = bucketId,
+                statusMessage = null,
+            )
+        }
+    }
+
+    fun closeAlbum() {
+        _uiState.update { it.copy(selectedAlbumId = null) }
+    }
+
+    fun updateSearch(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun openViewer(uriString: String) {
+        _uiState.update {
+            it.copy(
+                activeViewerUri = uriString,
+                isInfoSheetOpen = false,
+                activeExif = null,
+            )
+        }
+    }
+
+    fun openExternalViewItem(item: PhotoItem) {
+        _uiState.update {
+            it.copy(
+                externalViewItem = item,
+                activeViewerUri = item.uriString,
+                isInfoSheetOpen = false,
+                activeExif = null,
+            )
+        }
+    }
+
+    fun closeViewer() {
+        _uiState.update {
+            it.copy(
+                activeViewerUri = null,
+                externalViewItem = null,
+                isInfoSheetOpen = false,
+                activeExif = null,
+            )
+        }
+    }
+
+    fun stepViewer(delta: Int): PhotoItem? {
+        val state = _uiState.value
+        val activeUri = state.activeViewerUri ?: return null
+        val list = state.visibleItems
+        val currentIdx = list.indexOfFirst { it.uriString == activeUri }
+        if (currentIdx < 0) return null
+        val nextIdx = (currentIdx + delta).coerceIn(0, list.lastIndex)
+        if (nextIdx == currentIdx) return list[currentIdx]
+        val nextItem = list[nextIdx]
+        _uiState.update {
+            it.copy(
+                activeViewerUri = nextItem.uriString,
+                isInfoSheetOpen = false,
+                activeExif = null,
+            )
+        }
+        return nextItem
+    }
+
+    fun setPickMode(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                isPickMode = enabled,
+                selectedTab = if (enabled) PhotosTab.ALL else it.selectedTab,
+                selectedAlbumId = null,
+            )
+        }
+    }
+
+    fun setInfoSheetOpen(open: Boolean) {
+        _uiState.update {
+            it.copy(
+                isInfoSheetOpen = open,
+                isLoadingExif = if (open) true else false,
+            )
+        }
+    }
+
+    fun setLoadedExif(metadata: PhotoExifMetadata?) {
+        _uiState.update {
+            it.copy(
+                activeExif = metadata,
+                isLoadingExif = false,
+            )
+        }
+    }
+
+    fun removeDeletedItem(uriString: String) {
+        _uiState.update { state ->
+            val currentList = state.visibleItems
+            val deletedIdx = currentList.indexOfFirst { it.uriString == uriString }
+            val remaining = state.items.filterNot { it.uriString == uriString }
+            val nextViewerUri = when {
+                state.activeViewerUri != uriString -> state.activeViewerUri
+                currentList.size <= 1 -> null
+                deletedIdx >= currentList.lastIndex -> currentList.getOrNull(deletedIdx - 1)?.uriString
+                else -> currentList.getOrNull(deletedIdx + 1)?.uriString
+            }
+            state.copy(
+                items = remaining,
+                activeViewerUri = nextViewerUri,
+                externalViewItem = state.externalViewItem?.takeUnless { it.uriString == uriString },
+                isInfoSheetOpen = false,
+                activeExif = null,
+                statusMessage = "Deleted from library",
+            )
+        }
+    }
+
+    fun setStatusMessage(message: String?) {
+        _uiState.update { it.copy(statusMessage = message) }
+    }
+}
+
+object PhotosContextBuilder {
+    fun fromState(state: PhotosUiState): ForegroundContextSnapshot {
+        val viewer = state.activeViewerItem
+        if (viewer != null) {
+            return ForegroundContextSnapshot(
+                view = "photos",
+                route = "/photos/item/${viewer.id}",
+                screen = "viewer",
+                focusedEntityId = viewer.uriString,
+                summary = "${viewer.displayName} (${viewer.bucketName})",
+                sensitive = false,
+                metadata = mapOf(
+                    "kind" to viewer.kind.wireId,
+                    "mimeType" to viewer.mimeType,
+                    "album" to viewer.bucketName,
+                    "infoOpen" to state.isInfoSheetOpen.toString(),
+                ),
+            )
+        }
+        val albumName = state.selectedAlbumName
+        if (albumName != null) {
+            return ForegroundContextSnapshot(
+                view = "photos",
+                route = "/photos/album/${state.selectedAlbumId}",
+                screen = "album",
+                focusedEntityId = state.selectedAlbumId,
+                summary = "$albumName (${state.visibleItems.size} items)",
+                sensitive = false,
+                metadata = mapOf(
+                    "album" to albumName,
+                    "itemCount" to state.visibleItems.size.toString(),
+                ),
+            )
+        }
+        return ForegroundContextSnapshot(
+            view = "photos",
+            route = "/photos/${state.selectedTab.wireId}",
+            screen = state.selectedTab.wireId,
+            summary = "${state.visibleItems.size} items in ${state.selectedTab.label}",
+            sensitive = false,
+            metadata = mapOf(
+                "tab" to state.selectedTab.wireId,
+                "totalCount" to state.items.size.toString(),
+                "albumCount" to state.albums.size.toString(),
+                "searchActive" to state.searchQuery.isNotBlank().toString(),
+                "pickMode" to state.isPickMode.toString(),
+            ),
+        )
+    }
+}
+
+object PhotosAgentOpenHandler {
+    fun apply(store: PhotosStore, verified: VerifiedAgentOpen): Boolean {
+        val target = verified.parseTarget()
+        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "photos")) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            return false
+        }
+        val first = target.firstSegment()?.lowercase(Locale.ROOT)
+        when (first) {
+            "all", "library" -> {
+                store.closeViewer()
+                store.selectTab(PhotosTab.ALL)
+            }
+            "albums" -> {
+                store.closeViewer()
+                store.selectTab(PhotosTab.ALBUMS)
+            }
+            "videos" -> {
+                store.closeViewer()
+                store.selectTab(PhotosTab.VIDEOS)
+            }
+            "album" -> {
+                val albumQuery = target.secondSegment() ?: target.queryOrPayload("album", "name")
+                val match = store.uiState.value.albums.firstOrNull { album ->
+                    albumQuery != null && (
+                        album.bucketId.equals(albumQuery, ignoreCase = true) ||
+                            album.name.equals(albumQuery, ignoreCase = true)
+                        )
+                }
+                if (match == null) {
+                    verified.reply(false, null, "NotFound")
+                    return false
+                }
+                store.closeViewer()
+                store.openAlbum(match.bucketId)
+            }
+            "item", "photo" -> {
+                val idQuery = target.secondSegment() ?: target.queryOrPayload("id", "uri")
+                val match = store.uiState.value.items.firstOrNull { item ->
+                    idQuery != null && (item.id.toString() == idQuery || item.uriString == idQuery)
+                }
+                if (match == null) {
+                    verified.reply(false, null, "NotFound")
+                    return false
+                }
+                store.openViewer(match.uriString)
+            }
+        }
+        target.queryOrPayload("search", "q")?.let { q ->
+            store.closeViewer()
+            store.updateSearch(q)
+        }
+        val current = store.uiState.value
+        val resultJson =
+            """{"view":"photos","tab":"${BinderJsonCodec.escape(current.selectedTab.wireId)}","count":${current.visibleItems.size}}"""
+        verified.reply(true, resultJson, null)
+        return true
+    }
+}

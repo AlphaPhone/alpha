@@ -1,0 +1,483 @@
+package ai.alphacompute.nativeapp.files
+
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.os.StatFs
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+data class PdfRenderedPage(
+    val bitmap: Bitmap,
+    val pageIndex: Int,
+    val pageCount: Int,
+)
+
+data class ImagePreviewLoaded(
+    val bitmap: Bitmap,
+    val width: Int,
+    val height: Int,
+)
+
+data class TextPreviewLoaded(
+    val text: String,
+    val truncated: Boolean,
+)
+
+sealed interface DeleteOutcome {
+    data object Deleted : DeleteOutcome
+    data class NeedsSystemConsent(val uri: Uri) : DeleteOutcome
+    data class Failed(val message: String) : DeleteOutcome
+}
+
+object AndroidFilesRepository {
+    private const val MAX_TEXT_PREVIEW_BYTES = 256 * 1024
+
+    fun externalRootPath(): String =
+        runCatching { Environment.getExternalStorageDirectory().absolutePath }
+            .getOrDefault("/storage/emulated/0")
+
+    fun loadStorageSummary(): StorageSummary? = runCatching {
+        val root = Environment.getExternalStorageDirectory()
+        val stat = StatFs(root.path)
+        StorageSummary(
+            totalBytes = stat.totalBytes,
+            availableBytes = stat.availableBytes,
+        )
+    }.getOrNull()
+
+    suspend fun loadSection(
+        context: Context,
+        section: FilesSection,
+        directoryPath: String,
+    ): List<FileEntry> = withContext(Dispatchers.IO) {
+        when (section) {
+            FilesSection.RECENTS -> loadRecents(context)
+            FilesSection.DOWNLOADS -> loadDownloads(context)
+            FilesSection.IMAGES -> queryMediaCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+            FilesSection.VIDEOS -> queryMediaCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            FilesSection.AUDIO -> queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+            FilesSection.DOCUMENTS -> loadDocuments(context)
+            FilesSection.BROWSE -> listDirectory(directoryPath)
+        }
+    }
+
+    suspend fun resolveUriToEntry(
+        context: Context,
+        uri: Uri,
+        fallbackMimeType: String?,
+    ): FileEntry = withContext(Dispatchers.IO) {
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "Document"
+        var size = 0L
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) {
+                        cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        }
+        val mime = FilesOrganizer.inferMimeType(
+            name = name,
+            fallback = fallbackMimeType ?: runCatching { context.contentResolver.getType(uri) }.getOrNull(),
+        )
+        FileEntry(
+            id = "uri:$uri",
+            name = name,
+            path = if ("file".equals(uri.scheme, ignoreCase = true)) uri.path else null,
+            uriString = uri.toString(),
+            isDirectory = false,
+            sizeBytes = size,
+            lastModifiedMs = System.currentTimeMillis(),
+            mimeType = mime,
+            canWrite = false,
+            isMediaStore = false,
+        )
+    }
+
+    fun shareableUri(context: Context, entry: FileEntry): Uri? {
+        val rawUri = entry.uriString?.takeIf { it.isNotBlank() }
+        if (rawUri != null && rawUri.startsWith("content://", ignoreCase = true)) {
+            return runCatching { Uri.parse(rawUri) }.getOrNull()
+        }
+        val filePath = entry.path?.takeIf { it.isNotBlank() } ?: return null
+        val file = File(filePath)
+        if (!file.exists()) return null
+        return runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull()
+    }
+
+    suspend fun readTextPreview(context: Context, entry: FileEntry): TextPreviewLoaded? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val stream = openInputStream(context, entry) ?: return@runCatching null
+                stream.use { input ->
+                    val buffer = ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    var total = 0
+                    var truncated = false
+                    while (true) {
+                        val read = input.read(chunk)
+                        if (read <= 0) break
+                        val allowed = (MAX_TEXT_PREVIEW_BYTES - total).coerceAtLeast(0)
+                        if (read > allowed) {
+                            if (allowed > 0) buffer.write(chunk, 0, allowed)
+                            truncated = true
+                            break
+                        }
+                        buffer.write(chunk, 0, read)
+                        total += read
+                    }
+                    TextPreviewLoaded(
+                        text = buffer.toString(StandardCharsets.UTF_8.name()),
+                        truncated = truncated,
+                    )
+                }
+            }.getOrNull()
+        }
+
+    suspend fun loadImagePreview(
+        context: Context,
+        entry: FileEntry,
+        maxEdgePx: Int = 1600,
+    ): ImagePreviewLoaded? = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = openInputStream(context, entry)?.use { input ->
+                ByteArrayOutputStream().apply { input.copyTo(this) }.toByteArray()
+            } ?: return@runCatching null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val w = bounds.outWidth
+            val h = bounds.outHeight
+            if (w <= 0 || h <= 0) return@runCatching null
+            var sample = 1
+            while ((w / sample) > maxEdgePx * 2 || (h / sample) > maxEdgePx * 2) {
+                sample *= 2
+            }
+            val bitmap = BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            ) ?: return@runCatching null
+            ImagePreviewLoaded(bitmap = bitmap, width = w, height = h)
+        }.getOrNull()
+    }
+
+    suspend fun renderPdfPage(
+        context: Context,
+        entry: FileEntry,
+        requestedPage: Int,
+        maxWidthPx: Int = 1440,
+    ): PdfRenderedPage? = withContext(Dispatchers.IO) {
+        runCatching {
+            val pfd = openReadOnlyPfd(context, entry) ?: return@runCatching null
+            pfd.use { descriptor ->
+                PdfRenderer(descriptor).use { renderer ->
+                    val count = renderer.pageCount
+                    if (count <= 0) return@runCatching null
+                    val safeIndex = requestedPage.coerceIn(0, count - 1)
+                    renderer.openPage(safeIndex).use { page ->
+                        val scale = (maxWidthPx.toFloat() / page.width.coerceAtLeast(1).toFloat())
+                            .coerceIn(1f, 3f)
+                        val renderW = (page.width * scale).toInt().coerceAtLeast(1)
+                        val renderH = (page.height * scale).toInt().coerceAtLeast(1)
+                        val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
+                        bitmap.eraseColor(Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        PdfRenderedPage(bitmap = bitmap, pageIndex = safeIndex, pageCount = count)
+                    }
+                }
+            }
+        }.getOrNull()
+    }
+
+    suspend fun renameEntry(
+        context: Context,
+        entry: FileEntry,
+        newName: String,
+    ): Result<FileEntry> = withContext(Dispatchers.IO) {
+        val cleanName = newName.trim()
+        val validationError = FilesOrganizer.validateFileName(cleanName)
+        if (validationError != null) {
+            return@withContext Result.failure(IllegalArgumentException(validationError))
+        }
+        val filePath = entry.path?.takeIf { it.isNotBlank() }
+        if (filePath != null) {
+            val source = File(filePath)
+            val parent = source.parentFile
+            if (source.exists() && parent != null) {
+                val target = File(parent, cleanName)
+                if (target.exists()) {
+                    return@withContext Result.failure(IllegalStateException("A file with that name already exists"))
+                }
+                if (source.renameTo(target)) {
+                    val mime = FilesOrganizer.inferMimeType(cleanName, if (target.isDirectory) "inode/directory" else null)
+                    return@withContext Result.success(
+                        entry.copy(
+                            id = "file:${target.absolutePath}",
+                            name = target.name,
+                            path = target.absolutePath,
+                            lastModifiedMs = target.lastModified(),
+                            mimeType = mime,
+                            kind = FilesOrganizer.classifyKind(target.name, mime, target.isDirectory),
+                        ),
+                    )
+                }
+            }
+        }
+        val uriStr = entry.uriString
+        if (!uriStr.isNullOrBlank() && uriStr.startsWith("content://", ignoreCase = true)) {
+            val ok = runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, cleanName)
+                }
+                context.contentResolver.update(Uri.parse(uriStr), values, null, null) > 0
+            }.getOrDefault(false)
+            if (ok) {
+                val mime = FilesOrganizer.inferMimeType(cleanName, entry.mimeType)
+                return@withContext Result.success(
+                    entry.copy(
+                        name = cleanName,
+                        mimeType = mime,
+                        kind = FilesOrganizer.classifyKind(cleanName, mime, entry.isDirectory),
+                    ),
+                )
+            }
+        }
+        Result.failure(IllegalStateException("Unable to rename ${entry.name}"))
+    }
+
+    suspend fun deleteEntry(context: Context, entry: FileEntry): DeleteOutcome =
+        withContext(Dispatchers.IO) {
+            val filePath = entry.path?.takeIf { it.isNotBlank() }
+            if (filePath != null) {
+                val file = File(filePath)
+                if (file.exists()) {
+                    val deleted = runCatching {
+                        if (file.isDirectory) file.deleteRecursively() else file.delete()
+                    }.getOrDefault(false)
+                    if (deleted) return@withContext DeleteOutcome.Deleted
+                }
+            }
+            val uriStr = entry.uriString
+            if (!uriStr.isNullOrBlank() && uriStr.startsWith("content://", ignoreCase = true)) {
+                val uri = Uri.parse(uriStr)
+                val outcome = runCatching {
+                    val rows = context.contentResolver.delete(uri, null, null)
+                    if (rows > 0) DeleteOutcome.Deleted else DeleteOutcome.NeedsSystemConsent(uri)
+                }.getOrElse {
+                    DeleteOutcome.NeedsSystemConsent(uri)
+                }
+                return@withContext outcome
+            }
+            DeleteOutcome.Failed("Unable to delete ${entry.name}")
+        }
+
+    suspend fun createFolder(parentPath: String, folderName: String): Result<FileEntry> =
+        withContext(Dispatchers.IO) {
+            val clean = folderName.trim()
+            val error = FilesOrganizer.validateFileName(clean)
+            if (error != null) return@withContext Result.failure(IllegalArgumentException(error))
+            val parent = File(parentPath)
+            if (!parent.exists() || !parent.isDirectory) {
+                return@withContext Result.failure(IllegalStateException("Parent directory is not accessible"))
+            }
+            val created = File(parent, clean)
+            if (created.exists()) {
+                return@withContext Result.failure(IllegalStateException("Folder already exists"))
+            }
+            if (!created.mkdir()) {
+                return@withContext Result.failure(IllegalStateException("Unable to create folder"))
+            }
+            Result.success(fileToEntry(created))
+        }
+
+    private fun loadRecents(context: Context): List<FileEntry> {
+        val merged = LinkedHashMap<String, FileEntry>()
+        val candidates = buildList {
+            addAll(queryMediaCollection(context, MediaStore.Downloads.EXTERNAL_CONTENT_URI, limit = 60))
+            addAll(queryMediaCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, limit = 60))
+            addAll(queryMediaCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, limit = 40))
+            addAll(queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, limit = 40))
+            addAll(queryDocumentFiles(context, limit = 60))
+            addAll(listDirectFiles(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)))
+            addAll(listDirectFiles(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)))
+        }
+        for (entry in candidates) {
+            val dedupeKey = entry.path?.takeIf { it.isNotBlank() } ?: entry.uriString ?: entry.id
+            if (!merged.containsKey(dedupeKey)) {
+                merged[dedupeKey] = entry
+            }
+        }
+        return merged.values.sortedByDescending { it.lastModifiedMs }.take(150)
+    }
+
+    private fun loadDownloads(context: Context): List<FileEntry> {
+        val merged = LinkedHashMap<String, FileEntry>()
+        for (entry in queryMediaCollection(context, MediaStore.Downloads.EXTERNAL_CONTENT_URI, limit = 200)) {
+            merged[entry.path ?: entry.id] = entry
+        }
+        for (entry in listDirectFiles(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))) {
+            merged.putIfAbsent(entry.path ?: entry.id, entry)
+        }
+        return merged.values.sortedByDescending { it.lastModifiedMs }
+    }
+
+    private fun loadDocuments(context: Context): List<FileEntry> {
+        val merged = LinkedHashMap<String, FileEntry>()
+        for (entry in queryDocumentFiles(context, limit = 250)) {
+            merged[entry.path ?: entry.id] = entry
+        }
+        for (entry in listDirectFiles(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS))) {
+            if (!entry.isDirectory && FilesOrganizer.isDocumentCandidate(entry.name, entry.mimeType)) {
+                merged.putIfAbsent(entry.path ?: entry.id, entry)
+            }
+        }
+        return merged.values.sortedByDescending { it.lastModifiedMs }
+    }
+
+    private fun listDirectory(directoryPath: String): List<FileEntry> {
+        val dir = File(directoryPath)
+        if (!dir.exists() || !dir.isDirectory) return emptyList()
+        val children = runCatching { dir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
+        return children
+            .filterNot { it.name.startsWith(".") }
+            .map(::fileToEntry)
+    }
+
+    private fun listDirectFiles(directory: File?): List<FileEntry> {
+        if (directory == null || !directory.exists() || !directory.isDirectory) return emptyList()
+        val children = runCatching { directory.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
+        return children
+            .filter { it.isFile && !it.name.startsWith(".") }
+            .map(::fileToEntry)
+    }
+
+    private fun fileToEntry(file: File): FileEntry {
+        val isDir = file.isDirectory
+        val mime = if (isDir) "inode/directory" else FilesOrganizer.inferMimeType(file.name)
+        val count = if (isDir) runCatching { file.list()?.size }.getOrNull() else null
+        return FileEntry(
+            id = "file:${file.absolutePath}",
+            name = file.name,
+            path = file.absolutePath,
+            uriString = null,
+            isDirectory = isDir,
+            sizeBytes = if (isDir) 0L else file.length().coerceAtLeast(0L),
+            lastModifiedMs = file.lastModified(),
+            mimeType = mime,
+            childCount = count,
+            canWrite = file.canWrite(),
+            isMediaStore = false,
+        )
+    }
+
+    private fun queryDocumentFiles(context: Context, limit: Int): List<FileEntry> {
+        val all = queryMediaCollection(context, MediaStore.Files.getContentUri("external"), limit = limit * 2)
+        return all.filter { !it.isDirectory && FilesOrganizer.isDocumentCandidate(it.name, it.mimeType) }.take(limit)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryMediaCollection(
+        context: Context,
+        collection: Uri,
+        limit: Int = 300,
+    ): List<FileEntry> {
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+        )
+        val sortOrder = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        val results = mutableListOf<FileEntry>()
+        runCatching {
+            context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+
+                while (cursor.moveToNext() && results.size < limit) {
+                    val id = cursor.getLong(idIdx)
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    if (name.isBlank() || name.startsWith(".")) continue
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                    val modSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                    val rawPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
+                    val relPath = if (relIdx >= 0) cursor.getString(relIdx) else null
+                    val rawMime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                    val mime = FilesOrganizer.inferMimeType(name, rawMime)
+                    val contentUri = ContentUris.withAppendedId(collection, id)
+
+                    results += FileEntry(
+                        id = "ms:$contentUri",
+                        name = name,
+                        path = rawPath?.takeIf { it.isNotBlank() } ?: relPath?.let { "$it$name" },
+                        uriString = contentUri.toString(),
+                        isDirectory = false,
+                        sizeBytes = size,
+                        lastModifiedMs = modSec * 1_000L,
+                        mimeType = mime,
+                        canWrite = true,
+                        isMediaStore = true,
+                    )
+                }
+            }
+        }
+        return results
+    }
+
+    private fun openInputStream(context: Context, entry: FileEntry) =
+        entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }?.let { raw ->
+            runCatching { context.contentResolver.openInputStream(Uri.parse(raw)) }.getOrNull()
+        } ?: entry.path?.let { path ->
+            val file = File(path)
+            if (file.isFile && file.canRead()) runCatching { file.inputStream() }.getOrNull() else null
+        }
+
+    private fun openReadOnlyPfd(context: Context, entry: FileEntry): ParcelFileDescriptor? =
+        entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }?.let { raw ->
+            runCatching { context.contentResolver.openFileDescriptor(Uri.parse(raw), "r") }.getOrNull()
+        } ?: entry.path?.let { path ->
+            val file = File(path)
+            if (file.isFile && file.canRead()) {
+                runCatching { ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull()
+            } else {
+                null
+            }
+        }
+}
