@@ -22,6 +22,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -34,7 +36,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.lifecycle.Lifecycle
@@ -44,6 +45,7 @@ import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.flow.map
 
 /**
  * Pure native Android 16 Material 3 Expressive entry activity for Alpha OS Settings.
@@ -60,7 +62,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
     private var requestedRoute by mutableStateOf<String?>(null)
     private var routeRequestNonce by mutableStateOf(0)
-    private var screenVisit: (() -> SettingsScreenFrame?)? = null
+    private val routeFrames = SettingsRouteFrames<NavBackStackEntry>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,9 +98,10 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
                     viewModel = viewModel,
                     requestedRoute = requestedRoute,
                     routeRequestNonce = routeRequestNonce,
+                    routeFrames = routeFrames,
                     onRouteRendered = ::routeRendered,
                     onRouteChanged = {
-                        screenVisit = null
+                        routeFrames.changed()
                         screenRendered(null)
                     },
                 )
@@ -112,7 +115,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         applyLaunchIntent(intent)
     }
 
-    override fun currentScreen() = screenVisit?.invoke().also(::screenRendered)
+    override fun currentScreen() = routeFrames.current().also(::screenRendered)
 
     override fun screenDescription(state: SettingsScreenFrame) = state.settingsChoices?.let { choices ->
         Bundle().apply { putStringArray(NativeSettingsScreen.CHOICES, NativeSettingsScreen.encode(choices)) }
@@ -120,8 +123,8 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 
     override fun describeScreen(state: SettingsScreenFrame) = state.describe()
 
-    private fun routeRendered(visit: () -> SettingsScreenFrame?) {
-        screenVisit = visit
+    private fun routeRendered(entry: NavBackStackEntry, visit: () -> SettingsScreenFrame?) {
+        routeFrames.rendered(entry, visit)
         screenRendered(visit())
     }
 
@@ -143,7 +146,8 @@ private fun AlphaSettingsNavApp(
     viewModel: AlphaOsSettingsViewModel,
     requestedRoute: String?,
     routeRequestNonce: Int,
-    onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
+    routeFrames: SettingsRouteFrames<NavBackStackEntry>,
+    onRouteRendered: (NavBackStackEntry, () -> SettingsScreenFrame?) -> Unit,
     onRouteChanged: () -> Unit,
 ) {
     val navController = rememberNavController()
@@ -174,29 +178,37 @@ private fun AlphaSettingsNavApp(
             val navigate = remember(navController) {
                 { section: SettingsHubSection ->
                     navController.navigate(section.route) { launchSingleTop = true }
-                    navController.currentDestination?.route == section.route
+                    navController.currentBackStackEntry?.takeIf { it.destination.route == section.route }
                 }
             }
-            val visit = remember(entry, navigate) {
+            val visit = remember(entry, navigate, routeFrames) {
                 SettingsHubVisit(
-                    current = {
-                        navController.currentBackStackEntry === entry &&
-                            entry.lifecycle.currentState == Lifecycle.State.RESUMED
+                    current = { navController.presents(entry) },
+                    navigate = { section ->
+                        val destination = navigate(section)
+                        if (destination == null) null else routeFrames.confirm(
+                            destination, section,
+                            destination.lifecycle.currentStateFlow.map { it == Lifecycle.State.RESUMED },
+                        ) { navController.currentBackStackEntry === destination }
                     },
-                    navigate = navigate,
                 )
+            }
+            fun reportHub() {
+                if (navController.currentBackStackEntry === entry) onRouteRendered(entry, visit::frame)
             }
             HubScreen(
                 state = state,
-                onNavigate = { navigate(it) },
-                onSectionPlaced = { section, coordinates ->
-                    visit.placed(section) { coordinates.isAttached && !coordinates.boundsInRoot().isEmpty }
-                    if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
+                onNavigate = { navigate(it.destination) },
+                onLinkPlaced = { mounted, coordinates ->
+                    visit.placed(mounted, coordinates::fullyVisibleInWindow)
+                    reportHub()
+                },
+                onLinkRemoved = { mounted ->
+                    visit.removed(mounted)
+                    reportHub()
                 },
             )
-            SideEffect {
-                if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
-            }
+            SideEffect { reportHub() }
         }
 
         composable(AlphaSettingsRoute.LOCAL_AI) { entry ->
@@ -359,7 +371,7 @@ private fun SettingsDetail(
     section: SettingsHubSection,
     entry: NavBackStackEntry,
     navController: NavController,
-    onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
+    onRouteRendered: (NavBackStackEntry, () -> SettingsScreenFrame?) -> Unit,
     covered: () -> Boolean = { false },
     readChoices: () -> List<DrawnSettingChoice> = { emptyList() },
     readButtons: () -> List<ScreenControl.Button> = { emptyList() },
@@ -369,8 +381,10 @@ private fun SettingsDetail(
     val isCovered by rememberUpdatedState(covered)
     val cover by rememberUpdatedState(readCovered)
     val back = remember(navController) { { navController.popBackStack() } }
+    var layout by remember(entry) { mutableStateOf<LayoutCoordinates?>(null) }
+    fun laidOut(): Boolean = layout?.let { it.isAttached && it.size.width > 0 && it.size.height > 0 } == true
     val frame = remember(entry, navController) {
-        val resumed = { navController.presents(entry) }
+        val resumed = { navController.presents(entry) && laidOut() }
         val visit = SettingsDetailVisit(
             section,
             current = { resumed() && !isCovered() },
@@ -385,10 +399,14 @@ private fun SettingsDetail(
         }
         read
     }
-    content { back() }
-    SideEffect {
-        if (navController.currentBackStackEntry === entry) onRouteRendered(frame)
+    fun reportDetail() {
+        if (navController.currentBackStackEntry === entry && laidOut()) onRouteRendered(entry, frame)
     }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
+        layout = coordinates
+        reportDetail()
+    }) { content { back() } }
+    SideEffect { reportDetail() }
 }
 
 private fun NavController.presents(entry: NavBackStackEntry): Boolean =

@@ -201,7 +201,8 @@ final class AlphaNativeScreen {
                 "messages-attachments", Set.of(new Control("button", "Close attachments")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
-                NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.LOCAL_AI_TITLE),
+                NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
+                    new Control("button", NativeSettingsScreen.LOCAL_AI_TITLE),
                     new Control("button", "Phone Use & APK Control"), new Control("button", NativeSettingsScreen.NOTIFICATION_SUMMARIES),
                     new Control("button", "Sandboxed Google Play"), new Control("button", NativeSettingsScreen.Panel.THEMES.title),
                     new Control("button", NativeSettingsScreen.LINUX_TERMINAL_BUTTON)),

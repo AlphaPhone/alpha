@@ -8,6 +8,7 @@ import java.util.Set;
 public final class NativeSettingsScreen {
     public static final String HUB_LAYER = "settings-os-hub";
     public static final String HUB_TITLE = "Alpha OS";
+    public static final String RESIDENT_AGENT = "Resident Agent";
     public static final String LOCAL_AI_LAYER = "settings-os-local-ai";
     public static final String LOCAL_AI_TITLE = "Local AI";
     public static final String REFRESH_LOCAL_AI_STATUS = "Refresh local AI status";

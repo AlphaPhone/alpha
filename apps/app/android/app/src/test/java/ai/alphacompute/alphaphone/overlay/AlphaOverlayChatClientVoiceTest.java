@@ -162,17 +162,30 @@ public final class AlphaOverlayChatClientVoiceTest {
     @Test
     public void osSettingsCanDescribeTheWholeHubAndNavigateBackFromLocalAiAndLinuxTerminal() {
         var settings = new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity");
-        var hub = AlphaNativeScreen.Offer.parse(settings, List.of(
+        var initialHubControls = List.of(
             settingsAction("settings-os-hub", "Local AI"),
             settingsAction("settings-os-hub", "Phone Use & APK Control"),
             settingsAction("settings-os-hub", "Notification summaries"),
             settingsAction("settings-os-hub", "Sandboxed Google Play"),
             settingsAction("settings-os-hub", "Themes & navigation"),
             settingsAction("settings-os-hub", "Linux Terminal (AVF)")
-        ), 1);
+        );
+        var hub = AlphaNativeScreen.Offer.parse(settings, initialHubControls, 1);
         assertNotNull(hub);
         assertEquals("Alpha OS", hub.text());
         assertEquals(6, hub.actions().size());
+        var resident = settingsAction("settings-os-hub", "Resident Agent");
+        resident.getExtras().putString("text", "Private runtime status fixture");
+        var hubControls = new ArrayList<>(initialHubControls);
+        hubControls.add(0, resident);
+        var residentHub = AlphaNativeScreen.Offer.parse(settings, hubControls, 1);
+        assertNotNull(residentHub);
+        assertEquals(7, residentHub.actions().size());
+        assertTrue(residentHub.summary().contains("Resident Agent, Local AI"));
+        assertFalse(residentHub.summary().contains("Private runtime status fixture"));
+        assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(settings.getPackageName(), "OtherActivity"), List.of(resident), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(nativeAction("settings", "settings-os-hub", "field", "Resident Agent")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(settingsAction("settings-os-local-ai", "Resident Agent")), 1));
 
         var back = settingsAction("settings-os-local-ai", "Back");
         var refresh = settingsAction("settings-os-local-ai", "Refresh local AI status");

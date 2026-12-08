@@ -724,7 +724,10 @@ name, count or image.
 The native Alpha OS Settings hub reports its Alpha OS heading and offers
 its visible Local AI, Phone Use & APK Control, Notification summaries,
 Sandboxed Google Play, Themes & navigation, and Linux Terminal (AVF)
-links as navigation buttons. Each subpage offers Back once it is visible.
+links as navigation buttons. The visible **Resident Agent** card opens the
+same Local AI page through its own named control. A hub press confirms
+when the exact destination it opened has drawn and is in front. Each
+subpage offers Back once it is visible.
 The Local AI and Linux Terminal pages report their headings. With the
 Local AI status connection ready, Ask Alpha can press the fully visible
 **Refresh local AI status** button. It confirms when the same page reflects

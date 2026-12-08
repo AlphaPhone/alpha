@@ -13,6 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -30,6 +33,18 @@ internal enum class SettingsHubSection(
     LINUX_TERMINAL(AlphaSettingsRoute.LINUX_TERMINAL, NativeSettingsScreen.LINUX_TERMINAL_BUTTON, layer = NativeSettingsScreen.LINUX_TERMINAL_LAYER),
 }
 
+internal enum class SettingsHubLink(val destination: SettingsHubSection, val label: String = destination.label) {
+    RESIDENT_AGENT(SettingsHubSection.LOCAL_AI, NativeSettingsScreen.RESIDENT_AGENT),
+    LOCAL_AI(SettingsHubSection.LOCAL_AI),
+    PHONE_USE(SettingsHubSection.PHONE_USE),
+    NOTIFICATIONS(SettingsHubSection.NOTIFICATIONS),
+    SANDBOXED_PLAY(SettingsHubSection.SANDBOXED_PLAY),
+    THEMES(SettingsHubSection.THEMES),
+    LINUX_TERMINAL(SettingsHubSection.LINUX_TERMINAL),
+}
+
+internal class MountedSettingsHubLink(val link: SettingsHubLink)
+
 sealed interface SettingsScreenFrame {
     val settingsChoices: List<NativeSettingsScreen.Choice>? get() = null
     fun describe(): ScreenSurface
@@ -38,33 +53,77 @@ sealed interface SettingsScreenFrame {
 internal data class DrawnSettingChoice(val choice: NativeSettingsScreen.Choice, val button: ScreenControl.Button? = null)
 
 class SettingsHubFrame internal constructor(
-    internal val visibleSections: List<SettingsHubSection>,
-    private val navigate: (SettingsHubSection) -> Boolean,
+    internal val visibleLinks: List<MountedSettingsHubLink>,
+    private val navigate: suspend (SettingsHubFrame, SettingsHubSection) -> Boolean?,
 ) : SettingsScreenFrame {
-    override fun describe() = ScreenSurface("settings", NativeSettingsScreen.HUB_LAYER, visibleSections.map { section ->
-        ScreenControl.Button(section.label) { navigate(section) }
+    override fun describe() = ScreenSurface("settings", NativeSettingsScreen.HUB_LAYER, visibleLinks.map { mounted ->
+        ScreenControl.Button(mounted.link.label) { navigate(this, mounted.link.destination) }
     })
 }
 
 internal class SettingsHubVisit(
     private val current: () -> Boolean,
-    private val navigate: (SettingsHubSection) -> Boolean,
+    private val navigate: suspend (SettingsHubSection) -> Boolean?,
 ) {
-    private val visibility = mutableMapOf<SettingsHubSection, () -> Boolean>()
+    private data class Placement(val mounted: MountedSettingsHubLink, val visible: () -> Boolean)
+
+    private val placements = mutableMapOf<SettingsHubLink, Placement>()
     private var displayed: SettingsHubFrame? = null
 
-    fun placed(section: SettingsHubSection, visible: () -> Boolean) {
-        visibility[section] = visible
+    fun placed(mounted: MountedSettingsHubLink, visible: () -> Boolean) {
+        placements[mounted.link] = Placement(mounted, visible)
+    }
+
+    fun removed(mounted: MountedSettingsHubLink) {
+        if (placements[mounted.link]?.mounted === mounted) placements.remove(mounted.link)
     }
 
     fun frame(): SettingsHubFrame? {
-        val visible = if (current()) SettingsHubSection.entries.filter { visibility[it]?.invoke() == true } else emptyList()
+        val visible = if (current()) SettingsHubLink.entries.mapNotNull { link ->
+            placements[link]?.takeIf { it.visible() }?.mounted
+        } else emptyList()
         if (visible.isEmpty()) {
             displayed = null
-        } else if (displayed?.visibleSections != visible) {
-            displayed = SettingsHubFrame(visible, navigate)
+        } else if (displayed?.visibleLinks != visible) {
+            displayed = SettingsHubFrame(visible) { source, destination ->
+                if (frame() === source) navigate(destination) else false
+            }
         }
         return displayed
+    }
+}
+
+internal class SettingsRouteFrames<Entry : Any> {
+    private class Drawn<Entry>(val entry: Entry, val frame: () -> SettingsScreenFrame?)
+    private class Presentation<Entry>(val generation: Long, val drawn: Drawn<Entry>? = null)
+    private val presentation = MutableStateFlow(Presentation<Entry>(0))
+
+    fun changed() {
+        presentation.value = Presentation(presentation.value.generation + 1)
+    }
+
+    fun rendered(entry: Entry, frame: () -> SettingsScreenFrame?) {
+        presentation.value = Presentation(presentation.value.generation, Drawn(entry, frame))
+    }
+
+    fun current(): SettingsScreenFrame? = presentation.value.drawn?.frame?.invoke()
+
+    suspend fun confirm(
+        entry: Entry,
+        section: SettingsHubSection,
+        resumed: Flow<Boolean>,
+        stillCurrent: () -> Boolean,
+    ): Boolean? {
+        val generation = presentation.value.generation
+        fun showsDestination(value: Presentation<Entry>): Boolean? {
+            if (value.generation != generation || !stillCurrent()) return null
+            val drawn = value.drawn?.takeIf { it.entry === entry }
+            return (drawn?.frame?.invoke() as? SettingsDetailFrame)?.section == section
+        }
+        val settled = combine(presentation, resumed) { value, ready ->
+            showsDestination(value)?.let { ready && it }
+        }.first { it != false }
+        return true.takeIf { settled == true && showsDestination(presentation.value) == true }
     }
 }
 
@@ -244,7 +303,7 @@ private class SettingsProfilePreviewFrame(
 }
 
 private class SettingsDetailFrame(
-    private val section: SettingsHubSection,
+    val section: SettingsHubSection,
     val drawnChoices: List<DrawnSettingChoice>?,
     val drawnButtons: List<ScreenControl.Button>,
     private val current: () -> Boolean,

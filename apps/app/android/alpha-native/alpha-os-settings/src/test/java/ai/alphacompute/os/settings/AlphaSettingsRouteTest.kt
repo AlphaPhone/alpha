@@ -14,6 +14,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -53,8 +54,8 @@ class AlphaSettingsRouteTest {
                 true
             },
         )
-        visit.placed(SettingsHubSection.NOTIFICATIONS) { true }
-        visit.placed(SettingsHubSection.THEMES) { themesVisible }
+        visit.placed(MountedSettingsHubLink(SettingsHubLink.NOTIFICATIONS)) { true }
+        visit.placed(MountedSettingsHubLink(SettingsHubLink.THEMES)) { themesVisible }
         val assistant = Any()
         val actions = ScreenActions<Any, SettingsHubFrame>(SettingsHubFrame::describe)
         fun offer() = actions.offer(assistant, visit.frame())
@@ -267,34 +268,84 @@ class AlphaSettingsRouteTest {
         assertNull(NativeSettingsScreen.decode(panel, arrayOf("+Private installed app fixture")))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun localAiSectionParticipatesInHubAndDetailScreenActions() = runTest {
+    fun residentAgentAndLocalAiUseTheirOwnRowsAndConfirmOnlyTheirDrawnDestination() = runTest {
         var route = AlphaSettingsRoute.HUB
+        var currentEntry = Any()
+        var localAiVisible = false
+        val routes = SettingsRouteFrames<Any>()
+        val resumed = MutableStateFlow(false)
+        val opened = mutableListOf<SettingsHubSection>()
         val visit = SettingsHubVisit(
             current = { route == AlphaSettingsRoute.HUB },
             navigate = { section ->
+                opened += section
                 route = section.route
-                true
+                val destination = Any()
+                currentEntry = destination
+                routes.changed()
+                routes.confirm(destination, section, resumed) { currentEntry === destination }
             },
         )
-        visit.placed(SettingsHubSection.LOCAL_AI) { true }
+        val firstResident = MountedSettingsHubLink(SettingsHubLink.RESIDENT_AGENT)
+        visit.placed(firstResident) { true }
+        visit.placed(MountedSettingsHubLink(SettingsHubLink.LOCAL_AI)) { localAiVisible }
         val assistant = Any()
         val actions = ScreenActions<Any, SettingsHubFrame>(SettingsHubFrame::describe)
-        val offer = requireNotNull(actions.offer(assistant, visit.frame()))
-        val localAiTarget = offer.targets.single { it.label == "Local AI" }
-        assertEquals(true, actions.perform(assistant, visit.frame(), localAiTarget.id, ScreenInput.Press))
-        assertEquals(AlphaSettingsRoute.LOCAL_AI, route)
+        fun target(label: String) = requireNotNull(actions.offer(assistant, visit.frame())).targets.single { it.label == label }
+        suspend fun press(id: String) = actions.perform(assistant, visit.frame(), id, ScreenInput.Press)
+        val stale = target("Resident Agent")
+        assertEquals(listOf("Resident Agent"), requireNotNull(actions.offer(assistant, visit.frame())).targets.map { it.label })
+        val replacement = MountedSettingsHubLink(SettingsHubLink.RESIDENT_AGENT)
+        visit.placed(replacement) { true }
+        visit.removed(firstResident)
+        assertEquals(false, press(stale.id))
+        assertTrue(opened.isEmpty())
 
         val detailActions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
-        val detailVisit = SettingsDetailVisit(SettingsHubSection.LOCAL_AI, current = { route == AlphaSettingsRoute.LOCAL_AI }) {
+        val detailVisit = SettingsDetailVisit(SettingsHubSection.LOCAL_AI, current = { route == AlphaSettingsRoute.LOCAL_AI && resumed.value }) {
             route = AlphaSettingsRoute.HUB
+            currentEntry = Any()
+            routes.changed()
             true
         }
+        val residentOpen = async { press(target("Resident Agent").id) }
+        runCurrent()
+        assertEquals(AlphaSettingsRoute.LOCAL_AI, route)
+        assertFalse(residentOpen.isCompleted)
+        routes.rendered(Any(), detailVisit::frame)
+        resumed.value = true
+        runCurrent()
+        assertFalse(residentOpen.isCompleted)
+        resumed.value = false
+        routes.rendered(currentEntry, detailVisit::frame)
+        runCurrent()
+        assertFalse(residentOpen.isCompleted)
+        resumed.value = true
+        assertEquals(true, residentOpen.await())
+
         val detailOffer = requireNotNull(detailActions.offer(assistant, detailVisit.frame()))
         assertEquals("settings-os-local-ai", detailOffer.layer)
         assertEquals("Back", detailOffer.targets.single().label)
         assertEquals(true, detailActions.perform(assistant, detailVisit.frame(), detailOffer.targets.single().id, ScreenInput.Press))
         assertEquals(AlphaSettingsRoute.HUB, route)
+
+        visit.removed(replacement)
+        localAiVisible = true
+        assertEquals(listOf("Local AI"), requireNotNull(actions.offer(assistant, visit.frame())).targets.map { it.label })
+        resumed.value = false
+        val retired = async { press(target("Local AI").id) }
+        runCurrent()
+        val retiredEntry = currentEntry
+        assertFalse(retired.isCompleted)
+        routes.changed()
+        currentEntry = Any()
+        routes.rendered(currentEntry, detailVisit::frame)
+        resumed.value = true
+        assertNull(retired.await())
+        assertFalse(retiredEntry === currentEntry)
+        assertEquals(listOf(SettingsHubSection.LOCAL_AI, SettingsHubSection.LOCAL_AI), opened)
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -424,7 +475,7 @@ class AlphaSettingsRouteTest {
                 true
             },
         )
-        hub.placed(SettingsHubSection.LINUX_TERMINAL) { linuxVisible }
+        hub.placed(MountedSettingsHubLink(SettingsHubLink.LINUX_TERMINAL)) { linuxVisible }
         val detail = SettingsDetailVisit(SettingsHubSection.LINUX_TERMINAL, current = { route == AlphaSettingsRoute.LINUX_TERMINAL }) {
             route = AlphaSettingsRoute.HUB
             true
