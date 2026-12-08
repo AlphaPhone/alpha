@@ -754,7 +754,12 @@ pressed **Play video** on a five-minute synthetic clip. The same video
 advanced and displayed **Pause video**. Core confirmed the action after
 Photos reported playback.
 In the same lab, **Pause video** reached the resident turn deadline before
-Core attempted a press. A signed Notes options request reached the resident's
+Core attempted a press. A later run with signed Core from `79ffbd889e`
+and Photos from `7f49a77f98` confirmed **Play video** and **Pause video**
+on the same five-minute synthetic clip. The mounted player advanced, then
+kept the same playback position after pausing. The lab restored media
+permissions and removed the fixture.
+A signed Notes options request reached the resident's
 `reply_ready` frame about 4.5 seconds after the stream opened. Its `done`
 frame arrived 42 seconds later, then the mounted Notes screen rejected the
 press. The menu stayed closed.
