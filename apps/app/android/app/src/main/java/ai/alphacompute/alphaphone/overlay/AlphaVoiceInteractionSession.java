@@ -322,7 +322,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
 
     @Override public void onHandleAssist(AssistState state) {
         super.onHandleAssist(state);
-        if (!state.isFocused()) return;
+        if (!state.isFocused()) {
+            nativeScreen.noteNonFocusedActivity(state.getActivityId(), state.getCount());
+            return;
+        }
         if (isDeviceLocked()) {
             nativeScreen.forgetForeground();
             return;

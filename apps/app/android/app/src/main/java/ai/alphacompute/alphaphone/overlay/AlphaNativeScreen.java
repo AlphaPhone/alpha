@@ -43,7 +43,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** One-use DirectAction offers from the live, single foreground Alpha activity. */
+/** One-use DirectAction offers from the live foreground Alpha activity. */
 final class AlphaNativeScreen {
     private static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final long CALL_TIMEOUT_MS = 5_000;
@@ -57,6 +57,10 @@ final class AlphaNativeScreen {
     private static final String AOSP_LAUNCHER_CERTIFICATE_SHA256 = "ZgRqByn+jRS5u1MFGyIls5b3vLB7KnV+rG/HmbGu4R4=";
     private static final ComponentName NATIVE_ASSISTANT = new ComponentName("ai.alphacompute.native.assistant",
         "ai.alphacompute.nativeapp.assistant.AssistantActivity");
+    private static final ComponentName PHONE_USE_HUD = new ComponentName("ai.alphacompute.os.overlay",
+        "ai.alphacompute.os.overlay.AlphaPhoneUseHudActivity");
+    private static final String HUD_PHONE = "phone-use-hud-phone";
+    private static final String HUD_DIGEST = "phone-use-hud-digest";
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
     private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
     private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
@@ -131,6 +135,9 @@ final class AlphaNativeScreen {
             ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(), ASSISTANT_DRAFT),
             AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control()),
             AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()))),
+        new App(PHONE_USE_HUD, "Phone Use HUD", Map.of(
+            HUD_PHONE, Set.of(new Control("button", "Digest")),
+            HUD_DIGEST, Set.of(new Control("button", "Phone Use")))),
         new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
             "Notes", Map.of(
                 "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"),
@@ -177,7 +184,9 @@ final class AlphaNativeScreen {
                 "settings-os-sandboxed-play", Set.of(new Control("button", "Back")),
                 "settings-os-themes", Set.of(new Control("button", "Back")))));
 
-    private record Target(ActivityId activity, App app) {}
+    private enum Roots { SINGLE, HUD_WITH_UNDERLAY }
+
+    private record Target(ActivityId activity, App app, Roots roots) {}
 
     private record Control(String role, String label) {
         static Control parse(Object role, Object label) {
@@ -263,6 +272,8 @@ final class AlphaNativeScreen {
                 case "messages-attachments" -> "Attachments";
                 case NATIVE_NEW_CONVERSATION -> "New conversation";
                 case "phone-contact-details" -> "Contact details";
+                case HUD_PHONE -> "Phone Use";
+                case HUD_DIGEST -> "Digest";
                 default -> "";
             };
             return new Offer(app.view(), layer, revision, byControl, title);
@@ -521,15 +532,27 @@ final class AlphaNativeScreen {
 
     String seeForeground(ActivityId activity, ComponentName component, int visibleCount) {
         App app = appAt(component);
-        if (activity == null || visibleCount != 1 || app == null || !allowed(app)
-            || visibleActivities.stream().anyMatch(visible -> !visible.equals(activity))) {
+        if (activity == null || app == null || !allowed(app)) {
             forgetForeground();
             return null;
         }
-        Target target = new Target(activity, app);
+        Roots roots;
+        if (visibleCount == 1 && visibleActivities.stream().allMatch(activity::equals)) {
+            roots = Roots.SINGLE;
+        } else if (visibleCount == 2 && PHONE_USE_HUD.equals(component) && visibility.acceptsHud(activity)) {
+            roots = Roots.HUD_WITH_UNDERLAY;
+        } else {
+            forgetForeground();
+            return null;
+        }
+        Target target = new Target(activity, app, roots);
         if (!target.equals(foreground)) forgetForeground();
         foreground = target;
         return app.name();
+    }
+
+    void noteNonFocusedActivity(ActivityId activity, int count) {
+        if (visibility != null && activity != null && count == 2) visibility.noteUnderlay(activity);
     }
 
     void forgetForeground() {
@@ -874,8 +897,11 @@ final class AlphaNativeScreen {
     }
 
     private boolean current(Target target) {
-        return target != null && target.equals(foreground)
-            && visibleActivities.size() == 1 && visibleActivities.contains(target.activity()) && allowed(target.app());
+        if (target == null || !target.equals(foreground) || !allowed(target.app()) || !visibleActivities.contains(target.activity())) return false;
+        return switch (target.roots()) {
+            case SINGLE -> visibleActivities.size() == 1;
+            case HUD_WITH_UNDERLAY -> visibility.hasHudPair(target.activity());
+        };
     }
 
     private void invalidateOffer() {
@@ -895,17 +921,51 @@ final class AlphaNativeScreen {
         completion.run();
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     private final class Visibility implements VoiceInteractionSession.VisibleActivityCallback {
+        private ActivityId underlay;
+        private boolean retiredHud;
+
+        private boolean acceptsHud(ActivityId focused) {
+            return !retiredHud && visibleActivities.size() <= 2 && !focused.equals(underlay)
+                && (underlay == null || visibleActivities.stream().allMatch(id -> id.equals(focused) || id.equals(underlay)));
+        }
+
+        private boolean hasHudPair(ActivityId focused) {
+            return acceptsHud(focused) && underlay != null && visibleActivities.size() == 2
+                && visibleActivities.contains(underlay);
+        }
+
+        private void noteUnderlay(ActivityId activity) {
+            if (retiredHud) return;
+            if (underlay != null && !underlay.equals(activity)) {
+                retireHud();
+                return;
+            }
+            underlay = activity;
+            if (foreground != null && foreground.roots() == Roots.HUD_WITH_UNDERLAY && !acceptsHud(foreground.activity())) retireHud();
+        }
+
+        private void retireHud() {
+            retiredHud = true;
+            underlay = null;
+            if (foreground != null && foreground.roots() == Roots.HUD_WITH_UNDERLAY) forgetForeground();
+        }
+
         @Override public void onVisible(VisibleActivityInfo info) {
             if (visibility != this) return;
             ActivityId visible = info.getActivityId();
             visibleActivities.add(visible);
-            if (foreground != null && !foreground.activity().equals(visible)) forgetForeground();
+            if (visibleActivities.size() > 2) retireHud();
+            if (foreground == null) return;
+            if (foreground.roots() == Roots.HUD_WITH_UNDERLAY) {
+                if (!acceptsHud(foreground.activity())) retireHud();
+            } else if (!foreground.activity().equals(visible)) forgetForeground();
         }
 
         @Override public void onInvisible(ActivityId invisible) {
             if (visibility != this) return;
-            visibleActivities.remove(invisible);
+            if (visibleActivities.remove(invisible)) retireHud();
             if (foreground != null && invisible.equals(foreground.activity())) forgetForeground();
         }
     }
