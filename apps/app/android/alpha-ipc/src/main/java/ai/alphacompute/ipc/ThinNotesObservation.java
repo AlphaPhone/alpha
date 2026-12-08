@@ -96,7 +96,7 @@ public final class ThinNotesObservation {
         "settings-privacy-calendar", "Calendar", "settings-privacy-inbox", "Inbox",
         "settings-privacy-notifications", "Notifications");
     private static final Map<String, String> CONTACTS_TITLES = Map.of(
-        "contacts-list", "Contacts", "contacts-detail", "Contact details",
+        "contacts-list", "Contacts", "contacts-access", "Contacts access", "contacts-detail", "Contact details",
         "contacts-new", "New contact", "contacts-edit", "Edit contact");
 
     public record Control(String id, String role, String label, String consequence, boolean disabled, String value) {
@@ -589,6 +589,9 @@ public final class ThinNotesObservation {
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
             if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (contactsTitle != null && (!"contacts".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
+            if ("contacts-access".equals(layer) || ("contacts-list".equals(layer) && controls.length() == 0)) {
+                return controls.length() == 0 ? new Offer(revision.longValue(), layer, List.of(), contactsTitle) : null;
+            }
             if (runHistory && (!workflows || controls.length() > 1)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;

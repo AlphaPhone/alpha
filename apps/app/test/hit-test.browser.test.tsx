@@ -4897,7 +4897,7 @@ describe("Browser hit-test", () => {
     expectUntouchedTelephony(world, originalPeople);
   }, 30_000);
 
-  // spec/app/contacts/index.md, "Closing the contact returns to the list"
+  // spec/app/contacts/index.md, "Closing the contact returns to the list"; spec/app/contacts/index.md, "Story: Give Alpha access to my contacts"
   it('Reviews a thin contact save (spec/app/contacts/index.md, "Story: Know what happened to my change")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
@@ -5130,10 +5130,18 @@ describe("Browser hit-test", () => {
     await contactView.close();
 
     const readOnly = { ...scene(), phone: true, image: true };
+    readOnly.telephony.contacts = false;
     readOnly.telephony.editable = false;
     const readOnlyView = await openOver(fakeWorld(readOnly), only("view:Contacts", "notice"), { world: readOnly, surface: { mode: "app", view: "Contacts" } });
+    const allow = page.getByRole("button", { name: "Allow", exact: true });
+    await expect.element(allow).toBeEnabled();
+    await expect.poll(thinOffer).toMatchObject({ view: "contacts", layer: "contacts-access", controls: [] });
+    expect(readOnly.telephony.contactPermissionRequests).toBe(0);
+    await allow.click();
     await expect.element(mayaRow).toBeVisible();
-    expect(thinOffer()).toBeUndefined();
+    await expect.poll(thinOffer).toMatchObject({ view: "contacts", layer: "contacts-list", controls: [] });
+    expect(JSON.stringify(thinOffer())).not.toContain("Maya Chen");
+    expect(readOnly.telephony.contactPermissionRequests).toBe(1);
     await mayaRow.click();
     await expect.element(mayaCard).toBeVisible();
     await expect.element(edit).toBeEnabled();

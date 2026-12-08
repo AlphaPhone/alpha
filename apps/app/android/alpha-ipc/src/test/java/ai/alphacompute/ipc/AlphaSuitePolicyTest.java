@@ -3429,6 +3429,22 @@ public final class AlphaSuitePolicyTest {
         var contacts = new ThinNotesObservation.Profile(policy.ruleForView("Contacts"), ThinNotesObservation.APP_ACTION);
         var legacy = new ThinNotesObservation.Profile(contacts.app(), ThinNotesObservation.ACTION);
         var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String description = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"contacts","layer":"%s","revision":5,"controls":[]}
+            """;
+        assertEquals(new ThinNotesObservation.Offer(5, "contacts-list", List.of(), "Contacts"),
+            ThinNotesObservation.offer(contacts, description.formatted("contacts-list")));
+        String access = description.formatted("contacts-access");
+        assertEquals(new ThinNotesObservation.Offer(5, "contacts-access", List.of(), "Contacts access"),
+            ThinNotesObservation.offer(contacts, access));
+        assertNull(ThinNotesObservation.offer(contacts, description.formatted("contacts-detail")));
+        assertNull(ThinNotesObservation.offer(legacy, access));
+        assertNull(ThinNotesObservation.offer(files, access.replace("\"view\":\"contacts\"", "\"view\":\"files\"")));
+        for (String label : List.of("Allow", "Open Settings", "Retry")) {
+            assertNull(ThinNotesObservation.offer(contacts, access.replace("[]",
+                "[{\"role\":\"button\",\"label\":\"%s\",\"id\":\"%s\"}]".formatted(label, handle))));
+        }
         record ContactScreen(String layer, String title, String role, String control) {}
         var screens = List.of(
             new ContactScreen("contacts-list", "Contacts", "button", "Clear filter"),
@@ -3437,7 +3453,6 @@ public final class AlphaSuitePolicyTest {
             new ContactScreen("contacts-detail", "Contact details", "button", "Back to contacts"),
             new ContactScreen("contacts-new", "New contact", "button", "Add phone"),
             new ContactScreen("contacts-edit", "Edit contact", "field", "Notes"));
-        String handle = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
         for (var screen : screens) {
             String encoded = """
                 {"protocol":"ai.alphacompute.screen.v1","view":"contacts","layer":"%s","revision":5,
