@@ -581,7 +581,7 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     };
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["I can see the Wallet tabs and Receive."];
-    await askInHost("What do you see on screen?");
+    await askInHost("Use the Wallet screen to explain how I navigate it");
     await vi.waitFor(() => expect(world.ask.metadata).toHaveLength(1));
     const publicSent = world.ask.metadata?.[0] as TurnSent;
     expect(publicSent.observation).toMatchObject({ view: "wallet", sensitive: false });

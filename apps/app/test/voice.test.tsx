@@ -2322,14 +2322,14 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const answers = () => [...document.querySelectorAll("[role='log'] article")]
       .map((message) => message.textContent ?? "").filter((message) => message.includes("Title (field)") && message.includes("Start time (field)"));
     await drawnUntil(alpha, area, Composer, (state) => state.slot === "Open" && state.away === "Free");
-    await fill("Message Alpha", "Describe this screen");
+    await fill("Message Alpha", "What do you see on screen?");
     await press("Send");
     await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 2 && state.turn.reply === "Complete");
     await drawn(() => vi.waitFor(() => expect(answers()).toHaveLength(1)));
 
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, listening);
-    speakUtterance(world, "What do you see?");
+    speakUtterance(world, "What controls are visible right now?");
     await drawn(() => vi.waitFor(() => expect(answers()).toHaveLength(2)));
     await drawnUntil(alpha, area, Voice.Machine, listening);
     const spoken = world.voice.spoken.map(({ text }) => text).join(" ");

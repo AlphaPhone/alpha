@@ -970,7 +970,8 @@ controls, Android action handles and the prompt out of the answer. With no
 current evidence, Core answers locally that the screen is unavailable or
 asks the owner to turn on See screen. It does
 not use a previous screen from the conversation to answer the request.
-The launcher handles the same explicit request in its composer and in Talk.
+The launcher handles the same explicit request in its composer and in Talk,
+including “What do you see on screen?” and “What controls are visible?”
 When the turn carries visible text or labeled controls from the current launcher
 view, the phone answers with the view's text, control labels and public states.
 It keeps editable field values out of that answer and renders the words as plain text.

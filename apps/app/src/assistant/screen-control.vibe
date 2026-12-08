@@ -69,7 +69,7 @@ export interface ScreenVisit {
   readonly homeLabel?: string
 }
 
-const explicitScreenRead = /^(?:(?:Please |Can you )?Describe (?:the|this|my|the current) screen|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on) (?:the|this|my|the current) screen|Look at my screen|What do you see)[?.!]?$/iu
+const explicitScreenRead = /^(?:(?:Please |Can you )?Describe (?:(?:the current|the|this|my) )?screen|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on) (?:(?:the current|the|this|my) )?screen|Look at my screen|What (?:do|can) you see|What controls are (?:visible|available))(?: right now)?[?.!]?$/iu
 const explicitPress = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)[.!?]*$/iu
 const explicitFill = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?fill (.+)$/isu
 
