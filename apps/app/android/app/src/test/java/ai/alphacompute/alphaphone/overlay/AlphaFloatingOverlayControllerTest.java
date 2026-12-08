@@ -9,6 +9,7 @@ import static org.robolectric.Shadows.shadowOf;
 import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
 import static org.robolectric.util.ReflectionHelpers.callConstructor;
 import static org.robolectric.util.ReflectionHelpers.callInstanceMethod;
+import static org.robolectric.util.ReflectionHelpers.callStaticMethod;
 import static org.robolectric.util.ReflectionHelpers.getField;
 import static org.robolectric.util.ReflectionHelpers.setField;
 
@@ -99,6 +100,53 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(close, dismiss), 1));
         assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(
             nativeAction("notes", analysis, "button", "Append to note")), 1));
+    }
+
+    @Test public void readsAndAdmitsOnlyNativePhoneContactDraftOpeners() throws Exception {
+        var phone = new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity");
+        var sibling = new ComponentName(phone.getPackageName(), "ai.alphacompute.nativeapp.phone.OtherActivity");
+        var keypad = "phone-keypad";
+        var recents = "phone-recents";
+        var draft = "phone-new-contact";
+        var add = nativeAction("phone", keypad, "button", "Add to contacts");
+        var save = nativeAction("phone", recents, "button", "Save");
+        var keys = new ArrayList<DirectAction>();
+        for (String label : List.of("Recents", "Contacts", "Keypad", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#", "Backspace")) {
+            keys.add(nativeAction("phone", keypad, "button", label));
+        }
+        keys.add(add);
+        var keypadOffer = AlphaNativeScreen.Offer.parse(phone, keys, 1);
+        assertEquals(17, keypadOffer.actions().size());
+        assertTrue(keypadOffer.summary().contains("Add to contacts"));
+        var recentsOffer = AlphaNativeScreen.Offer.parse(phone, List.of(save), 1);
+        assertEquals("Visible controls include Save.", recentsOffer.summary());
+        for (var opener : List.of(add, save)) {
+            assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(opener), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(new ComponentName("ai.alphacompute.phone", phone.getClassName()), List.of(opener), 1));
+        }
+        for (String layer : List.of(keypad, recents, draft)) {
+            assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", layer, "button", "Call")), 1));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", recents, "button", "Add to contacts")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", keypad, "button", "Save")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", draft, "button", "Save")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", keypad, "field", "Add to contacts")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", recents, "field", "Save")), 1));
+
+        var phoneField = nativeAction("phone", draft, "field", "Phone");
+        var number = "+1 202-555-0148";
+        phoneField.getExtras().putString("value", number);
+        phoneField.getExtras().putString("text", number);
+        var draftOffer = AlphaNativeScreen.Offer.parse(phone, List.of(nativeAction("phone", draft, "field", "Name"), phoneField,
+            nativeAction("phone", draft, "field", "Label (optional)"), nativeAction("phone", draft, "button", "Cancel")), 2);
+        assertEquals("New contact", draftOffer.text());
+        assertEquals(4, draftOffer.actions().size());
+        assertFalse(draftOffer.summary().contains(number));
+        JSONObject observation = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, draftOffer));
+        assertFalse(observation.toString().contains(number));
+        var describedPhone = observation.getJSONObject("screen").getJSONArray("controls").getJSONObject(1);
+        assertEquals("Phone", describedPhone.getString("label"));
+        assertFalse(describedPhone.has("value"));
     }
 
     private static DirectAction nativeAction(String view, String layer, String role, String label) {

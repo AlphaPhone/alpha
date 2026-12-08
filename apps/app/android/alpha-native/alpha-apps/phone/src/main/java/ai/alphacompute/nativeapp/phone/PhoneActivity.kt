@@ -10,7 +10,6 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
 import android.content.Intent
 import android.os.Bundle
-import android.view.View
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
@@ -27,9 +26,8 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: PhoneStore
-    private var renderedContactDraft: View? = null
     private var renderedState: PhoneUiState? = null
-    private val mounts = PhoneScreenMounts()
+    private val mounts = PhoneScreenMounts { state, source -> store.canOpenContactDraft(state, source) }
     private var isActivityResumed by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
@@ -89,12 +87,16 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                     },
                     onToggleFavorite = store::toggleFavorite,
                     onNewContact = { store.openNewContactDraft() },
-                    onAddRecentToContacts = { phone -> store.startAddContactFromNumber(phone) },
+                    onAddToContacts = { source -> store.startAddContactFromNumber(source) },
+                    onContactDraftSourceDrawn = { mounted, drawn ->
+                        mounts.contactDraftSource(mounted, drawn)
+                        currentScreen()
+                    },
                     onNewContactDraftChange = { visit, field, value -> store.updateNewContactDraft(visit, field, value) },
                     onCloseContactDraft = { store.closeNewContactDraft(it) },
                     onSaveContactDraft = store::saveNewContactDraft,
-                    onContactDraftRendered = { view ->
-                        renderedContactDraft = view
+                    onContactDraftDrawn = { draft, drawn ->
+                        if (!drawn || store.uiState.value.newContactDraft === draft) mounts.contactDraft(draft, drawn)
                         currentScreen()
                     },
                     onDialChar = store::appendDialChar,
@@ -118,7 +120,6 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                 )
                 SideEffect {
                     renderedState = uiState
-                    if (uiState.newContactDraft == null || liveTelecomCall != null) renderedContactDraft = null
                     currentScreen()
                 }
             }
@@ -162,9 +163,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
 
     override fun currentScreen(): PhoneScreenFrame? {
         val state = store.uiState.value.takeIf {
-            it === renderedState && TelecomCallBridge.liveCall.value == null &&
-                (it.newContactDraft == null ||
-                    renderedContactDraft?.let { view -> view.isAttachedToWindow && view.isShown && view.width > 0 && view.height > 0 } == true)
+            it === renderedState && TelecomCallBridge.liveCall.value == null
         }
         return mounts.frame(state).also(::screenRendered)
     }

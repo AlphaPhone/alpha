@@ -94,6 +94,11 @@ data class NewContactDraft(
     val label: String = "",
 )
 
+internal sealed class ContactDraftSource(val label: String) {
+    data class Keypad(val dialInput: String) : ContactDraftSource("Add to contacts")
+    data class Recent(val entryId: String, val phoneNumber: String) : ContactDraftSource("Save")
+}
+
 data class PhoneContactDetail(val visit: Long, val contact: ContactEntry)
 
 data class PhoneUiState(
@@ -383,22 +388,46 @@ class PhoneStore(
         return _uiState.value.newContactDraft === draft
     }
 
-    fun startAddContactFromNumber(phoneNumber: String): Boolean {
-        val formatted = T9DialMatcher.formatDialNumber(phoneNumber.trim())
-        val draft = NewContactDraft(visit = ++nextContactVisit, phone = formatted)
+    internal fun canOpenContactDraft(state: PhoneUiState, source: ContactDraftSource): Boolean =
+        contactDraftNumber(state, source) != null
+
+    internal fun startAddContactFromNumber(
+        source: ContactDraftSource,
+        stillDrawn: (PhoneUiState) -> Boolean = { true },
+    ): NewContactDraft? {
+        val visit = ++nextContactVisit
         _uiState.update { state ->
-            if (state.activeCall != null || state.newContactDraft != null) {
-                state
-            } else {
-                state.copy(
-                    selectedTab = PhoneTab.CONTACTS,
-                    contactDetail = null,
-                    expandedRecentId = null,
-                    newContactDraft = draft,
-                )
+            if (!stillDrawn(state)) return@update state
+            val number = contactDraftNumber(state, source) ?: return@update state
+            state.copy(
+                selectedTab = PhoneTab.CONTACTS,
+                expandedRecentId = null,
+                newContactDraft = NewContactDraft(visit = visit, phone = T9DialMatcher.formatDialNumber(number.trim())),
+            )
+        }
+        return _uiState.value.newContactDraft?.takeIf { it.visit == visit }
+    }
+
+    private fun contactDraftNumber(state: PhoneUiState, source: ContactDraftSource): String? {
+        if (state.activeCall != null || TelecomCallBridge.liveCall.value != null ||
+            state.contactDetail != null || state.newContactDraft != null
+        ) return null
+        return when (source) {
+            is ContactDraftSource.Keypad -> source.dialInput.takeIf {
+                state.selectedTab == PhoneTab.KEYPAD && it.isNotBlank() && it == state.dialInput &&
+                    T9DialMatcher.matchContacts(it, state.contacts).isEmpty()
+            }
+            is ContactDraftSource.Recent -> {
+                if (state.selectedTab != PhoneTab.RECENTS || state.expandedRecentId != source.entryId ||
+                    !state.permissions.readCallLog || !systemProvider.permissionsSnapshot().readCallLog
+                ) return null
+                val query = state.searchQuery.trim().lowercase()
+                val entry = state.recents.firstOrNull { it.id == source.entryId && it.matchesRecentSearch(query) } ?: return null
+                entry.phoneNumber.takeIf {
+                    it.isNotBlank() && it == source.phoneNumber && state.contacts.none { contact -> contact.id == entry.contactId }
+                }
             }
         }
-        return _uiState.value.newContactDraft === draft
     }
 
     fun updateNewContactDraft(visit: Long, field: NewContactField, value: String): Boolean =

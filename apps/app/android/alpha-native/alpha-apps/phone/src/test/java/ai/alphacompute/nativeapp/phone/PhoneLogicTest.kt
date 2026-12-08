@@ -6,8 +6,11 @@ import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,7 +22,7 @@ import org.junit.Test
 class PhoneLogicTest {
 
     private class FakePhoneSystemProvider(
-        private val perms: PhonePermissionsSnapshot = PhonePermissionsSnapshot(),
+        var perms: PhonePermissionsSnapshot = PhonePermissionsSnapshot(),
         private val contactsList: MutableList<ContactEntry> = mutableListOf(),
         private val callLogsList: MutableList<CallLogEntry> = mutableListOf(),
         private val placeOutcome: CallPlaceOutcome = CallPlaceOutcome.IN_APP_FALLBACK,
@@ -149,12 +152,13 @@ class PhoneLogicTest {
         val store = createStore(provider)
         store.refreshFromSystemProviders()
         val assistant = Any()
-        val mounts = PhoneScreenMounts()
+        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
         fun frame() = mounts.frame(store.uiState.value)
         fun offer() = actions.offer(assistant, frame())
         suspend fun perform(id: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, frame(), id, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+        fun mountDraft() = requireNotNull(store.uiState.value.newContactDraft).also { mounts.contactDraft(it, true) }
 
         val recents = requireNotNull(offer())
         val search = "Search contacts & places"
@@ -244,6 +248,7 @@ class PhoneLogicTest {
 
         val ordinaryContacts = requireNotNull(offer())
         assertTrue(perform(ordinaryContacts.id("New contact"), ScreenInput.Press))
+        mountDraft()
         val draft = requireNotNull(offer())
         val label = "Label (optional)"
         val draftControls = setOf("Name" to "field", "Phone" to "field", label to "field", "Cancel" to "button")
@@ -253,29 +258,35 @@ class PhoneLogicTest {
         assertFalse(perform(draft.id("Name"), ScreenInput.Press))
         assertTrue(perform(draft.id("Name"), ScreenInput.Fill("Nova Fixture")))
 
+        mountDraft()
         val named = requireNotNull(offer())
         assertFalse(perform(draft.id("Cancel"), ScreenInput.Press))
         assertTrue(perform(named.id("Phone"), ScreenInput.Fill("+1 (415) 555-0102")))
+        mountDraft()
         val numbered = requireNotNull(offer())
         assertFalse(perform(numbered.id(label), ScreenInput.Press))
         assertFalse(perform(numbered.id(label), ScreenInput.Fill("Work\nMobile")))
         assertTrue(perform(numbered.id(label), ScreenInput.Fill("After hours")))
-        val filled = requireNotNull(store.uiState.value.newContactDraft)
+        val filled = mountDraft()
         assertEquals(Triple("Nova Fixture", "+1 (415) 555-0102", "After hours"), Triple(filled.name, filled.phone, filled.label))
         val ready = requireNotNull(offer())
         assertEquals(draftControls, ready.targets.map { it.label to it.role }.toSet())
         assertTrue(perform(ready.id("Cancel"), ScreenInput.Press))
+        mounts.contactDraft(filled, false)
         assertNull(store.uiState.value.newContactDraft)
 
         assertTrue(perform(requireNotNull(offer()).id("New contact"), ScreenInput.Press))
-        val blank = requireNotNull(store.uiState.value.newContactDraft)
+        val blank = mountDraft()
         val oldBlankOffer = requireNotNull(offer())
         assertEquals(Triple("", "", ""), Triple(blank.name, blank.phone, blank.label))
         assertTrue(store.closeNewContactDraft(blank.visit))
+        mounts.contactDraft(blank, false)
         assertTrue(store.openNewContactDraft())
+        val reopenedDraft = mountDraft()
         assertFalse(perform(oldBlankOffer.id(label), ScreenInput.Fill("Old draft")))
         assertEquals("", store.uiState.value.newContactDraft?.label)
         assertTrue(perform(requireNotNull(offer()).id("Cancel"), ScreenInput.Press))
+        mounts.contactDraft(reopenedDraft, false)
 
         assertTrue(perform(requireNotNull(offer()).id("Keypad"), ScreenInput.Press))
         val keypad = requireNotNull(offer())
@@ -309,6 +320,111 @@ class PhoneLogicTest {
         assertEquals(listOf(existing), systemContacts)
         assertEquals(listOf(existing), store.uiState.value.contacts)
         assertTrue(provider.placedNumbers.isEmpty())
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun contactDraftShortcutsConfirmTheirMountedPrefillWithoutSavingOrCalling() = runTest {
+        val contacts = fixtureContacts()
+        val recents = fixtureCallLogs()
+        val unmatched = recents.single { it.contactId == null }
+        val systemContacts = contacts.toMutableList()
+        val systemRecents = recents.toMutableList()
+        val granted = PhonePermissionsSnapshot(readContacts = true, writeContacts = true, readCallLog = true, callPhone = true)
+        val provider = FakePhoneSystemProvider(granted, systemContacts, systemRecents)
+        val store = createStore(provider)
+        store.refreshFromSystemProviders()
+        val assistant = Any()
+        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
+        val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
+        fun frame() = mounts.frame(store.uiState.value)
+        fun offer() = actions.offer(assistant, frame())
+        fun id(label: String) = requireNotNull(offer()).targets.single { it.label == label && it.role == "button" }.id
+        suspend fun press(id: String) = requireNotNull(actions.perform(assistant, frame(), id, ScreenInput.Press))
+        fun assertUnchangedProviders() {
+            assertEquals(contacts, systemContacts)
+            assertEquals(recents, systemRecents)
+            assertEquals(contacts, store.uiState.value.contacts)
+            assertEquals(recents, store.uiState.value.recents)
+            assertTrue(provider.placedNumbers.isEmpty())
+            assertNull(store.uiState.value.activeCall)
+        }
+
+        suspend fun confirmAndCancel(label: String, source: MountedContactDraftSource, expectedPhone: String) {
+            val opening = async(start = CoroutineStart.UNDISPATCHED) { press(id(label)) }
+            val draft = requireNotNull(store.uiState.first { it.newContactDraft != null }.newContactDraft)
+            assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
+            assertEquals(Triple("", expectedPhone, ""), Triple(draft.name, draft.phone, draft.label))
+            mounts.contactDraftSource(source, false)
+            assertNull(offer())
+            assertFalse(opening.isCompleted)
+            mounts.contactDraft(draft.copy(phone = "other"), true)
+            runCurrent()
+            assertNull(offer())
+            assertFalse(opening.isCompleted)
+            mounts.contactDraft(draft, true)
+            assertTrue(opening.await())
+            val editor = requireNotNull(offer())
+            assertEquals("phone-new-contact", editor.layer)
+            assertEquals(
+                setOf("Name" to "field", "Phone" to "field", "Label (optional)" to "field", "Cancel" to "button"),
+                editor.targets.map { it.label to it.role }.toSet(),
+            )
+            val published = PhoneContextBuilder.fromState(store.uiState.value).toBoundedSnapshotJson()
+            assertTrue(listOf(expectedPhone, expectedPhone.filter(Char::isDigit)).none(published::contains))
+            assertTrue(press(editor.targets.single { it.label == "Cancel" }.id))
+            assertNull(store.uiState.value.newContactDraft)
+            assertNull(offer())
+            mounts.contactDraft(draft, false)
+            assertEquals("phone-contacts", requireNotNull(offer()).layer)
+            assertUnchangedProviders()
+        }
+
+        store.prefillDialFromIntent("4155550103")
+        val keypad = MountedContactDraftSource(ContactDraftSource.Keypad("4155550103"))
+        assertTrue(requireNotNull(offer()).targets.none { it.label == "Add to contacts" })
+        mounts.contactDraftSource(keypad, true)
+        val clipped = id("Add to contacts")
+        mounts.contactDraftSource(keypad, false)
+        assertFalse(press(clipped))
+        mounts.contactDraftSource(keypad, true)
+        val originalNumber = id("Add to contacts")
+        store.prefillDialFromIntent("4155550104")
+        assertFalse(press(originalNumber))
+        assertTrue(requireNotNull(offer()).targets.none { it.label == "Add to contacts" })
+        assertNull(store.uiState.value.newContactDraft)
+        val currentKeypad = MountedContactDraftSource(ContactDraftSource.Keypad("4155550104"))
+        mounts.contactDraftSource(currentKeypad, true)
+        confirmAndCancel("Add to contacts", currentKeypad, "(415) 555-0104")
+
+        store.selectTab(PhoneTab.RECENTS)
+        val recent = ContactDraftSource.Recent(unmatched.id, unmatched.phoneNumber)
+        store.toggleExpandedRecent(unmatched.id)
+        val firstRow = MountedContactDraftSource(recent)
+        mounts.contactDraftSource(firstRow, true)
+        val firstSave = id("Save")
+        store.toggleExpandedRecent(unmatched.id)
+        mounts.contactDraftSource(firstRow, false)
+        store.toggleExpandedRecent(unmatched.id)
+        val reopenedRow = MountedContactDraftSource(recent)
+        mounts.contactDraftSource(reopenedRow, true)
+        mounts.contactDraftSource(firstRow, false)
+        assertFalse(press(firstSave))
+        val beforeRevocation = id("Save")
+        provider.perms = granted.copy(readCallLog = false)
+        assertFalse(press(beforeRevocation))
+        assertTrue(offer()?.targets.orEmpty().none { it.label == "Save" })
+        store.refreshFromSystemProviders()
+        assertTrue(offer()?.targets.orEmpty().none { it.label == "Save" })
+        assertNull(store.uiState.value.newContactDraft)
+        assertUnchangedProviders()
+        mounts.contactDraftSource(reopenedRow, false)
+        provider.perms = granted
+        store.refreshFromSystemProviders()
+        val currentRow = MountedContactDraftSource(recent)
+        mounts.contactDraftSource(currentRow, true)
+        confirmAndCancel("Save", currentRow, "(415) 890-2410")
     }
 
     @Test
@@ -419,7 +535,7 @@ class PhoneLogicTest {
         val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
         val initialCount = store.uiState.value.recents.size
         val caller = Any()
-        val mounts = PhoneScreenMounts()
+        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
         store.selectTab(PhoneTab.KEYPAD)
         val keypad = requireNotNull(actions.offer(caller, mounts.frame(store.uiState.value)))
@@ -533,7 +649,8 @@ class PhoneLogicTest {
     @Test
     fun startAddContactFromNumberOpensPrefilledDraftAndShortDialDoesNotMislabelContact() {
         val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
-        assertTrue(store.startAddContactFromNumber("4158902410"))
+        store.prefillDialFromIntent("4158902410")
+        assertNotNull(store.startAddContactFromNumber(ContactDraftSource.Keypad("4158902410")))
         assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
         val draft = requireNotNull(store.uiState.value.newContactDraft)
         assertEquals("(415) 890-2410", draft.phone)

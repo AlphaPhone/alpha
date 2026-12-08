@@ -69,6 +69,8 @@ final class AlphaNativeScreen {
     private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
     private static final String NATIVE_NOTE_ANALYSIS = "notes-editor-analysis";
     private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
+    private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
+    private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
     private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
     private static final String NATIVE_NEW_CONVERSATION = "messages-new-conversation";
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
@@ -159,11 +161,13 @@ final class AlphaNativeScreen {
                     new Control("button", "Add checklist"), new Control("button", "List item"),
                     new Control("button", "Default tint"), new Control("button", "Sage tint"), new Control("button", "Sand tint"),
                     new Control("button", "Mist tint"), new Control("button", "Terracotta tint")))),
-        new App(new ComponentName("ai.alphacompute.native.phone", "ai.alphacompute.nativeapp.phone.PhoneActivity"),
+        new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
-                "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, new Control("button", "Contact")),
+                "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, new Control("button", "Contact"),
+                    new Control("button", "Save")),
                 "phone-contacts", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, new Control("button", "New contact")),
-                "phone-keypad", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, new Control("button", "Backspace"),
+                NATIVE_PHONE_KEYPAD, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, new Control("button", "Backspace"),
+                    new Control("button", "Add to contacts"),
                     new Control("button", "0"), new Control("button", "1"), new Control("button", "2"),
                     new Control("button", "3"), new Control("button", "4"), new Control("button", "5"),
                     new Control("button", "6"), new Control("button", "7"), new Control("button", "8"),
@@ -251,7 +255,11 @@ final class AlphaNativeScreen {
         static Offer parse(ComponentName activity, List<DirectAction> actions, long generation) {
             App app = appAt(activity);
             if (app == null) return null;
-            int controlLimit = NATIVE_NOTES.equals(app.activity().getPackageName()) ? NATIVE_NOTES_CONTROL_LIMIT : 16;
+            int controlLimit = switch (app.activity().getPackageName()) {
+                case NATIVE_NOTES -> NATIVE_NOTES_CONTROL_LIMIT;
+                case NATIVE_PHONE -> app.layers().get(NATIVE_PHONE_KEYPAD).size();
+                default -> 16;
+            };
             if (actions == null || actions.isEmpty() || actions.size() > controlLimit) return null;
             ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(app.activity());
             if (thin != null) return thinWeb(app, thin, actions, generation);
@@ -304,6 +312,7 @@ final class AlphaNativeScreen {
                 case NATIVE_NOTE_ANALYSIS -> "Note analysis";
                 case "messages-attachments" -> "Attachments";
                 case NATIVE_NEW_CONVERSATION -> "New conversation";
+                case "phone-new-contact" -> "New contact";
                 case "phone-contact-details" -> "Contact details";
                 case HUD_COLLAPSED -> "Phone Use HUD";
                 case HUD_PHONE -> "Phone Use";

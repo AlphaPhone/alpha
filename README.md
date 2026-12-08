@@ -909,6 +909,12 @@ Alpha opened the Compose **Keypad**, entered **2**, and pressed
 same activity. Android's stock Dialer kept its role, and the native Phone
 APK's call permission stayed denied.
 
+Native Phone's **Add to contacts** on Keypad and **Save** on an expanded,
+unmatched recent call open the same prefilled **New contact** draft. Ask
+Alpha confirms the mounted draft while keeping the number on the phone.
+The draft's final **Save** remains an owner action. Install the Core APK
+that recognizes these controls before or alongside the updated Phone APK.
+
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an
 explicit offer and a handler that checks the current view. Google Play also
