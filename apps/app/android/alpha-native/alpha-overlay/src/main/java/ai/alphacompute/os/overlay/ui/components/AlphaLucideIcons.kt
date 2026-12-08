@@ -365,6 +365,98 @@ object AlphaLucideIcons {
         )
     }
 
+    val Maximize2: ImageVector by lazy {
+        lucide(
+            "Maximize2",
+            "M15 3h6v6",
+            "m21 3-7 7",
+            "m3 21 7-7",
+            "M9 21H3v-6",
+        )
+    }
+
+    val Minimize2: ImageVector by lazy {
+        lucide(
+            "Minimize2",
+            "m14 10 7-7",
+            "M20 10h-6V4",
+            "m3 21 7-7",
+            "M4 14h6v6",
+        )
+    }
+
+    val CornerUpLeft: ImageVector by lazy {
+        lucide(
+            "CornerUpLeft",
+            "M20 20v-7a4 4 0 0 0-4-4H4",
+            "M9 14 4 9l5-5",
+        )
+    }
+
+    val Copy: ImageVector by lazy {
+        lucide(
+            "Copy",
+            "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z",
+            "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2",
+        )
+    }
+
+    val Pencil: ImageVector by lazy {
+        lucide(
+            "Pencil",
+            "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z",
+            "m15 5 4 4",
+        )
+    }
+
+    val Ellipsis: ImageVector by lazy {
+        lucide(
+            "Ellipsis",
+            "M12 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2z",
+            "M19 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2z",
+            "M5 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2z",
+        )
+    }
+
+    val GitBranch: ImageVector by lazy {
+        lucide(
+            "GitBranch",
+            "M6 3v12",
+            "M18 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6z",
+            "M6 15a3 3 0 1 0 0 6a3 3 0 1 0 0-6z",
+            "M18 9a9 9 0 0 1-9 9",
+        )
+    }
+
+    val ArrowLeft: ImageVector by lazy {
+        lucide(
+            "ArrowLeft",
+            "m12 19-7-7 7-7",
+            "M19 12H5",
+        )
+    }
+
+    val FileText: ImageVector by lazy {
+        lucide(
+            "FileText",
+            "M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z",
+            "M14 2v5a1 1 0 0 0 1 1h5",
+            "M10 9H8",
+            "M16 13H8",
+            "M16 17H8",
+        )
+    }
+
+    val Scan: ImageVector by lazy {
+        lucide(
+            "Scan",
+            "M3 7V5a2 2 0 0 1 2-2h2",
+            "M17 3h2a2 2 0 0 1 2 2v2",
+            "M21 17v2a2 2 0 0 1-2 2h-2",
+            "M7 21H5a2 2 0 0 1-2-2v-2",
+        )
+    }
+
     val allIcons: List<ImageVector>
         get() = listOf(
             Starburst,
@@ -404,6 +496,16 @@ object AlphaLucideIcons {
             Newspaper,
             Tag,
             Bell,
+            Maximize2,
+            Minimize2,
+            CornerUpLeft,
+            Copy,
+            Pencil,
+            Ellipsis,
+            GitBranch,
+            ArrowLeft,
+            FileText,
+            Scan,
         )
 
     private fun lucide(name: String, vararg paths: String): ImageVector =

@@ -108,6 +108,7 @@ class AlphaOverlayAgentClient internal constructor(
     private var remoteBroker: IBinder? = null
     @Volatile
     private var cachedConversationId: String? = null
+    private var startFreshConversation: Boolean = false
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
@@ -211,6 +212,12 @@ class AlphaOverlayAgentClient internal constructor(
     fun unbind() {
         wantsBinding.set(false)
         releaseDeadBinding()
+    }
+
+    /** Drops the cached conversation so the next turn is sent to a newly created conversation. */
+    fun resetConversation() {
+        cachedConversationId = null
+        startFreshConversation = true
     }
 
     /** Polls `GET /api/alpha/control/state` over Binder; returns null when broker is absent. */
@@ -404,16 +411,18 @@ class AlphaOverlayAgentClient internal constructor(
         if (!forceRefresh) {
             cachedConversationId?.takeIf { it.isNotBlank() }?.let { return it }
         }
-        val listResp = executeRequest(
-            AlphaOverlayBrokerProtocol.buildConversationListRequest(nextCallId("conv-list")),
-            timeoutMs,
-        ) ?: return null
-        if (isLegacyRouteUnsupported(listResp) || listResp.errorCode != null || listResp.status !in 200..299) {
-            return null
-        }
-        AlphaOverlayBrokerProtocol.parseConversationId(listResp.bodyUtf8)?.let { existing ->
-            cachedConversationId = existing
-            return existing
+        if (!startFreshConversation) {
+            val listResp = executeRequest(
+                AlphaOverlayBrokerProtocol.buildConversationListRequest(nextCallId("conv-list")),
+                timeoutMs,
+            ) ?: return null
+            if (isLegacyRouteUnsupported(listResp) || listResp.errorCode != null || listResp.status !in 200..299) {
+                return null
+            }
+            AlphaOverlayBrokerProtocol.parseConversationId(listResp.bodyUtf8)?.let { existing ->
+                cachedConversationId = existing
+                return existing
+            }
         }
         val createResp = executeRequest(
             AlphaOverlayBrokerProtocol.buildConversationCreateRequest(nextCallId("conv-new")),
@@ -425,6 +434,7 @@ class AlphaOverlayAgentClient internal constructor(
         val created = AlphaOverlayBrokerProtocol.parseConversationId(createResp.bodyUtf8)
         if (!created.isNullOrBlank()) {
             cachedConversationId = created
+            startFreshConversation = false
         }
         return created
     }
