@@ -1,0 +1,273 @@
+package ai.alphacompute.alphaphone.overlay;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Application;
+import java.util.ArrayList;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35)
+public final class AlphaVoiceNoiseGateTest {
+    private Application app;
+
+    private static final class RecordingListener implements AlphaOverlayChatClient.Listener {
+        final List<Boolean> playbackStates = new ArrayList<>();
+        final List<Float> levels = new ArrayList<>();
+
+        @Override public void onAssistantDelta(String accumulatedText) {}
+        @Override public void onAssistantDone(String finalText, boolean spoken) {}
+        @Override public void onAssistantError(String message) {}
+        @Override public void onVoiceState(boolean listening, String statusText) {}
+        @Override public void onVoicePlaybackState(boolean speaking) {
+            playbackStates.add(speaking);
+        }
+        @Override public void onVoiceLevelChanged(float normalizedLevel) {
+            levels.add(normalizedLevel);
+        }
+        @Override public void onVoiceTranscript(String transcript) {}
+        @Override public void onLeaseRequested(String packageName, String appLabel) {}
+        @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
+    }
+
+    @Before
+    public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+    }
+
+    @Test
+    public void pcmGateRejectsSustainedLoudRoomNoiseAndLowFrequencyRumble() {
+        AlphaVoiceNoiseGate.PcmSpeechGate gate = new AlphaVoiceNoiseGate.PcmSpeechGate();
+        short[] rumbleFrame = sineFrame(1024, 90.0, 0.18);
+        for (int i = 0; i < 20; i++) {
+            AlphaVoiceNoiseGate.PcmSpeechGate.FrameDecision d = gate.processFrame(rumbleFrame, rumbleFrame.length, true);
+            assertFalse(d.bargeInTriggered());
+            assertFalse(d.speechActive());
+        }
+
+        gate.reset();
+        short[] steadyCafeFrame = sineFrame(1024, 800.0, 0.09);
+        for (int i = 0; i < 25; i++) {
+            AlphaVoiceNoiseGate.PcmSpeechGate.FrameDecision d = gate.processFrame(steadyCafeFrame, steadyCafeFrame.length, true);
+            assertFalse(d.bargeInTriggered());
+        }
+        assertTrue(gate.noiseFloorRms() > 0.03f);
+    }
+
+    @Test
+    public void pcmGateRejectsBriefTransientAndTriggersOnSustainedSpeechBandVoice() {
+        AlphaVoiceNoiseGate.PcmSpeechGate gate = new AlphaVoiceNoiseGate.PcmSpeechGate();
+        short[] quietRoom = sineFrame(1024, 600.0, 0.015);
+        for (int i = 0; i < 8; i++) {
+            assertFalse(gate.processFrame(quietRoom, quietRoom.length, false).speechActive());
+        }
+
+        short[] speechBurst = sineFrame(1024, 950.0, 0.25);
+        assertFalse(gate.processFrame(speechBurst, speechBurst.length, false).speechActive());
+        assertFalse(gate.processFrame(speechBurst, speechBurst.length, false).speechActive());
+        assertFalse(gate.processFrame(quietRoom, quietRoom.length, false).speechActive());
+
+        boolean started = false;
+        for (int i = 0; i < 4; i++) {
+            if (gate.processFrame(speechBurst, speechBurst.length, false).speechJustStarted()) {
+                started = true;
+            }
+        }
+        assertTrue(started);
+        assertTrue(gate.isSpeechActive());
+
+        gate.reset();
+        for (int i = 0; i < 8; i++) {
+            assertFalse(gate.processFrame(quietRoom, quietRoom.length, true).bargeInTriggered());
+        }
+        boolean bargedIn = false;
+        for (int i = 0; i < 5; i++) {
+            if (gate.processFrame(speechBurst, speechBurst.length, true).bargeInTriggered()) {
+                bargedIn = true;
+            }
+        }
+        assertTrue(bargedIn);
+    }
+
+    @Test
+    public void levelGuardPreventsLoudRoomMidSentenceCutoffWhilePreservingDeliberateBargeIn() throws JSONException {
+        List<String> calls = new ArrayList<>();
+        RecordingListener listener = new RecordingListener();
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            calls.add(method);
+            try {
+                if ("synthesizeLocal".equals(method)) {
+                    resolve.accept(new JSONObject().put("playbackId", "play-loud-room"));
+                } else if ("startRecording".equals(method)) {
+                    resolve.accept(new JSONObject().put("recordingId", "rec-barge"));
+                }
+            } catch (JSONException impossible) {
+                throw new AssertionError(impossible);
+            }
+            return true;
+        });
+
+        try {
+            client.speakText("Here is the full weather breakdown for the week.");
+            assertTrue(client.isVoiceActivityActive());
+            assertFalse(calls.contains("stopPlayback"));
+
+            long now = 1_000L;
+            for (int i = 0; i < 25; i++) {
+                now += 80L;
+                client.handleSpeechEvent("level", new JSONObject().put("level", 0.52), now);
+            }
+            assertFalse(calls.contains("stopPlayback"));
+            assertTrue(client.isVoiceActivityActive());
+
+            client.handleSpeechEvent("level", new JSONObject().put("level", 0.90), now + 80L);
+            client.handleSpeechEvent("level", new JSONObject().put("level", 0.90), now + 160L);
+            client.handleSpeechEvent("level", new JSONObject().put("level", 0.50), now + 240L);
+            assertFalse(calls.contains("stopPlayback"));
+
+            client.handleSpeechEvent("heardSoFar", new JSONObject().put("text", "uh"), now + 300L);
+            assertFalse(calls.contains("stopPlayback"));
+
+            long speechStart = now + 400L;
+            for (int i = 0; i < 6; i++) {
+                client.handleSpeechEvent("level", new JSONObject().put("level", 0.92), speechStart + i * 90L);
+            }
+            assertTrue(calls.contains("stopPlayback"));
+            assertTrue(calls.contains("startRecording"));
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    public void browserActiveContextEnrichesScreenSnapshotAndAttachesJpegOnWhatsOnScreen() throws JSONException {
+        RecordingListener listener = new RecordingListener();
+        byte[] fakeJpeg = new byte[] { (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x01, 0x02, 0x03, 0x04 };
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, null, () -> fakeJpeg);
+        try {
+            String browserContext = new JSONObject()
+                .put("packageName", "ai.alphacompute.native.browser")
+                .put("view", "browser")
+                .put("route", "/browser/tab/1")
+                .put("sensitive", false)
+                .put("snapshot", new JSONObject()
+                    .put("summary", "Hacker News (news.ycombinator.com)")
+                    .put("sensitive", false)
+                    .put("metadata", new JSONObject()
+                        .put("url", "https://news.ycombinator.com/item?id=42")
+                        .put("host", "news.ycombinator.com")
+                        .put("tabCount", "2")))
+                .toString();
+
+            AlphaOverlayChatClient.ScreenSnapshot base = new AlphaOverlayChatClient.ScreenSnapshot(
+                "ai.alphacompute.native.browser",
+                "Browser",
+                null,
+                false,
+                false,
+                "App: Browser (ai.alphacompute.native.browser)",
+                0
+            );
+            AlphaOverlayChatClient.ScreenSnapshot enriched = AlphaOverlayChatClient.applyActiveContext(base, browserContext);
+            assertTrue(enriched.canShare());
+            assertEquals("https://news.ycombinator.com/item?id=42", enriched.webUri);
+            assertTrue(enriched.summary.contains("Hacker News"));
+            assertTrue(enriched.summary.contains("https://news.ycombinator.com/item?id=42"));
+
+            assertTrue(AlphaOverlayChatClient.shouldAttachScreenVisual("What's on screen?", enriched));
+            assertTrue(AlphaOverlayChatClient.shouldAttachScreenVisual("Whats on screen", enriched));
+            assertTrue(AlphaOverlayChatClient.shouldAttachScreenVisual("Summarize this page", enriched));
+            assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Set an alarm for 7am", enriched));
+
+            JSONObject payload = client.existingTurnPayload("What's on screen?", enriched, true);
+            assertTrue(payload.getString("text").contains("https://news.ycombinator.com/item?id=42"));
+            JSONObject overlayCtx = payload.getJSONObject("metadata").getJSONObject("overlayContext");
+            assertEquals("ai.alphacompute.native.browser", overlayCtx.getString("packageName"));
+            assertEquals("https://news.ycombinator.com/item?id=42", overlayCtx.getString("webUri"));
+            JSONArray images = payload.optJSONArray("images");
+            assertNotNull(images);
+            assertEquals(1, images.length());
+            assertEquals("image/jpeg", images.getJSONObject(0).getString("mimeType"));
+            assertEquals("screen.jpg", images.getJSONObject(0).getString("name"));
+            assertTrue(images.getJSONObject(0).getString("data").length() > 4);
+
+            String privateBrowserContext = new JSONObject()
+                .put("packageName", "ai.alphacompute.native.browser")
+                .put("view", "browser")
+                .put("sensitive", true)
+                .put("snapshot", new JSONObject()
+                    .put("summary", "Private browsing active")
+                    .put("sensitive", true)
+                    .put("metadata", new JSONObject().put("private", "true")))
+                .toString();
+            AlphaOverlayChatClient.ScreenSnapshot privateSnapshot =
+                AlphaOverlayChatClient.applyActiveContext(base, privateBrowserContext);
+            assertFalse(privateSnapshot.canShare());
+            assertTrue(privateSnapshot.protectedScreen);
+            assertNull(privateSnapshot.webUri);
+            assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("What's on screen?", privateSnapshot));
+            JSONObject privatePayload = client.existingTurnPayload("What's on screen?", privateSnapshot, true);
+            assertNull(privatePayload.optJSONArray("images"));
+            assertEquals("What's on screen?", privatePayload.getString("text"));
+
+            AlphaOverlayChatClient.ScreenSnapshot blockedBankingBase = new AlphaOverlayChatClient.ScreenSnapshot(
+                "com.android.packageinstaller",
+                "Package Installer",
+                null,
+                false,
+                true,
+                "",
+                0
+            );
+            AlphaOverlayChatClient.ScreenSnapshot blockedResult =
+                AlphaOverlayChatClient.applyActiveContext(blockedBankingBase, browserContext);
+            assertFalse(blockedResult.canShare());
+            assertTrue(blockedResult.blockedTarget);
+            assertNull(blockedResult.webUri);
+
+            AlphaOverlayChatClient.ScreenSnapshot differentAppBase = new AlphaOverlayChatClient.ScreenSnapshot(
+                "com.example.bank",
+                "Bank",
+                null,
+                false,
+                false,
+                "App: Bank (com.example.bank)",
+                0
+            );
+            AlphaOverlayChatClient.ScreenSnapshot mismatchResult =
+                AlphaOverlayChatClient.applyActiveContext(differentAppBase, browserContext);
+            assertEquals("com.example.bank", mismatchResult.packageName);
+            assertNull(mismatchResult.webUri);
+            assertFalse(mismatchResult.summary.contains("news.ycombinator.com"));
+
+            assertTrue(AlphaOverlayChatClient.canCaptureForegroundScreen(enriched, "ai.alphacompute.native.browser"));
+            assertFalse(AlphaOverlayChatClient.canCaptureForegroundScreen(enriched, "com.example.bank"));
+            assertFalse(AlphaOverlayChatClient.canCaptureForegroundScreen(enriched, "com.android.packageinstaller"));
+            assertFalse(AlphaOverlayChatClient.canCaptureForegroundScreen(enriched, "ai.alphacompute.os.settings"));
+        } finally {
+            client.close();
+        }
+    }
+
+    private static short[] sineFrame(int count, double frequencyHz, double amplitude) {
+        short[] frame = new short[count];
+        for (int i = 0; i < count; i++) {
+            double value = Math.sin(2.0 * Math.PI * frequencyHz * i / 16_000.0) * amplitude;
+            frame[i] = (short) Math.max(-32767, Math.min(32767, Math.round(value * 32767.0)));
+        }
+        return frame;
+    }
+}

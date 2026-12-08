@@ -1,5 +1,7 @@
 package ai.alphacompute.os.overlay
 
+import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
+import ai.alphacompute.os.overlay.model.AntiSlopPolicy
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.InlineApprovalRequest
@@ -11,6 +13,8 @@ import ai.alphacompute.os.overlay.ui.components.AlphaWaveformGeometry
 import ai.alphacompute.os.overlay.voice.VoiceCapturePhase
 import ai.alphacompute.os.overlay.voice.VoiceCaptureReducer
 import ai.alphacompute.os.overlay.voice.VoiceCaptureState
+import ai.alphacompute.os.overlay.voice.VoiceNoiseFloorGuard
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -209,5 +213,58 @@ class OgDockStateAndAnimationTest {
         assertEquals(AlphaAssistSheetActivity.BargeInVoiceAction.START_LISTENING, fallback.action)
         assertTrue(fallback.nextState.isVoiceListening)
         assertEquals(OverlayVoiceUiPhase.LISTENING, fallback.nextState.voicePhase)
+    }
+
+    @Test
+    fun noiseFloorGuardAdaptsToLoudRoomAndPreservesDeliberateBargeIn() {
+        val guard = VoiceNoiseFloorGuard()
+        var now = 1_000L
+        for (i in 0 until 15) {
+            now += 80L
+            val decision = guard.onRmsSample(rmsdB = 6.0f, timestampMs = now, alphaSpeaking = true)
+            assertFalse(decision.shouldBargeIn)
+        }
+        assertTrue(guard.currentFloorDb() >= 5.0f)
+
+        val briefSpikeA = guard.onRmsSample(rmsdB = 16.0f, timestampMs = now + 80L, alphaSpeaking = true)
+        val briefSpikeB = guard.onRmsSample(rmsdB = 16.0f, timestampMs = now + 160L, alphaSpeaking = true)
+        val dropBack = guard.onRmsSample(rmsdB = 6.0f, timestampMs = now + 240L, alphaSpeaking = true)
+        assertFalse(briefSpikeA.shouldBargeIn)
+        assertFalse(briefSpikeB.shouldBargeIn)
+        assertFalse(dropBack.shouldBargeIn)
+
+        var bargedIn = false
+        val speechStart = now + 400L
+        for (i in 0 until 6) {
+            val decision = guard.onRmsSample(rmsdB = 16.5f, timestampMs = speechStart + i * 90L, alphaSpeaking = true)
+            if (decision.shouldBargeIn) {
+                bargedIn = true
+            }
+        }
+        assertTrue(bargedIn)
+    }
+
+    @Test
+    fun browserAssistContextPreservesWebUriAndEnforcesZeroSuggestionChips() {
+        assertFalse(AntiSlopPolicy.SUGGESTION_CHIPS_ALLOWED)
+        val ctx = AlphaOverlayBrokerProtocol.extractAssistContext(
+            webUri = "https://news.ycombinator.com/item?id=42",
+            packageName = "ai.alphacompute.native.browser",
+            appLabel = "Browser",
+        )
+        assertNotNull(ctx)
+        assertEquals("ai.alphacompute.native.browser", ctx?.packageName)
+        assertEquals("https://news.ycombinator.com/item?id=42", ctx?.webUri)
+
+        val frame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(
+            callId = "call-browser-1",
+            conversationId = "conv-1",
+            prompt = "What is on screen?",
+            activeContext = ctx,
+        )
+        val body = JSONObject(frame.bodyUtf8)
+        val metadata = body.getJSONObject("metadata")
+        assertEquals("ai.alphacompute.native.browser", metadata.getString("contextPackage"))
+        assertEquals("https://news.ycombinator.com/item?id=42", metadata.getString("webUri"))
     }
 }

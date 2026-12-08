@@ -251,6 +251,15 @@ public final class AlphaFloatingOverlayController implements
         "com.authy.authy"
     );
 
+    private static final Set<String> SETUP_WIZARD_PACKAGES = Set.of(
+        "com.google.android.setupwizard",
+        "com.android.setupwizard",
+        "com.android.provision",
+        "com.google.android.apps.restore",
+        "com.android.managedprovisioning",
+        "com.google.android.onetimeinitializer"
+    );
+
     private static final Set<String> NATIVE_ALPHA_APPS = Set.of(
         "ai.alphacompute.os.settings",
         "ai.alphacompute.native.phone",
@@ -324,6 +333,25 @@ public final class AlphaFloatingOverlayController implements
 
     static boolean isPermissionController(String packageName) {
         return packageName != null && PERMISSION_CONTROLLERS.contains(packageName);
+    }
+
+    static boolean isOnboardingOrSetupSurface(String packageName, String activityName) {
+        String pkg = packageName == null ? "" : packageName.trim().toLowerCase(Locale.ROOT);
+        String act = activityName == null ? "" : activityName.trim().toLowerCase(Locale.ROOT);
+        if (!pkg.isEmpty()) {
+            if (SETUP_WIZARD_PACKAGES.contains(pkg) || pkg.contains(".setupwizard")) {
+                return true;
+            }
+        }
+        if (!act.isEmpty()) {
+            if (act.endsWith("alphawelcomeactivity")
+                || act.contains("setupwizard")
+                || act.contains("oobeactivity")
+                || act.contains("welcomeoobe")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static OverlayPalette resolvePalette(String rawThemeId, boolean systemNightMode) {
@@ -920,6 +948,7 @@ public final class AlphaFloatingOverlayController implements
         boolean hasPackage = packageName != null && !packageName.isBlank();
         boolean shouldHide = protectedScreen
             || isPermissionController(packageName)
+            || isOnboardingOrSetupSurface(packageName, activityName)
             || (hasPackage && ALWAYS_HIDE_PACKAGES.contains(packageName));
         AppMode nextAppMode = resolveAppMode(packageName, activityName);
         String cleanPkg = hasPackage ? packageName.trim() : "";
@@ -2657,15 +2686,8 @@ public final class AlphaFloatingOverlayController implements
             dp(1),
             dp(16)
         ));
-        if (screenPreviewChipRow != null && screenPreviewChipLabel != null) {
-            boolean showPreview = seeScreenEnabled && capturedScreen != null && capturedScreen.canShare();
-            if (showPreview) {
-                String previewName = capturedScreen.appLabel.isEmpty() ? "Screen attached" : capturedScreen.appLabel + " screen";
-                screenPreviewChipLabel.setText(previewName);
-                screenPreviewChipRow.setVisibility(View.VISIBLE);
-            } else {
-                screenPreviewChipRow.setVisibility(View.GONE);
-            }
+        if (screenPreviewChipRow != null) {
+            screenPreviewChipRow.setVisibility(View.GONE);
         }
     }
 

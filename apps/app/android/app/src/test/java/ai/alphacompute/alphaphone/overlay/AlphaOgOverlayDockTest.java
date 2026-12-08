@@ -458,6 +458,122 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    @Test
+    public void floatingOverlayAutoHidesOnWelcomeActivityAndSetupWizardAndRestoresOnExit() {
+        assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "ai.alphacompute.os.settings",
+            "ai.alphacompute.os.settings.AlphaWelcomeActivity"
+        ));
+        assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "ai.alphacompute.os.settings",
+            ".AlphaWelcomeActivity"
+        ));
+        assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "com.google.android.setupwizard",
+            "SetupWizardActivity"
+        ));
+        assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "com.android.provision",
+            "DefaultActivity"
+        ));
+        assertFalse(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "ai.alphacompute.os.settings",
+            "ai.alphacompute.os.settings.AlphaSettingsHubActivity"
+        ));
+        assertFalse(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "com.android.launcher3",
+            "Launcher"
+        ));
+
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged(
+                "ai.alphacompute.os.settings",
+                "ai.alphacompute.os.settings.AlphaWelcomeActivity",
+                false,
+                false
+            );
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged(
+                "ai.alphacompute.os.settings",
+                "ai.alphacompute.os.settings.AlphaSettingsHubActivity",
+                false,
+                false
+            );
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged(
+                "com.google.android.setupwizard",
+                "com.google.android.setupwizard.SetupWizardActivity",
+                false,
+                false
+            );
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+        } finally {
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void expandedSheetHasNoAutoChipAboveComposer() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            View root = controller.debugRootView();
+            View screenChip = root.findViewById(R.id.alpha_overlay_screen_chip);
+            View seeScreenHeader = root.findViewById(R.id.alpha_overlay_see_screen);
+            assertEquals(View.GONE, screenChip.getVisibility());
+            assertEquals(View.VISIBLE, seeScreenHeader.getVisibility());
+        } finally {
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
     private static void drainFrame() {
         ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
         ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
