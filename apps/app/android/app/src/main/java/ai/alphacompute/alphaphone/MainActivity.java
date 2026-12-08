@@ -589,6 +589,12 @@ public class MainActivity extends BridgeActivity {
   if (bridge != null) AlphaResults.REGISTRY.save(state);
  }
 
+ void refreshImageAdmission(boolean admitted) {
+  if (telephonyAdmitted == admitted) return;
+  telephonyAdmitted = admitted;
+  recreate();
+ }
+
  @Override public void onConfigurationChanged(Configuration newConfig) {
   super.onConfigurationChanged(newConfig);
   if (handingOff || webViewEnded || getBridge() == null) return;
