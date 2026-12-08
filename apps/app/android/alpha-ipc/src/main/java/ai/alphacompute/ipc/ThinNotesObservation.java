@@ -599,6 +599,7 @@ public final class ThinNotesObservation {
                 case "telegram-profile" -> "Profile";
                 case "telegram-file" -> "File";
                 case "workflows-run-history" -> "Run history";
+                case "workflows-add", "workflows-add-more" -> workflows ? "Add to Workflows" : null;
                 case WORKFLOWS_CLOCK -> "Clock alarms";
                 case "workflows-filters" -> "Filter workflows";
                 case "workflows-step-input-options" -> "Input from";

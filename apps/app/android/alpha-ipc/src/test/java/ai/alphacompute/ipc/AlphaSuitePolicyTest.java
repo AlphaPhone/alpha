@@ -533,7 +533,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("Close Clock", "Confirm Clock request")));
         assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"field\"")));
         String opener = offered.replace("workflows-clock-alarms", "workflows-add").replace("Close Clock", "Clock alarms");
-        assertNotNull(ThinNotesObservation.offer(workflows, opener));
+        assertEquals("Add to Workflows", ThinNotesObservation.offer(workflows, opener).publicTitle());
         assertNotNull(ThinNotesObservation.offer(workflows, opener.replace("workflows-add", "workflows-add-more")));
         assertNull(ThinNotesObservation.offer(wrongCarrier, opener));
         assertNull(ThinNotesObservation.offer(workflows, opener.replace("workflows-add", "workflows-list")));
