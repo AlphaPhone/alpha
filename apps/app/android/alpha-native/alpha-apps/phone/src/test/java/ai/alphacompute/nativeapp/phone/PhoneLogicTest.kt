@@ -208,7 +208,7 @@ class PhoneLogicTest {
         mounts.recentContact(remounted, true)
         mounts.recentContact(mounted, false)
         val expanded = requireNotNull(offer())
-        assertEquals(setOf(search, "Recents", "Contacts", "Keypad", matched), expanded.targets.map { it.label }.toSet())
+        assertEquals(setOf(search, "Recents", "Contacts", "Keypad", "Voicemail", matched), expanded.targets.map { it.label }.toSet())
         val opening = async { perform(expanded.id(matched), ScreenInput.Press) }
         val opened = requireNotNull(store.uiState.first { it.contactDetail != null }.contactDetail)
         assertEquals(existing, opened.contact)

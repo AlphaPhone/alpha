@@ -128,7 +128,7 @@ fun MaterialPillSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
     placeholder: String,
-    onPlaced: (MountedSearchPill, Boolean) -> Unit,
+    onPlaced: (MountedSearchPill, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
