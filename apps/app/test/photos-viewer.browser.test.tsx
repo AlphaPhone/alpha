@@ -94,6 +94,12 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
   await page.viewport(412, 915);
   const world = { ...scene(), phone: true };
   const initialRows = structuredClone(world.photos.rows);
+  if (kind === "photo") {
+    const fractionalViewport = document.createElement("style");
+    fractionalViewport.textContent = "[data-alpha-photo-frame] img { width: calc(100vw + 0.25px) !important; max-width: none; }";
+    document.head.append(fractionalViewport);
+    onTestFinished(() => fractionalViewport.remove());
+  }
   const still = document.createElement("canvas");
   still.width = 96;
   still.height = 48;
@@ -167,6 +173,9 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
     held.resolve();
   }
   await expect.poll(drawnSource).toBe(source);
+  if (kind === "photo") {
+    expect(viewer()?.querySelector("[data-alpha-photo-frame] img")?.getBoundingClientRect().right).toBeGreaterThan(innerWidth);
+  }
   await Promise.all(document.getAnimations().map((animation) => animation.finished));
   await later(alpha, 1_000);
   await expect.poll(() => reply.mock.calls.at(-1)?.[0]).toEqual({

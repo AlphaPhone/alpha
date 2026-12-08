@@ -170,12 +170,18 @@ export function screenFullyVisible(element: Element): boolean {
   return element.isConnected && rendered(element) && inViewport(element, true);
 }
 
+/** Whether a mounted image or player has a drawn area in the current view. */
+export function screenMediaVisible(media: HTMLImageElement | HTMLVideoElement): boolean {
+  const { width, height } = media.getBoundingClientRect();
+  return width > 0 && height > 0 && !isScreenTargetProtected(media) && inViewport(media);
+}
+
 // spec/app/camera/index.md, "The last capture opens in Photos"
 export function cameraCaptureDrawn(root: ParentNode, kind: "Still" | "Clip", uri: string): boolean {
   const selector = kind === "Clip" ? "video" : "[data-alpha-photo-frame] img";
   const media = root.querySelector(`[data-alpha-view="Photos"] [data-alpha-subview="photos-viewer"] ${selector}`);
-  if (!(media instanceof HTMLImageElement || media instanceof HTMLVideoElement) || isScreenTargetProtected(media)
-    || !screenFullyVisible(media) || media.getAttribute("src") !== uri || media.currentSrc !== media.src) return false;
+  if (!(media instanceof HTMLImageElement || media instanceof HTMLVideoElement)
+    || !screenMediaVisible(media) || media.getAttribute("src") !== uri || media.currentSrc !== media.src) return false;
   return media instanceof HTMLVideoElement ? media.readyState >= media.HAVE_CURRENT_DATA && media.videoWidth > 0 : media.naturalWidth > 0;
 }
 

@@ -17,7 +17,7 @@ import { Device } from "../platform/index.vibe";
 import { fadeIn } from "../shell/ui.tsx";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
-import { bindScreenControlVisit, cameraCaptureDrawn, claimScreenPress, screenFullyVisible, type OwnedScreenFill } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, cameraCaptureDrawn, claimScreenPress, screenFullyVisible, screenMediaVisible, type OwnedScreenFill } from "../assistant/screen-dom.ts";
 import { thinCameraReturn, thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
@@ -521,7 +521,7 @@ function useClipThinBindings({
         && live.origin === state.origin && live.openedBy === state.openedBy
         && live.kind === "Clip" && live.open === state.open && live.read.status === "Loaded" && live.read.ticket === state.read.ticket
         && live.revision === state.revision
-        && (!borrowedClip || (screenFullyVisible(control) && screenFullyVisible(player)
+        && (!borrowedClip || (screenFullyVisible(control) && screenMediaVisible(player)
           && player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && player.currentSrc === player.src));
     };
     const read = () => {
