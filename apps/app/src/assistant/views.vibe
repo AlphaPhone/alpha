@@ -62,7 +62,9 @@ const browserLibraryReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(S
 const preparedOf = Schema.decodeUnknownOption(Prepared)
 const chatsReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ chats: Schema.Boolean })))
 const clockTabReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ clockTab: Schema.String })))
-const reminderFormReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ reminderForm: Schema.Literal("new") })))
+const reminderFormReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ reminderForm: Schema.Literals(["new", "lists"]) })))
+const settingsSectionReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ section: Schema.String })))
+const updatesReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ updates: Schema.Boolean })))
 
 /** A view prepared in answer to the owner's request numbered `asked`. */
 export interface Held {
@@ -335,6 +337,64 @@ function confirmedAccountOpen(resultJson: string | undefined, accountView: strin
   }
 }
 
+effect function carryOverlayHandoff(
+  held: Held,
+  claimId: string,
+  target: { readonly kind: "saved-note"; readonly noteId: string } | undefined,
+  atSource: boolean!!,
+): { readonly switched: boolean; readonly opened: boolean }!! {
+  const viewId = held.handoff.navigationBinding.viewId.toLowerCase()
+  const place = placeFor(held.handoff)
+  const saved = held.handoff.subview === "saved-note-v1"
+  const photoTab = photosTabs.get(viewId)
+  const librarySection = browserLibrary.get(viewId)
+  const filesPlace = filesPlaces.get(viewId)
+  if (place === "Home") {
+    try dismissOverlayHost()
+    return { switched: true, opened: false }
+  }
+  if (place === undefined || (saved && target === undefined) || (filesPlace !== undefined && !(try atSource))) {
+    return { switched: false, opened: false }
+  }
+  const accountView = place === "Settings" && accountSections.has(viewId) ? viewId : undefined
+  const settingsTarget = place === "Settings" && viewId !== chatsViewId ? settingsSections.get(viewId) : undefined
+  const opensUpdates = place === "Settings" && viewId === updatesViewId
+  const opensPlainSettings = place === "Settings" && viewId === "settings"
+  const clockTab = clockTabs.get(viewId)
+  const reminderForm = viewId === newReminderViewId ? ("new" as const) : viewId === "reminders" ? ("lists" as const) : undefined
+  const payload = JSON.stringify({
+    view: place,
+    ...(photoTab === undefined ? {} : { photoTab: viewId }),
+    ...(librarySection === undefined ? {} : { browserLibrary: viewId }),
+    ...(clockTab === undefined ? {} : { clockTab }),
+    ...(reminderForm === undefined ? {} : { reminderForm }),
+    ...(held.handoff.subview === undefined ? {} : { subview: held.handoff.subview }),
+    ...(target === undefined ? {} : { target }),
+    ...(filesPlace === undefined ? {} : { filesPlace }),
+    ...(accountView === undefined ? {} : { accountView }),
+    ...(viewId === chatsViewId ? { chats: true } : {}),
+    ...(settingsTarget === undefined ? {} : { section: settingsTarget }),
+    ...(opensUpdates ? { updates: true } : {}),
+    ...(opensPlainSettings ? { plainSettings: true } : {}),
+  })
+  const needsReceipt = photoTab !== undefined || librarySection !== undefined || clockTab !== undefined
+    || reminderForm !== undefined || accountView !== undefined || viewId === chatsViewId
+    || settingsTarget !== undefined || opensUpdates
+  const targetTimeout = filesPlace !== undefined ? 9_000 : needsReceipt ? 20_000 : undefined
+  const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claimId, payload, targetTimeout)
+  const switched = receipt.switched
+    && (filesPlace === undefined || Option.getOrUndefined(filesPlaceReceipt(receipt.resultJson))?.filesPlace === filesPlace)
+    && (photoTab === undefined || Option.getOrUndefined(photoTabReceiptOf(receipt.resultJson))?.photoTab === viewId)
+    && (librarySection === undefined || Option.getOrUndefined(browserLibraryReceipt(receipt.resultJson))?.browserLibrary === viewId)
+    && (accountView === undefined || confirmedAccountOpen(receipt.resultJson, accountView))
+    && (viewId !== chatsViewId || Option.getOrUndefined(chatsReceipt(receipt.resultJson))?.chats === true)
+    && (settingsTarget === undefined || Option.getOrUndefined(settingsSectionReceipt(receipt.resultJson))?.section === settingsTarget)
+    && (!opensUpdates || Option.getOrUndefined(updatesReceipt(receipt.resultJson))?.updates === true)
+    && (clockTab === undefined || Option.getOrUndefined(clockTabReceipt(receipt.resultJson))?.clockTab === clockTab)
+    && (reminderForm === undefined || Option.getOrUndefined(reminderFormReceipt(receipt.resultJson))?.reminderForm === reminderForm)
+  return { switched, opened: saved && switched && confirmedNoteOpen(receipt.resultJson) }
+}
+
 /**
  * Carry out `held`: claim it once, bring its place to the front as `front` does, open a saved note in Notes'
  * editor, and tell the agent whether the view switched and, for a note, that it is shown. Nothing is said on screen.
@@ -345,7 +405,6 @@ effect function carriedOut<R>(held: Held, front: boolean!!R, atSource: boolean!!
   const photoTab = photosTabs.get(viewId)
   const librarySection = browserLibrary.get(viewId)
   const saved = held.handoff.subview === "saved-note-v1"
-  const filesPlace = filesPlaces.get(viewId)
   const claim = ask(Agent, HttpClientRequest.post("/api/views/interact-claim") |> HttpClientRequest.bodyJsonUnsafe(%, { ...binding, ...(saved ? { targetProtocol: "saved-note-v1" } : {}) }), Claimed) catch () => undefined
   if (claim === undefined) return
   const current = Effect.map((try Views).current(), (asked) => asked === held.asked)
@@ -354,41 +413,7 @@ effect function carriedOut<R>(held: Held, front: boolean!!R, atSource: boolean!!
   if ((photoTab !== undefined || librarySection !== undefined) && !(try current)) {
     done = { switched: false, opened: false }
   } else if (currentSurface().mode === "overlay") {
-    const place = placeFor(held.handoff)
-    if (place === "Home") {
-      try dismissOverlayHost()
-      done = { switched: true, opened: false }
-    } else if (place === undefined || (saved && target === undefined) || (filesPlace !== undefined && !(try atSource))) {
-      done = { switched: false, opened: false }
-    } else {
-      const accountView = place === "Settings" && accountSections.has(viewId) ? viewId : undefined
-      const clockTab = clockTabs.get(viewId)
-      const opensReminder = viewId === newReminderViewId
-      const payload = JSON.stringify({
-        view: place,
-        ...(photoTab === undefined ? {} : { photoTab: viewId }),
-        ...(librarySection === undefined ? {} : { browserLibrary: viewId }),
-        ...(clockTab === undefined ? {} : { clockTab }),
-        ...(opensReminder ? { reminderForm: "new" } : {}),
-        ...(held.handoff.subview === undefined ? {} : { subview: held.handoff.subview }),
-        ...(target === undefined ? {} : { target }),
-        ...(filesPlace === undefined ? {} : { filesPlace }),
-        ...(accountView === undefined ? {} : { accountView }),
-        ...(viewId === chatsViewId ? { chats: true } : {}),
-      })
-      const targetTimeout = filesPlace !== undefined ? 9_000
-        : photoTab !== undefined || librarySection !== undefined || clockTab !== undefined || opensReminder ? 20_000 : undefined
-      const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload, targetTimeout)
-      const switched = receipt.switched
-        && (filesPlace === undefined || Option.getOrUndefined(filesPlaceReceipt(receipt.resultJson))?.filesPlace === filesPlace)
-        && (photoTab === undefined || Option.getOrUndefined(photoTabReceiptOf(receipt.resultJson))?.photoTab === viewId)
-        && (librarySection === undefined || Option.getOrUndefined(browserLibraryReceipt(receipt.resultJson))?.browserLibrary === viewId)
-        && (accountView === undefined || confirmedAccountOpen(receipt.resultJson, accountView))
-        && (viewId !== chatsViewId || Option.getOrUndefined(chatsReceipt(receipt.resultJson))?.chats === true)
-        && (clockTab === undefined || Option.getOrUndefined(clockTabReceipt(receipt.resultJson))?.clockTab === clockTab)
-        && (!opensReminder || Option.isSome(reminderFormReceipt(receipt.resultJson)))
-      done = { switched, opened: saved && switched && confirmedNoteOpen(receipt.resultJson) }
-    }
+    done = try carryOverlayHandoff(held, claim.claimId, target, atSource)
   } else if (photoTab !== undefined) {
     done = { switched: (try front) && (try (try PhotosTabs).show(photoTab, current)), opened: false }
   } else if (librarySection !== undefined) {
@@ -403,7 +428,7 @@ effect function carriedOut<R>(held: Held, front: boolean!!R, atSource: boolean!!
 }
 
 /** Show Settings itself, with the account closed, at `section` when one is named; whether it shows. */
-effect function settingsSection(section: Pages.Page | undefined) {
+export effect function settingsSection(section: Pages.Page | undefined) {
   const layers = Context.getOption(try Effect.context<never>(), Layers)
   if (Option.isSome(layers) && layerListed(try layers.value.get(), accountLayerId)) {
     try contained(layers.value.send({ type: "closeLayer", id: accountLayerId }), "closing Account to show Settings")

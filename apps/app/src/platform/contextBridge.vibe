@@ -138,6 +138,7 @@ module bridge {
     launchSiblingApp?(options: {
       readonly targetPackage: string
       readonly uri?: string
+      readonly extras?: Record<string, unknown>
       readonly extrasJson?: string
     }): Promise<{ readonly launched?: boolean }>
     showFront?(options: { readonly view?: string }): Promise<void>
@@ -408,6 +409,19 @@ module bridge {
     return candidate !== undefined && typeof candidate.setTouchableRegions === "function" ? candidate : undefined
   }
 
+  /** Parse a JSON object string for thin-app `RemoteDevicePlugin.launchSiblingApp`'s `extras` parameter. @throws {never} */
+  export function parseSiblingExtrasObject(raw: string | undefined): Record<string, unknown> | undefined {
+    if (raw === undefined || raw.length === 0) return undefined
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   /** Dispatch native assist context captured by `AlphaVoiceInteractionSession` onto `window`. @throws {never} */
   export function emitAssistContext(detail: AssistContextEvent): void {
     window.dispatchEvent(new CustomEvent("alpha-assist-context", { detail }))
@@ -437,6 +451,7 @@ import {
   pageTitle,
   parseActiveForegroundContext,
   parseOverlayShowDetail,
+  parseSiblingExtrasObject,
 } from bridge
 export { MAX_CONTEXT_SNAPSHOT_BYTES, attachOverlayEvents, parseActiveForegroundContext, parseOverlayShowDetail }
 export type { ActionResultEvent, ActiveForegroundContext, AlphaIntentDetail, AlphaIntentResult, AssistContextEvent, NativeScreenAction, OverlayShowDetail, TouchableRect }
@@ -597,9 +612,11 @@ export effect function launchSiblingApp(target: string, uri?: string, extrasJson
   if (!registered(deviceName) || target.length === 0) return false
   const launch = deviceBridgePlugin().launchSiblingApp
   if (typeof launch !== "function") return false
+  const extras = parseSiblingExtrasObject(extrasJson)
   const reply = tryPromise(() => launch({
     targetPackage: target,
     ...(uri === undefined || uri.length === 0 ? {} : { uri }),
+    ...(extras === undefined ? {} : { extras }),
     ...(extrasJson === undefined || extrasJson.length === 0 ? {} : { extrasJson }),
   })) catch () => undefined
   return reply?.launched === true

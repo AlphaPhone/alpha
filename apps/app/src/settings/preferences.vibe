@@ -16,13 +16,25 @@ module web {
   export function phoneLooks(): EventTarget | undefined {
     return typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : undefined
   }
-  /** The page drawn light or dark, whatever the phone's look, as the design system's `.light` and `.dark` say. @throws {never} */
+  /** The page drawn light or dark, honoring an active curated Alpha OS theme pack's polarity so Tailwind `dark:` classes stay aligned with `AlphaThinThemeSync`. @throws {never} */
   export function drawn(dark: boolean): void {
-    document.documentElement.classList.toggle("dark", dark)
-    document.documentElement.classList.toggle("light", !dark)
+    const root = document.documentElement
+    const pack = root.dataset.alphaTheme
+    const scheme = root.style.colorScheme
+    const effectiveDark = pack !== undefined && pack !== "" && (scheme === "dark" || scheme === "light")
+      ? scheme === "dark"
+      : dark
+    root.classList.toggle("dark", effectiveDark)
+    root.classList.toggle("light", !effectiveDark)
+  }
+  /** Subscribe to native `alpha-theme-change` events emitted by `AlphaThinThemeSync`. @throws {never} */
+  export function subscribeThemePackChanges(onChange: () => void): () => void {
+    if (typeof window === "undefined") return () => {}
+    window.addEventListener("alpha-theme-change", onChange)
+    return () => { window.removeEventListener("alpha-theme-change", onChange) }
   }
 }
-import { darkPhone, drawn, phoneLooks } from web
+import { darkPhone, drawn, phoneLooks, subscribeThemePackChanges } from web
 
 const look = (): Look => (darkPhone() ? "DarkLook" : "LightLook")
 
@@ -238,5 +250,18 @@ const sharedSynced = started(effect {
   })
 }, "syncing shared preferences across Alpha apps")
 
+/** Re-applies `drawn` when `AlphaThinThemeSync` switches or clears a curated Alpha OS theme pack. */
+const packSynced = started(effect {
+  const prefs = try Prefs.Machine
+  const changes = Stream.callback<void>((queue) => effect {
+    const stop = subscribeThemePackChanges(() => { Queue.offerUnsafe(queue, undefined) })
+    try addFinalizer(() => sync(stop))
+  })
+  try Stream.runForEach(changes, effect () => {
+    const shown = Prefs.shown(try prefs.get())
+    try sync(() => drawn(shown === "DarkLook"))
+  })
+}, "syncing curated OS theme pack polarity")
+
 /** The owner's preferences, from launch: the look and the text the whole page follows, what other areas ask before they act, and what the agent is launched allowed to change. */
-export const preferences = Layer.provideMerge(together(machine, opened, resumed, phoneLook, looked, bars, legible, large, consented, sharedSynced), prefsTurn)
+export const preferences = Layer.provideMerge(together(machine, opened, resumed, phoneLook, looked, bars, legible, large, consented, sharedSynced, packSynced), prefsTurn)
