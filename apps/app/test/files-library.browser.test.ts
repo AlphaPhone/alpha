@@ -127,11 +127,10 @@ async function askInFilesDock(
   return dock;
 }
 
-function expectFilesButtonLayer(world: FilesScene, layer: string, label: string) {
+function expectFilesButtonLayer(world: FilesScene, layer: string, ...labels: readonly string[]) {
   const metadata = world.ask.metadata?.at(-1);
-  expect(metadata).toMatchObject({ screen: { view: "files", layer, controls: [
-    expect.objectContaining({ label, role: "button" }),
-  ] } });
+  expect(metadata).toMatchObject({ screen: { view: "files", layer, controls: labels.map((label) =>
+    expect.objectContaining({ label, role: "button" })) } });
   return metadata;
 }
 
@@ -236,10 +235,11 @@ it('Closes the exact file details from its Ask Alpha dock (spec/app/files/previe
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it.each(["Copy", "Move"] as const)('Cancels the %s destination from inside the sheet (spec/app/files/destination.md, "Story: Choose a destination")', async (action) => {
+it.each(["Copy", "Move"] as const)('Navigates and cancels the %s destination (spec/app/files/destination.md, "Story: Choose a destination")', async (action) => {
+  const parent = `parent-${action.toLowerCase()}-destination`;
   const operation = `cancel-${action.toLowerCase()}-destination`;
   try {
-    const { world, review, alpha } = await openLauncherFiles(operation, { type: "screen_press", label: "Cancel" });
+    const { world, review, alpha } = await openLauncherFiles(parent, { type: "screen_press", label: "Parent folder" });
     const { listed, notes } = await openDocumentsNotes(true);
     const listing = listed.element();
     const selected = notes.element();
@@ -252,15 +252,30 @@ it.each(["Copy", "Move"] as const)('Cancels the %s destination from inside the s
     const providerCalls = world.files.calls.length;
     const paths = world.files.stored.map(({ path }) => path);
     const portal = destination.element();
-    await askInFilesDock(destination, world, review, "Press Cancel", "Closing the destination picker.");
+    const dock = await askInFilesDock(destination, world, review, "Press Parent folder", "Opening the parent folder.");
+    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: parent })]);
+    await expect.element(destination.getByRole("button", { name: "Open Old", exact: true })).toBeVisible();
+    expect(destination.element()).toBe(portal);
+    const metadata = expectFilesButtonLayer(world, `${action} to`, "Parent folder", "Cancel");
+    expect(JSON.stringify(metadata)).not.toMatch(/notes\.txt|Internal storage|Documents|Open Old|New folder|Copy here|Move here|Message Alpha/u);
 
-    await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
+    await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+    world.ask.nextReplyChunks = ["Closing the destination picker."];
+    world.ask.nextActions = () => {
+      alsoPending(review, operation, { type: "screen_press", label: "Cancel" }, lastOwnerTurn(world).messageId);
+      return [directProposal(operation)];
+    };
+    await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill("Press Cancel");
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+
+    await deviceReceipts(alpha, review).toEqual([
+      expect.objectContaining({ outcome: "applied", operationId: parent }),
+      expect.objectContaining({ outcome: "applied", operationId: operation }),
+    ]);
     await expect.element(destination).not.toBeInTheDocument();
     await expect.element(notes).toHaveAttribute("aria-pressed", "true");
     expect([portal.isConnected, listed.element() === listing, notes.element() === selected, world.files.calls.slice(providerCalls), world.files.stored.map(({ path }) => path)])
-      .toEqual([false, true, true, [], paths]);
-    const metadata = expectFilesButtonLayer(world, `${action} to`, "Cancel");
-    expect(JSON.stringify(metadata)).not.toMatch(/notes\.txt|Internal storage|Documents|Open Old|Parent folder|New folder|Copy here|Move here|Message Alpha/u);
+      .toEqual([false, true, true, ["storageList"], paths]);
   } finally {
     await closeAll();
   }

@@ -2889,14 +2889,34 @@ describe("Browser hit-test", () => {
     expect([copyDialog.element() === keptPicker, library.files.calls.slice(beforeFolderDraft), paths()]).toEqual([true, [], original]);
     const copyOffer = thinOffer();
     expect(copyOffer).toMatchObject({ view: "files", layer: "files-copy-to", controls: [
+      { role: "button", label: "Parent folder", id: expect.any(String) as unknown },
       { role: "button", label: "Cancel", id: expect.any(String) as unknown },
     ] });
     expect(JSON.stringify(copyOffer)).not.toMatch(/Private download folder|Unindexed download|lease\.pdf|Copy here|Open /u);
-    const oldDestination = copyOffer?.controls[0]?.id ?? "";
+    const oldDestination = copyOffer?.controls.find(({ label }) => label === "Cancel")?.id ?? "";
     await chooseDestination.click();
     await expect.poll(destinationFolder).toBe(folderName);
     expect(thinBridge()?.perform(oldDestination)).toBe("refused");
     await expect.poll(destinationCancelHandle).toBeDefined();
+    const parentButton = copyDialog.getByRole("button", { name: "Parent folder", exact: true }).element();
+    const parentId = thinOffer()?.controls.find(({ label }) => label === "Parent folder")?.id ?? "";
+    const earlierCalls = library.files.calls.length;
+    const parentRead = Promise.withResolvers<void>();
+    library.files.gate = parentRead.promise;
+    try {
+      expect(thinBridge()?.perform(parentId)).toBe("pending");
+      await expect.element(copyDialog.getByRole("status", { name: "Reading the folder", exact: true })).toBeVisible();
+      expect(thinBridge()?.status(parentId)).toBe("pending");
+      expect(parentButton.getAttribute("data-alpha-thin-control")).toBeNull();
+    } finally {
+      parentRead.resolve();
+      library.files.gate = Promise.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(parentId)).toBe("applied");
+    await expect.element(chooseDestination).toBeVisible();
+    expect([copyDialog.element() === keptPicker, destinationFolder(), library.files.calls.slice(earlierCalls), paths()])
+      .toEqual([true, "Download", ["storageList"], original]);
+    expect(thinBridge()?.perform(parentId)).toBe("refused");
     const previousPick = destinationCancelHandle() ?? "";
     await closeCopy.click();
     await otherRow.click();
@@ -2939,10 +2959,11 @@ describe("Browser hit-test", () => {
     await openMove();
     const moveOffer = thinOffer();
     expect(moveOffer).toMatchObject({ view: "files", layer: "files-move-to", controls: [
+      { role: "button", label: "Parent folder", id: expect.any(String) as unknown },
       { role: "button", label: "Cancel", id: expect.any(String) as unknown },
     ] });
     expect(JSON.stringify(moveOffer)).not.toMatch(/Private download folder|Unindexed download|lease\.pdf|Move here|Open /u);
-    const previousMove = moveOffer?.controls[0]?.id ?? "";
+    const previousMove = moveOffer?.controls.find(({ label }) => label === "Cancel")?.id ?? "";
     await closeMove.click();
     await openCopy();
     expect(thinBridge()?.perform(previousMove)).toBe("refused");
@@ -2955,6 +2976,15 @@ describe("Browser hit-test", () => {
     await expect.poll(() => movePath.element().querySelector('[aria-current="location"]')?.textContent?.split(" › ").at(-1)).toBe(folderName);
     expect(thinBridge()?.perform(originalMoveFolder)).toBe("refused");
     await expect.poll(destinationCancelHandle).toBeDefined();
+    const keptMovePicker = moveDialog.element();
+    await actThin("Parent folder");
+    await expect.element(chooseMoveFolder).toBeVisible();
+    await actThin("Parent folder");
+    const beforeVolumes = library.files.calls.length;
+    await actThin("Parent folder");
+    await expect.element(movePath.getByText("Storage", { exact: true })).toBeVisible();
+    expect([moveDialog.element() === keptMovePicker, thinOffer()?.controls.map(({ label }) => label), library.files.calls.slice(beforeVolumes)])
+      .toEqual([true, ["Cancel"], []]);
     const beforeCancelMove = library.files.calls.length;
     await actThin("Cancel");
     await expect.element(moveDialog).not.toBeInTheDocument();

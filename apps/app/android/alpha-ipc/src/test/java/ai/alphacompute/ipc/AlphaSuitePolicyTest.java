@@ -1364,6 +1364,20 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(files, move.replace("Cancel", "Open private folder")));
         assertNull(ThinNotesObservation.offer(notes, move.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
 
+        String parentControl = selectAllControl.replace("Select all", "Parent folder");
+        for (String chooser : List.of(copy, move)) {
+            String navigation = chooser.replace("]}", parentControl);
+            var readOnlyChooser = ThinNotesObservation.offer(files, navigation);
+            assertNotNull(readOnlyChooser);
+            assertEquals(List.of("Cancel", "Parent folder"), readOnlyChooser.controls().stream().map(ThinNotesObservation.Control::label).toList());
+            assertNull(ThinNotesObservation.offer(files, chooser.replace("Cancel", "Parent folder")));
+            assertNull(ThinNotesObservation.offer(files, navigation.replace("Parent folder", "Open private folder")));
+            assertNull(ThinNotesObservation.offer(files, navigation.replace("Parent folder", "Cancel")));
+            assertNull(ThinNotesObservation.offer(files, navigation.replace("Parent folder\"", "Parent folder\",\"value\":\"private folder\"")));
+            assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), navigation));
+        }
+        assertNull(ThinNotesObservation.offer(files, actions.replace("files-preview-options", "files-library").replace("Details", "Parent folder")));
+
         String share = copy.replace("files-copy-to", "files-share").replace("Cancel", "Close share");
         var shareSheet = ThinNotesObservation.offer(files, share);
         assertNotNull(shareSheet);
