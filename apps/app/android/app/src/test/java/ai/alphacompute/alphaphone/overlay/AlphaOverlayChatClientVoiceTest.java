@@ -10,8 +10,10 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.IAlphaContextRegistry;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -28,7 +30,12 @@ import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import android.graphics.Rect;
+import android.os.Binder;
 import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import android.os.SystemClock;
 import android.view.WindowManager;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -63,10 +70,12 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBinder;
 import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowKeyguardManager;
 import org.robolectric.shadows.ShadowLooper;
@@ -1016,7 +1025,7 @@ public final class AlphaOverlayChatClientVoiceTest {
 
     // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"
     @Test
-    public void floatingOverlayKeepsRestingPillVisibleWhenNativeOverlayInstalledAndPreservesVoiceMode() {
+    public void floatingOverlayLetsSignedCommsOwnTheRestingBarWithoutAccessibility() throws Exception {
         assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
             true, true, true, false, false, AlphaFloatingOverlayController.Mode.PILL
         ));
@@ -1046,11 +1055,20 @@ public final class AlphaOverlayChatClientVoiceTest {
         ));
 
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         ShadowSettings.setCanDrawOverlays(true);
         AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
         try {
+            IBinder service = registryHost.get().onBind(new Intent(AlphaIpcContract.ACTION_CONTEXT_REGISTRY));
+            IAlphaContextRegistry registry = IAlphaContextRegistry.Stub.asInterface(new Binder() {
+                @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                    throws RemoteException {
+                    return service.transact(code, data, reply, flags);
+                }
+            });
+            controller.onAccessibilityDisconnected();
             controller.attachFallbackService(app);
             drainOverlayFrame();
             assertFalse(controller.isSheetExpanded());
@@ -1071,17 +1089,31 @@ public final class AlphaOverlayChatClientVoiceTest {
             useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
             var comms = List.of("ai.alphacompute.native.phone", "ai.alphacompute.native.messages",
                 "ai.alphacompute.phone", "ai.alphacompute.messages", "ai.alphacompute.contacts");
-            for (String name : comms) {
-                var installed = new PackageInfo();
-                installed.packageName = name;
-                useOverlayFixtureSigner(installed, signer);
-                packages.installPackage(installed);
-                controller.onForegroundWindowChanged(name, "android.widget.EditText", false, false);
+            var bars = new ArrayList<OverlayFixtureBar>();
+            for (int index = 0; index < comms.size(); index++) {
+                int uid = 22_001 + index;
+                installOverlayFixtureCaller(comms.get(index), signer, uid);
+                var bar = new OverlayFixtureBar(uid);
+                bars.add(bar);
+                bar.report(registry, true);
                 drainOverlayFrame();
-                assertFalse(controller.isRootVisible());
+                assertFalse("Expected the app bar to own " + comms.get(index), controller.isRootVisible());
                 assertFalse(controller.isSensitiveHidden());
                 assertEquals(0, controller.currentWindowFlags());
+                if (index < comms.size() - 1) {
+                    bar.report(registry, false);
+                    drainOverlayFrame();
+                    assertTrue(controller.isRootVisible());
+                }
             }
+            OverlayFixtureBar phoneBar = bars.getFirst();
+            OverlayFixtureBar contactsBar = bars.getLast();
+            phoneBar.report(registry, false);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            phoneBar.report(registry, true);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
 
             controller.expandFromAssist("widget", "Check status", false);
             drainOverlayFrame();
@@ -1108,17 +1140,29 @@ public final class AlphaOverlayChatClientVoiceTest {
             drainOverlayFrame();
             assertFalse(controller.isRootVisible());
 
-            var lookalike = new PackageInfo();
-            lookalike.packageName = "ai.alphacompute.native.phone.preview";
-            useOverlayFixtureSigner(lookalike, signer);
-            packages.installPackage(lookalike);
-            controller.onForegroundWindowChanged(lookalike.packageName, "PhoneActivity", false, false);
+            contactsBar.report(registry, false);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible());
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            var returningPhoneBar = new OverlayFixtureBar(phoneBar.uid());
+            returningPhoneBar.report(registry, true);
+            drainOverlayFrame();
+            assertFalse(controller.isRootVisible());
+            Shadows.shadowOf(returningPhoneBar.token()).getDeathRecipients().forEach(IBinder.DeathRecipient::binderDied);
             drainOverlayFrame();
             assertTrue(controller.isRootVisible());
 
-            String phone = comms.getFirst();
-            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(phone), new Signature("02"));
-            controller.onForegroundWindowChanged(phone, "PhoneActivity", false, false);
+            contactsBar.report(registry, true);
+            new OverlayFixtureBar(contactsBar.uid(), new Binder(), SystemClock.elapsedRealtimeNanos()
+                + TimeUnit.MINUTES.toNanos(1)).report(registry, true);
+            installOverlayFixtureCaller("ai.alphacompute.native.phone.preview", signer, 22_010);
+            new OverlayFixtureBar(22_010).report(registry, true);
+            installOverlayFixtureCaller("ai.alphacompute.native.notes", signer, 22_011);
+            new OverlayFixtureBar(22_011).report(registry, true);
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(comms.getFirst()), new Signature("02"));
+            new OverlayFixtureBar(phoneBar.uid()).report(registry, true);
             drainOverlayFrame();
             assertTrue(controller.isRootVisible());
 
@@ -1149,6 +1193,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertEquals(0, controller.currentWindowFlags());
             shadowKeyguard.setKeyguardLocked(false);
         } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
             Shadows.shadowOf(app.getSystemService(KeyguardManager.class)).setKeyguardLocked(false);
             controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
             controller.detachFallbackService(app);
@@ -1156,6 +1202,33 @@ public final class AlphaOverlayChatClientVoiceTest {
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }
+    }
+
+    private record OverlayFixtureBar(int uid, Binder token, long topSinceNanos) {
+        OverlayFixtureBar(int uid) {
+            this(uid, new Binder(), SystemClock.elapsedRealtimeNanos());
+        }
+
+        void report(IAlphaContextRegistry registry, boolean visible) throws RemoteException {
+            ShadowBinder.setCallingUid(uid);
+            try {
+                registry.setForegroundAppBar(token, topSinceNanos, visible);
+            } finally {
+                ShadowBinder.reset();
+            }
+        }
+    }
+
+    private void installOverlayFixtureCaller(String name, Signature signer, int uid) {
+        var installed = new PackageInfo();
+        installed.packageName = name;
+        installed.applicationInfo = new ApplicationInfo();
+        installed.applicationInfo.packageName = name;
+        installed.applicationInfo.uid = uid;
+        useOverlayFixtureSigner(installed, signer);
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        packages.installPackage(installed);
+        packages.setPackagesForUid(uid, name);
     }
 
     @SuppressWarnings("deprecation")

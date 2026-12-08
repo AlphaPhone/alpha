@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.phone
 
+import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -23,6 +24,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
+    private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: PhoneStore
@@ -175,6 +177,8 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         }
         return mounts.frame(state).also(::screenRendered)
     }
+
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) = foregroundAppBar.setTopResumed(topResumed)
 
     override fun describeScreen(state: PhoneScreenFrame) = store.phoneScreenSurface(state, mounts)
 

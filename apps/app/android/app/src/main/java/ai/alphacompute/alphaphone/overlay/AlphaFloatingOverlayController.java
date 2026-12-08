@@ -2,12 +2,12 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider;
 import ai.alphacompute.alphaphone.widget.AlphaSearchWidgetProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaUiControlExecutor;
 import ai.alphacompute.ipc.AlphaIpcContract;
-import ai.alphacompute.ipc.AlphaSuitePolicy;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -177,7 +177,6 @@ public final class AlphaFloatingOverlayController implements
         "ai.alphacompute.native.messages",
         "ai.alphacompute.native.notes"
     );
-    private static final Set<String> COMMS_BAR_APP_IDS = Set.of("phone", "messages", "contacts", "native_phone", "native_messages");
 
     /** Presentation mode for the foreground app so the floating overlay adapts without disappearing. */
     public enum AppMode {
@@ -379,7 +378,6 @@ public final class AlphaFloatingOverlayController implements
     private boolean keyguardHidden;
     private boolean sensitiveHidden;
     private boolean foregroundConfirmed;
-    private boolean foregroundOwnsAppBar;
     private boolean pendingTransientSurface;
     private boolean dodging;
     private boolean turnInFlight;
@@ -739,7 +737,6 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(() -> {
             accessibilityHost = null;
             foregroundConfirmed = false;
-            foregroundOwnsAppBar = false;
             if (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
                 detachWindow();
                 ensureWindowAttached();
@@ -762,9 +759,6 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(() -> {
             keyguardHidden = isDeviceLocked();
             foregroundConfirmed = hasPackage;
-            var rule = AlphaSuitePolicy.defaults().ruleForPackage(packageName);
-            foregroundOwnsAppBar = rule != null && COMMS_BAR_APP_IDS.contains(rule.id())
-                && AlphaIpcContract.hasCoreSignature(appContext, packageName);
             foregroundAppMode = nextAppMode;
             chatClient.setForegroundAppMode(nextAppMode.wireName());
             boolean ownerSheet = mode == Mode.SHEET && coreAssistVisit != null
@@ -783,6 +777,16 @@ public final class AlphaFloatingOverlayController implements
                 updatePillAppearance();
                 applyVisibilityState();
             }
+        });
+    }
+
+    /** Reconciles the ambient window with the foreground communications app's signed lifecycle report. */
+    public void onForegroundAppBarChanged() {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
+        mainHandler.post(() -> {
+            if (rootView == null) ensureWindowAttached(pendingExpand != null);
+            else applyVisibilityState();
+            flushPendingExpandIfAttached();
         });
     }
 
@@ -957,7 +961,7 @@ public final class AlphaFloatingOverlayController implements
                 } else {
                     updatePillAppearance();
                 }
-            } else if (speaking && rootView == null && foregroundOwnsAppBar) {
+            } else if (speaking && rootView == null && AlphaContextRegistryService.hasForegroundAppBarOwner()) {
                 ensureWindowAttached();
             }
         });
@@ -1835,7 +1839,8 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean restsBehindAppBar(Mode candidate) {
-        return foregroundOwnsAppBar && candidate == Mode.PILL && !controlActive && !isVoiceSessionActive();
+        return candidate == Mode.PILL && !controlActive && !isVoiceSessionActive()
+            && AlphaContextRegistryService.hasForegroundAppBarOwner();
     }
 
     private boolean hidesAmbientPill(Mode candidate) {

@@ -22,6 +22,9 @@ public final class AlphaSuitePolicy {
     private static final byte[] CONTROL_RESUME_BODY = "{\"resumeTakeover\":true}".getBytes(StandardCharsets.UTF_8);
     private static final Set<String> READ_ONLY_SIGN_IN_METHODS = Set.of("status", "serviceInfo");
     private static final Set<String> MAIL_LEASE_SIGN_IN_METHODS = Set.of("upgradeMailLease", "cancelMailLeaseUpgrade");
+    private static final Set<String> COMMUNICATIONS_BAR_APP_IDS = Set.of(
+        "phone", "messages", "contacts", "native_phone", "native_messages"
+    );
     private static final Set<String> PRIV_PREFERENCE_WRITERS = Set.of(AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.settings");
     private static final Set<String> MAIL_LEASE_PACKAGES = Set.of(
         AlphaIpcContract.CORE_PACKAGE,
@@ -117,6 +120,12 @@ public final class AlphaSuitePolicy {
 
     public AppRule ruleForPackage(String packageName) {
         return packageName == null ? null : byPackage.get(packageName);
+    }
+
+    /** Whether a suite app supplies its own bottom bar while Ask Alpha is resting. */
+    public boolean ownsCommunicationsBar(String packageName) {
+        AppRule rule = ruleForPackage(packageName);
+        return rule != null && COMMUNICATIONS_BAR_APP_IDS.contains(rule.id());
     }
 
     public AppRule ruleForThinActivity(String packageName, String className) {

@@ -9,4 +9,5 @@ interface IAlphaContextRegistry {
     String getActiveContextJson();
     void registerContextObserver(IAlphaContextObserver observer);
     void unregisterContextObserver(IAlphaContextObserver observer);
+    oneway void setForegroundAppBar(IBinder clientToken, long topSinceNanos, boolean visible);
 }

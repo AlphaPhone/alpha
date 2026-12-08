@@ -2,6 +2,8 @@ package ai.alphacompute.runtime;
 
 import ai.alphacompute.alphaphone.AlphaCallStatePlugin;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.ForegroundAppBar;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import android.app.Activity;
@@ -76,6 +78,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private JSONObject bufferedViewIntent;
     private volatile boolean pageLoaded;
     private boolean topResumed;
+    private ForegroundAppBar foregroundAppBar;
     private long documentVisit;
     private long thinScreenRequest;
     private ThinScreenOffer thinScreenOffer;
@@ -119,6 +122,9 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     @Override public void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
+        if (AlphaSuitePolicy.defaults().ownsCommunicationsBar(getPackageName())) {
+            foregroundAppBar = new ForegroundAppBar(this);
+        }
         registerPlugin(RemoteAgentPlugin.class);
         registerPlugin(RemoteCloudPlugin.class);
         registerPlugin(RemoteSignInPlugin.class);
@@ -171,7 +177,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);
         topResumed = top;
+        if (foregroundAppBar != null) foregroundAppBar.setTopResumed(top);
         leaveScreenVisit();
+    }
+
+    @Override public void onMultiWindowModeChanged(boolean multiWindow, Configuration config) {
+        super.onMultiWindowModeChanged(multiWindow, config);
+        if (foregroundAppBar != null) foregroundAppBar.setTopResumed(topResumed);
     }
 
     private void leaveScreenVisit() {
@@ -498,6 +510,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     @Override public void onPause() {
         resumed = false;
+        if (foregroundAppBar != null) foregroundAppBar.setTopResumed(false);
         leaveScreenVisit();
         windowFocused = false;
         clearForegroundContext();
@@ -505,6 +518,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     }
 
     @Override public void onDestroy() {
+        if (foregroundAppBar != null) foregroundAppBar.setTopResumed(false);
         leaveScreenVisit();
         mainHandler.removeCallbacksAndMessages(null);
         clearForegroundContext();
