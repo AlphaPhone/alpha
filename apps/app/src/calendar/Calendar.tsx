@@ -7,7 +7,7 @@ import {
   CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, type CalendarTimeRowProps, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetClose, SheetContent, Spinner, StatusDot, Switch,
   calendarHourHeight, cn, dockClearance, focusRing,
 } from "@repo/ui";
-import { Effect, type ManagedRuntime, Option } from "effect";
+import { Effect, Exit, type ManagedRuntime, Option } from "effect";
 import {
   Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, Layers, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
@@ -39,8 +39,8 @@ import {
 } from "../../gen/app__calendar__writing.ts";
 import { type Deletions, type Reach, rowHidden, shortReview } from "../../gen/app__calendar__deletions.ts";
 import { type RequestStatus, requestStatus } from "../../gen/app__calendar__agent.ts";
-import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { type Request, type RequestFields, type RequestsStore, reviewedTimes } from "./requests.ts";
 import { Machine as CalendarMachine } from "../../gen/app__calendar.effect.vibe";
 import { Machine as EditorMachine } from "../../gen/app__calendar__editor.effect.vibe";
@@ -237,24 +237,28 @@ function listWindowOf(anchor: number): { begin: number; end: number } {
 
 const noRows: ReadonlyArray<Row> = [];
 
+function eventOpening(row: Row) {
+  return { type: "openEvent", id: row.id, place: row.place !== "", video: row.video !== "", local: row.source === "Phone", web: row.link !== "" } as const;
+}
+
 /** How a row of the days, the schedule or a search opens, as the view `s` allows it now. */
 function openers(s: View.Calendar, send: (event: View.Event) => Promise<unknown>, runtime: CalendarProps["runtime"]) {
-  const opening = (row: Row) => ({ type: "openEvent", id: row.id, place: row.place !== "", video: row.video !== "", local: row.source === "Phone", web: row.link !== "" } as const);
   const openRow = (row: CalendarRow): (() => void) | undefined => {
     if ("record" in row) {
       const event = { type: "openReminder", id: row.id } as const;
       return View.enabled(s, event) ? () => void send(event) : undefined;
     }
+    const event = eventOpening(row);
     const day = civilDay(row.begin);
-    if (View.enabled(s, opening(row))) return () => void send(opening(row));
-    if (View.enabled(s, { type: "pickDay", day })) return () => void send({ type: "pickDay", day }).then(() => send(opening(row)));
+    if (View.enabled(s, event)) return () => void send(event);
+    if (View.enabled(s, { type: "pickDay", day })) return () => void send({ type: "pickDay", day }).then(() => send(event));
     return undefined;
   };
   const openFound = (row: CalendarRow) => ("record" in row ? openRow(row)
-    : (View.enabled(s, { type: "closeOverlay" }) ? () => void send({ type: "closeOverlay" }).then(() => send(opening(row))) : undefined));
+    : (View.enabled(s, { type: "closeOverlay" }) ? () => void send({ type: "closeOverlay" }).then(() => send(eventOpening(row))) : undefined));
   const openColumnRow = (row: CalendarRow, day: number, columns: number) => {
     if ("record" in row || day === s.anchor) return openRow(row);
-    const event = { ...opening(row), type: "openColumnEvent", day, columns } as const;
+    const event = { ...eventOpening(row), type: "openColumnEvent", day, columns } as const;
     return View.enabled(s, event) ? () => void runtime.runPromise(openColumn(row.id, day, columns)) : undefined;
   };
   return { openRow, openFound, openColumnRow };
@@ -444,7 +448,98 @@ function phoneDayReadVisit(state: View.Calendar): string | undefined {
     || state.overlay !== "NoOverlay" || state.layout !== "Timeline" || state.writing
     || state.connected || !allows(state.access) || state.phoneDay !== state.anchor
     || state.google.status === "Failed" || state.google.status === "Loading") return undefined;
-  return JSON.stringify([drawnCalendar(state), state.wide, state.access, state.phone.ticket, state.phone.status, state.google.ticket, state.google.status]);
+  return JSON.stringify([drawnCalendar(state), state.wide, state.access, state.hidden, state.phone.ticket, state.phone.status, state.google.ticket, state.google.status]);
+}
+
+const calendarEventLayer = "calendar-event-detail";
+const calendarTimeline = "[data-alpha-calendar-phone-read][data-screen-scrollport]";
+const maxEventPosition = 999_999_999;
+
+function openedEventVisit(state: View.Calendar, row: Row): string {
+  return JSON.stringify([state.owner, row.source, row.id, row.revision, state.inspection.ticket]);
+}
+
+interface TimelineEventSource {
+  readonly runtime: CalendarProps["runtime"];
+  readonly shown: ShownStore;
+  readonly visit: string;
+  readonly revision: number;
+  readonly standalone: boolean;
+}
+
+function captureTimelineEvent(source: TimelineEventSource, button: HTMLButtonElement, row: Row, position: number) {
+  const { runtime, shown, visit, revision } = source;
+  const root = button.closest(calendarRoot);
+  const timeline = button.closest(calendarTimeline);
+  if (!root || !timeline) return undefined;
+  const opening = eventOpening(row);
+  const read = () => runtime.runSync(Effect.flatMap(CalendarMachine, (machine) => machine.get()));
+  const guard = (live: View.Calendar) => phoneDayReadVisit(live) === visit && shown.snapshot() === revision
+    && shown.find(row.id) === row && timeline.getAttribute("data-alpha-calendar-phone-read") === visit
+    && root.contains(timeline) && !button.disabled && !isScreenTargetProtected(button)
+    && thinScreenRowAt(timeline, button, position) && View.enabled(live, opening);
+  const before = read();
+  if (!guard(before)) return undefined;
+  const expected = View.openEvent(before, row.id, opening.place, opening.video, opening.local, opening.web).state;
+  const ready = openedEventVisit(expected, row);
+  let accepted = false;
+  return {
+    async open() {
+      accepted = Exit.isSuccess(await runtime.runPromiseExit(Effect.flatMap(CalendarMachine, (machine) => machine.send(opening, guard))));
+      return accepted;
+    },
+    arrived(detail: Element) {
+      const after = read();
+      const title = detail.querySelector("h1");
+      return accepted && root.contains(detail) && detail.getAttribute("data-alpha-thin-layer") === calendarEventLayer
+        && detail.getAttribute("data-alpha-thin-ready") === ready && openedEventVisit(after, row) === ready
+        && after.front && !after.covered && View.uncovered(after) && after.detail === "Showing"
+        && after.open === row.id && after.local && allows(after.access) && shown.find(row.id) === row
+        && title !== null && title.textContent === (row.title || "Untitled event") && screenFullyVisible(title);
+    },
+    root,
+  };
+}
+
+const timelineEventPresses = new WeakMap<HTMLButtonElement, () => Promise<boolean>>();
+
+function timelineEventControl(
+  source: TimelineEventSource, row: CalendarRow, position: number, ownerOpen: (() => void) | undefined,
+): CalendarBlock["screen"] {
+  if (!ownerOpen || "record" in row || row.source !== "Phone" || row.recurring || row.answer !== "NotInvited"
+    || position >= maxEventPosition) return undefined;
+  return {
+    label: `Open event in position ${position + 1}`,
+    destination: calendarEventLayer,
+    bind(button) {
+      if (button === null) return undefined;
+      if (!source.standalone) return bindScreenControlVisit(button, row);
+      return thinScreenDestination(button, () => {
+        const capture = captureTimelineEvent(source, button, row, position);
+        if (capture === undefined) return undefined;
+        timelineEventPresses.set(button, capture.open);
+        return capture.arrived;
+      }, JSON.stringify([source.visit, source.revision, position, row.id, row.revision]));
+    },
+    press({ currentTarget: button }) {
+      const thinOpen = timelineEventPresses.get(button);
+      if (thinOpen !== undefined) {
+        timelineEventPresses.delete(button);
+        void thinOpen();
+        return;
+      }
+      if (claimScreenPress(button, async () => {
+        const capture = captureTimelineEvent(source, button, row, position);
+        if (capture === undefined || !await capture.open()) return false;
+        return () => {
+          const front = seeScreen(button.ownerDocument)?.root;
+          const detail = capture.root.querySelector(`[data-alpha-thin-layer="${calendarEventLayer}"]`);
+          return front !== undefined && front.contains(capture.root) && detail !== null && capture.arrived(detail);
+        };
+      })) return;
+      ownerOpen();
+    },
+  };
 }
 
 function bindDrawnDay(element: HTMLButtonElement | null, { current, target, label }: {
@@ -627,6 +722,8 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
   thinDays: boolean;
 }) {
   const { state: s, send: sendView } = useView(runtime);
+  const shown = useMemo(() => runtime.runSync(Shown), [runtime]);
+  const standalone = useStandaloneAppSurface();
   const owner = s?.owner ?? 0;
   const anchor = s?.anchor ?? 0;
   const today = s?.today ?? 0;
@@ -692,14 +789,21 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
   const allDay = (columns.length > 0 ? columns : [{ day: s.anchor, rows }]).flatMap(({ day, rows: listed }) =>
     listed.filter((row) => row.allDay).map((row) => ({ day, row })));
   const empty = s.anchor === s.today ? "Nothing scheduled today" : "Free all day";
+  const visit = phoneDayReadVisit(s);
+  const eventSource: TimelineEventSource | undefined = thinDays && columns.length === 0 && visit !== undefined
+    && s.phone.status === "Loaded" && !s.phoneLimited ? { runtime, shown, visit, revision: shown.snapshot(), standalone } : undefined;
   const timeline = () => {
     const spans = columns.length > 0 ? columns.map(({ day, rows: listed }) => span(listed, day)) : [span(rows, s.anchor)];
     const hours = axisHours(Math.min(...spans.map((one) => one.first)), Math.max(...spans.map((one) => one.last)));
     const firstHour = hours[0]?.hour ?? 7;
     const lastHour = hours.at(-1)?.hour ?? 23;
-    return <CalendarTimeline hours={hours} data-alpha-calendar-phone-read={phoneDayReadVisit(s)}
+    return <CalendarTimeline hours={hours} data-alpha-calendar-phone-read={visit} data-screen-scrollport=""
       className={cn("pt-2", dockClearance)}
-      blocks={columns.length > 0 ? [] : lanes(rows, s.anchor).map((placed) => block(placed.row, s.anchor, placed))}
+      blocks={columns.length > 0 ? [] : lanes(rows, s.anchor).map((placed, position) => {
+        const drawn = block(placed.row, s.anchor, placed);
+        const screen = eventSource && timelineEventControl(eventSource, placed.row, position, drawn.onOpen);
+        return screen === undefined ? drawn : { ...drawn, screen };
+      })}
       now={s.anchor === s.today && columns.length === 0 ? now : undefined}
       empty={disconnected ? dayEmpty("Not connected", true)
         : columns.length > 0 ? (columns.every((one) => one.rows.length === 0) && free ? dayEmpty("Free on these days") : undefined)
@@ -1089,8 +1193,9 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
   ].filter((text) => text !== null).map((text) => <div key={text} className="mt-3 text-sm leading-plain text-muted-foreground">{text}</div>);
   return (
     <CalendarEventPage className={launcherTop} inert={inert} title={row.title || "Untitled event"} onBack={close}
-      data-alpha-thin-layer={thinDetail ? "calendar-event-detail" : undefined}
-      data-alpha-thin-ready={thinDetail ? JSON.stringify([s.owner, row.source, row.id, row.revision]) : undefined}
+      data-alpha-thin-layer={thinDetail ? calendarEventLayer : undefined}
+      data-alpha-thin-ready={thinDetail ? openedEventVisit(s, row) : undefined}
+      privateScreenDetails
       backLayer={thinDetail ? "calendar-day" : undefined} when={interval(row)} day={dayName(civilDay(row.begin), today)}
       source={row.source === "Phone" ? "Phone calendar" : calendarName(shown.calendarLabel(row.calendarId, row.grantId, row.accountEmail, row.calendarSummary))} repeat={row.repeat} dot={stripe(row)} notes={row.notes}
       actions={menu ? (

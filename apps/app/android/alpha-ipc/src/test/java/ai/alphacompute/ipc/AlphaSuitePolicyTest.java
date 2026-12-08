@@ -3041,6 +3041,51 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"", "")));
     }
 
+    @Test public void admitsPrivateCalendarEventPositionsOnlyOnTheSignedDay() {
+        var policy = AlphaSuitePolicy.defaults();
+        var app = policy.ruleForView("Calendar");
+        var calendar = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(app, ThinNotesObservation.ACTION);
+        var otherPackage = new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(), "com.example.calendar",
+            app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly());
+        var mislabeled = new ThinNotesObservation.Profile(otherPackage, ThinNotesObservation.APP_ACTION);
+        var otherApp = new ThinNotesObservation.Profile(policy.ruleForView("Browser"), ThinNotesObservation.APP_ACTION);
+        var label = "Open event in position 1";
+        var id = "2adf3847-d962-41ef-8270-8a5fe31d2d5c";
+        var last = "Open event in position 999999999";
+        var lastId = "5caa6992-1ac8-47ce-a61d-377dc9adcb76";
+        var todayId = "3a48cf73-2800-4310-ac22-c6ff7ddedec5";
+        var displayed = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-day","revision":8,
+             "controls":[{"role":"button","label":"Today","id":"%s"},{"role":"button","label":"%s","id":"%s"},
+                         {"role":"button","label":"%s","id":"%s"}]}
+            """.formatted(todayId, label, id, last, lastId);
+        var offer = ThinNotesObservation.offer(calendar, displayed);
+        assertNotNull(offer);
+        assertEquals(List.of(new ThinNotesObservation.Control(todayId, "button", "Today", null, false),
+            new ThinNotesObservation.Control(id, "button", label, null, false),
+            new ThinNotesObservation.Control(lastId, "button", last, null, false)), offer.controls());
+        assertNull(ThinNotesObservation.offer(otherCarrier, displayed));
+        assertNull(ThinNotesObservation.offer(mislabeled, displayed));
+        assertNull(ThinNotesObservation.offer(otherApp, displayed.replace("\"view\":\"calendar\"", "\"view\":\"browser\"")
+            .replace("calendar-day", "browser-page")));
+        for (String layer : List.of("calendar-search", "calendar-event-detail", "calendar-new-event")) {
+            assertNull(ThinNotesObservation.offer(calendar, displayed.replace("calendar-day", layer)));
+        }
+        for (String malformed : List.of("Open event in position 0", "Open event in position 01", "Open event in position 1000000000",
+            "Open event in position 1 with a private title", "Open event in position 1 ", " open event in position 1", last)) {
+            assertNull(ThinNotesObservation.offer(calendar, displayed.replace(label + "\"", malformed + "\"")));
+        }
+        for (String metadata : List.of("\"disabled\":false", "\"value\":\"private title\"", "\"consequence\":\"outward\"", "\"eventId\":12")) {
+            assertNull(ThinNotesObservation.offer(calendar, displayed.replace("\"" + id + "\"}", "\"" + id + "\"," + metadata + "}")));
+        }
+        assertNull(ThinNotesObservation.offer(calendar, displayed.replace("\"role\":\"button\",\"label\":\"" + label,
+            "\"role\":\"field\",\"label\":\"" + label)));
+        assertNull(ThinNotesObservation.offer(calendar, displayed.replace(",\"id\":\"" + id + "\"", "")));
+        assertNull(ThinNotesObservation.offer(calendar, displayed.replace(id, todayId)));
+        assertNull(ThinNotesObservation.offer(calendar, displayed.replace(id, "123")));
+    }
+
     @Test public void describesOnlyTheDismissalOfTheSignedCalendarsSheet() {
         var policy = AlphaSuitePolicy.defaults();
         var calendar = new ThinNotesObservation.Profile(policy.ruleForView("Calendar"), ThinNotesObservation.APP_ACTION);

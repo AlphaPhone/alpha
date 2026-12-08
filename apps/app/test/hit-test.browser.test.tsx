@@ -8811,18 +8811,46 @@ describe("Browser hit-test", () => {
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/calendar/editor.md, "Story: Write an event"
   it('Works an existing Calendar event (spec/app/calendar/index.md, "Story: Look at an event")', async () => {
-    const { world, activity } = await setupCalendarScene();
+    const { world: scene, activity } = await setupCalendarScene();
+    const world = { ...scene, signedIn: false };
     const title = "Private existing event";
-    const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
+    const begin = dayStart(civilDay(world.now)) + 10 * 3_600_000;
     const event = { id: "1", calendarId: "local", title, body: "Private event notes", location: "Private event room",
       begin, end: begin + 3_600_000, allDay: false, recurring: false };
-    world.calendar.phoneEvents.push({ ...event });
+    const earlierEvent = { ...event, id: "2", title: "Private earlier event", begin: begin - 3_600_000, end: begin };
+    world.calendar.phoneEvents.push({ ...event }, { ...earlierEvent });
     await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
-    await page.getByRole("button", { name: /^Private existing event,/ }).click();
+    const timeline = page.getByRole("region", { name: "Calendar timeline", exact: true });
+    const row = timeline.getByRole("button", { name: /^Private existing event,/ });
+    await expect.element(row).toBeVisible();
+    const targetLabel = "Open event in position 2";
+    const target = () => thinOffer()?.controls.find(({ label }) => label === targetLabel);
+    row.element().scrollIntoView({ block: "center" });
+    await expect.poll(target).toMatchObject({ label: targetLabel, role: "button", id: expect.any(String) as unknown });
+    const beforeOpen = thinOffer();
+    expect(beforeOpen).toMatchObject({ view: "calendar", layer: "calendar-day" });
+    const describedDay = seeScreen(document);
+    expect(describedDay?.controls.some(({ control }) => control.label === targetLabel)).toBe(true);
+    const clippedId = target()?.id ?? "";
+    expect(clippedId).not.toBe("");
+    const scrollport = timeline.element();
+    scrollport.scrollTop += row.element().getBoundingClientRect().bottom - scrollport.getBoundingClientRect().top - 1;
+    await expect.poll(target).toBeUndefined();
+    expect(thinBridge()?.perform(clippedId)).toBe("refused");
+    row.element().scrollIntoView({ block: "center" });
     const heading = page.getByRole("heading", { name: title, exact: true });
+    await actThin(targetLabel);
+    await expect.element(heading).toBeVisible();
+    await actThin("Back to calendar");
+    await expect.element(row).toBeVisible();
+    expect(thinOffer()).toMatchObject({ view: "calendar", layer: "calendar-day" });
+    row.element().scrollIntoView({ block: "center" });
+    await actThin(targetLabel);
     await expect.element(heading).toBeVisible();
     const detail = thinOffer();
     expect(detail).toMatchObject({ view: "calendar", layer: "calendar-event-detail" });
+    const describedDetail = seeScreen(document);
+    expect(describedDetail?.controls.some(({ control }) => control.label === "Event actions")).toBe(true);
     await actThin("Event actions");
     await expect.element(page.getByRole("menuitem", { name: "Edit event", exact: true })).toBeVisible();
     await expect.poll(() => thinOffer()?.layer).toBe("calendar-event-actions");
@@ -8837,8 +8865,13 @@ describe("Browser hit-test", () => {
     const draft = thinOffer();
 
     expect(draft).toMatchObject({ view: "calendar", layer: "calendar-edit-event" });
-    const offered = JSON.stringify([detail, actions, draft]);
-    for (const privateValue of [title, event.body, event.location]) expect(offered).not.toContain(privateValue);
+    const offered = JSON.stringify([
+      beforeOpen, detail, actions, draft,
+      ...[describedDay, describedDetail].map((description) => ({
+        text: description?.text, controls: description?.controls.map(({ control }) => control),
+      })),
+    ]);
+    for (const privateValue of [title, earlierEvent.title, event.body, event.location]) expect(offered).not.toContain(privateValue);
     expect(draft?.controls.some(({ label }) => label === "Save event")).toBe(false);
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
     const staleTitle = thinOffer()?.controls.find(({ label }) => label === "Title")?.id ?? "";
@@ -8877,7 +8910,7 @@ describe("Browser hit-test", () => {
     await expect.element(form).not.toBeInTheDocument();
     expect(thinOffer()).toMatchObject({ view: "calendar", layer: "calendar-day" });
     expect([world.calendar.phoneSaves, world.calendar.writes]).toEqual([0, []]);
-    expect(world.calendar.phoneEvents).toEqual([event]);
+    expect(world.calendar.phoneEvents).toEqual([event, earlierEvent]);
   }, 30_000);
 
   // spec/app/browser/library.md, "Story: Keep bookmarks"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Find in page"

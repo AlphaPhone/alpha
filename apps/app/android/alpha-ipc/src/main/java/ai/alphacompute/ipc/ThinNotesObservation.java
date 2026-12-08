@@ -71,6 +71,8 @@ public final class ThinNotesObservation {
     private static final String WORKFLOWS_RUN_HISTORY = "workflows-run-history";
     private static final String WORKFLOWS_RUN_POSITION = "Open finished run in position";
     private static final Pattern WORKFLOWS_RUN_POSITION_LABEL = Pattern.compile(WORKFLOWS_RUN_POSITION + " [1-9][0-9]{0,8}");
+    private static final String CALENDAR_EVENT_POSITION = "Open event in position";
+    private static final Pattern CALENDAR_EVENT_POSITION_LABEL = Pattern.compile(CALENDAR_EVENT_POSITION + " [1-9][0-9]{0,8}");
     private static final Pattern CLIP_TRIM_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
     private static final String MUTE_AUDIO = "Mute audio";
     private static final String UNMUTE_AUDIO = "Unmute audio";
@@ -922,6 +924,10 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                if (label.stripLeading().regionMatches(true, 0, CALENDAR_EVENT_POSITION, 0, CALENDAR_EVENT_POSITION.length())
+                    && (!"calendar".equals(profile.app().id()) || !"ai.alphacompute.calendar".equals(profile.app().applicationId())
+                        || !APP_ACTION.equals(profile.carrier()) || !"calendar-day".equals(layer) || !"button".equals(role)
+                        || !CALENDAR_EVENT_POSITION_LABEL.matcher(label).matches() || control.length() != 3 || id == null)) return null;
                 boolean openPhotoAlbum = opensBuiltInPhotoAlbum(profile, layer, role, label);
                 if (PHOTO_BUILT_IN_ALBUMS.stream().anyMatch(label::equalsIgnoreCase)
                     && (!openPhotoAlbum || control.length() != 3 || id == null || disabled || consequence != null)) return null;
