@@ -22,7 +22,7 @@ include(":native-ui")
 // Pure native Ask Alpha System Bottom Sheet & Phone Use Live HUD overlay APK
 include(":alpha-overlay")
 
-// 4 flagship pure native Kotlin + Compose Material 3 apps + shared transport/theme base
+// Pure native Kotlin + Compose Material 3 apps + shared transport/theme base
 include(
     ":alpha-apps:common",
     ":alpha-apps:assistant",
@@ -32,6 +32,9 @@ include(
     ":alpha-apps:camera",
     ":alpha-apps:photos",
     ":alpha-apps:files",
+    ":alpha-apps:reminders",
+    ":alpha-apps:inbox",
+    ":alpha-apps:workflows",
 )
 
 // Phase 1 pure Android OS bridges & Settings APK (auto-included once Control v2 + Phase 1
