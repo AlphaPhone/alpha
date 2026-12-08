@@ -418,10 +418,7 @@ confirming absent public and private predecessors. An existing versioned
 Pixel release or a production fingerprint on the old pilot channel requires
 its signed history to be reconciled first. Each later release must pass the SDK's install checks against the exact preceding protected signed
 record, including the security patch level and every rollback location.
-The public pointer writer accepts the exact manifest bytes of an armed, unfinished
-production reservation only after checking its protected predecessor and the signed
-factory and OTA policy record. A standalone archive may publish only to the enrolled
-test-key pilot. An interrupted publisher finishes its reserved release and verifies the
+An interrupted publisher finishes its reserved release and verifies the
 whole OTA and the versioned downloads before another release advances.
 A withdrawn or replaced public manifest with no matching pending publication
 holds the channel for a release owner.
@@ -438,11 +435,27 @@ pure val osEarlierRepositories = Set("eliza-research/alpha", "eliza-research/alp
 
 pure def osKeptBy(repository: str): bool = repository == osChannelRepository or osEarlierRepositories.contains(repository)
 
+pure def osPredecessorMatches(tag: str, expected: str, observed: str): bool =
+  if (expected == "") tag != stableOsChannelTag else expected == observed
+```
+
+### A standalone public OS update serves only the test-key pilot, and the production pointer requires an armed release
+
+The test-key pilot accepts only a `userdebug/test-keys` archive. The production
+channel accepts only `user/release-keys`. Before writing its public pointer, the
+publisher verifies the exact manifest bytes of the armed, unfinished reservation,
+the protected predecessor and the signer's finished factory and OTA policy receipt.
+
+```quint
 pure def osChannelAcceptsFlavor(tag: str, flavor: str): bool =
   (tag == osChannelTag and flavor == "userdebug/test-keys") or (tag == stableOsChannelTag and flavor == "user/release-keys")
 
-pure def osPredecessorMatches(tag: str, expected: str, observed: str): bool =
-  if (expected == "") tag != stableOsChannelTag else expected == observed
+pure def osPointerWriteAllowed(tag: str, flavor: str, reserved: bool, policyVerified: bool): bool =
+  osChannelAcceptsFlavor(tag, flavor) and (tag == osChannelTag or (reserved and policyVerified))
+
+pure val lawStablePointerNeedsVerifiedReservation =
+  not(osPointerWriteAllowed(stableOsChannelTag, "user/release-keys", false, true))
+  and not(osPointerWriteAllowed(stableOsChannelTag, "user/release-keys", true, false))
 ```
 
 ### An OS manifest is admitted only for schema 1, the pinned product, device and enrolled release key, over anonymous HTTPS on an allowed host within three redirects, up to 12 GiB, with no wipe and no downgrade
