@@ -119,6 +119,8 @@ public final class AlphaOgOverlayDockTest {
         );
         assertEquals(AlphaDockLayoutPolicy.DockPlacement.TOP_RIGHT_CAMERA_BUBBLE, cameraPlacement.placement());
         assertEquals(Gravity.TOP | Gravity.END, cameraPlacement.gravity());
+        assertEquals(AlphaDockLayoutPolicy.CAMERA_TOP_MARGIN_DP, cameraPlacement.yMarginDp());
+        assertEquals(76, cameraPlacement.yMarginDp());
         assertTrue(cameraPlacement.cameraBubble());
         assertFalse(cameraPlacement.wideBar());
 

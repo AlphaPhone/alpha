@@ -20,7 +20,7 @@ final class AlphaDockLayoutPolicy {
 
     static final int BOTTOM_NAV_CLEARANCE_DP = 82;
     static final int EDGE_MARGIN_DP = 12;
-    static final int CAMERA_TOP_MARGIN_DP = 14;
+    static final int CAMERA_TOP_MARGIN_DP = 76;
     static final int DEFAULT_BOTTOM_MARGIN_DP = 8;
     static final int SWIPE_UP_THRESHOLD_DP = 36;
     static final int DRAG_SLOP_DP = 10;
