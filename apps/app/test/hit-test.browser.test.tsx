@@ -779,16 +779,19 @@ describe("Browser hit-test", () => {
     const paris = worldClock.getByRole("button", { name: "Paris options", exact: true });
     const menu = page.getByRole("menu", { name: "Paris options", exact: true });
     const moveUp = menu.getByRole("menuitem", { name: "Move up", exact: true });
+    const remove = menu.getByRole("menuitem", { name: "Remove", exact: true });
+    const reviewOnlyRemove = { role: "button", label: "Remove", consequence: "destructive" };
     await actThin("City options in position 2");
     await expect.element(menu).toBeVisible();
     await expect.element(moveUp).toBeVisible();
-    await expect.element(menu.getByRole("menuitem", { name: "Remove", exact: true })).toBeVisible();
+    await expect.element(remove).toBeVisible();
     const menuOffer = thinOffer();
     expect(menuOffer).toMatchObject({ view: "clock", layer: "clock-city-options", controls: [
       { role: "button", label: "Move up", id: expect.any(String) as unknown },
       { role: "button", label: "Move down", id: expect.any(String) as unknown },
+      reviewOnlyRemove,
     ] });
-    expect(JSON.stringify(menuOffer)).not.toMatch(/Rome|Paris|Tokyo|Remove/u);
+    expect(JSON.stringify(menuOffer)).not.toMatch(/Rome|Paris|Tokyo/u);
     const staleMove = menuOffer?.controls.find(({ label }) => label === "Move up")?.id ?? "";
     expect(staleMove).not.toBe("");
     const originalMenu = menu.element();
@@ -813,6 +816,7 @@ describe("Browser hit-test", () => {
     await expect.element(moveUp).toHaveAttribute("aria-disabled", "true");
     expect(thinOffer()).toMatchObject({ layer: "clock-city-options", controls: [
       { role: "button", label: "Move down", id: expect.any(String) as unknown },
+      reviewOnlyRemove,
     ] });
     await actThin("Move down");
     await expect.element(menu).not.toBeInTheDocument();
@@ -820,6 +824,62 @@ describe("Browser hit-test", () => {
     expect(worldButtons()).toEqual(["Rome options", "Paris options", "Tokyo options"]);
     expect(cards().map((card, index) => card === originalCards[index])).toEqual([true, true, true]);
     await expect.poll(persisted).toEqual(originalOrder);
+
+    const bridge = thinBridge();
+    if (!bridge) throw new Error("The Clock activity has no signed screen bridge");
+    const prepareRemove = async (city = "Paris") => {
+      const before = [worldButtons(), persisted()];
+      const targetMenu = page.getByRole("menu", { name: `${city} options`, exact: true });
+      await expect.element(targetMenu.getByRole("menuitem", { name: "Remove", exact: true })).toBeVisible();
+      const capture = bridge.read();
+      const id = capture?.reviewOffer?.controls[0]?.id;
+      if (!capture?.offer || !id) throw new Error("The pinned city has no owner review");
+      expect(capture.offer.controls.find(({ label }) => label === "Remove")).toEqual(reviewOnlyRemove);
+      expect(capture.reviewOffer).toEqual({ layer: "clock-city-options", revision: capture.offer.revision, controls: [{ label: "Remove", id }] });
+      expect(JSON.stringify(capture)).not.toMatch(/Rome|Paris|Tokyo|city-(?:54|45|118)/u);
+      expect(bridge.perform(id)).toBe("refused");
+      expect(bridge.prepare(id)).toBe("pending");
+      await expect.poll(() => bridge.reviewStatus(id)).toMatchObject({ status: "prepared", reviewTitle: "Remove World Clock city",
+        reviewDetail: `Remove ${city} from World Clock.` });
+      const prepared = bridge.reviewStatus(id);
+      if (typeof prepared === "string") throw new Error("The pinned city review was lost");
+      expect([worldButtons(), persisted()]).toEqual(before);
+      return prepared.reviewNonce;
+    };
+
+    await actThin("City options in position 2");
+    const staleReview = await prepareRemove();
+    const reviewedMenu = menu.element();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    await paris.click();
+    await expect.element(remove).toBeVisible();
+    expect(menu.element()).not.toBe(reviewedMenu);
+    expect(bridge.commit(staleReview)).toBe("refused");
+
+    const currentReview = await prepareRemove();
+    expect(bridge.commit(currentReview)).toBe("pending");
+    await expect.poll(() => bridge.status(currentReview)).toBe("applied");
+    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(paris).not.toBeInTheDocument();
+    expect(worldClock.element()).toBe(retainedWorld);
+    expect(worldButtons()).toEqual(["Rome options", "Tokyo options"]);
+    const remainingCards = [originalCards[0], originalCards[2]];
+    expect(cards().map((card, index) => card === remainingCards[index])).toEqual([true, true]);
+    expect(bridge.commit(currentReview)).toBe("refused");
+    await expect.poll(persisted).toEqual([["city-54", 0], ["city-118", 1]]);
+    await worldClock.getByRole("button", { name: "Rome options", exact: true }).click();
+    await page.getByRole("menu", { name: "Rome options", exact: true }).getByRole("menuitem", { name: "Remove", exact: true }).click();
+    await expect.poll(worldButtons).toEqual(["Tokyo options"]);
+    await expect.poll(persisted).toEqual([["city-118", 0]]);
+    await actThin("City options in position 1");
+    const last = await prepareRemove("Tokyo");
+    expect(bridge.commit(last)).toBe("pending");
+    await expect.poll(() => bridge.status(last)).toBe("applied");
+    await expect.element(add).toBeVisible();
+    expect(worldClock.element()).toBe(retainedWorld);
+    expect(cards()).toEqual([]);
+    await expect.poll(persisted).toEqual([]);
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

@@ -55,6 +55,12 @@ pure def addCity(s: WorldClock, cityId: int): WorldClock =
 
 ### Removing a city drops it from the list
 
+Ask Alpha can request **Remove** from the current pinned city's menu.
+The standalone menu shows the label without a direct action handle. The
+owner's local review names the city. Approval applies once to the same
+menu, card and ordered list. Confirmation waits for the same World Clock
+to show the remaining cards in order, or the empty state when none remain.
+
 ```quint
 pure def canRemoveCity(s: WorldClock, cityId: int): bool = s.cities.includes(cityId)
 
@@ -69,8 +75,7 @@ Clock names each opener **City options in position N** and describes the
 open menu without the city name. **Move up** and **Move down** are offered
 when the matching neighbor exists. A move expires when the menu visit or
 pinned order changes. Confirmation waits for the same World Clock to show
-the same city cards in the new order. The standalone menu leaves **Remove**
-to the owner.
+the same city cards in the new order.
 
 ```quint
 pure def placedCity(cities: List[int], cityId: int, onto: int, behind: bool): List[int] =

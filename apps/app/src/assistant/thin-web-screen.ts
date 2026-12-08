@@ -78,7 +78,7 @@ export function thinScreenConfirmation(element: HTMLButtonElement, witness: stri
 }
 
 /** Binds the actual confirm control to its rendered owner draft and one existing owner action. */
-export function thinScreenReview(element: HTMLButtonElement, draft: object, prepare: ReviewBinding["prepare"]): () => void {
+export function thinScreenReview(element: HTMLElement, draft: object, prepare: ReviewBinding["prepare"]): () => void {
   const binding: ReviewBinding = { draft, prepare };
   reviews.set(element, binding);
   return () => { if (reviews.get(element) === binding) reviews.delete(element); };
@@ -138,7 +138,8 @@ function actionOf({ control, element }: SeenControl, ownerReview: boolean): Acti
 }
 
 function preparedConsequence(view: string, layer: string, label: string): "destructive" | "outward" {
-  return view === "workflows" && layer === "workflows-generated-draft" && label === "Use draft" ? "destructive" : "outward";
+  return (view === "workflows" && layer === "workflows-generated-draft" && label === "Use draft")
+    || (view === "clock" && layer === "clock-city-options" && label === "Remove") ? "destructive" : "outward";
 }
 
 function sameAction(one: Action, other: Action): boolean {

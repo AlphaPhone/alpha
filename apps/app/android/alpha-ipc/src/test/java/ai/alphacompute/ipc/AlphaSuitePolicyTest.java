@@ -1163,6 +1163,65 @@ public final class AlphaSuitePolicyTest {
                 assertNull(ThinNotesObservation.offer(clock, encoded.replace("\"id\":", extra + ",\"id\":")));
             }
         }
+
+        String remove = "{\"role\":\"button\",\"label\":\"Remove\",\"consequence\":\"destructive\"}";
+        String removableMenu = template.formatted("clock", menuLayer, up + "," + down + "," + remove);
+        var withRemove = ThinNotesObservation.offer(clock, removableMenu);
+        assertNotNull(withRemove);
+        assertEquals("City options", withRemove.publicTitle());
+        assertEquals(moves.controls(), withRemove.controls().subList(0, 2));
+        assertEquals(new ThinNotesObservation.Control(null, "button", "Remove", "destructive", false, null),
+            withRemove.controls().getLast());
+        String onlyRemove = template.formatted("clock", menuLayer, remove);
+        assertNotNull(ThinNotesObservation.offer(clock, onlyRemove));
+        assertNull(ThinNotesObservation.offer(otherCarrier, onlyRemove));
+        assertNull(ThinNotesObservation.offer(files, template.formatted("files", menuLayer, remove)));
+        assertNull(ThinNotesObservation.offer(clock, onlyRemove.replace(menuLayer, "clock-world")));
+        assertNull(ThinNotesObservation.offer(clock, onlyRemove.replace("\"button\"", "\"option\"")));
+        assertNull(ThinNotesObservation.offer(clock, onlyRemove.replace("destructive", "outward")));
+        assertNull(ThinNotesObservation.offer(clock, onlyRemove.replace("\"consequence\":\"destructive\"",
+            "\"id\":\"7101d70f-e50c-4499-8d7f-9c8ec12598bc\"")));
+        for (String extra : List.of("\"id\":\"7101d70f-e50c-4499-8d7f-9c8ec12598bc\"", "\"disabled\":true",
+            "\"disabled\":false", "\"value\":\"Rome\"", "\"city\":\"Rome\"")) {
+            assertNull(ThinNotesObservation.offer(clock, onlyRemove.replace("\"consequence\":", extra + ",\"consequence\":")));
+        }
+
+        String reviewId = "7101d70f-e50c-4499-8d7f-9c8ec12598bc";
+        String review = """
+            {"layer":"clock-city-options","revision":3,"controls":[{"label":"Remove","id":"%s"}]}
+            """.formatted(reviewId);
+        assertEquals(Map.of("Remove", reviewId), ThinNotesObservation.reviewOffer(clock, withRemove, review));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(otherCarrier, withRemove, review));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(files, withRemove, review));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, moves, review));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, withRemove, review.replace("revision\":3", "revision\":4")));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, withRemove, review.replace(menuLayer, "clock-world")));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, withRemove, review.replace("Remove", "Move up")));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, withRemove, review.replace(reviewId,
+            "c54c40df-7eb4-4cfe-ad11-6095294b63c2")));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, withRemove, review.replace("\"id\":", "\"city\":\"Rome\",\"id\":")));
+
+        String title = "Remove World Clock city";
+        String detail = "Remove Rome from World Clock.";
+        String prepared = """
+            {"status":"prepared","reviewNonce":"%s","reviewTitle":"%s","reviewDetail":"%s"}
+            """.formatted(reviewId, title, detail);
+        assertEquals(new ThinNotesObservation.PreparedReview(reviewId, title, detail),
+            ThinNotesObservation.preparedReview(clock, withRemove, prepared));
+        assertNull(ThinNotesObservation.preparedReview(otherCarrier, withRemove, prepared));
+        assertNull(ThinNotesObservation.preparedReview(files, withRemove, prepared));
+        assertNull(ThinNotesObservation.preparedReview(clock, options, prepared));
+        assertNull(ThinNotesObservation.preparedReview(clock, moves, prepared));
+        assertNull(ThinNotesObservation.preparedReview(clock, withRemove, prepared.replace(title, "Remove city")));
+        assertNull(ThinNotesObservation.preparedReview(clock, withRemove, prepared.replace(reviewId, "wrong nonce")));
+        for (String invalid : List.of("Rome", "Remove  from World Clock.", "Remove Rome  from World Clock.",
+            "Remove Rome from World Clock", "Remove Rome\\nParis from World Clock.", "Remove Rome\\u2028Paris from World Clock.")) {
+            assertNull(ThinNotesObservation.preparedReview(clock, withRemove, prepared.replace(detail, invalid)));
+        }
+        String longest = "Remove " + "x".repeat(75) + " from World Clock.";
+        assertEquals(100, longest.length());
+        assertNotNull(ThinNotesObservation.preparedReview(clock, withRemove, prepared.replace(detail, longest)));
+        assertNull(ThinNotesObservation.preparedReview(clock, withRemove, prepared.replace(detail, longest.replace("x ", "xx "))));
     }
 
     @Test public void admitsOnlyTheFixedTimerActionsAlongsideClockNavigation() {
