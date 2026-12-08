@@ -2197,31 +2197,6 @@ public final class AlphaFloatingOverlayController implements
         return btn;
     }
 
-    private ImageButton pillControl(Context context, String label, int icon) {
-        ImageButton button = new ImageButton(context);
-        button.setContentDescription(label);
-        button.setImageResource(icon);
-        button.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        int inset = dp(PILL_CONTROL_DP / 4);
-        button.setPadding(inset, inset, inset, inset);
-        stylePillControl(button, activePalette.ink());
-        return button;
-    }
-
-    private void stylePillControl(ImageButton button, int tint) {
-        int ink = activePalette.ink();
-        button.setImageTintList(ColorStateList.valueOf(tint));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf((ink & 0x00FFFFFF) | 0x20000000),
-            null, roundedRect(Color.WHITE, Color.WHITE, 0, dp(PILL_CONTROL_DP / 2))));
-    }
-
-    private void addPillControl(LinearLayout pill, ImageButton button, boolean gap) {
-        int size = dp(PILL_CONTROL_DP);
-        LinearLayout.LayoutParams control = new LinearLayout.LayoutParams(size, size);
-        if (gap) control.setMarginStart(dp(PILL_GAP_DP));
-        pill.addView(button, control);
-    }
-
     private FrameLayout buildSheetView(Context hostContext) {
         FrameLayout scrim = new FrameLayout(hostContext);
         scrim.setBackgroundColor(activePalette.isDark() ? COLOR_SCRIM_DARK : COLOR_SCRIM_LIGHT);

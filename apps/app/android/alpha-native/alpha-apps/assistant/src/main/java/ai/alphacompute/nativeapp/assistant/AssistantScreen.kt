@@ -1632,7 +1632,7 @@ private fun VoiceCaptureBottomSheet(
                     modifier = Modifier.height(52.dp),
                 ) {
                     Icon(
-                        imageVector = if (isListening) Icons.Rounded.Mic else Icons.AutoMirrored.Rounded.Send,
+                        imageVector = if (isListening) Icons.Rounded.Mic else Icons.Rounded.ArrowUpward,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
