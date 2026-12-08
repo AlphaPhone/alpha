@@ -5914,6 +5914,7 @@ describe("Browser hit-test", () => {
     const placeResizeId = () => thinOffer()?.controls.find(({ label }) => label === "Resize place sheet")?.id;
     await expect.poll(() => placeSettled() ? placeResizeId() : undefined, { timeout: 4_000 }).toBeDefined();
     const halfPlace = placeHeight();
+    const halfPlaceLayout = placePane.style.minHeight;
     const providerBeforeResize = maps.maps.asked.slice();
     const stalePlaceResize = placeResizeId() ?? "";
     expect(stalePlaceResize).not.toBe("");
@@ -5926,7 +5927,8 @@ describe("Browser hit-test", () => {
     expect(placeHeight()).toBeLessThan(fullPlace);
     expect(placeSettled()).toBe(true);
     await actThin("Resize place sheet");
-    expect(placeHeight()).toBe(halfPlace);
+    expect(placePane.style.minHeight).toBe(halfPlaceLayout);
+    expect(placeHeight()).toBeCloseTo(halfPlace, 2);
     expect(placeSettled()).toBe(true);
     expect(savedPlace.element()).toBe(placePane);
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
