@@ -511,6 +511,21 @@ public final class AlphaOgOverlayDockTest {
 
             controller.onForegroundWindowChanged(
                 "ai.alphacompute.os.settings",
+                "",
+                false,
+                false
+            );
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
+            controller.onAccessibilityDisconnected();
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged(
+                "ai.alphacompute.os.settings",
                 "ai.alphacompute.os.settings.AlphaSettingsHubActivity",
                 false,
                 false

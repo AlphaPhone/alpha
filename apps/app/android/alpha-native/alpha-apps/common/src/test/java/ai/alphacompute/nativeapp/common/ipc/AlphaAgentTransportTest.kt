@@ -339,4 +339,28 @@ class AlphaAgentTransportTest {
             items,
         )
     }
+
+    @Test
+    fun brokerRequestFrameDefaultsToEmptyHeadersForChannelPolicyCompatibility() = runTest {
+        val frame = BrokerRequestFrame(
+            callId = "call-default-headers",
+            method = "GET",
+            path = "/api/slack/accounts",
+        )
+        assertEquals("{}", frame.headersJson)
+        assertFalse(frame.headersJson.contains("content-type", ignoreCase = true))
+
+        val probe = FakeBinderProbe(
+            bindSucceeds = true,
+            statusJson = """{"ready":true}""",
+            handler = { req ->
+                BrokerResponseFrame(callId = req.callId, status = 200, bodyJson = """{"ok":true}""")
+            },
+        )
+        val transport = ResilientAlphaAgentTransport(probe)
+        transport.connect()
+        transport.refreshRuntimeStatus()
+        assertTrue(probe.capturedRequests.isNotEmpty())
+        assertTrue(probe.capturedRequests.all { it.headersJson == "{}" })
+    }
 }

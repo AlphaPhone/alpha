@@ -495,7 +495,7 @@ public final class AlphaAgentService extends AgentService {
           LOCAL_LLM_MODE_PATH,
           false,
           body,
-          Map.of("content-type", "application/json"),
+          Map.of(),
           new AgentChannel.Listener() {
             @Override public void head(String callId, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String callId, long index, byte[] bytes) {}
