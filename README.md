@@ -199,6 +199,14 @@ Ask Alpha filled **Alarm time** with **06:35** and **Alarm label** with
 **Close Clock** returned to the same Add page without starting a handoff.
 This pairing did not qualify the Clock alarms opener as an agent action.
 
+With signed Core from `e048743be6` and the Workflows APK from
+`26cf0d9f70`, Ask Alpha opened **Add to Workflows** and **Clock alarms**
+through the owner paths, filled **Alarm time** with **07:20** and **Alarm
+label** with **Fresh synthetic reminder**, then pressed **Close Clock**.
+All five actions returned **Done.** The mounted picker and draft field
+showed both exact values before closing. Closing returned to the same Add
+page without a Clock handoff.
+
 On Android 13 and later, standalone activities publish their current
 controls through the elected Assistant's Direct Actions session. The apps
 verify each other's signer and bind each offer to the foreground activity,
