@@ -508,9 +508,16 @@ Core confirmed both presses. In a follow-up scan with a synthetic image,
 **Press Read text on page 1** reached the scanner. OCR returned an error,
 and an Android WebView GET to `/ocr/eng.traineddata.gz` returned HTTP 404.
 Files contained only the uncompressed asset at that path without `.gz`.
-Current packaging restores the gzip filename for Files and Photos. This
-Android run establishes navigation and dispatch, with OCR completion still
-to verify against that packaging.
+The signed Files and Photos APKs from `3db8083cdf` package the gzip asset
+and read all four lines of the same synthetic JPEG on Android 35. In
+Photos the system picker returned to the scan, recognition ran
+automatically, and **Cancel scan** returned to the same Photos view while
+gallery access stayed denied. In Files the owner opened the scanner,
+pressed **Read text** on page 1, opened **Review page text**, and closed the
+document. Files used the lab's temporary storage access, then its prior
+access mode was restored. These runs qualify the packaged picker and OCR.
+The named Ask Alpha presses above were run with the earlier Core and Files
+builds.
 With Core from `81289d1a81` and Calendar from `a63be0e143`, **Press
 Calendars** and **Press Close calendars** both returned **Done.** in the
 same conversation. The Calendar activity returned to the same Week and
