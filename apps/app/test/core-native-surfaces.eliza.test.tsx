@@ -14,6 +14,7 @@ it('Works the native Launcher, Phone Use HUD, Camera and Notes controls (spec/ap
     { view: "phone-use-hud", layer: "phone-use-hud-digest", operation: { type: "screen_press", label: "Phone Use" } },
     { view: "phone-use-hud", layer: "phone-use-hud-phone", operation: { type: "screen_press", label: "Collapse HUD sheet" } },
     { view: "camera", layer: "camera-mode", operation: { type: "screen_press", label: "Switch to front camera" } },
+    { view: "notes", layer: "notes-list", operation: { type: "screen_press", label: "Open note in position 2" } },
     { view: "notes", layer: "notes-editor", operation: { type: "screen_press", label: "More options" } },
     { view: "notes", layer: "notes-editor-options", operation: { type: "screen_press", label: "Close note options" } },
     { view: "notes", layer: "notes-editor-analysis", operation: { type: "screen_press", label: "Close note analysis" } },

@@ -30,7 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
-import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -116,6 +116,9 @@ internal fun NotesScreen(
     onCloseEditor: () -> Unit,
     onEditorMenuChange: (Boolean) -> Unit,
     onControlPlaced: (NotesScreenControl, NotesEditorVisit?, LayoutCoordinates) -> Unit,
+    onListPlaced: (LayoutCoordinates) -> Unit,
+    onSnackbarPlaced: (LayoutCoordinates) -> Unit,
+    onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
     onCoverChanged: (NotesScreenCover, Boolean) -> Unit,
     onCoverControlPlaced: (NotesScreenCover, LayoutCoordinates) -> Unit,
     onUpdateTitle: (String, String) -> Unit,
@@ -148,6 +151,9 @@ internal fun NotesScreen(
             onUndoDelete = onUndoDelete,
             onDismissUndoDelete = onDismissUndoDelete,
             onNewNotePlaced = { onControlPlaced(NotesScreenControl.NEW_NOTE, null, it) },
+            onListPlaced = onListPlaced,
+            onSnackbarPlaced = onSnackbarPlaced,
+            onSavedCardPlaced = onSavedCardPlaced,
         )
     } else {
         key(editor.visit) {
@@ -203,6 +209,9 @@ private fun NotesHomeScreen(
     onUndoDelete: () -> Unit,
     onDismissUndoDelete: () -> Unit,
     onNewNotePlaced: (LayoutCoordinates) -> Unit,
+    onListPlaced: (LayoutCoordinates) -> Unit,
+    onSnackbarPlaced: (LayoutCoordinates) -> Unit,
+    onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val recentlyDeleted = uiState.recentlyDeletedNote
@@ -229,7 +238,9 @@ private fun NotesHomeScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState, modifier = Modifier.onGloballyPositioned(onSnackbarPlaced))
+        },
         topBar = {
             Box(
                 modifier = Modifier
@@ -286,7 +297,8 @@ private fun NotesHomeScreen(
                 columns = StaggeredGridCells.Fixed(if (uiState.isGridMode) 2 else 1),
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(innerPadding)
+                    .onGloballyPositioned(onListPlaced),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalItemSpacing = 10.dp,
@@ -300,9 +312,11 @@ private fun NotesHomeScreen(
                             modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp),
                         )
                     }
-                    items(partitions.pinned, key = { it.id }) { note ->
+                    itemsIndexed(partitions.pinned, key = { _, note -> note.id }) { index, note ->
                         NoteGridCard(
                             note = note,
+                            position = index + 1,
+                            onPlaced = onSavedCardPlaced,
                             onClick = { onOpenNote(note.id) },
                             onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
                         )
@@ -320,9 +334,11 @@ private fun NotesHomeScreen(
                             )
                         }
                     }
-                    items(partitions.others, key = { it.id }) { note ->
+                    itemsIndexed(partitions.others, key = { _, note -> note.id }) { index, note ->
                         NoteGridCard(
                             note = note,
+                            position = partitions.pinned.size + index + 1,
+                            onPlaced = onSavedCardPlaced,
                             onClick = { onOpenNote(note.id) },
                             onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
                         )
@@ -336,9 +352,15 @@ private fun NotesHomeScreen(
 @Composable
 private fun NoteGridCard(
     note: NoteEntry,
+    position: Int,
+    onPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
     onClick: () -> Unit,
     onToggleItem: (String) -> Unit,
 ) {
+    val mount = remember(note, position) { NotesScreenControl.SavedCard(note, position) }
+    DisposableEffect(mount) {
+        onDispose { onPlaced(mount, null) }
+    }
     val cardColor = resolveTintColor(note.tint)
     val borderColor = if (note.tint == NoteTint.DEFAULT) {
         MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
@@ -353,7 +375,8 @@ private fun NoteGridCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .onGloballyPositioned { onPlaced(mount, it) },
     ) {
         Column(
             modifier = Modifier

@@ -5,7 +5,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenSurface
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 internal const val NOTES_SEARCH_LABEL = "Search your notes"
-private const val NOTES_EDITOR_CONTROL_LIMIT = 60
+private const val NOTES_CONTROL_LIMIT = 60
 
 internal sealed interface NotesScreenControl {
     sealed class Fixed(val label: String) : NotesScreenControl
@@ -22,6 +22,7 @@ internal sealed interface NotesScreenControl {
     data class Tint(val tint: NoteTint) : Fixed("${tint.label} tint")
     data class ChecklistField(val itemId: String) : NotesScreenControl
     data class ChecklistToggle(val itemId: String, val checked: Boolean) : NotesScreenControl
+    class SavedCard(val note: NoteEntry, val position: Int) : NotesScreenControl
 }
 
 internal sealed class NotesScreenCover(val visit: NotesEditorVisit, val close: NotesScreenControl.Fixed) {
@@ -183,7 +184,7 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                 else if (frame.confirmsControl(updated, control)) true else null
             }
         }
-        return (controls.take(NOTES_EDITOR_CONTROL_LIMIT - tints.size) + tints)
+        return (controls.take(NOTES_CONTROL_LIMIT - tints.size) + tints)
             .takeIf { it.isNotEmpty() }?.let { ScreenSurface("notes", "notes-editor", it) }
     }
     val controls = buildList {
@@ -200,6 +201,20 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
                 val created = createNote()
                 uiState.value.editingNoteId == created
             })
+        }
+        if (state.recentlyDeletedNote == null) {
+            val cards = visible.filterIsInstance<NotesScreenControl.SavedCard>().associateBy { it.position }
+            val notes = NotesOrganizer.filterAndPartition(state.notes, state.searchQuery)
+            for ((index, note) in (notes.pinned + notes.others).withIndex()) {
+                val position = index + 1
+                if (note.hasContent && cards[position]?.note === note) {
+                    add(ScreenControl.Button("Open note in position $position") {
+                        val opened = openSavedNoteFromScreen(state, note) ?: return@Button false
+                        if (frame.confirmsControl(opened, NotesScreenControl.BACK)) true else null
+                    })
+                    if (size == NOTES_CONTROL_LIMIT) break
+                }
+            }
         }
     }
     return ScreenSurface("notes", "notes-list", controls)

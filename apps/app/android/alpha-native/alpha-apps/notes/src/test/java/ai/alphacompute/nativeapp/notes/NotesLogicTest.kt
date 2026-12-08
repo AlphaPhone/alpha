@@ -195,11 +195,16 @@ class NotesLogicTest {
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun namedActionsWorkOnlyOnTheCurrentNotesListAndOnlyOnce() = runTest {
-        val store = createStore(initialSeedNotes = fixtureNotes())
+        val persistence = InMemoryNotesPersistence()
+        val store = createStore(persistence, initialSeedNotes = fixtureNotes())
         val assistant = Any()
         val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
-        val frames = NotesScreenFrames()
-        fun frame() = frames.capture(store.uiState.value, emptySet())
+        val editorDrawn = CompletableDeferred<NotesScreenFrame?>()
+        val frames = NotesScreenFrames { state, control ->
+            editorDrawn.await()?.let { it.state === state && control in it.visible } == true
+        }
+        var placed = emptySet<NotesScreenControl>()
+        fun frame() = frames.capture(store.uiState.value, placed)
         fun offer() = actions.offer(assistant, frame())
         suspend fun perform(caller: Any, id: String, input: ScreenInput) =
             requireNotNull(actions.perform(caller, frame(), id, input))
@@ -242,6 +247,53 @@ class NotesLogicTest {
         val visible = requireNotNull(offer())
         assertTrue(perform(assistant, visible.target("field").id, ScreenInput.Fill("")))
         assertEquals("", store.uiState.value.searchQuery)
+
+        val first = store.uiState.value.notes.single { it.id == "note-groceries" }
+        val second = store.uiState.value.notes.single { it.id == "note-design-sync" }
+        val blankId = store.createNote(openInEditor = false)
+        val blank = store.uiState.value.notes.single { it.id == blankId }
+        val firstCard = NotesScreenControl.SavedCard(first, 1)
+        val secondCard = NotesScreenControl.SavedCard(second, 2)
+        placed = setOf(secondCard, NotesScreenControl.SavedCard(blank, 3))
+        fun ScreenActions.Offer.savedCards() = targets.filter { it.label.startsWith("Open note in position ") }
+        val oneVisible = requireNotNull(offer())
+        assertEquals(listOf("Open note in position 2"), oneVisible.savedCards().map { it.label })
+        store.updateSearch("Design Sync")
+        assertFalse(perform(assistant, oneVisible.savedCards().single().id, ScreenInput.Press))
+        placed = setOf(NotesScreenControl.SavedCard(second, 1))
+        assertEquals(listOf("Open note in position 1"), requireNotNull(offer()).savedCards().map { it.label })
+
+        store.updateSearch("")
+        placed = setOf(firstCard, secondCard)
+        val beforeClipping = requireNotNull(offer())
+        assertEquals(listOf("Open note in position 1", "Open note in position 2"), beforeClipping.savedCards().map { it.label })
+        placed = setOf(firstCard)
+        assertFalse(perform(assistant, beforeClipping.savedCards()[1].id, ScreenInput.Press))
+        placed = setOf(firstCard, NotesScreenControl.SavedCard(second, 2))
+        assertFalse(perform(assistant, beforeClipping.savedCards()[1].id, ScreenInput.Press))
+
+        val beforeUndo = requireNotNull(offer())
+        store.deleteNote(blankId)
+        assertFalse(perform(assistant, beforeUndo.savedCards()[1].id, ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).savedCards().isEmpty())
+        assertEquals(blankId, store.uiState.value.recentlyDeletedNote?.id)
+        store.undoDelete()
+        val beforeOpen = persistence.loadAll()
+        val row = requireNotNull(offer()).savedCards().last()
+        val opened = async(start = CoroutineStart.UNDISPATCHED) { perform(assistant, row.id, ScreenInput.Press) }
+        assertFalse(opened.isCompleted)
+        assertEquals(second, store.uiState.value.editingNote)
+        val context = NotesContextBuilder.fromState(store.uiState.value)
+        assertEquals(listOf("/notes/editor", "Note editor", null, emptyMap<String, String>()),
+            listOf(context.route, context.summary, context.focusedEntityId, context.metadata))
+        val wire = context.toBoundedSnapshotJson()
+        assertTrue(listOf(second.id, second.title, second.body).none { wire.contains(it) })
+        placed = setOf(NotesScreenControl.BACK)
+        editorDrawn.complete(frame())
+        assertTrue(opened.await())
+        store.closeEditor()
+        assertEquals(beforeOpen, persistence.loadAll())
+        assertFalse(perform(assistant, row.id, ScreenInput.Press))
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

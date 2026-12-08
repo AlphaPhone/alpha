@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
@@ -74,9 +75,28 @@ public final class AlphaFloatingOverlayControllerTest {
         return nativeAction("phone-use-hud", layer, "button", label);
     }
 
-    @Test public void readsOnlyCloseFromMountedNativeNotesLayers() {
+    @Test public void readsNativeNotesCardsAndOnlyCloseFromCoveredLayers() {
         var notes = new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity");
         var sibling = new ComponentName(notes.getPackageName(), "ai.alphacompute.nativeapp.notes.OtherActivity");
+        var list = "notes-list";
+        var openFirst = nativeAction("notes", list, "button", "Open note in position 1");
+        var openSecond = nativeAction("notes", list, "button", "Open note in position 2");
+        openSecond.getExtras().putString("text", "Private note title");
+        var notesList = AlphaNativeScreen.Offer.parse(notes, List.of(
+            nativeAction("notes", list, "field", "Search your notes"), openFirst, openSecond), 1);
+        assertNotNull(notesList);
+        assertEquals(3, notesList.actions().size());
+        assertFalse(notesList.text().contains("Private note title"));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(openSecond,
+            new DirectAction.Builder("different-note-action").setExtras(openSecond.getExtras()).build()), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(openSecond), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(
+            nativeAction("notes", list, "field", "Open note in position 2")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(
+            nativeAction("notes", "notes-editor", "button", "Open note in position 2")), 1));
+        for (String label : List.of("Open note in position 0", "Open note in position 02", "Open note in position 2147483648", "Open Private note title")) {
+            assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", list, "button", label)), 1));
+        }
         var menu = "notes-editor-options";
         var close = nativeAction("notes", menu, "button", "Close note options");
         var offer = AlphaNativeScreen.Offer.parse(notes, List.of(close), 1);

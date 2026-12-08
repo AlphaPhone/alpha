@@ -18,8 +18,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -36,6 +38,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private var displayedNotes: NotesUiState? = null
     private val drawnScreen = MutableStateFlow<NotesScreenFrame?>(null)
     private val placedControls = mutableMapOf<NotesScreenControl, Placement>()
+    private var listViewport: LayoutCoordinates? = null
+    private var listSnackbar: LayoutCoordinates? = null
     private val coverPlacements = mutableMapOf<NotesScreenCover, LayoutCoordinates>()
     private val screenFrames = NotesScreenFrames { expected, control ->
         drawnScreen.first { drawn ->
@@ -82,6 +86,15 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onCloseEditor = store::closeEditor,
                     onEditorMenuChange = store::setEditorMenuOpen,
                     onControlPlaced = ::controlPlaced,
+                    onListPlaced = { coordinates ->
+                        listViewport = coordinates
+                        currentScreen()
+                    },
+                    onSnackbarPlaced = { coordinates ->
+                        listSnackbar = coordinates
+                        currentScreen()
+                    },
+                    onSavedCardPlaced = ::savedCardPlaced,
                     onCoverChanged = ::coverChanged,
                     onCoverControlPlaced = ::coverControlPlaced,
                     onUpdateTitle = store::updateNoteTitle,
@@ -149,12 +162,20 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     override fun currentScreen(): NotesScreenFrame? {
         val state = displayedNotes?.takeIf { it === store.uiState.value }
         placedControls.entries.removeAll { (control, placed) ->
-            (control is NotesScreenControl.ChecklistField || control is NotesScreenControl.ChecklistToggle) &&
+            (control is NotesScreenControl.ChecklistField || control is NotesScreenControl.ChecklistToggle ||
+                control is NotesScreenControl.SavedCard) &&
                 !placed.coordinates.isAttached
         }
-        val visible = if (state == null) emptySet() else placedControls.filterValues { placed ->
-            placed.visit === state.editor?.visit && placed.coordinates.isAttached &&
-                !placed.coordinates.boundsInRoot().isEmpty
+        val viewport = listViewport?.visibleWindowBounds()
+        val listObstructions = listOfNotNull(
+            placedControls[NotesScreenControl.NEW_NOTE]?.coordinates?.visibleWindowBounds(),
+            listSnackbar?.visibleWindowBounds(),
+        )
+        val visible = if (state == null) emptySet() else placedControls.filter { (control, placed) ->
+            placed.visit === state.editor?.visit && placed.coordinates.isAttached && when (control) {
+                is NotesScreenControl.SavedCard -> viewport != null && placed.coordinates.drawnInside(viewport, listObstructions)
+                else -> !placed.coordinates.boundsInRoot().isEmpty
+            }
         }.keys
         val placedCover = coverPlacements.entries.singleOrNull { (_, coordinates) ->
             coordinates.isAttached && !coordinates.boundsInRoot().isEmpty
@@ -166,6 +187,22 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     override fun describeScreen(state: NotesScreenFrame) = store.notesScreenSurface(state)
+
+    private fun savedCardPlaced(card: NotesScreenControl.SavedCard, coordinates: LayoutCoordinates?) {
+        if (coordinates == null) placedControls.remove(card) else placedControls[card] = Placement(null, coordinates)
+        currentScreen()
+    }
+
+    private fun LayoutCoordinates.visibleWindowBounds(): Rect? =
+        if (isAttached) boundsInWindow().takeUnless { it.isEmpty } else null
+
+    private fun LayoutCoordinates.drawnInside(viewport: Rect, obstructions: List<Rect>): Boolean {
+        val bounds = visibleWindowBounds() ?: return false
+        return bounds.width + 1 >= size.width && bounds.height + 1 >= size.height &&
+            bounds.left >= viewport.left && bounds.top >= viewport.top &&
+            bounds.right <= viewport.right && bounds.bottom <= viewport.bottom &&
+            obstructions.none(bounds::overlaps)
+    }
 
     private fun controlPlaced(control: NotesScreenControl, visit: NotesEditorVisit?, coordinates: LayoutCoordinates) {
         if (control is NotesScreenControl.ChecklistToggle) {

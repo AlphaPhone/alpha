@@ -75,6 +75,7 @@ final class AlphaNativeScreen {
     private static final String NATIVE_NEW_CONVERSATION = "messages-new-conversation";
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
+    private static final Pattern SAVED_NOTE_OPEN = Pattern.compile("Open note in position [1-9][0-9]{0,8}");
 
     private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
         String view() { return PHONE_USE_HUD.equals(activity) ? HUD_VIEW : name.toLowerCase(Locale.ROOT); }
@@ -370,6 +371,8 @@ final class AlphaNativeScreen {
             return control != null && (app.layers().getOrDefault(layer, Set.of()).contains(control)
                 || (panel != null && app.layers().containsKey(layer)
                     && "button".equals(control.role()) && panel.admitsPress(control.label()))
+                || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-list".equals(layer)
+                    && "button".equals(control.role()) && SAVED_NOTE_OPEN.matcher(control.label()).matches())
                 || (NATIVE_NOTES.equals(app.activity().getPackageName()) && "notes-editor".equals(layer)
                     && (("field".equals(control.role()) && CHECKLIST_FIELD.matcher(control.label()).matches())
                         || ("button".equals(control.role()) && CHECKLIST_TOGGLE.matcher(control.label()).matches()))));

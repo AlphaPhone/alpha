@@ -553,10 +553,16 @@ another origin (a frame of Alpha's own adds only its visible text) or of a
 native surface that provides no app-owned screen description. On the native
 Notes list and editor, the elected Alpha assistant and Notes verify each
 other's app identity and signer. The list offers its search, layout and
-New note controls. The editor offers visible Title, Note, Back and More
-options controls, along with Pin note or Unpin note, Add checklist, the
-List item button, and numbered fields and Check item or Uncheck item
-buttons for each visible checklist row. A press autosaves that row with
+New note controls. Ask Alpha can use **Open note in position 2** for a
+saved note with content when its whole card is visible and unobstructed.
+Positions count the entire filtered list, with pinned notes first. Ask
+Alpha confirms the opening when the matching editor draws Back. The
+foreground context for that editor carries a generic title and route.
+While Undo is available for a recent deletion, opening stays with the
+owner. The editor offers visible Title, Note, Back and More options
+controls, along with Pin note or Unpin note, Add checklist, the List item
+button, and numbered fields and Check item or Uncheck item buttons for
+each visible checklist row. A press autosaves that row with
 the same behavior as tapping its checkbox. The receipt confirms the new
 checkmark only while that same row is drawn in the same editor. If the
 row moves out of view and cannot be confirmed, the receipt says so. The

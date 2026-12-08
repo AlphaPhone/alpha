@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 
 enum class NoteTint(val label: String) {
     DEFAULT("Default"),
@@ -44,6 +45,9 @@ data class NoteEntry(
 
     val checkedItems: List<ChecklistItem>
         get() = checklist.filter { it.checked }
+
+    internal val hasContent: Boolean
+        get() = title.isNotBlank() || body.isNotBlank() || checklist.any { it.text.isNotBlank() }
 }
 
 data class NotesPartitions(
@@ -51,7 +55,7 @@ data class NotesPartitions(
     val others: List<NoteEntry>,
 )
 
-internal class NotesEditorVisit
+internal class NotesEditorVisit(val publishesDetails: Boolean = true)
 
 internal sealed interface NotesAnalysis {
     data object Idle : NotesAnalysis
@@ -246,13 +250,19 @@ class NotesStore(
     }
 
     fun openNote(noteId: String) {
-        _uiState.update {
-            it.copy(
-                editor = NotesEditor(noteId),
-                recentlyDeletedNote = null,
-            )
-        }
+        openEditor(NotesEditor(noteId))
     }
+
+    internal fun openSavedNoteFromScreen(expected: NotesUiState, note: NoteEntry): NotesUiState? {
+        if (expected.editor != null || expected.recentlyDeletedNote != null || !note.hasContent ||
+            expected.notes.none { it === note }) return null
+        return openEditor(NotesEditor(note.id, visit = NotesEditorVisit(publishesDetails = false)), expected)
+    }
+
+    private fun openEditor(editor: NotesEditor, expected: NotesUiState? = null): NotesUiState? =
+        _uiState.updateAndGet { state ->
+            if (expected == null || state === expected) state.copy(editor = editor, recentlyDeletedNote = null) else state
+        }.takeIf { it.editor === editor }
 
     fun setEditorMenuOpen(open: Boolean) {
         _uiState.update { state ->
@@ -265,8 +275,7 @@ class NotesStore(
         val currentId = _uiState.value.editingNoteId
         if (currentId != null) {
             val target = _uiState.value.notes.firstOrNull { it.id == currentId }
-            val hasChecklistText = target?.checklist?.any { it.text.isNotBlank() } == true
-            if (target != null && target.title.isBlank() && target.body.isBlank() && !hasChecklistText) {
+            if (target?.hasContent == false) {
                 persistence.delete(currentId)
                 _uiState.update { state ->
                     state.copy(
@@ -521,6 +530,9 @@ class NotesStore(
 object NotesContextBuilder {
     fun fromState(state: NotesUiState): ForegroundContextSnapshot {
         val editing = state.editingNote
+        if (editing != null && state.editor?.visit?.publishesDetails == false) {
+            return ForegroundContextSnapshot(view = "notes", route = "/notes/editor", screen = "editor", summary = "Note editor")
+        }
         return if (editing != null) {
             ForegroundContextSnapshot(
                 view = "notes",
