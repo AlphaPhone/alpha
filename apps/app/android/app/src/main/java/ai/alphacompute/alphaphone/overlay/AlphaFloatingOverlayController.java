@@ -74,7 +74,7 @@ public final class AlphaFloatingOverlayController implements
     private static final String TAG = "AlphaFloatingOverlay";
     private static final String LOCAL_COMPOSER_FILL = "Fill Message Alpha with";
     private static final String VOICE_DICTATION = "Voice dictation";
-    static final String NATIVE_OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
+    static final String NATIVE_OVERLAY_PACKAGE = AlphaIpcContract.OS_OVERLAY_PACKAGE;
     private static final String NATIVE_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     private static final Uri ACTIVE_THEME_URI = Uri.parse("content://ai.alphacompute.os.settings.theme/active");
     private static final String COLUMN_THEME_MODE = "active_theme_mode";
@@ -87,7 +87,7 @@ public final class AlphaFloatingOverlayController implements
     private static final int FALLBACK_NAV_BAR_HEIGHT_DP = 24;
     private static final long KEYGUARD_POLL_MS = 1_000L;
     static final long PENDING_EXPAND_TTL_MS = 5_000L;
-    private static final long PILL_ASSIST_WAIT_MS = 1_500L;
+    static final long ASSIST_ENTRY_TTL_MS = 1_500L;
 
     private static final Set<String> PERMISSION_CONTROLLERS = Set.of(
         "com.android.permissioncontroller",
@@ -214,7 +214,9 @@ public final class AlphaFloatingOverlayController implements
 
     enum PillAction { OPEN, TYPE, TALK }
 
-    record PillEntry(String token, PillAction action, long expires) {}
+    enum AssistSource { PILL, QUICK_SETTINGS }
+
+    record AssistEntry(String token, AssistSource source, PillAction action, long expires) {}
 
     private record ComposerVisit(Object presentation, AlphaVoiceInteractionSession.CoreAssistVisit assist,
                                  LinearLayout sheet, EditText field) {}
@@ -294,7 +296,7 @@ public final class AlphaFloatingOverlayController implements
     private TextView activeAssistantBubble;
     private AlphaOverlayChatClient.ScreenSnapshot capturedScreen;
     private volatile AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
-    private PillEntry pillEntry;
+    private AssistEntry assistEntry;
     private LinearLayout screenReviewRow;
     private Consumer<Boolean> pendingScreenReview;
     private Object screenFocusYield;
@@ -392,20 +394,28 @@ public final class AlphaFloatingOverlayController implements
         return mode == Mode.PILL && rootView != null && rootView.isShown() && !isDeviceLocked();
     }
 
-    boolean hasPillEntry(String token) {
-        return pillEntry != null && pillEntry.token().equals(token) && SystemClock.uptimeMillis() < pillEntry.expires()
-            && pillVisible();
+    boolean hasAssistEntry(String token) {
+        return assistEntry != null && assistEntry.token().equals(token)
+            && SystemClock.uptimeMillis() < assistEntry.expires() && !isDeviceLocked()
+            && (assistEntry.source() == AssistSource.QUICK_SETTINGS || pillVisible());
     }
 
-    PillEntry takePillEntry(String token) {
-        if (!hasPillEntry(token)) return null;
-        PillEntry opening = pillEntry;
-        pillEntry = null;
+    AssistEntry takeAssistEntry(String token) {
+        if (!hasAssistEntry(token)) return null;
+        AssistEntry opening = assistEntry;
+        assistEntry = null;
         return opening;
     }
 
-    void cancelPillEntry() {
-        pillEntry = null;
+    void cancelAssistEntry() {
+        assistEntry = null;
+    }
+
+    void openQuickSettingsAssist(long expires) {
+        long now = SystemClock.uptimeMillis();
+        if (now >= expires || isDeviceLocked()
+            || (assistEntry != null && assistEntry.source() == AssistSource.QUICK_SETTINGS && now < assistEntry.expires())) return;
+        requestAssistEntry(AssistSource.QUICK_SETTINGS, PillAction.OPEN, expires);
     }
 
     private void openPill(PillAction action) {
@@ -413,17 +423,21 @@ public final class AlphaFloatingOverlayController implements
             expandFromAssist(null, action, null);
             return;
         }
-        PillEntry opening = new PillEntry(UUID.randomUUID().toString(), action, SystemClock.uptimeMillis() + PILL_ASSIST_WAIT_MS);
-        pillEntry = opening;
-        if (AlphaVoiceInteractionService.showFloatingScreen(appContext, opening.token())) {
+        requestAssistEntry(AssistSource.PILL, action, SystemClock.uptimeMillis() + ASSIST_ENTRY_TTL_MS);
+    }
+
+    private void requestAssistEntry(AssistSource source, PillAction action, long expires) {
+        AssistEntry opening = new AssistEntry(UUID.randomUUID().toString(), source, action, expires);
+        assistEntry = opening;
+        if (AlphaVoiceInteractionService.showScreenEntry(appContext, opening.token())) {
             mainHandler.postAtTime(() -> {
-                if (pillEntry != opening) return;
-                cancelPillEntry();
-                if (pillVisible()) expandFromAssist(null, action, null);
+                if (assistEntry != opening) return;
+                cancelAssistEntry();
+                if (source == AssistSource.PILL && pillVisible()) expandFromAssist(null, action, null);
             }, opening.expires());
         } else {
-            cancelPillEntry();
-            expandFromAssist(null, action, null);
+            cancelAssistEntry();
+            if (source == AssistSource.PILL) expandFromAssist(null, action, null);
         }
     }
 
@@ -556,7 +570,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void endAssist() {
-        cancelPillEntry();
+        cancelAssistEntry();
         chatClient.retireVoiceCapture();
         if (screenFocusYield != null) {
             screenFocusYield = null;

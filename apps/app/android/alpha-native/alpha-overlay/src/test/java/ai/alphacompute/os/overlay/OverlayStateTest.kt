@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay
 
 import android.content.Intent
+import android.os.RemoteException
 import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
@@ -29,7 +30,10 @@ import ai.alphacompute.os.overlay.voice.VoiceCapturePhase
 import ai.alphacompute.os.overlay.voice.VoiceCaptureReducer
 import ai.alphacompute.os.overlay.voice.VoiceCaptureState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -867,6 +871,25 @@ class OverlayStateTest {
         assertTrue((contract.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
         assertTrue((contract.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0)
         assertTrue((contract.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0)
+    }
+
+    @Test
+    fun quickSettingsTile_opensTheStandaloneSheetOnlyWhenCoreCannotOpen() = runBlocking {
+        val opened = mutableListOf<String>()
+        val openStandalone: () -> Unit = { opened += "standalone" }
+
+        openQuickSettingsAssist(openCore = {
+            opened += "core"
+            true
+        }, openStandalone)
+        openQuickSettingsAssist(openCore = { throw RemoteException() }, openStandalone)
+        openQuickSettingsAssist(openCore = { false }, openStandalone)
+        openQuickSettingsAssist(openCore = { throw SecurityException() }, openStandalone)
+        async(start = CoroutineStart.UNDISPATCHED) {
+            openQuickSettingsAssist(openCore = { awaitCancellation() }, openStandalone)
+        }.cancelAndJoin()
+
+        assertEquals(listOf("core", "standalone", "standalone"), opened)
     }
 
     @Test

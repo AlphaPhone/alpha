@@ -129,10 +129,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     @Override public void onPrepareShow(Bundle args, int showFlags) {
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
             setUiEnabled(false);
-            String token = AlphaVoiceInteractionService.floatingEntry(args);
+            String token = AlphaVoiceInteractionService.screenEntry(args);
             AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(getContext());
-            if (token == null) controller.cancelPillEntry();
-            else if (!controller.hasPillEntry(token)) {
+            if (token == null) controller.cancelAssistEntry();
+            else if (!controller.hasAssistEntry(token)) {
                 super.onPrepareShow(args, showFlags);
                 return;
             }
@@ -146,16 +146,19 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         super.onShow(args, showFlags);
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
             AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(getContext());
-            String token = AlphaVoiceInteractionService.floatingEntry(args);
-            AlphaFloatingOverlayController.PillEntry pill = token == null ? null : controller.takePillEntry(token);
-            if (token != null && pill == null) return;
-            String query = pill != null || args == null ? null : args.getString(AlphaVoiceInteractionService.EXTRA_INITIAL_QUERY);
-            AlphaFloatingOverlayController.PillAction action = pill != null ? pill.action()
+            String token = AlphaVoiceInteractionService.screenEntry(args);
+            AlphaFloatingOverlayController.AssistEntry entry = token == null ? null : controller.takeAssistEntry(token);
+            if (token != null && entry == null) return;
+            String query = entry != null || args == null ? null : args.getString(AlphaVoiceInteractionService.EXTRA_INITIAL_QUERY);
+            AlphaFloatingOverlayController.PillAction action = entry != null ? entry.action()
                 : args != null && args.getBoolean(AlphaVoiceInteractionService.EXTRA_START_VOICE, false)
                     ? AlphaFloatingOverlayController.PillAction.TALK : AlphaFloatingOverlayController.PillAction.TYPE;
             AlphaFloatingOverlayService.start(getContext());
-            if (Build.VERSION.SDK_INT >= 33 && (pill != null || (showFlags & SHOW_SOURCE_ASSIST_GESTURE) != 0)
+            if (Build.VERSION.SDK_INT >= 33 && (entry != null || (showFlags & SHOW_SOURCE_ASSIST_GESTURE) != 0)
                 && (showFlags & SHOW_WITH_ASSIST) != 0 && !isDeviceLocked()) {
+                if (entry != null && entry.source() == AlphaFloatingOverlayController.AssistSource.QUICK_SETTINGS) {
+                    closeSystemDialogs();
+                }
                 nativeScreen.show(showFlags);
                 coreAssistVisit = new CoreAssistVisit();
                 controller.expandFromAssist(query, action, coreAssistVisit);

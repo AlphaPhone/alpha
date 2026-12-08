@@ -28,4 +28,5 @@ interface IAlphaPlatformBroker {
     boolean launchSiblingApp(String targetPackage, String uri, String extrasJson);
     boolean openAlphaOverlay(String entrySource, String initialQuery, boolean startVoice);
     String transcribeSavedNoteWindow(String requestId, in ParcelFileDescriptor audio, int byteCount, IAlphaSavedNoteVisit visit);
+    boolean openAlphaQuickSettingsAssist();
 }

@@ -523,6 +523,13 @@ first keeps its name and the next gets an unused number, such as “New
 note (2)”. A control already named “New note (2)” keeps that name. Each
 press or fill can therefore name one control.
 
+On a split Android install the Ask Alpha tile opens the elected Core
+assistant before any other activity opens. The signed OS overlay may ask
+Core to start a fresh, single-use Assist session. Android identifies the
+activity beneath the shade, and Core closes the shade as it opens. The
+tile supplies no screen, field, or prompt. If Core cannot accept the
+request, the split chat can open without access to the previous activity.
+
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
 another origin (a frame of Alpha's own adds only its visible text) or of a

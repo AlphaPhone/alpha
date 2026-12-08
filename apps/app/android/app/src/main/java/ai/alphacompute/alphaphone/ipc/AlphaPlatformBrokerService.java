@@ -6,6 +6,7 @@ import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
@@ -269,6 +270,13 @@ public final class AlphaPlatformBrokerService extends Service {
                 initialQuery,
                 startVoice
             );
+        }
+
+        @Override public boolean openAlphaQuickSettingsAssist() {
+            if (!AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(requireAuthorizedPackage())) {
+                throw new SecurityException("Only the OS overlay can open Quick Settings assist");
+            }
+            return !destroyed && AlphaVoiceInteractionService.requestQuickSettingsAssist(AlphaPlatformBrokerService.this);
         }
     };
 
