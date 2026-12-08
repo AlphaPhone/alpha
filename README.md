@@ -869,6 +869,14 @@ The screen description used breadcrumb positions and kept the folder
 names on the phone. The lab verified the fixture hash and restored the
 prior storage access.
 
+With the signed Launcher from `e3a55c43aa`, **Press Play audio** and
+**Press Pause audio** operated on the same mounted Files preview on
+Android 35. The real player advanced, then held its paused position.
+Files returned to the same listing. The lab verified that the recording
+hash was unchanged, removed the synthetic recording, and restored the
+original storage access. The APK passed the packaged-runtime audit in
+[Android Foundation](https://github.com/AlphaPhone/alpha/actions/runs/48122638834).
+
 With signed Core and Maps from `48d039997d`, **Press Search** opened the
 signed-out Maps search view. **Fill Search Maps with Alpha synthetic
 query** put the literal query in the real mounted field. **Press Back**
