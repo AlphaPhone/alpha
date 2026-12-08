@@ -437,7 +437,7 @@ function PhotosAlbumsList({ state, content, owner, binOwner, openBin, talk, binT
 
 function albumResultDrawn(grid: Element, hasRows: boolean): boolean {
   if (!hasRows) {
-    const empty = grid.querySelector("[data-alpha-photos-empty]");
+    const empty = grid.querySelector("[data-alpha-photos-empty] > p");
     return empty !== null && screenFullyVisible(empty);
   }
   return Array.from(grid.querySelectorAll("[data-alpha-grid-line]")).some((row) => {

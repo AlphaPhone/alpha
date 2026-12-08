@@ -1027,6 +1027,56 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await expect.poll(() => favoritesCards.elements().length).toBe(2);
   expect([world.photos.albums, world.photos.saves, world.photos.rows]).toEqual([albumRecords, priorSaves, photoRecords]);
 
+  const onlyFavorite = world.photos.rows.find(({ name, favorite }) => name === "Camera.jpg" && favorite === true);
+  if (!onlyFavorite) throw new Error("The synthetic library needs its favorite photo");
+  const changeFixtureFavorite = async (favorite: boolean) => {
+    const before = await runtime.runPromise(Library.use((machine) => machine.get()));
+    onlyFavorite.favorite = favorite;
+    world.photos.changed();
+    await until(alpha, runtime, Library, (state) => state.library.ticket > before.library.ticket && state.library.status === "Loaded");
+  };
+  try {
+    await changeFixtureFavorite(false);
+    await expect.poll(() => favoritesCards.elements().length).toBe(2);
+    const openEmptyFavorites = id("Open Favorites album");
+    expect(openEmptyFavorites).not.toBe("");
+    const emptyRead = Promise.withResolvers<void>();
+    world.photos.listGate = () => emptyRead.promise;
+    try {
+      expect(bridge?.perform(openEmptyFavorites)).toBe("pending");
+      await expect.element(page.getByRole("status", { name: "Loading photos", exact: true })).toBeVisible();
+      expect(bridge?.status(openEmptyFavorites)).toBe("pending");
+    } finally {
+      emptyRead.resolve();
+      delete world.photos.listGate;
+    }
+
+    const noPhotos = page.getByText("No photos", { exact: true });
+    await expect.element(noPhotos).toBeVisible();
+    await Promise.all(grid()?.getAnimations().map((animation) => animation.finished) ?? []);
+    const emptyPanel = noPhotos.element().closest("[data-alpha-photos-empty]");
+    if (!emptyPanel) throw new Error("The empty result must be drawn in the album");
+    const messageBottom = noPhotos.element().getBoundingClientRect().bottom;
+    const panelBottom = emptyPanel.getBoundingClientRect().bottom;
+    await page.viewport(560, Math.floor((messageBottom + panelBottom) / 2));
+    await expect.poll(() => {
+      const message = noPhotos.element();
+      const viewportBottom = window.innerHeight;
+      const { top, bottom } = message.getBoundingClientRect();
+      return top >= 0 && bottom <= viewportBottom && seenOf(message).height === box(message).height
+        && emptyPanel.getBoundingClientRect().bottom > viewportBottom;
+    }).toBe(true);
+    await expect.poll(() => bridge?.status(openEmptyFavorites)).toBe("applied");
+    await expect.element(page.getByRole("heading", { name: "Favorites", exact: true })).toBeVisible();
+    await expect.element(favoritePhoto).not.toBeInTheDocument();
+    await pressOffered("Back to albums");
+    await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toHaveAttribute("aria-selected", "true");
+  } finally {
+    await page.viewport(560, 915);
+    await changeFixtureFavorite(true);
+  }
+  expect([world.photos.albums, world.photos.saves, world.photos.rows]).toEqual([albumRecords, priorSaves, photoRecords]);
+
   const staleFavorite = id("Open Favorites album");
   expect(staleFavorite).not.toBe("");
   await album.click();
