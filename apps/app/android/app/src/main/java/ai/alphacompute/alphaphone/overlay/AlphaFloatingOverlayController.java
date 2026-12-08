@@ -2,8 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
-import ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider;
-import ai.alphacompute.alphaphone.widget.AlphaSearchWidgetProvider;
+import ai.alphacompute.alphaphone.widget.AlphaWidgetTheme;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaUiControlExecutor;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -1782,8 +1781,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void refreshHomeWidgets() {
         try {
-            AlphaDayWidgetProvider.refreshAll(appContext);
-            AlphaSearchWidgetProvider.refreshAll(appContext);
+            AlphaWidgetTheme.refreshAllWidgets(appContext);
         } catch (RuntimeException ignored) {
         }
     }

@@ -4,7 +4,6 @@ import ai.alphacompute.alphaphone.R;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -13,12 +12,11 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
-/** Native Alpha Day widget styled in Alpha Compute monochrome with 30dp radius and #0000FF accent dot. */
+/** Native Alpha Day widget styled in Alpha Ink Dark with 30dp radius and the Alpha starburst mark. */
 public final class AlphaDayWidgetProvider extends AppWidgetProvider {
     public static final String ACTION_REFRESH = "ai.alphacompute.alphaphone.widget.DAY_REFRESH";
     public static final String ACTION_OPEN_DAY = "ai.alphacompute.alphaphone.widget.DAY_OPEN";
 
-    private static final String CACHE_PREFS = "alpha-widget-cache";
     private static final String KEY_SUMMARY_TITLE = "day_summary_title";
     private static final String KEY_SUMMARY_SUBTITLE = "day_summary_subtitle";
 
@@ -45,33 +43,25 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
     /** Persists a bounded day-summary card headline and refreshes all active Alpha Day widgets. */
     public static void updateSummary(Context context, String title, String subtitle) {
         if (context == null) return;
-        SharedPreferences.Editor editor = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE).edit();
-        if (title == null || title.isBlank()) editor.remove(KEY_SUMMARY_TITLE);
-        else editor.putString(KEY_SUMMARY_TITLE, title.trim());
-        if (subtitle == null || subtitle.isBlank()) editor.remove(KEY_SUMMARY_SUBTITLE);
-        else editor.putString(KEY_SUMMARY_SUBTITLE, subtitle.trim());
+        SharedPreferences.Editor editor = context
+            .getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE)
+            .edit();
+        AlphaWidgetTheme.writeBoundedPref(editor, KEY_SUMMARY_TITLE, title, AlphaWidgetTheme.MAX_HEADLINE_CHARS);
+        AlphaWidgetTheme.writeBoundedPref(editor, KEY_SUMMARY_SUBTITLE, subtitle, AlphaWidgetTheme.MAX_DETAIL_CHARS);
         editor.apply();
         refreshAll(context);
     }
 
     /** Re-renders all placed instances of {@link AlphaDayWidgetProvider}. */
     public static void refreshAll(Context context) {
-        if (context == null) return;
-        AppWidgetManager manager = AppWidgetManager.getInstance(context);
-        if (manager == null) return;
-        int[] ids = manager.getAppWidgetIds(new ComponentName(context, AlphaDayWidgetProvider.class));
-        if (ids == null || ids.length == 0) return;
-        RemoteViews views = buildViews(context);
-        for (int widgetId : ids) {
-            manager.updateAppWidget(widgetId, views);
-        }
+        AlphaWidgetTheme.refreshProvider(context, AlphaDayWidgetProvider.class, AlphaDayWidgetProvider::buildViews);
     }
 
-    private static RemoteViews buildViews(Context context) {
+    static RemoteViews buildViews(Context context) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.alpha_day_widget);
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
         views.setInt(R.id.alpha_day_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
-        views.setInt(R.id.alpha_day_widget_dot, "setColorFilter", palette.accentColor());
+        views.setInt(R.id.alpha_day_widget_mark, "setColorFilter", palette.accentColor());
         views.setTextColor(R.id.alpha_day_weekday, palette.mutedColor());
         views.setTextColor(R.id.alpha_day_date, palette.foregroundColor());
         views.setTextColor(R.id.alpha_day_summary, palette.foregroundColor());
@@ -80,23 +70,29 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
         Date now = new Date();
         String weekday = new SimpleDateFormat("EEEE", Locale.getDefault()).format(now);
         String dateText = new SimpleDateFormat("MMM d", Locale.getDefault()).format(now);
-        SharedPreferences cache = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE);
-        String summaryTitle = cache.getString(KEY_SUMMARY_TITLE, null);
-        String summarySubtitle = cache.getString(KEY_SUMMARY_SUBTITLE, null);
+        SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
 
         views.setTextViewText(R.id.alpha_day_weekday, weekday);
         views.setTextViewText(R.id.alpha_day_date, dateText);
         views.setTextViewText(
             R.id.alpha_day_summary,
-            summaryTitle != null && !summaryTitle.isBlank()
-                ? summaryTitle
-                : context.getString(R.string.alpha_day_widget_default_summary)
+            AlphaWidgetTheme.readOrDefault(
+                cache,
+                KEY_SUMMARY_TITLE,
+                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_day_widget_default_summary, "Ask Alpha")
+            )
         );
         views.setTextViewText(
             R.id.alpha_day_meta,
-            summarySubtitle != null && !summarySubtitle.isBlank()
-                ? summarySubtitle
-                : context.getString(R.string.alpha_day_widget_default_meta)
+            AlphaWidgetTheme.readOrDefault(
+                cache,
+                KEY_SUMMARY_SUBTITLE,
+                AlphaWidgetTheme.stringOrFallback(
+                    context,
+                    R.string.alpha_day_widget_default_meta,
+                    "Tap to view your day"
+                )
+            )
         );
 
         AlphaWidgetTheme.LaunchTarget nativeTarget = AlphaWidgetTheme.resolveDayTarget(
