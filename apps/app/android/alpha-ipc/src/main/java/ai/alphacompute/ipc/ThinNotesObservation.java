@@ -105,6 +105,8 @@ public final class ThinNotesObservation {
     private static final String REMINDERS_SORT_FILTER = "reminders-sort-filter";
     private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
     private static final Set<String> CONTACTS_LIST_READS = Set.of("Retry", "More contacts");
+    private static final String CONTACT_POSITION_PREFIX = "Open contact in position";
+    private static final Pattern CONTACT_POSITION_LABEL = Pattern.compile(CONTACT_POSITION_PREFIX + " [1-9][0-9]{0,8}");
     private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
     private static final Pattern WORKFLOW_STEP_ORDINAL = Pattern.compile("Step (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Set<String> WORKFLOW_STEP_OPERATIONS = Set.of("Supplied text", "Selected notes", "Reminders", "Calendar",
@@ -421,7 +423,8 @@ public final class ThinNotesObservation {
 
     public static boolean readsContactsList(Profile profile, String layer, String role, String label) {
         return profile != null && APP_ACTION.equals(profile.carrier()) && "contacts".equals(profile.app().id())
-            && "contacts-list".equals(layer) && "button".equals(role) && label != null && CONTACTS_LIST_READS.contains(label);
+            && "contacts-list".equals(layer) && "button".equals(role) && label != null
+            && (CONTACTS_LIST_READS.contains(label) || CONTACT_POSITION_LABEL.matcher(label).matches());
     }
 
     public static boolean fillsWalletPassField(Profile profile, String layer, String role, String label) {
@@ -1179,8 +1182,9 @@ public final class ThinNotesObservation {
                     || (browserLibrary && "Retry".equals(label) && id == null)
                     || ("calendar".equals(profile.app().id()) && "Retry".equals(label)
                         && (id == null || disabled || consequence != null || !retriesCalendarDay(profile, layer, role, label)))
-                    || ("contacts".equals(profile.app().id()) && CONTACTS_LIST_READS.contains(label)
-                        && (id == null || disabled || consequence != null || !readsContactsList(profile, layer, role, label)))
+                    || ((label.stripLeading().regionMatches(true, 0, CONTACT_POSITION_PREFIX, 0, CONTACT_POSITION_PREFIX.length())
+                        || "contacts".equals(profile.app().id()) && CONTACTS_LIST_READS.contains(label))
+                        && (control.length() != 3 || id == null || disabled || consequence != null || !readsContactsList(profile, layer, role, label)))
                     || (mapsSearch && "Clear search".equals(label) && id == null)
                     || ("This phone's calendar".equals(label) && (!calendarNewEvent || id == null))
                     || ("calendar".equals(profile.app().id()) && CALENDAR_EVENT_ALERTS.contains(label)

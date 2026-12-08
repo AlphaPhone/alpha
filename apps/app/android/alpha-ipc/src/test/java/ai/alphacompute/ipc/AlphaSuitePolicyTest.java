@@ -3924,6 +3924,38 @@ public final class AlphaSuitePolicyTest {
                 assertNull(ThinNotesObservation.offer(contacts, encoded.replace(",\"id\":\"" + handle + "\"", "")));
             }
         }
+
+        String row = "{\"role\":\"button\",\"label\":\"Open contact in position 1\",\"id\":\"%s\"}".formatted(handle);
+        String secondHandle = "dc477777-58ab-4100-964a-8c8678f5dacd";
+        String second = row.replace(handle, secondHandle).replace("position 1", "position 999999999");
+        String list = description.formatted("contacts-list");
+        String positioned = list.replace("[]", "[" + row + "," + second + "]");
+        var positionOffer = ThinNotesObservation.offer(contacts, positioned);
+        assertNotNull(positionOffer);
+        assertEquals(List.of(
+            new ThinNotesObservation.Control(handle, "button", "Open contact in position 1", null, false),
+            new ThinNotesObservation.Control(secondHandle, "button", "Open contact in position 999999999", null, false)), positionOffer.controls());
+        assertTrue(ThinNotesObservation.readsContactsList(contacts, "contacts-list", "button", "Open contact in position 1"));
+        assertFalse(ThinNotesObservation.readsContactsList(legacy, "contacts-list", "button", "Open contact in position 1"));
+        assertNull(ThinNotesObservation.offer(legacy, positioned));
+        assertNull(ThinNotesObservation.offer(files, positioned.replace("\"contacts\"", "\"files\"").replace("contacts-list", "files-library")));
+        for (String layer : List.of("contacts-access", "contacts-detail", "contacts-edit")) {
+            assertNull(ThinNotesObservation.offer(contacts, positioned.replace("contacts-list", layer)));
+        }
+        for (String invalid : List.of("0", "01", "+1", "1000000000", "1 Private contact")) {
+            assertNull(ThinNotesObservation.offer(contacts, positioned.replace("position 1", "position " + invalid)));
+        }
+        assertNull(ThinNotesObservation.offer(contacts, positioned.replace("Open contact", "open contact")));
+        assertNull(ThinNotesObservation.offer(contacts, positioned.replace("Open contact", " Open contact")));
+        assertNull(ThinNotesObservation.offer(contacts, positioned.replace("\"button\"", "\"option\"")));
+        assertNull(ThinNotesObservation.offer(contacts, positioned.replace(",\"id\":\"" + handle + "\"", "")));
+        assertNull(ThinNotesObservation.offer(contacts, positioned.replace(handle, "private contact ID")));
+        assertNull(ThinNotesObservation.offer(contacts, positioned.replace("position 999999999", "position 1")));
+        assertNull(ThinNotesObservation.offer(contacts, positioned.replace(secondHandle, handle)));
+        for (String extra : List.of("\"value\":\"Private contact\"", "\"disabled\":true", "\"disabled\":false",
+            "\"consequence\":\"outward\"", "\"contactId\":\"private\"")) {
+            assertNull(ThinNotesObservation.offer(contacts, positioned.replace("\"id\":", extra + ",\"id\":")));
+        }
     }
 
     @Test public void reviewedSaveMatchesOnlyTheNewContactsForm() {

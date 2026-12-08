@@ -5686,7 +5686,10 @@ describe("Browser hit-test", () => {
     expect(readOnly.telephony.contactPermissionRequests).toBe(0);
     await allow.click();
     await expect.element(mayaRow).toBeVisible();
-    await expect.poll(thinOffer).toMatchObject({ view: "contacts", layer: "contacts-list", controls: [] });
+    await expect.poll(thinOffer).toMatchObject({ view: "contacts", layer: "contacts-list", controls: [
+      { role: "button", label: "Open contact in position 1", id: expect.any(String) as unknown },
+      { role: "button", label: "Open contact in position 2", id: expect.any(String) as unknown },
+    ] });
     expect(JSON.stringify(thinOffer())).not.toContain("Maya Chen");
     expect(readOnly.telephony.contactPermissionRequests).toBe(1);
     await mayaRow.click();
@@ -5700,8 +5703,7 @@ describe("Browser hit-test", () => {
     await readOnlyView.close();
   }, 30_000);
 
-  // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
-  it('Pages the standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts")', async () => {
+  it('Pages the standalone Contacts list (spec/app/contacts/index.md, "Story: Browse my contacts"; spec/app/contacts/index.md, "Story: Look at one contact")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     world.telephony.contacts = true;
@@ -5732,6 +5734,8 @@ describe("Browser hit-test", () => {
     const stale = offer?.controls.find(({ label }) => label === "More contacts");
     expect(stale)
       .toMatchObject({ role: "button", label: "More contacts", id: expect.any(String) as unknown });
+    const oldFirst = offer?.controls.find(({ label }) => label === "Open contact in position 1");
+    expect(oldFirst).toMatchObject({ role: "button", id: expect.any(String) as unknown });
     expect(JSON.stringify(offer)).not.toContain("Maya Chen");
     const started = requests.length;
 
@@ -5740,6 +5744,7 @@ describe("Browser hit-test", () => {
     await expect.element(more).toBeEnabled();
     const benRow = ben.element();
     expect(maya.element()).toBe(mayaRow);
+    expect(thinBridge()?.perform(oldFirst?.id ?? "")).toBe("refused");
     expect(thinBridge()?.perform(stale?.id ?? "")).toBe("refused");
     expect(requests).toHaveLength(started + 1);
 
@@ -5764,7 +5769,32 @@ describe("Browser hit-test", () => {
     expect(moreId()).toBeUndefined();
     expect(requests.slice(started)).toEqual([{ query: "", cursor: expect.any(String) as unknown }, { query: "", cursor: expect.any(String) as unknown }]);
     expect(requests.at(-1)?.cursor).not.toBe(requests.at(-2)?.cursor);
+    const opened = Promise.withResolvers<void>();
+    const openedIds: string[] = [];
+    world.telephony.readContact = async (contact) => { openedIds.push(contact); await opened.promise; };
+    const rowsOffer = thinOffer();
+    expect(rowsOffer?.controls.filter(({ label }) => label.startsWith("Open contact")).map(({ label }) => label))
+      .toEqual(["Open contact in position 1", "Open contact in position 2", "Open contact in position 3"]);
+    expect(JSON.stringify(rowsOffer)).not.toMatch(/Maya Chen|Ben Ortiz|Ada Fixture|v1\./);
+    const benId = world.telephony.people.find(({ displayName }) => displayName === "Ben Ortiz")?.id;
+    const second = rowsOffer?.controls.find(({ label }) => label === "Open contact in position 2")?.id ?? "";
+    const benCard = page.getByRole("heading", { name: "Ben Ortiz", exact: true });
+    try {
+      expect(thinBridge()?.perform(second)).toBe("pending");
+      await expect.poll(() => openedIds).toEqual([benId]);
+      expect(thinBridge()?.status(second)).toBe("pending");
+      await expect.element(benCard).not.toBeInTheDocument();
+    } finally {
+      opened.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(second)).toBe("applied");
+    await expect.element(benCard).toBeVisible();
     expect(JSON.stringify(thinOffer())).not.toMatch(/Maya Chen|Ben Ortiz|Ada Fixture|v1\./);
+    await actThin("Back to contacts");
+    await expect.element(benCard).not.toBeInTheDocument();
+    await expect.element(ben).toBeVisible();
+    expect([ada.element().closest("[data-alpha-thin-layer='contacts-list']"), ben.element(), maya.element(), openedIds])
+      .toEqual([list, benRow, mayaRow, [benId]]);
     expectUntouchedTelephony(world, originalPeople);
   }, 30_000);
 
