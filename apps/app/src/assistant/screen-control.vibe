@@ -258,19 +258,32 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
     if (owned === null) return refused
     if (owned !== undefined) {
       const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
-      if (!dispatched) return undefined
+      if (!dispatched) {
+        try Effect.logWarning("Owned field dispatch did not complete")
+        return undefined
+      }
       try sleep(Duration.millis(settleMillis))
       const after = try conversation.get()
-      if (after.context.revision !== visit.revision || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
+      if (after.context.revision !== visit.revision || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) {
+        try Effect.logWarning("Owned field context changed", after.context.revision === visit.revision, after.context.sensitive, after.turn.send.id === turn.send.id, after.turn.stopping)
+        return undefined
+      }
       const place = visit.place
       const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review']") === place.root) catch () => false
       if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview)) {
         const latest = seeScreen(target.element.ownerDocument)
         const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
         if (latest?.root !== place.root || latest.layer !== place.layer || layerVisit(place.root) !== place.layerVisit
-          || !inside || isScreenTargetProtected(target.element)) return undefined
-      } else if (named(operation, visit)?.target.element !== target.element) return undefined
+          || !inside || isScreenTargetProtected(target.element)) {
+          try Effect.logWarning("Owned field place changed", latest?.root === place.root, latest?.layer === place.layer, layerVisit(place.root), place.layerVisit, inside, isScreenTargetProtected(target.element))
+          return undefined
+        }
+      } else if (named(operation, visit)?.target.element !== target.element) {
+        try Effect.logWarning("Owned field is no longer the named control")
+        return undefined
+      }
       const confirmed = Effect.try(() => owned.confirmed()) catch () => false
+      if (!confirmed) try Effect.logWarning("Owned field readback failed", target.element.isConnected, place.root.contains(target.element), place.root.hasAttribute("data-alpha-wallet-safe-pass-draft"), target.element instanceof HTMLInputElement && target.element.value === operation.value)
       return confirmed ? { kind: "applied" } as const : undefined
     }
     const choice = fillNamedChoice(target.element, operation.value)

@@ -6908,7 +6908,10 @@ describe("Browser hit-test", () => {
       await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(prompt);
       await page.getByRole("button", { name: "Send", exact: true }).click();
       await deviceReceipts(alpha, review).toHaveLength(count + 1);
-      expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
+      const receipt = review.receipts.at(-1);
+      const matches = operation.type === "screen_fill"
+        ? dialog.getByRole("textbox", { name: operation.label, exact: true }).query()?.getAttribute("value") === operation.value : undefined;
+      expect(receipt, `Wallet owner field matches after receipt: ${String(matches)}`).toMatchObject({ outcome: "applied", operationId: id });
     };
     const dialog = page.getByRole("dialog", { name: "Add to Passes", exact: true });
     await ask("open-manual-pass", { type: "screen_press", label: "Add pass" });
