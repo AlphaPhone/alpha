@@ -372,6 +372,7 @@ interface Capacitor {
   nativeCallback?: (plugin: string, method: string, options: { eventName?: string; callbackId?: string }, heard?: Hear) => string | null;
 }
 
+const browserHeader: NonNullable<Capacitor["PluginHeaders"]>[number] = { name: "AlphaBrowser", methods: [] };
 let currentHearing = new Map<string, Map<string, Hear>>();
 
 /** Number of active Capacitor listeners currently registered for `plugin` and `event`. */
@@ -389,6 +390,7 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
   const page = globalThis as { Capacitor?: Capacitor; androidBridge?: object };
   const capacitor = (page.Capacitor ??= {});
   const previousHeaders = capacitor.PluginHeaders;
+  const previousBrowserMethods = browserHeader.methods;
   const previousPromise = capacitor.nativePromise;
   const previousCallback = capacitor.nativeCallback;
   const hearing = new Map<string, Map<string, Hear>>();
@@ -408,7 +410,12 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
   if (web && legacy) web.alphaLegacySmsDrafts = legacy;
   let listeners = 0;
   page.androidBridge = {};
-  capacitor.PluginHeaders = Object.entries(made).map(([name, methods]) => ({ name, methods: [...Object.keys(methods).map((method) => ({ name: method, rtype: "promise" })), { name: "addListener" }, { name: "removeListener" }] }));
+  capacitor.PluginHeaders = Object.entries(made).map(([name, methods]) => {
+    const listed = [...Object.keys(methods).map((method) => ({ name: method, rtype: "promise" })), { name: "addListener" }, { name: "removeListener" }];
+    if (name !== browserHeader.name) return { name, methods: listed };
+    browserHeader.methods = listed;
+    return browserHeader;
+  });
   capacitor.nativePromise = (name, method, options) => Promise.resolve().then(() => {
     const call = made[name]?.[method];
     if (call === undefined) throw rejection(`${name}.${method} is not implemented`, "UNIMPLEMENTED");
@@ -430,6 +437,7 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
     hearing.clear();
     if (web && web.alphaLegacySmsDrafts === legacy) delete web.alphaLegacySmsDrafts;
     delete page.androidBridge;
+    browserHeader.methods = previousBrowserMethods;
     if (previousHeaders === undefined) delete capacitor.PluginHeaders;
     else capacitor.PluginHeaders = previousHeaders;
     if (previousPromise === undefined) delete capacitor.nativePromise;
