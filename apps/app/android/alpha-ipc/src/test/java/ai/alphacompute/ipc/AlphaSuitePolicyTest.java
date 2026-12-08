@@ -1691,7 +1691,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(borrowed, wire.formatted(videoLayer, play).replace("\"view\":", "\"title\":\"private-name.mp4\",\"view\":")));
     }
 
-    @Test public void admitsOnlyFixedPlaybackAndNavigationInSignedFilesMediaPreviews() {
+    @Test public void admitsOnlyFixedPlaybackSoundAndNavigationInSignedFilesMediaPreviews() {
         var policy = AlphaSuitePolicy.defaults();
         var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION);
@@ -1700,7 +1700,9 @@ public final class AlphaSuitePolicyTest {
             {"protocol":"ai.alphacompute.screen.v1","view":"files","layer":"%s","revision":8,"controls":[%s]}
             """;
         String playbackId = "c54c40df-7eb4-4cfe-ad11-6095294b63c2";
+        String soundId = "663c3eba-30a5-4ff3-8a43-0a37d8843c7e";
         String play = "{\"role\":\"button\",\"label\":\"Play %s\",\"id\":\"" + playbackId + "\"}";
+        String mute = "{\"role\":\"toggle\",\"label\":\"Mute %s\",\"id\":\"" + soundId + "\"}";
         String navigation = """
             {"role":"button","label":"Close","id":"ec3e499e-8be7-43f9-bf11-fea89157951b"},
             {"role":"button","label":"File actions","id":"95b2707a-a6c1-439a-bc3d-4d62dc0efa92"}
@@ -1710,33 +1712,48 @@ public final class AlphaSuitePolicyTest {
             String title = "audio".equals(kind) ? "Audio preview" : "Video preview";
             String start = play.formatted(kind);
             String pause = start.replace("Play", "Pause");
-            var full = ThinNotesObservation.offer(files, wire.formatted(layer, navigation + "," + start));
+            String quiet = mute.formatted(kind);
+            String restore = quiet.replace("Mute", "Unmute");
+            var full = ThinNotesObservation.offer(files, wire.formatted(layer, navigation + "," + start + "," + quiet));
             assertNotNull(full);
             assertEquals(title, full.publicTitle());
-            assertEquals(List.of("Close", "File actions", "Play " + kind),
+            assertEquals(List.of("Close", "File actions", "Play " + kind, "Mute " + kind),
                 full.controls().stream().map(ThinNotesObservation.Control::label).toList());
             assertEquals(List.of(), ThinNotesObservation.offer(files, wire.formatted(layer, "")).controls());
             assertEquals(playbackId, ThinNotesObservation.offer(files, wire.formatted(layer, pause)).controls().getFirst().id());
+            assertEquals(List.of(new ThinNotesObservation.Control(soundId, "toggle", "Unmute " + kind, null, false)),
+                ThinNotesObservation.offer(files, wire.formatted(layer, restore)).controls());
             assertTrue(ThinNotesObservation.needsActionFocus(files, layer, "button", "Play " + kind));
             assertTrue(ThinNotesObservation.needsActionFocus(files, layer, "button", "Pause " + kind));
             assertTrue(ThinNotesObservation.startsMediaPlayback(files, layer, "button", "Play " + kind));
             assertFalse(ThinNotesObservation.startsMediaPlayback(files, layer, "button", "Pause " + kind));
             assertFalse(ThinNotesObservation.needsActionFocus(files, layer, "button", "Close"));
+            assertFalse(ThinNotesObservation.needsActionFocus(files, layer, "toggle", "Mute " + kind));
+            assertFalse(ThinNotesObservation.startsMediaPlayback(files, layer, "toggle", "Unmute " + kind));
             assertFalse(ThinNotesObservation.needsActionFocus(wrongCarrier, layer, "button", "Play " + kind));
             assertFalse(ThinNotesObservation.startsMediaPlayback(photos, layer, "button", "Play " + kind));
             assertFalse(ThinNotesObservation.startsMediaPlayback(files, layer, "field", "Play " + kind));
 
             String wrongKind = "audio".equals(kind) ? "video" : "audio";
             assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, play.formatted(wrongKind))));
+            assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, mute.formatted(wrongKind))));
             assertNull(ThinNotesObservation.offer(files, wire.formatted("files-preview", start)));
+            assertNull(ThinNotesObservation.offer(files, wire.formatted("files-preview", quiet)));
             assertNull(ThinNotesObservation.offer(wrongCarrier, wire.formatted(layer, start)));
+            assertNull(ThinNotesObservation.offer(wrongCarrier, wire.formatted(layer, quiet)));
             assertNull(ThinNotesObservation.offer(photos, wire.formatted(layer, start).replace("\"view\":\"files\"", "\"view\":\"photos\"")));
+            assertNull(ThinNotesObservation.offer(photos, wire.formatted(layer, quiet).replace("\"view\":\"files\"", "\"view\":\"photos\"")));
             assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, start + ","
                 + pause.replace(playbackId, "10493082-3527-41bb-b2c8-441ee7b6ab92"))));
             assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, start.replace("\"button\"", "\"field\""))));
+            assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, quiet.replace("\"toggle\"", "\"button\""))));
+            assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, quiet.replace("Mute", "mute"))));
+            assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, quiet + "," + restore.replace(soundId, playbackId))));
+            assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, start + "," + quiet.replace(soundId, playbackId))));
             assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, start.replace("Play " + kind, "Rename private.mp4"))));
             for (String extra : List.of("\"value\":\"private\"", "\"disabled\":false", "\"consequence\":\"outward\"", "\"src\":\"content://private\"")) {
                 assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, start.replace("\"id\":", extra + ",\"id\":"))));
+                assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, quiet.replace("\"id\":", extra + ",\"id\":"))));
             }
             assertNull(ThinNotesObservation.offer(files, wire.formatted(layer, start).replace("\"view\":", "\"title\":\"private.mp4\",\"view\":")));
         }

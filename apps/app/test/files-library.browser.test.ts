@@ -53,6 +53,12 @@ function silentRecording() {
   return String.fromCharCode(...bytes.slice(0, 48_000)) + String.fromCharCode(...bytes.slice(48_000));
 }
 
+async function videoRecording() {
+  const response = await fetch(new URL("./fakes/img/clip-minute.webm", import.meta.url));
+  if (!response.ok) throw new Error("The video fixture could not be read");
+  return Array.from(new Uint8Array(await response.arrayBuffer()), (byte) => String.fromCharCode(byte)).join("");
+}
+
 async function pick(file: File, runtime: ManagedRuntime.ManagedRuntime<Documents | Files, never>) {
   const pending = runtime.runPromise(Effect.flatMap(Documents, (documents) => documents.pick()));
   await expect.poll(() => document.querySelector("input[type=file]")).toBeInstanceOf(HTMLInputElement);
@@ -168,18 +174,24 @@ function folderDraftHandles(draft: ReturnType<typeof page.getByRole>) {
 }
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it.each(["Launcher", "standalone Files"] as const)('Plays and pauses local audio in %s (spec/app/files/preview.md, "Story: Look at a file")', async (surface) => {
-  const name = "Private playback fixture.wav";
+it.each([
+  { surface: "Launcher", kind: "audio" }, { surface: "standalone Files", kind: "audio" },
+  { surface: "Launcher", kind: "video" }, { surface: "standalone Files", kind: "video" },
+] as const)('Plays, pauses and mutes local $kind in $surface (spec/app/files/preview.md, "Story: Look at a file")', async ({ surface, kind }) => {
+  const audio = kind === "audio";
+  const name = audio ? "Private playback fixture.wav" : "Private playback fixture.webm";
   const path = `Documents/${name}`;
-  const bytes = silentRecording();
+  const title = audio ? "Audio preview" : "Video preview";
+  const layer = `files-preview-${kind}`;
+  const bytes = audio ? silentRecording() : await videoRecording();
   const seed = (world: FilesScene) => {
     world.files.drawsPages = true;
     world.files.texts[path] = bytes;
-    world.files.stored.push({ volume: "primary", path, directory: false, mimeType: "audio/wav", size: bytes.length, modified: 6 });
+    world.files.stored.push({ volume: "primary", path, directory: false, mimeType: audio ? "audio/wav" : "video/webm", size: bytes.length, modified: 6 });
   };
   try {
-    const start = { type: "screen_press", label: "Play audio" } as const;
-    const launcher = surface === "Launcher" ? await openLauncherFiles("start-files-audio", start, seed) : undefined;
+    const start = { type: "screen_press", label: `Play ${kind}` } as const;
+    const launcher = surface === "Launcher" ? await openLauncherFiles(`start-files-${kind}`, start, seed) : undefined;
     const world: FilesScene = launcher?.world ?? { ...scene(), phone: true, image: true };
     if (!launcher) {
       seed(world);
@@ -191,14 +203,15 @@ it.each(["Launcher", "standalone Files"] as const)('Plays and pauses local audio
     await listing.getByRole("button", { name: "Documents", exact: true }).click();
     const row = listing.getByRole("button", { name, exact: true });
     await row.click();
-    const preview = page.getByRole("dialog", { name: "Audio preview", exact: true });
-    await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
-    const player = preview.element().querySelector("audio");
+    const preview = page.getByRole("dialog", { name: title, exact: true });
+    await expect.element(preview.getByRole("button", { name: start.label, exact: true })).toBeVisible();
+    const player = preview.element().querySelector(kind);
     if (player === null) throw new Error("Files did not mount the recording");
     await expect.poll(() => player.readyState).toBeGreaterThanOrEqual(HTMLMediaElement.HAVE_METADATA);
     const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
     const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
-    const press = async (label: "Play audio" | "Pause audio", operation: string) => {
+    const press = async (label: `${"Play" | "Pause" | "Mute" | "Unmute"} ${typeof kind}`, operation: string) => {
+      const role = label.startsWith("Play") || label.startsWith("Pause") ? "button" : "toggle";
       if (launcher !== undefined) {
         expect(dock.element().closest("[data-alpha-assistant-host]")?.closest("main")).toBe(player.closest("[data-alpha-view='Files']")?.closest("main"));
         const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
@@ -212,38 +225,47 @@ it.each(["Launcher", "standalone Files"] as const)('Plays and pauses local audio
         await dock.getByRole("button", { name: "Send", exact: true }).click();
         await deviceReceipts(launcher.alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
         const metadata = world.ask.metadata?.at(-1);
-        expect(metadata).toMatchObject({ screen: { view: "files", layer: "Audio preview", controls: expect.arrayContaining([expect.objectContaining({ label })]) } });
-        expect(JSON.stringify(metadata)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:audio/u);
+        expect(metadata).toMatchObject({ screen: { view: "files", layer: title, controls: expect.arrayContaining([expect.objectContaining({ role, label })]) } });
+        expect(JSON.stringify(metadata)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:(?:audio|video)/u);
         return undefined;
       }
       const offer = () => bridge?.read()?.offer;
-      await expect.poll(offer).toMatchObject({ layer: "files-preview-audio", controls: expect.arrayContaining([expect.objectContaining({ label, id: expect.any(String) })]) });
+      await expect.poll(offer).toMatchObject({ layer, controls: expect.arrayContaining([expect.objectContaining({ role, label, id: expect.any(String) })]) });
       const observed = offer();
-      expect(JSON.stringify(observed)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:audio/u);
+      expect(JSON.stringify(observed)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:(?:audio|video)/u);
       const id = observed?.controls.find((control) => control.label === label)?.id;
-      if (id === undefined || bridge === undefined) throw new Error("Files did not offer the mounted playback control");
+      if (id === undefined || bridge === undefined) throw new Error("Files did not offer the mounted media control");
       const result = bridge.perform(id);
       await expect.poll(() => result === "pending" ? bridge.status(id) : result).toBe("applied");
       return id;
     };
-    const playId = await press("Play audio", "start-files-audio");
+    const playId = await press(start.label, `start-files-${kind}`);
     await expect.poll(() => player.currentTime).toBeGreaterThan(0);
-    await expect.element(preview.getByRole("button", { name: "Pause audio", exact: true })).toBeVisible();
-    const pauseId = await press("Pause audio", "pause-files-audio");
-    expect(player.paused).toBe(true);
-    expect(preview.element().querySelector("audio")).toBe(player);
-    await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
+    if (player instanceof HTMLVideoElement) expect(player.videoWidth).toBeGreaterThan(0);
+    await expect.element(preview.getByRole("button", { name: `Mute ${kind}`, exact: true })).toBeVisible();
+    expect({ muted: player.muted, paused: player.paused, nativeControls: player.controls })
+      .toEqual({ muted: false, paused: false, nativeControls: true });
+    await press(`Mute ${kind}`, `mute-files-${kind}`);
+    expect({ muted: player.muted, paused: player.paused }).toEqual({ muted: true, paused: false });
+    const pauseId = await press(`Pause ${kind}`, `pause-files-${kind}`);
+    expect({ muted: player.muted, paused: player.paused }).toEqual({ muted: true, paused: true });
+    await press(`Unmute ${kind}`, `unmute-files-${kind}`);
+    expect({ muted: player.muted, paused: player.paused }).toEqual({ muted: false, paused: true });
+    expect(preview.element().querySelector(kind)).toBe(player);
+    await expect.element(preview.getByRole("button", { name: start.label, exact: true })).toBeVisible();
     if (launcher !== undefined) {
       await minimizeFilesChat(dock);
-      expect(preview.element().querySelector("audio")).toBe(player);
+      expect(preview.element().querySelector(kind)).toBe(player);
     }
+    const staleMute = bridge?.read()?.offer?.controls.find((control) => control.label === `Mute ${kind}`)?.id;
     await preview.getByRole("button", { name: "Close", exact: true }).click();
     await expect.element(preview).not.toBeInTheDocument();
     expect(player.isConnected).toBe(false);
     await row.click();
-    await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
+    await expect.element(preview.getByRole("button", { name: start.label, exact: true })).toBeVisible();
     if (bridge !== undefined && playId !== undefined && pauseId !== undefined) {
-      expect([bridge.perform(playId), bridge.perform(pauseId)]).toEqual(["refused", "refused"]);
+      if (staleMute === undefined) throw new Error("Files did not offer mute before leaving the preview");
+      expect([bridge.perform(playId), bridge.perform(pauseId), bridge.perform(staleMute)]).toEqual(["refused", "refused", "refused"]);
     }
     expect(world.files.texts[path]).toBe(bytes);
   } finally {

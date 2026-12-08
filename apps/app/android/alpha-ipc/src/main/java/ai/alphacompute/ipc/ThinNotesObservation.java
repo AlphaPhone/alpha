@@ -67,6 +67,8 @@ public final class ThinNotesObservation {
     private static final Pattern FILES_LIBRARY_POSITION_LABEL = Pattern.compile(
         "(?:" + FILES_FOLDER_POSITION + "|" + FILES_PDF_POSITION + "|" + FILES_ANCESTOR_POSITION + ") [1-9][0-9]{0,8}");
     private static final Pattern CLIP_TRIM_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
+    private static final String MUTE_AUDIO = "Mute audio";
+    private static final String UNMUTE_AUDIO = "Unmute audio";
     private static final String MUTE_VIDEO = "Mute video";
     private static final String UNMUTE_VIDEO = "Unmute video";
     private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
@@ -216,27 +218,37 @@ public final class ThinNotesObservation {
         return FILES_VIDEO_PREVIEW.equals(layer) && ("Play video".equals(label) || "Pause video".equals(label));
     }
 
+    private static boolean filesPreviewSound(String layer, String role, String label) {
+        if (!"toggle".equals(role)) return false;
+        if (FILES_AUDIO_PREVIEW.equals(layer)) return MUTE_AUDIO.equals(label) || UNMUTE_AUDIO.equals(label);
+        return FILES_VIDEO_PREVIEW.equals(layer) && (MUTE_VIDEO.equals(label) || UNMUTE_VIDEO.equals(label));
+    }
+
     private static boolean filesPlaybackLabel(String label) {
         return "Play audio".equalsIgnoreCase(label) || "Pause audio".equalsIgnoreCase(label)
             || "Play video".equalsIgnoreCase(label) || "Pause video".equalsIgnoreCase(label);
     }
 
     private static Offer filesMediaOffer(Profile profile, long revision, String layer, JSONArray controls) {
-        if (!signedFilesApp(profile) || controls.length() > 3) return null;
+        if (!signedFilesApp(profile) || controls.length() > 4) return null;
         List<Control> allowed = new ArrayList<>(controls.length());
         Set<String> labels = new HashSet<>();
         Set<String> ids = new HashSet<>();
         boolean playbackSeen = false;
+        boolean soundSeen = false;
         for (int index = 0; index < controls.length(); index++) {
             JSONObject control = controls.optJSONObject(index);
-            if (control == null || control.length() != 3 || !"button".equals(control.opt("role"))
+            if (control == null || control.length() != 3 || !(control.opt("role") instanceof String role)
                 || !(control.opt("label") instanceof String label) || !(control.opt(ID) instanceof String id)
                 || !validHandle(id) || !ids.add(id) || !labels.add(label)) return null;
-            if (filesPreviewPlayback(profile, layer, "button", label)) {
+            if (filesPreviewPlayback(profile, layer, role, label)) {
                 if (playbackSeen) return null;
                 playbackSeen = true;
-            } else if (!"Close".equals(label) && !"File actions".equals(label)) return null;
-            allowed.add(new Control(id, "button", label, null, false));
+            } else if (filesPreviewSound(layer, role, label)) {
+                if (soundSeen) return null;
+                soundSeen = true;
+            } else if (!"button".equals(role) || (!"Close".equals(label) && !"File actions".equals(label))) return null;
+            allowed.add(new Control(id, role, label, null, false));
         }
         return new Offer(revision, layer, List.copyOf(allowed), FILES_AUDIO_PREVIEW.equals(layer) ? "Audio preview" : "Video preview");
     }
@@ -1087,7 +1099,7 @@ public final class ThinNotesObservation {
                     || (files && label != null && READ_SCANNER_PAGE.matcher(label).matches() && !readsScannerPage(layer, label))
                     || (files && label != null && REVIEW_SCANNER_LINKS.matcher(label).matches() && !reviewsScannerLinks(layer, label))
                     || (files && "Close links".equals(label) && !fileScannedLinks)
-                    || (files && filesPlaybackLabel(label))
+                    || (files && (filesPlaybackLabel(label) || MUTE_AUDIO.equalsIgnoreCase(label) || UNMUTE_AUDIO.equalsIgnoreCase(label)))
                     || (files && scannerCorrectionButton(label) && !fileScanCorrection)
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
