@@ -56,7 +56,7 @@ HUD to stay top-resumed on the default display.
 [AOSP visible root tasks](https://android.googlesource.com/platform/frameworks/base/+/a38d32bb09756370c5c28d210a051415e85e0be2/services/core/java/com/android/server/wm/RootWindowContainer.java#1560)
 
 With signed Core and Overlay built from `64400dccef`, Android 35 kept the
-HUD above Photos in the same task while Ask Alpha opened. **Press Digest**
+HUD in front and Photos in a separate visible task. **Press Digest**
 and **Press Phone Use** both returned **Done.** after the same HUD drew the
 selected tab. The owner closed the HUD, returned to the split sheet, and
 closed it to the same Photos activity. Digest content and session details
