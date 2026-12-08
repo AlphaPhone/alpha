@@ -11,12 +11,14 @@ import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
 import ai.alphacompute.os.settings.SettingsHubSection
 import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.byok.ProviderKeysUiState
 import ai.alphacompute.os.settings.updates.SystemUpdatesUiState
 import ai.alphacompute.os.settings.vault.PasswordVaultUiState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -44,9 +47,11 @@ internal fun HubScreen(
     accountState: AccountBillingUiState = AccountBillingUiState(),
     updatesState: SystemUpdatesUiState = SystemUpdatesUiState(),
     vaultState: PasswordVaultUiState = PasswordVaultUiState(),
+    providerKeysState: ProviderKeysUiState = ProviderKeysUiState(),
     onNavigate: (SettingsHubSection) -> Unit,
     onSectionPlaced: (SettingsHubSection, LayoutCoordinates) -> Unit,
     onOpenLinuxTerminal: () -> Unit = {},
+    onOpenWelcomeSetup: () -> Unit = {},
 ) {
     val phoneUseSummary = buildString {
         val activeProfile = state.phoneUse.activeProfile
@@ -201,7 +206,31 @@ internal fun HubScreen(
         }
 
         item(key = "subsystems_group") {
+            val byokTone = when {
+                providerKeysState.activeMode == LocalAiMode.OWN_KEY && providerKeysState.hasSavedLlmKey -> StatusTone.Ok
+                providerKeysState.activeMode == LocalAiMode.OWN_KEY -> StatusTone.Warn
+                else -> StatusTone.Active
+            }
             SettingsCardGroup {
+                item {
+                    SettingsActionRow(
+                        title = SettingsHubSection.PROVIDER_KEYS.label,
+                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.PROVIDER_KEYS, it) },
+                        summary = providerKeysState.hubSummaryLine,
+                        leadingIcon = Icons.Rounded.Tune,
+                        useTonalIconBadge = true,
+                        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubSection.PROVIDER_KEYS) },
+                        trailingContent = {
+                            StatusPill(
+                                label = providerKeysState.hubStatusPill,
+                                tone = byokTone,
+                            )
+                        },
+                    )
+                }
                 item {
                     SettingsActionRow(
                         title = SettingsHubSection.LOCAL_AI.label,
@@ -334,6 +363,18 @@ internal fun HubScreen(
                                 label = avfPill,
                                 tone = avfTone,
                             )
+                        },
+                    )
+                }
+                item {
+                    SettingsActionRow(
+                        title = "Run Welcome Setup",
+                        summary = "Preview the Alpha first-boot onboarding wizard",
+                        leadingIcon = Icons.Rounded.AutoAwesome,
+                        showChevron = true,
+                        onClick = onOpenWelcomeSetup,
+                        trailingContent = {
+                            StatusPill(label = "OOBE", tone = StatusTone.Active)
                         },
                     )
                 }

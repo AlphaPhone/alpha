@@ -13,6 +13,7 @@ internal enum class SettingsHubSection(val route: String, val label: String, val
     ACCOUNT(AlphaSettingsRoute.ACCOUNT, "Account, Billing & Google"),
     PASSWORDS(AlphaSettingsRoute.PASSWORDS, "Password vault & autofill"),
     UPDATES(AlphaSettingsRoute.UPDATES, "System & app updates"),
+    PROVIDER_KEYS(AlphaSettingsRoute.PROVIDER_KEYS, "AI engine & API keys"),
     LOCAL_AI(AlphaSettingsRoute.LOCAL_AI, "Local AI"),
     PHONE_USE(AlphaSettingsRoute.PHONE_USE, "Phone Use & APK Control", NativeSettingsScreen.Panel.PHONE_USE),
     NOTIFICATIONS(AlphaSettingsRoute.NOTIFICATIONS, NativeSettingsScreen.NOTIFICATION_SUMMARIES, NativeSettingsScreen.Panel.NOTIFICATIONS),

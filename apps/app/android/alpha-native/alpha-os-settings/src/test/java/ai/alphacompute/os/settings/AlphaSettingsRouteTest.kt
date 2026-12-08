@@ -35,6 +35,8 @@ class AlphaSettingsRouteTest {
         assertEquals(AlphaSettingsRoute.UPDATES, AlphaSettingsRoute.normalize(" Updates "))
         assertEquals(AlphaSettingsRoute.PASSWORDS, AlphaSettingsRoute.normalize("passwords"))
         assertEquals(AlphaSettingsRoute.PASSWORDS, AlphaSettingsRoute.normalize(" Passwords "))
+        assertEquals(AlphaSettingsRoute.PROVIDER_KEYS, AlphaSettingsRoute.normalize("provider-keys"))
+        assertEquals(AlphaSettingsRoute.PROVIDER_KEYS, AlphaSettingsRoute.normalize(" Provider-Keys "))
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -301,6 +303,7 @@ class AlphaSettingsRouteTest {
             SettingsHubSection.ACCOUNT to "settings-os-account",
             SettingsHubSection.PASSWORDS to "settings-os-passwords",
             SettingsHubSection.UPDATES to "settings-os-updates",
+            SettingsHubSection.PROVIDER_KEYS to "settings-os-provider-keys",
         )
         for ((section, expectedLayer) in paritySections) {
             var route = AlphaSettingsRoute.HUB

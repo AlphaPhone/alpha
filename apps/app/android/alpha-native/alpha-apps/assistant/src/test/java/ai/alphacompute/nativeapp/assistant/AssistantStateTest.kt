@@ -286,4 +286,47 @@ class AssistantStateTest {
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, true, false))
         assertFalse(AssistantActivity.shouldHandoffVoiceOnStop(true, false, true))
     }
+
+    @Test
+    fun onboardingGateTriggersOnlyOnCleanUnconfiguredLaunch() {
+        assertTrue(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.MAIN",
+                hasDirectPayload = false,
+                hasExistingThreads = false,
+            ),
+        )
+        assertTrue(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "ai.alphacompute.native.assistant.OPEN",
+                hasDirectPayload = false,
+                hasExistingThreads = false,
+            ),
+        )
+        assertFalse(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.SEND",
+                hasDirectPayload = false,
+                hasExistingThreads = false,
+            ),
+        )
+        assertFalse(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.MAIN",
+                hasDirectPayload = true,
+                hasExistingThreads = false,
+            ),
+        )
+        assertFalse(
+            AssistantOnboardingGate.shouldCheckWelcomeForIntent(
+                action = "android.intent.action.MAIN",
+                hasDirectPayload = false,
+                hasExistingThreads = true,
+            ),
+        )
+        assertTrue(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 0, configured = 0))
+        assertFalse(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 1, configured = 0))
+        assertFalse(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 0, configured = 1))
+        assertFalse(AssistantOnboardingGate.needsWelcomeFromStatus(oobeCompleted = 1, configured = 1))
+    }
 }
