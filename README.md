@@ -117,6 +117,17 @@ same sheet with the **Message Alpha** field focused. The lab temporarily
 enabled the Core accessibility service for the ambient pill and restored
 the original Android settings after the run.
 
+On the same Android 35 lab, the verified split overlay APK from
+`5c2e79baae` drew its two rounded top corners over the same dimmed Photos
+background with no separate outline or shadow. It exposed one idle
+**Talk** button and a native **Message Alpha** field. The owner typed
+**Fill Message Alpha with Split local unsent fixture**. The literal
+appeared in the mounted field and stayed unsent. Dismissing the sheet
+returned to the same Photos activity. With the earlier Core from
+`fe892f885c`, the Quick Settings tile opened the standalone fallback
+and returned to Photos when dismissed. That mixed-version test did not
+exercise the live Core handoff. The lab restored its original tiles.
+
 The shared launcher composer can stay inside an ordinary menu, sheet,
 dialog or choice list that offers it. The browser journeys exercise Notes,
 Calendar, Workflows, World Clock, Reminders and an alarm's Snooze duration.
@@ -508,9 +519,9 @@ Core confirmed both presses. In a follow-up scan with a synthetic image,
 **Press Read text on page 1** reached the scanner. OCR returned an error,
 and an Android WebView GET to `/ocr/eng.traineddata.gz` returned HTTP 404.
 Files contained only the uncompressed asset at that path without `.gz`.
-The signed Files and Photos APKs from `3db8083cdf` package the gzip asset
-and read all four lines of the same synthetic JPEG on Android 35. In
-Photos the system picker returned to the scan, recognition ran
+The signed Files and Photos APKs from `3db8083cdf` and `a57e9ff712`
+package the gzip asset and read all four lines of the same synthetic JPEG
+on Android 35. In Photos the system picker returned to the scan, recognition ran
 automatically, and **Cancel scan** returned to the same Photos view while
 gallery access stayed denied. In Files the owner opened the scanner,
 pressed **Read text** on page 1, opened **Review page text**, and closed the
