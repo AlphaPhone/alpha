@@ -39,8 +39,13 @@ the fully visible hour and minute buttons and the AM or PM button when
 shown. It confirms after the same editor displays the requested step for
 that saved revision. Each step retires the earlier offer. The owner can
 discard or save these draft edits. Ask Alpha can press Cancel and return
-to the same Alarms tab when all draft fields match the saved alarm. The
-offer keeps the alarm's title, field values, and other controls private.
+to the same Alarms tab when all draft fields match the saved alarm. When
+the editor has unsaved changes, Ask Alpha asks the owner to discard those
+changes. Declining keeps the draft open. Approval applies only to that
+mounted editor and its exact draft. Further editing or closing the editor
+retires the approval. Clock confirms the return to Alarms with the same
+saved alarm unchanged. The signed offer and the approval card keep the
+alarm's title and field values private.
 
 ### Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases
 

@@ -3,15 +3,16 @@ import type { ClockSound } from "@repo/launcher-records";
 import { Button, Chip, ChoiceSelect, Input, Label, Sheet, SheetContent, Switch } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import { Minus, Plus, Trash2, Volume2 } from "lucide-react";
-import { type RefObject, use, useState } from "react";
+import { type RefObject, use, useMemo, useRef, useState } from "react";
+import type { ClockView } from "../../gen/app__clock.ts";
 import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { type Alarm, Machine as AlarmsMachine } from "../../gen/app__clock__alarms.effect.vibe";
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import { defaultSnooze } from "../../gen/app__clock__alarms.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
-import { layerVisit, screenFullyVisible } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { bindScreenControlVisit, claimScreenPress, layerVisit, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
+import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -19,6 +20,7 @@ import { StandaloneView } from "../surface.ts";
 import { type AlarmDraft, createAlarm, deleteAlarmWithUndo, shownSavedAlarm, updateAlarm } from "./alarms.vibe";
 import { playChimePulse } from "./chime.ts";
 import { ALARM_SOUNDS, type AlarmMeta, SNOOZE_OPTIONS, alarmMetaOf, isAlarmSound } from "./records.ts";
+import { activeClockRecords } from "./shelf.vibe";
 import type { ClockResident } from "./sync.vibe";
 import {
   DAYS_MASK_EVERY_DAY,
@@ -50,7 +52,7 @@ export interface AlarmEditorSheetProps {
   /** Alarm id being edited, or undefined when creating a new alarm. */
   alarmId?: number;
   /** Called when the sheet closes or finishes saving/deleting. */
-  onClose: () => void;
+  onClose: (current?: (state: ClockView) => boolean) => Promise<boolean>;
   /** The retained Clock tabs beneath an existing alarm editor. */
   returnTabs?: RefObject<HTMLDivElement | null>;
   /** The current Ask Alpha opening, if the owner named a saved alarm row. */
@@ -62,7 +64,7 @@ interface AlarmEditorFormProps {
   readonly existing?: Alarm;
   readonly existingMeta?: AlarmMeta;
   readonly hour24: boolean;
-  readonly onClose: () => void;
+  readonly onClose: AlarmEditorSheetProps["onClose"];
   readonly returnTabs?: AlarmEditorSheetProps["returnTabs"];
   readonly opening?: AlarmEditorSheetProps["opening"];
 }
@@ -97,6 +99,9 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const [snoozeMinutes, setSnoozeMinutes] = useState<number>(() => existing?.snoozeMinutes ?? defaultSnooze);
   const [vibrate, setVibrate] = useState<boolean>(() => existing?.vibrate ?? true);
   const [saving, setSaving] = useState(false);
+  const editorRef = useRef<HTMLElement>(null);
+  const draft = useMemo<AlarmDraft>(() => ({ hour, minute, daysMask, label, sound, snoozeMinutes, vibrate }),
+    [hour, minute, daysMask, label, sound, snoozeMinutes, vibrate]);
 
   const display = formatAlarmTime(hour, minute, hour24);
   const countdownText = useClockReading(runtime, (now) => {
@@ -111,24 +116,28 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const canDelete = existing !== undefined && alarms.can({ type: "requestDelete", id: existing.id, now: untimed });
   const thinDraft = existing === undefined && !saving ? "clock-alarm-draft" : undefined;
   const repeatControl = standalone && thinDraft !== undefined ? "" : undefined;
-  const draft: AlarmDraft = { hour, minute, daysMask, label, sound, snoozeMinutes, vibrate };
   const timeUnchanged = existing !== undefined && hour === existing.hour && minute === existing.minute;
-  const restingDraft = existing !== undefined && existing.phase === "Idle"
+  const fieldsUnchanged = existing !== undefined
     && daysMask === existing.daysMask && label === (existingMeta?.label ?? "") && sound === (existingMeta?.sound ?? "radar")
     && snoozeMinutes === existing.snoozeMinutes;
-  const savedVisit = standalone && restingDraft && !saving && canClose && view.state?.tab === "Alarms"
+  const savedEditor = existing !== undefined && existing.phase === "Idle" && !saving && canClose && view.state?.tab === "Alarms"
     && view.state.sheet.tag === "EditAlarm" && view.state.sheet.alarmId === existing.id
     ? shownSavedAlarm(existing) : undefined;
+  const savedVisit = standalone ? savedEditor : undefined;
+  const vibrateUnchanged = vibrate === existing?.vibrate;
+  const pristine = fieldsUnchanged && timeUnchanged && vibrateUnchanged;
+  const offersDiscard = savedEditor !== undefined && !pristine;
   const bindOpening = (root: HTMLElement | null) => {
+    editorRef.current = root;
     const receipt = opening?.current;
     if (root === null || receipt === undefined || receipt.mounted !== undefined || savedVisit === undefined
       || savedVisit !== shownSavedAlarm(receipt.alarm) || existingMeta?.remoteId !== receipt.remoteId) return;
     const visit = layerVisit(root);
     if (visit !== undefined) receipt.mounted = { root, visit };
   };
-  const offerSavedVibrate = savedVisit !== undefined && timeUnchanged;
-  const offerSavedTime = savedVisit !== undefined && vibrate === existing?.vibrate;
-  const offerSavedCancel = offerSavedTime && timeUnchanged;
+  const offerSavedVibrate = savedVisit !== undefined && fieldsUnchanged && timeUnchanged;
+  const offerSavedTime = savedVisit !== undefined && fieldsUnchanged && vibrateUnchanged;
+  const offerSavedCancel = savedVisit !== undefined && pristine;
   const liveSavedSheet = (element: HTMLButtonElement) => {
     if (existing === undefined || savedVisit === undefined) return undefined;
     const sheet = element.closest("[data-alpha-thin-layer='clock-alarm-edit']");
@@ -152,6 +161,46 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
           && tabs.querySelector("[role='tabpanel'][data-state='active'] [aria-label='Alarms']") !== null;
       };
     }, savedVisit);
+  };
+  const captureDiscard = (button: HTMLButtonElement) => {
+    const editor = editorRef.current;
+    const tabs = returnTabs?.current;
+    if (!offersDiscard || existing === undefined || existingMeta === undefined || !editor || !tabs) return undefined;
+    const visit = layerVisit(editor);
+    if (visit === undefined) return undefined;
+    const record = () => runtime.runSync(Effect.flatMap(AlarmsMachine, (machine) => machine.get())).items.find(({ id }) => id === existing.id);
+    const records = runtime.runSync(activeClockRecords());
+    const saved = () => {
+      const live = record();
+      const meta = records.alarm(existing.id);
+      return live !== undefined && shownSavedAlarm(live) === savedEditor && live.phase === "Idle"
+        && meta.remoteId === existingMeta.remoteId && meta.updatedAtMs === existingMeta.updatedAtMs
+        && meta.label === existingMeta.label && meta.sound === existingMeta.sound;
+    };
+    const current = (latest: ClockView) => editorRef.current === editor && layerVisit(editor) === visit && returnTabs?.current === tabs
+      && latest.tab === "Alarms" && latest.sheet.tag === "EditAlarm" && latest.sheet.alarmId === existing.id && saved()
+      && editor.contains(button) && !button.disabled && screenFullyVisible(button) && screenControlVisit(button) === draft
+      && seeScreen(editor.ownerDocument)?.root === editor;
+    const read = () => runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
+    if (!current(read())) return undefined;
+    return { close: () => onClose(current), arrived: (anchor: Element) => {
+      const latest = read();
+      return anchor === tabs && returnTabs?.current === tabs && !editor.isConnected && latest.tab === "Alarms"
+        && latest.sheet.tag === "NoSheet" && saved()
+        && tabs.querySelector("[role='tabpanel'][data-state='active'] [aria-label='Alarms']") !== null;
+    } };
+  };
+  const bindDiscard = (button: HTMLButtonElement | null) => {
+    if (!button || !offersDiscard) return;
+    const release = bindScreenControlVisit(button, draft);
+    if (!standalone) return release;
+    const cancelReview = thinScreenReview(button, draft, async () => {
+      const mounted = captureDiscard(button);
+      if (mounted === undefined) return undefined;
+      return { title: "Discard alarm changes?", detail: "Close this editor and discard its unsaved changes. The saved alarm stays unchanged.",
+        perform: async (approved) => await approved() && await mounted.close() ? mounted.arrived : "refused" };
+    });
+    return () => { release(); cancelReview(); };
   };
   const bindSavedVibrate = (element: HTMLButtonElement | null) => {
     if (!element || !offerSavedVibrate) return undefined;
@@ -191,7 +240,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   });
 
   const handleClose = () => {
-    if (canClose) onClose();
+    if (canClose) void onClose();
   };
 
   const handleSave = () => {
@@ -201,7 +250,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
       void runtime.runPromise(updateAlarm(existing.id, draft)).then(
         (ok) => {
           setSaving(false);
-          if (ok) onClose();
+          if (ok) void onClose();
         },
         () => setSaving(false),
       );
@@ -210,7 +259,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     void runtime.runPromise(createAlarm(draft)).then(
       (createdId) => {
         setSaving(false);
-        if (createdId > 0) onClose();
+        if (createdId > 0) void onClose();
       },
       () => setSaving(false),
     );
@@ -222,7 +271,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     void runtime.runPromise(deleteAlarmWithUndo(existing.id)).then(
       (ok) => {
         setSaving(false);
-        if (ok) onClose();
+        if (ok) void onClose();
       },
       () => setSaving(false),
     );
@@ -240,8 +289,23 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
         withAskAlpha
         actions={
           <>
-            <Button variant="ghost" ref={offerSavedCancel ? bindSavedCancel : undefined}
-              data-alpha-thin-control={thinDraft !== undefined || offerSavedCancel ? "clock-alarms" : undefined} disabled={!canClose || saving} onClick={handleClose}>Cancel</Button>
+            <Button variant="ghost" ref={offersDiscard ? bindDiscard : offerSavedCancel ? bindSavedCancel : undefined}
+              data-alpha-thin-control={thinDraft !== undefined || offerSavedCancel ? "clock-alarms" : offersDiscard && standalone ? "" : undefined}
+              data-alpha-thin-row={offersDiscard && standalone ? "" : undefined}
+              data-alpha-alarm-discard={offersDiscard ? "" : undefined} data-consequence={offersDiscard ? "destructive" : undefined}
+              data-screen-press-receipt={offersDiscard ? "" : undefined} disabled={!canClose || saving} onClick={(event) => {
+                const button = event.currentTarget;
+                if (claimScreenPress(button, async () => {
+                  const mounted = captureDiscard(button);
+                  if (mounted === undefined || !await mounted.close()) return false;
+                  return () => {
+                    const front = seeScreen(button.ownerDocument)?.root;
+                    const tabs = returnTabs?.current;
+                    return tabs != null && front?.contains(tabs) === true && mounted.arrived(tabs);
+                  };
+                })) return;
+                handleClose();
+              }}>Cancel</Button>
             {existing !== undefined && (
               <Button variant="destructive" aria-label="Delete alarm" disabled={!canDelete || saving} onClick={handleDelete}>
                 <Trash2 aria-hidden className="size-4.5" />
@@ -361,7 +425,7 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs, openin
 
   if (alarmId !== undefined && alarmsState === undefined) {
     return (
-      <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
+      <Sheet open onOpenChange={(opened) => { if (!opened) void onClose(); }}>
         <SheetContent data-alpha-clock-sheet="" title="Edit alarm">
           <div aria-busy className="py-6 text-center text-sm text-muted-foreground">Loading</div>
         </SheetContent>
@@ -372,11 +436,11 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs, openin
   const existing = alarmId !== undefined ? alarmsState?.items.find((item) => item.id === alarmId) : undefined;
   if (alarmId !== undefined && existing === undefined) {
     return (
-      <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
+      <Sheet open onOpenChange={(opened) => { if (!opened) void onClose(); }}>
         <SheetContent
           data-alpha-clock-sheet=""
           title="Alarm unavailable"
-          actions={<Button variant="ghost" onClick={onClose}>Close</Button>}
+          actions={<Button variant="ghost" onClick={() => { void onClose(); }}>Close</Button>}
         >
           <div className="py-2" />
         </SheetContent>

@@ -338,6 +338,9 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     holdHomeRole(world);
+    const saved = { id: "launcher-review-alarm", hour: 9, minute: 15, daysMask: 0, label: "Saved walk", sound: "radar", vibrate: true,
+      enabled: false, snoozeMinutes: 10, phase: "idle", fireAtMs: 0, snoozeUntilMs: null, missed: false, revision: 1, updatedAtMs: world.now } as const;
+    world.clock.alarms.push(saved);
     const review = textReview(world.notes.owner, "press-snooze-duration", { type: "screen_press", label: "20m" });
     world.telephony.textReview = review;
     const { alpha } = await open(world, only("home", "assistant", "notice", "view:Clock"));
@@ -450,11 +453,47 @@ describe("Browser hit-test", () => {
     await askFrom(draftDock, "refuse-alarm-sound-prefix", { type: "screen_fill", label: "Alarm sound", value: "Ra" }, "failed");
     await expect.element(sound).toHaveTextContent("Pulse");
     await expect.element(draftLabel).toHaveValue("Morning walk");
-    expect(world.clock.alarms).toEqual([]);
+    expect(world.clock.alarms).toEqual([saved]);
     await alarm.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect.element(alarm).not.toBeInTheDocument();
     expect(countClockSheets({ document })).toBe(0);
-    expect(world.clock.alarms).toEqual([]);
+    const row = page.getByRole("button", { name: /^Edit alarm .*Saved walk$/u });
+    await row.click();
+    const savedDraft = page.getByRole("dialog", { name: "Edit alarm", exact: true });
+    const savedLabel = savedDraft.getByRole("textbox", { name: "Alarm label", exact: true });
+    const savedDock = savedDraft.getByRole("region", { name: "Ask Alpha", exact: true });
+    await expect.element(savedLabel).toHaveValue(saved.label);
+    await savedLabel.fill("A different walk");
+    await setAskFirst(alpha, false);
+    const approveDiscard = savedDock.getByRole("button", { name: "Approve", exact: true });
+    const reviewDiscard = async (id: string) => {
+      await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+      const open = savedDock.getByRole("button", { name: "Open conversation" });
+      if (open.query() !== null) await open.click();
+      const discard = textReview(world.notes.owner, id, { type: "screen_press", label: "Cancel" });
+      world.telephony.textReview = discard;
+      world.ask.nextReplyChunks = ["Review discarding the draft."];
+      world.ask.nextActions = () => bindDirect(world, discard);
+      await savedDock.getByRole("textbox", { name: "Message Alpha" }).fill("Press Cancel");
+      await savedDock.getByRole("button", { name: "Send", exact: true }).click();
+      await expect.element(approveDiscard).toBeVisible();
+      await expect.element(savedDock.getByText("Discard alarm changes?", { exact: true })).toBeVisible();
+      await expect.element(savedLabel).toHaveValue("A different walk");
+      return discard;
+    };
+    const declined = await reviewDiscard("decline-alarm-discard");
+    await savedDock.getByRole("button", { name: "Decline", exact: true }).click();
+    await expect.element(approveDiscard).not.toBeInTheDocument();
+    await expect.element(savedLabel).toHaveValue("A different walk");
+    expect(declined.claims).toEqual([]);
+    const approved = await reviewDiscard("approve-alarm-discard");
+    await approveDiscard.click();
+    await deviceReceipts(alpha, approved).toEqual([expect.objectContaining({ outcome: "applied", operationId: "approve-alarm-discard" }) as unknown]);
+    await expect.element(savedDraft).not.toBeInTheDocument();
+    await row.click();
+    await expect.element(savedLabel).toHaveValue(saved.label);
+    await savedDraft.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(world.clock.alarms).toEqual([saved]);
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -1187,7 +1226,8 @@ describe("Browser hit-test", () => {
     await savedIncrease.click();
     await expect.poll(savedMinute).toBe("16");
     expect(thinBridge()?.perform(staleMinute)).toBe("refused");
-    expect(thinOffer()?.controls.some(({ label }) => label === "Cancel" || label === "Save" || label === "Vibrate")).toBe(false);
+    const reviewOnlyCancel = { role: "button", label: "Cancel", consequence: "destructive" };
+    expect(thinOffer()?.controls.filter(({ label }) => label === "Cancel" || label === "Save" || label === "Vibrate")).toEqual([reviewOnlyCancel]);
     await actThin("Decrease minute");
     await expect.poll(savedMinute).toBe("15");
     await actThin("Increase minute");
@@ -1226,8 +1266,11 @@ describe("Browser hit-test", () => {
     expect([savedDraft.element(), savedVibrate.element()]).toEqual([mountedSaved, mountedVibrate]);
     expect([world.clock.alarms, clockWrites.slice(writesBefore)]).toEqual([[savedAlarm, otherAlarm], []]);
     const changedSaved = thinOffer();
-    expect(changedSaved?.controls).toEqual([{ role: "toggle", label: "Vibrate", id: expect.any(String) as unknown }]);
-    const closedVibrate = changedSaved?.controls[0]?.id ?? "";
+    expect(changedSaved?.controls).toEqual(expect.arrayContaining([
+      reviewOnlyCancel, { role: "toggle", label: "Vibrate", id: expect.any(String) as unknown },
+    ]));
+    expect(changedSaved?.controls).toHaveLength(2);
+    const closedVibrate = changedSaved?.controls.find(({ label }) => label === "Vibrate")?.id ?? "";
     await cancelSaved.click();
     await expect.element(savedDraft).not.toBeInTheDocument();
 
@@ -1240,9 +1283,44 @@ describe("Browser hit-test", () => {
     await savedLabel.fill(dirty);
     await expect.element(savedLabel).toHaveValue(dirty);
     expect(thinBridge()?.perform(staleCancel)).toBe("refused");
-    expect(thinOffer()).toBeUndefined();
-    await cancelSaved.click();
+    const bridge = thinBridge();
+    if (!bridge) throw new Error("The Clock activity has no signed screen bridge");
+    const prepareDiscard = async () => {
+      cancelSaved.element().scrollIntoView({ block: "nearest" });
+      const observed = bridge.read();
+      const id = observed?.reviewOffer?.controls[0]?.id;
+      if (!observed?.offer || !id) throw new Error("The dirty alarm editor has no owner review");
+      expect(observed.offer.controls).toEqual([reviewOnlyCancel]);
+      expect(observed.reviewOffer).toEqual({ layer: "clock-alarm-edit", revision: observed.offer.revision, controls: [{ label: "Cancel", id }] });
+      expect(JSON.stringify(observed)).not.toMatch(/Private saved alarm|Owner alarm draft|pristine-alarm|09:15/u);
+      expect(bridge.perform(id, undefined, true)).toBe("refused");
+      expect(bridge.prepare(id)).toBe("pending");
+      await expect.poll(() => bridge.reviewStatus(id)).toMatchObject({
+        status: "prepared", reviewTitle: "Discard alarm changes?",
+        reviewDetail: "Close this editor and discard its unsaved changes. The saved alarm stays unchanged.",
+      });
+      const prepared = bridge.reviewStatus(id);
+      if (typeof prepared === "string") throw new Error("The dirty alarm review was lost");
+      await expect.element(savedLabel).toHaveValue(dirty);
+      return prepared.reviewNonce;
+    };
+    const declinedDiscard = await prepareDiscard();
+    bridge.read();
+    expect(bridge.commit(declinedDiscard)).toBe("refused");
+    await expect.element(savedLabel).toHaveValue(dirty);
+    const staleDiscard = await prepareDiscard();
+    await savedLabel.fill(`${dirty} changed`);
+    await savedLabel.fill(dirty);
+    expect(bridge.commit(staleDiscard)).toBe("refused");
+    const approvedDiscard = await prepareDiscard();
+    expect(bridge.commit(approvedDiscard)).toBe("pending");
+    await expect.poll(() => bridge.status(approvedDiscard)).toBe("applied");
     await expect.element(savedDraft).not.toBeInTheDocument();
+    expect(bridge.commit(approvedDiscard)).toBe("refused");
+    await actThin("Edit alarm in row 1");
+    await expect.element(savedLabel).toHaveValue(savedAlarm.label);
+    await expect.poll(savedMinute).toBe("15");
+    await actThin("Cancel");
     await actThin("Edit alarm in row 2");
     await expect.element(savedLabel).toHaveValue(otherAlarm.label);
     expect(thinBridge()?.perform(staleCancel)).toBe("refused");

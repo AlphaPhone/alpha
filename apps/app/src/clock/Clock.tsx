@@ -1,10 +1,10 @@
 // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"
 import { Alert, Button, Tabs, TabsContent, TabsList, TabsTrigger, cn, dockClearance } from "@repo/ui";
-import { type ManagedRuntime, Option, Schema } from "effect";
+import { Effect, Exit, type ManagedRuntime, Option, Schema } from "effect";
 import { AlarmClock, Gauge, Globe, Timer, type LucideIcon } from "lucide-react";
 import { useRef } from "react";
-import { initial } from "../../gen/app__clock.ts";
-import { type Machine as ClockViewMachine, type Tab, Schemas } from "../../gen/app__clock.effect.vibe";
+import { initial, type ClockView } from "../../gen/app__clock.ts";
+import { Machine as ClockViewMachine, type Tab, Schemas } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import type { Machine as StopwatchMachine } from "../../gen/app__clock__stopwatch.effect.vibe";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
@@ -46,10 +46,14 @@ export function Clock({ runtime }: ClockProps) {
   const alarmOpening = useRef<AlarmEditorOpening | undefined>(undefined);
   if (!state) return <div aria-busy className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 pt-2", dockClearance)}><Tabs value={initial.tab}><ClockTabs activeTab={initial.tab} /></Tabs></div>;
 
-  const closeSheet = () => {
-    if (!view.can({ type: "closeSheet" })) return;
-    alarmOpening.current = undefined;
-    void view.send({ type: "closeSheet" });
+  const closeSheet = async (current?: (state: ClockView) => boolean) => {
+    const closing = { type: "closeSheet" } as const;
+    if (!view.can(closing)) return false;
+    const opening = alarmOpening.current;
+    const result = await runtime.runPromiseExit(Effect.flatMap(ClockViewMachine, (machine) => machine.send(closing, current)));
+    if (Exit.isFailure(result) || result.value.sheet.tag !== "NoSheet") return false;
+    if (alarmOpening.current === opening) alarmOpening.current = undefined;
+    return true;
   };
 
   if (state.sheet.tag === "NewTimer") return <NewTimerPage runtime={runtime} />;

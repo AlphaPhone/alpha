@@ -167,7 +167,8 @@ function actionOf({ control, element }: SeenControl, ownerReview: boolean): Acti
 
 function preparedConsequence(view: string, layer: string, label: string): "destructive" | "outward" {
   return (view === "workflows" && layer === "workflows-generated-draft" && label === "Use draft")
-    || (view === "clock" && layer === "clock-city-options" && label === "Remove") ? "destructive" : "outward";
+    || (view === "clock" && layer === "clock-city-options" && label === "Remove")
+    || (view === "clock" && layer === "clock-alarm-edit" && label === "Cancel") ? "destructive" : "outward";
 }
 
 function sameAction(one: Action, other: Action): boolean {

@@ -55,6 +55,9 @@ public final class ThinNotesObservation {
     private static final Set<String> CLOCK_CITY_MOVES = Set.of("Move up", "Move down");
     private static final String REMOVE_CLOCK_CITY = "Remove";
     private static final String REMOVE_CLOCK_CITY_TITLE = "Remove World Clock city";
+    private static final String CLOCK_ALARM_EDIT = "clock-alarm-edit";
+    private static final String DISCARD_ALARM_TITLE = "Discard alarm changes?";
+    private static final String DISCARD_ALARM_DETAIL = "Close this editor and discard its unsaved changes. The saved alarm stays unchanged.";
     private static final String FILES_FOLDER_POSITION = "Open folder in position";
     private static final String FILES_PDF_POSITION = "Open PDF in position";
     private static final String FILES_ANCESTOR_POSITION = "Go to folder in path position";
@@ -641,7 +644,7 @@ public final class ThinNotesObservation {
                 case "slack-composer" -> "Back to conversations";
                 default -> null;
             };
-            boolean savedAlarm = "clock-alarm-edit".equals(layer);
+            boolean savedAlarm = CLOCK_ALARM_EDIT.equals(layer);
             boolean alarmDraft = "clock-alarm-draft".equals(layer);
             boolean clock = "clock".equals(profile.app().id());
             boolean signedClock = clock && APP_ACTION.equals(profile.carrier());
@@ -785,7 +788,7 @@ public final class ThinNotesObservation {
                 case "browser-find" -> "Find in page";
                 case "browser-library" -> "Browser library";
                 case "calendar-new-event" -> "New event";
-                case "clock-alarm-edit" -> "Edit alarm";
+                case CLOCK_ALARM_EDIT -> "Edit alarm";
                 case "clock-alarm-draft" -> "New alarm";
                 case "clock-add-city" -> "Add city";
                 case CLOCK_CITY_OPTIONS -> "City options";
@@ -954,6 +957,7 @@ public final class ThinNotesObservation {
                 if (label.regionMatches(true, 0, SCAN_MOVE_PREFIX, 0, SCAN_MOVE_PREFIX.length()) && !scannerMove) return null;
                 if (scanDocument && !scannerMove && ++scannerControls > 41) return null;
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
+                boolean alarmDiscard = savedAlarm && discardsClockAlarm(role, label, id, consequence, disabled);
                 boolean photoTools = id != null && "button".equals(role) && "Photos tools".equals(label);
                 boolean photoTab = "tab".equals(role) && ("Library".equals(label) || "Albums".equals(label)) && consequence == null;
                 boolean clearPhotoFilter = id != null && !disabled && consequence == null && clearsPhotoFilter(profile, layer, role, label);
@@ -1180,8 +1184,8 @@ public final class ThinNotesObservation {
                         && (!calendarNewEvent || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (voicemailPlayback && (id == null || !"button".equals(role) || !("Play".equals(label) || "Pause".equals(label))))
                     || (directions && (id == null || (MAPS_ROUTE_CHOICES.contains(label) && (disabled || consequence != null))))
-                    || (savedAlarm && (id == null || !("button".equals(role) && ("Cancel".equals(label) || CLOCK_ALARM_TIME_STEPS.contains(label))
-                        || "toggle".equals(role) && "Vibrate".equals(label))))
+                    || (savedAlarm && !alarmDiscard && (id == null || !("button".equals(role)
+                        && ("Cancel".equals(label) || CLOCK_ALARM_TIME_STEPS.contains(label)) || "toggle".equals(role) && "Vibrate".equals(label))))
                     || ("clock".equals(profile.app().id()) && "Vibrate".equals(label)
                         && ((!alarmDraft && !savedAlarm) || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (settingsTitle != null && (id == null || !"button".equals(role)
@@ -1544,10 +1548,12 @@ public final class ThinNotesObservation {
     public static Map<String, String> reviewOffer(Profile profile, Offer offer, String encoded) {
         if (profile == null || offer == null || encoded == null || encoded.length() > 512
             || encoded.getBytes(StandardCharsets.UTF_8).length > 512) return Map.of();
+        boolean removesClockCity = reviewsClockCityRemoval(profile, offer);
+        boolean discardsAlarmDraft = reviewsClockAlarmDiscard(profile, offer);
         String label = switch (profile.app().id()) {
             case "files" -> "files-new-folder".equals(offer.layer()) ? "Create" : null;
             case "contacts" -> "contacts-new".equals(offer.layer()) ? "Save" : null;
-            case "clock" -> reviewsClockCityRemoval(profile, offer) ? REMOVE_CLOCK_CITY : null;
+            case "clock" -> removesClockCity ? REMOVE_CLOCK_CITY : discardsAlarmDraft ? "Cancel" : null;
             case "workflows" -> APP_ACTION.equals(profile.carrier()) ? switch (offer.layer()) {
                 case "workflows-save-review" -> "Save workflow";
                 case "workflows-generated-draft" -> "Use draft";
@@ -1573,10 +1579,10 @@ public final class ThinNotesObservation {
             var control = controls.optJSONObject(0);
             if (control == null || control.length() != 2 || !label.equals(control.opt("label"))
                 || !(control.opt(ID) instanceof String id) || !validHandle(id)) return Map.of();
-            String consequence = "Use draft".equals(label) || REMOVE_CLOCK_CITY.equals(label) ? "destructive" : "outward";
+            String consequence = "Use draft".equals(label) || removesClockCity || discardsAlarmDraft ? "destructive" : "outward";
             boolean matches = offer.controls().stream().anyMatch(target -> label.equals(target.label())
                 && "button".equals(target.role()) && consequence.equals(target.consequence()) && !target.disabled());
-            if (REMOVE_CLOCK_CITY.equals(label) && offer.controls().stream().anyMatch(target -> id.equals(target.id()))) return Map.of();
+            if ((removesClockCity || discardsAlarmDraft) && offer.controls().stream().anyMatch(target -> id.equals(target.id()))) return Map.of();
             return matches ? Map.of(label, id) : Map.of();
         } catch (JSONException invalid) {
             return Map.of();
@@ -1597,6 +1603,8 @@ public final class ThinNotesObservation {
         if (offer != null && "workflows-generated-draft".equals(offer.layer()) && !generatedWorkflow) return null;
         boolean removesClockCity = reviewsClockCityRemoval(profile, offer);
         if (offer != null && CLOCK_CITY_OPTIONS.equals(offer.layer()) && !removesClockCity) return null;
+        boolean discardsAlarmDraft = reviewsClockAlarmDiscard(profile, offer);
+        if (offer != null && CLOCK_ALARM_EDIT.equals(offer.layer()) && !discardsAlarmDraft) return null;
         boolean detailed = checklistAdd || textFormat;
         if (encoded == null || encoded.length() > (detailed ? 8_600 : 2_400)) return null;
         try {
@@ -1607,9 +1615,11 @@ public final class ThinNotesObservation {
                 || (textFormat && !"Turn note into checklist".equals(title))
                 || (generatedWorkflow && !"Use generated draft".equals(title))
                 || (removesClockCity ? !REMOVE_CLOCK_CITY_TITLE.equals(title) : REMOVE_CLOCK_CITY_TITLE.equalsIgnoreCase(title))
+                || (discardsAlarmDraft ? !DISCARD_ALARM_TITLE.equals(title) : DISCARD_ALARM_TITLE.equalsIgnoreCase(title))
                 || !(payload.opt(REVIEW_DETAIL) instanceof String detail)
                 || !plain(textFormat || generatedWorkflow ? detail.replace('\n', ' ') : detail, removesClockCity ? 100 : detailed ? 4_200 : 512)
-                || (removesClockCity && !clockCityRemovalDetail(detail))) return null;
+                || (removesClockCity && !clockCityRemovalDetail(detail))
+                || (discardsAlarmDraft && !DISCARD_ALARM_DETAIL.equals(detail))) return null;
             return new PreparedReview(nonce, title, detail);
         } catch (JSONException invalid) {
             return null;
@@ -1621,6 +1631,16 @@ public final class ThinNotesObservation {
             && offer != null && CLOCK_CITY_OPTIONS.equals(offer.layer()) && offer.controls().stream().anyMatch(target ->
                 REMOVE_CLOCK_CITY.equals(target.label()) && "button".equals(target.role()) && target.id() == null
                     && "destructive".equals(target.consequence()) && !target.disabled());
+    }
+
+    private static boolean reviewsClockAlarmDiscard(Profile profile, Offer offer) {
+        return profile != null && "clock".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+            && offer != null && CLOCK_ALARM_EDIT.equals(offer.layer()) && offer.controls().stream().anyMatch(target ->
+                discardsClockAlarm(target.role(), target.label(), target.id(), target.consequence(), target.disabled()));
+    }
+
+    private static boolean discardsClockAlarm(String role, String label, String id, String consequence, boolean disabled) {
+        return "button".equals(role) && "Cancel".equals(label) && id == null && "destructive".equals(consequence) && !disabled;
     }
 
     private static boolean clockCityRemovalDetail(String detail) {
