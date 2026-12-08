@@ -4,6 +4,7 @@ import android.content.ComponentName;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -36,6 +37,9 @@ public final class ThinNotesObservation {
         "Repeat on Wed", "Repeat on Thu", "Repeat on Fri", "Repeat on Sat", "Repeat on Sun");
     private static final Pattern CLOCK_DRAFT_TIME = Pattern.compile("(?:[01][0-9]|2[0-3]):[0-5][0-9]");
     private static final Pattern CLOCK_DRAFT_MINUTES = Pattern.compile("(?:[1-9]|[1-5][0-9]|60)");
+    private static final int MAX_CLOCK_TIMERS = 16;
+    private static final int MAX_CLOCK_ALARMS = 64;
+    private static final Pattern CLOCK_ROW_LABEL = Pattern.compile("(Pause timer|Resume timer|Edit alarm) in row ([1-9][0-9]?)");
     private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
@@ -554,8 +558,7 @@ public final class ThinNotesObservation {
                 && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (savedAlarm && controls.length() > 2) return null;
             if (cityPicker && controls.length() > 3) return null;
-            if (clockTimers && controls.length() > 7) return null;
-            if (clockAlarms && controls.length() > 6) return null;
+            if (clockTimers && controls.length() > 5 + MAX_CLOCK_TIMERS) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
             if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -670,6 +673,7 @@ public final class ThinNotesObservation {
             Set<String> labels = new HashSet<>();
             List<Control> allowed = new ArrayList<>();
             var singleRemindersRows = EnumSet.noneOf(RemindersMenuRow.class);
+            var clockRows = clockTimers || clockAlarms ? new ClockRows() : null;
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
@@ -703,7 +707,8 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
-                if ((clockTimers || clockAlarms) && !validClockTabControl(control, role, label, id, clockTimers)) return null;
+                if (clockRows != null && !validClockTabControl(control, role, label, id, clockTimers, clockRows)) return null;
+                if (clockRows == null && CLOCK_ROW_LABEL.matcher(label).matches()) return null;
                 if ("Edit alarm".equals(label) && !clockAlarms) return null;
                 if ("clock".equals(profile.app().id()) && ("Pause".equals(label) || "Resume".equals(label)) && !clockTimers
                     && !"clock-stopwatch".equals(layer)) return null;
@@ -1232,18 +1237,35 @@ public final class ThinNotesObservation {
             || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && ("Crop".equals(label) || STILL_FILTERS.contains(label)));
     }
 
-    private static boolean validClockTabControl(JSONObject control, String role, String label, String id, boolean timers) {
+    private static final class ClockRows {
+        private final Map<String, Boolean> numberedFamilies = new HashMap<>();
+        private final Set<Integer> positions = new HashSet<>();
+
+        boolean add(String family, int position) {
+            boolean numbered = position > 0;
+            Boolean prior = numberedFamilies.putIfAbsent(family, numbered);
+            return (prior == null || prior == numbered) && (!numbered || positions.add(position));
+        }
+    }
+
+    private static boolean validClockTabControl(JSONObject control, String role, String label, String id, boolean timers, ClockRows rows) {
         if (control.has("consequence") || control.has("value")) return false;
         boolean button = "button".equals(role);
         boolean action = button && control.length() == 3 && id != null;
-        return switch (label) {
+        if (switch (label) {
             case "World", "Alarms", "Timers", "Stopwatch" -> "tab".equals(role);
             case "New timer" -> timers && button;
             case "Add alarm" -> !timers && button;
-            case "Pause", "Resume" -> timers && action;
-            case "Edit alarm" -> !timers && action;
+            case "Pause", "Resume" -> timers && action && rows.add(label + " timer", 0);
+            case "Edit alarm" -> !timers && action && rows.add(label, 0);
             default -> false;
-        };
+        }) return true;
+        var row = CLOCK_ROW_LABEL.matcher(label);
+        if (!action || !row.matches()) return false;
+        String family = row.group(1);
+        int position = Integer.parseInt(row.group(2));
+        return (timers ? !"Edit alarm".equals(family) && position <= MAX_CLOCK_TIMERS
+            : "Edit alarm".equals(family) && position <= MAX_CLOCK_ALARMS) && rows.add(family, position);
     }
 
     private static boolean phoneVoicemailPlayback(Profile profile, String layer) {

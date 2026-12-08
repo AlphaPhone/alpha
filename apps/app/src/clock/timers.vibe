@@ -43,6 +43,9 @@ export type TimerMotion = "Running" | "Paused"
 export interface TimerTransitionSource {
   readonly timer: string
   readonly remoteId: string
+  readonly row: number
+  readonly singleton: boolean
+  current(): boolean
 }
 
 /** A timer state that can be compared with what the same card draws. */
@@ -63,9 +66,10 @@ effect function sendTimerUpdate(id: number, event: Event, label: string, source?
   const hadPrior = records.snapshot().timers.has(id)
   const prior = records.timer(id)
   const matches = source === undefined ? undefined : (state: Timers.Timers) => {
-    const timer = soleTimerIn(state.items, source.status)
-    return timer?.id === id && shownTimer(timer) === source.timer && records.snapshot().timers.has(id)
-      && records.timer(id).remoteId === source.remoteId
+    const timer = state.items[source.row]
+    return timer?.id === id && timer.status === source.status && shownTimer(timer) === source.timer
+      && source.singleton === (soleTimerIn(state.items, source.status) === timer) && records.snapshot().timers.has(id)
+      && records.timer(id).remoteId === source.remoteId && source.current()
   }
   if (matches !== undefined && !matches(try machine.get())) return undefined
   let written: Timer | undefined

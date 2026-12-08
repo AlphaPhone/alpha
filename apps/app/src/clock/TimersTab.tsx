@@ -7,7 +7,7 @@ import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vi
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useTimers } from "../../gen/app__clock__timers.react.ts";
 import type { Timer } from "../../gen/app__clock__timers.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { StandaloneView } from "../surface.ts";
@@ -63,31 +63,33 @@ function timerWitness(remoteId: string, timer: string): string {
   return JSON.stringify([remoteId, timer]);
 }
 
-function timerTransitionControl(runtime: TimersTabProps["runtime"], item: Timer, remoteId: string, status: TimerMotion, offered: boolean) {
+function timerTransitionControl(runtime: TimersTabProps["runtime"], item: Timer, remoteId: string, status: TimerMotion, row: number, singleton: boolean, offered: boolean) {
   const transition = transitionByStatus[status];
-  const source: TimerTransitionSource = { timer: shownTimer(item), remoteId };
-  const before = timerWitness(remoteId, source.timer);
-  let receipt: { after?: string } | undefined;
+  const timer = shownTimer(item);
+  const before = timerWitness(remoteId, timer);
+  let receipt: { source: TimerTransitionSource; after?: string } | undefined;
   return {
     "data-alpha-thin-control": offered ? "clock-timers" : undefined,
-    "data-screen-label": offered ? transition.label : undefined,
+    "data-screen-label": offered ? singleton ? transition.label : `${transition.label} timer in row ${row + 1}` : undefined,
     ref: (element: HTMLButtonElement | null) => {
       if (element === null || !offered) return undefined;
       return thinScreenDestination(element, () => {
-        const card = element.closest<HTMLElement>("[data-alpha-timer-card]");
+        const card = element.closest<HTMLElement>("[data-alpha-thin-row]");
         const anchor = element.closest("[data-alpha-thin-layer='clock-timers']");
-        if (card === null || anchor === null || !anchor.contains(card) || timerDraws.get(card) !== before) return undefined;
-        const pending: NonNullable<typeof receipt> = {};
+        if (card === null || anchor === null) return undefined;
+        const current = () => !element.disabled && card.contains(element) && thinScreenRowAt(anchor, card, row) && timerDraws.get(card) === before;
+        if (!current()) return undefined;
+        const pending: NonNullable<typeof receipt> = { source: { timer, remoteId, row, singleton, current } };
         receipt = pending;
-        return (arrived) => arrived === anchor && card.isConnected && anchor.contains(card)
+        return (arrived) => arrived === anchor && thinScreenRowAt(anchor, card, row)
           && pending.after !== undefined && timerDraws.get(card) === pending.after
           && (card.querySelector(`[aria-label="${transition.result}"]`)?.getClientRects().length ?? 0) > 0;
-      }, before);
+      }, JSON.stringify([before, row, singleton]));
     },
     onClick: () => {
       const pending = receipt;
       receipt = undefined;
-      void runtime.runPromiseExit(transition.run(item.id, pending === undefined ? undefined : source)).then((result) => {
+      void runtime.runPromiseExit(transition.run(item.id, pending?.source)).then((result) => {
         if (pending !== undefined && Exit.isSuccess(result) && result.value?.status === transition.result) {
           pending.after = timerWitness(remoteId, shownTimer(result.value));
         }
@@ -230,7 +232,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
         </EmptyState>
       ) : (
         <div className="flex flex-col gap-2.5">
-          {items.map((item) => {
+          {items.map((item, row) => {
             const record = timerMetaOf(meta, item.id);
             const title = record.label || `Timer ${item.id}`;
             const canRemove = timers.can({ type: "remove", id: item.id });
@@ -247,7 +249,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
               return () => { if (timerDraws.get(card) === drawn) timerDraws.delete(card); };
             };
             return (
-              <Card key={item.id} ref={bindCard} data-alpha-timer-card={standalone ? "" : undefined} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
+              <Card key={item.id} ref={bindCard} data-alpha-thin-row={standalone ? "" : undefined} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
                 <div className="flex items-center gap-3.5">
                   <TimerReadout runtime={runtime} item={item} title={title} />
                   <Button
@@ -270,14 +272,14 @@ export function TimersTab({ runtime }: TimersTabProps) {
                   )}
                   {item.status === "Running" && (
                     <Button size="sm" variant="secondary" className="min-h-11 rounded-full bg-background px-4" aria-label={`Pause ${title}`} disabled={!canPause}
-                      {...timerTransitionControl(runtime, item, record.remoteId, item.status, canPause && soleRunning === item && meta.timers.has(item.id))}>
+                      {...timerTransitionControl(runtime, item, record.remoteId, item.status, row, soleRunning === item, standalone && canPause && meta.timers.has(item.id))}>
                       <Pause aria-hidden className="size-4.5" />
                       Pause
                     </Button>
                   )}
                   {item.status === "Paused" && (
                     <Button size="sm" className="min-h-11 rounded-full px-4" aria-label={`Resume ${title}`} disabled={!canResume}
-                      {...timerTransitionControl(runtime, item, record.remoteId, item.status, canResume && solePaused === item && meta.timers.has(item.id))}>
+                      {...timerTransitionControl(runtime, item, record.remoteId, item.status, row, solePaused === item, standalone && canResume && meta.timers.has(item.id))}>
                       <Play aria-hidden className="size-4.5" />
                       Resume
                     </Button>

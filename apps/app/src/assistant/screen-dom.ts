@@ -152,13 +152,22 @@ function boxed(element: Element): boolean {
   return element.ownerDocument.defaultView?.getComputedStyle(element).display !== "none";
 }
 
-function inViewport(element: Element): boolean {
+function inViewport(element: Element, complete = false): boolean {
   const view = element.ownerDocument.defaultView;
   const box = element.getBoundingClientRect();
-  if (view === null || (box.width === 0 && box.height === 0)) return true;
+  if (view === null || (box.width === 0 && box.height === 0)) return !complete;
   const scroll = element.closest("[data-screen-scrollport]")?.getBoundingClientRect();
+  if (complete) return box.width > 0 && box.height > 0
+    && box.top >= Math.max(0, scroll?.top ?? 0) && box.left >= Math.max(0, scroll?.left ?? 0)
+    && box.bottom <= Math.min(view.innerHeight, scroll?.bottom ?? view.innerHeight)
+    && box.right <= Math.min(view.innerWidth, scroll?.right ?? view.innerWidth);
   if (scroll !== undefined && (box.bottom <= scroll.top || box.top >= scroll.bottom || box.right <= scroll.left || box.left >= scroll.right)) return false;
   return box.bottom > 0 && box.right > 0 && box.top < view.innerHeight && box.left < view.innerWidth;
+}
+
+/** Whether the entire drawn element fits inside its scrollport and the window. @throws {never} */
+export function screenFullyVisible(element: Element): boolean {
+  return element.isConnected && rendered(element) && inViewport(element, true);
 }
 
 function visibleSurface(root: Element) {

@@ -9,7 +9,7 @@ import { Machine as AlarmsMachine, type Alarm } from "../../gen/app__clock__alar
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
 import { layerVisit } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -32,25 +32,31 @@ export interface AlarmsTabProps {
 type AlarmEditClaim = { readonly receipt: AlarmEditorOpening; readonly readSource: () => boolean };
 type OpenAlarmEditor = (alarmId: number, claim?: AlarmEditClaim) => void;
 
+function alarmsInOrder(items: readonly Alarm[]): Alarm[] {
+  return [...items].sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute) || a.id - b.id);
+}
+
 function savedAlarmEdit(
-  { runtime, opening }: AlarmsTabProps, alarm: Alarm, remoteId: string, offered: boolean, openEdit: OpenAlarmEditor,
+  { runtime, opening }: AlarmsTabProps, alarm: Alarm, remoteId: string, row: number, singleton: boolean, offered: boolean, openEdit: OpenAlarmEditor,
 ) {
   const witness = shownSavedAlarm(alarm);
   const holdsAlarm = () => {
     const [state, records] = runtime.runSync(Effect.all([Effect.flatMap(AlarmsMachine, (machine) => machine.get()), activeClockRecords()]));
-    const current = soleIdleAlarm(state.items);
-    return current?.id === alarm.id && shownSavedAlarm(current) === witness &&
-      records.snapshot().alarms.get(alarm.id)?.remoteId === remoteId;
+    const current = alarmsInOrder(state.items)[row];
+    return current?.id === alarm.id && current.phase === "Idle" && shownSavedAlarm(current) === witness &&
+      singleton === (soleIdleAlarm(state.items) === current) && records.snapshot().alarms.get(alarm.id)?.remoteId === remoteId;
   };
   let claim: AlarmEditClaim | undefined;
   return {
     "data-alpha-thin-control": offered ? "clock-alarm-edit" : undefined,
-    "data-screen-label": offered ? "Edit alarm" : undefined,
+    "data-screen-label": offered ? singleton ? "Edit alarm" : `Edit alarm in row ${row + 1}` : undefined,
     ref: (element: HTMLButtonElement | null) => {
       if (element === null || opening === undefined || !offered) return undefined;
       return thinScreenDestination(element, () => {
         const tabs = element.closest("[data-alpha-thin-layer='clock-alarms']");
-        const readSource = () => tabs?.isConnected === true && tabs.contains(element) && !element.disabled && holdsAlarm();
+        const card = element.closest("[data-alpha-thin-row]");
+        if (tabs === null || card === null) return undefined;
+        const readSource = () => !element.disabled && card.contains(element) && thinScreenRowAt(tabs, card, row) && holdsAlarm();
         if (!readSource()) return undefined;
         const receipt: AlarmEditorOpening = { alarm, remoteId };
         claim = { receipt, readSource };
@@ -59,7 +65,7 @@ function savedAlarmEdit(
           return receipt.accepted === true && opening.current === receipt && mounted !== undefined && mounted.root === destination &&
             layerVisit(destination) === mounted.visit && destination.getAttribute("data-alpha-thin-ready") === witness && holdsAlarm();
         };
-      }, JSON.stringify([witness, remoteId]), "local-draft");
+      }, JSON.stringify([witness, remoteId, row, singleton]), "local-draft");
     },
     onClick: () => {
       const held = claim;
@@ -85,7 +91,7 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
 
   const items = alarmsState?.items ?? [];
   const soleIdle = standalone ? soleIdleAlarm(items) : undefined;
-  const sorted = [...items].sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute) || a.id - b.id);
+  const sorted = alarmsInOrder(items);
   const upcoming = nextUpcomingAlarm(sorted);
   const upcomingDisplay = upcoming !== undefined ? formatAlarmTime(upcoming.alarm.hour, upcoming.alarm.minute, meta.hour24) : undefined;
   const missedAlarms = sorted.filter((item) => item.missed);
@@ -167,7 +173,7 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
         </EmptyState>
       ) : (
         <div className="flex flex-col gap-2.5">
-          {sorted.map((item) => {
+          {sorted.map((item, row) => {
             const display = formatAlarmTime(item.hour, item.minute, meta.hour24);
             const record = alarmMetaOf(meta, item.id);
             const timeLabel = `${display.time}${display.period ? ` ${display.period}` : ""}`;
@@ -181,14 +187,14 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
             const nextDismissFire = item.daysMask > 0 ? Math.max(minuteNow, item.fireAt, item.snoozeUntil, 1) + 31_536_000_000 : 0;
             const canDismiss = alarms.can({ type: "dismiss", id: item.id, nextFireAt: nextDismissFire, now: untimed });
             return (
-              <Card key={item.id} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
+              <Card key={item.id} data-alpha-thin-row={standalone ? "" : undefined} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <button
                     type="button"
                     aria-label={`Edit alarm ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
                     disabled={!canEdit}
-                    {...savedAlarmEdit({ runtime, opening }, item, record.remoteId,
-                      canEdit && soleIdle === item && meta.alarms.has(item.id), openEdit)}
+                    {...savedAlarmEdit({ runtime, opening }, item, record.remoteId, row, soleIdle === item,
+                      standalone && canEdit && item.phase === "Idle" && meta.alarms.has(item.id), openEdit)}
                     className={cn(
                       focusRing,
                       "flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded-md text-left focus-visible:-outline-offset-focus disabled:cursor-not-allowed disabled:opacity-50",

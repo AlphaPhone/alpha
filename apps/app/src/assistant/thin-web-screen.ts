@@ -2,7 +2,7 @@
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
-import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenControlVisit, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -41,6 +41,7 @@ type Readback = {
 
 const layerMarker = "data-alpha-thin-layer";
 const controlMarker = "data-alpha-thin-control";
+const rowSelector = "[data-alpha-thin-row]";
 const descriptionMarker = "data-alpha-thin-describe";
 const readinessMarker = "data-alpha-thin-ready";
 const notesScopeBoundary = `[${layerMarker}],[${descriptionMarker}],[${readinessMarker}],` +
@@ -62,6 +63,11 @@ export function thinScreenDestination(
   const binding = { capture, source, settlement, alternateLayer };
   destinations.set(element, binding);
   return () => { if (destinations.get(element) === binding) destinations.delete(element); };
+}
+
+/** The drawn row still occupies its captured position in this thin layer. */
+export function thinScreenRowAt(layer: Element, row: Element, index: number): boolean {
+  return layer.querySelectorAll(rowSelector).item(index) === row && screenFullyVisible(row);
 }
 
 /** The mounted control's own handler. A returned readback waits for the same screen to show its outcome. */
@@ -103,6 +109,8 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
   const listbox = anchor.getAttribute("role") === "listbox" ? anchor.getBoundingClientRect() : undefined;
   const controls = seen.controls.filter(({ element, near }) => {
     if (!near || !anchor.contains(element) || !element.hasAttribute(controlMarker) || isScreenTargetProtected(element)) return false;
+    const row = element.closest(rowSelector);
+    if (row !== null && !screenFullyVisible(row)) return false;
     if (listbox === undefined) return true;
     const box = element.getBoundingClientRect();
     return box.left < listbox.right && box.right > listbox.left && box.top < listbox.bottom && box.bottom > listbox.top;

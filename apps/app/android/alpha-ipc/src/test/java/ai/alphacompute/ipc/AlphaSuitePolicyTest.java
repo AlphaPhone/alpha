@@ -1107,7 +1107,22 @@ public final class AlphaSuitePolicyTest {
             transitions.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(clock, template.formatted(resume).replace("clock-timers", "clock-alarms")));
         assertNotNull(ThinNotesObservation.offer(clock, template.formatted(resume).replace("clock-timers", "clock-stopwatch")));
-        for (String other : List.of("Pause Private title", "Resume Private title", "Start", "Reset", "Delete timer", "Add 1 minute", "Open alarm settings")) {
+        String first = pause.replace("Pause", "Pause timer in row 1");
+        String second = pause.replace("Pause", "Pause timer in row 2").replace("b63c2", "b63c3");
+        String resumeThird = resume.replace("Resume", "Resume timer in row 3");
+        String numbered = template.formatted(navigation + "," + first + "," + second + "," + resumeThird);
+        var rows = ThinNotesObservation.offer(clock, numbered);
+        assertNotNull(rows);
+        assertEquals(List.of("Timers", "New timer", "Pause timer in row 1", "Pause timer in row 2", "Resume timer in row 3"),
+            rows.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNotNull(ThinNotesObservation.offer(clock, template.formatted(first + "," + second + "," + resume)));
+        assertNotNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 16")));
+        assertNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 17")));
+        assertNull(ThinNotesObservation.offer(clock, numbered.replace("row 3", "row 2")));
+        assertNull(ThinNotesObservation.offer(clock, numbered.replace("Pause timer in row 2", "Pause")));
+        assertNull(ThinNotesObservation.offer(clock, numbered.replace("clock-timers", "clock-stopwatch")));
+        assertNull(ThinNotesObservation.offer(otherCarrier, numbered));
+        for (String other : List.of("Pause Private title", "Resume Private title", "Pause timer in row 0", "Pause timer in row 02", "Start", "Reset", "Delete timer", "Add 1 minute", "Open alarm settings")) {
             assertNull(ThinNotesObservation.offer(clock, template.formatted(pause.replace("Pause", other))));
         }
         for (String extra : List.of("\"value\":\"Private title\"", "\"disabled\":true", "\"consequence\":\"outward\"")) {
@@ -1115,7 +1130,7 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
-    @Test public void admitsOnlyTheFixedEditActionAlongsideAlarmNavigation() {
+    @Test public void admitsOnlyFixedAndNumberedEditActionsAlongsideAlarmNavigation() {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(clock.app(), ThinNotesObservation.ACTION);
@@ -1147,7 +1162,20 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(clock, template.formatted(edit + "," + edit.replace("61a3b2", "61a3b3"))));
         assertNull(ThinNotesObservation.offer(clock, template.formatted(edit.replace("button", "field"))));
         assertNull(ThinNotesObservation.offer(clock, template.formatted("{\"role\":\"button\",\"label\":\"Edit alarm\"}")));
-        for (String label : List.of("Edit alarm at 09:15", "Delete alarm", "Enable alarm", "Dismiss alarm", "Save")) {
+        String first = edit.replace("Edit alarm", "Edit alarm in row 1");
+        String second = edit.replace("Edit alarm", "Edit alarm in row 2").replace("61a3b2", "61a3b3");
+        String numbered = template.formatted(navigation + "," + first + "," + second);
+        var rows = ThinNotesObservation.offer(clock, numbered);
+        assertNotNull(rows);
+        assertEquals(List.of("World", "Alarms", "Timers", "Stopwatch", "Add alarm", "Edit alarm in row 1", "Edit alarm in row 2"),
+            rows.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNotNull(ThinNotesObservation.offer(clock, numbered.replace("row 2", "row 64")));
+        assertNull(ThinNotesObservation.offer(clock, numbered.replace("row 2", "row 65")));
+        assertNull(ThinNotesObservation.offer(clock, numbered.replace("Edit alarm in row 2", "Edit alarm")));
+        assertNull(ThinNotesObservation.offer(clock, numbered.replace("clock-alarms", "clock-world")));
+        assertNull(ThinNotesObservation.offer(files, numbered.replace("\"view\":\"clock\"", "\"view\":\"files\"").replace("clock-alarms", "files-root")));
+        assertNull(ThinNotesObservation.offer(clock, numbered.replace("\"button\",\"label\":\"Edit alarm in row 2\"", "\"toggle\",\"label\":\"Edit alarm in row 2\"")));
+        for (String label : List.of("Edit alarm at 09:15", "Edit alarm in row 0", "Edit alarm in row 02", "Delete alarm", "Enable alarm", "Dismiss alarm", "Save")) {
             assertNull(ThinNotesObservation.offer(clock, template.formatted(edit.replace("Edit alarm", label))));
         }
         for (String extra : List.of("\"value\":\"09:15\"", "\"disabled\":true", "\"consequence\":\"outward\"")) {

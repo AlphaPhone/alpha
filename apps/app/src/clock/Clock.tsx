@@ -55,7 +55,7 @@ export function Clock({ runtime }: ClockProps) {
   if (state.sheet.tag === "NewTimer") return <NewTimerPage runtime={runtime} />;
 
   return (
-    <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 pt-2", dockClearance)}>
+    <div data-screen-scrollport="" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 pt-2", dockClearance)}>
       {delivery ? (
         <Alert variant="warn" className="flex items-center justify-between gap-2">
           <span>{delivery === "notifications" ? "Notifications off" : delivery === "exact" ? "Exact alarms off" : "Background alerts unavailable"}</span>

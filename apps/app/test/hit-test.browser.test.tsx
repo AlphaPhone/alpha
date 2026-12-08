@@ -862,7 +862,9 @@ describe("Browser hit-test", () => {
     await actThin("Cancel");
     await expect.element(draft).not.toBeInTheDocument();
     expect(thinOffer()?.layer).toBe("clock-alarms");
-    expect(thinOffer()?.controls.find(({ label }) => label === "Edit alarm")).toBeUndefined();
+    const alarmRows = thinOffer()?.controls.filter(({ label }) => label.startsWith("Edit alarm"));
+    expect(alarmRows?.map(({ label }) => label)).toEqual(["Edit alarm in row 1", "Edit alarm in row 2"]);
+    expect(JSON.stringify(alarmRows)).not.toMatch(/Private saved alarm|Other saved alarm|pristine-alarm|second-alarm/u);
 
     const firstSaved = page.getByRole("button", { name: /^Edit alarm .*Private saved alarm$/ });
     const secondSaved = page.getByRole("button", { name: /^Edit alarm .*Other saved alarm$/ });
@@ -919,7 +921,7 @@ describe("Browser hit-test", () => {
     expect(thinOffer()).toBeUndefined();
     await cancelSaved.click();
     await expect.element(savedDraft).not.toBeInTheDocument();
-    await secondSaved.click();
+    await actThin("Edit alarm in row 2");
     await expect.element(savedLabel).toHaveValue(otherAlarm.label);
     expect(thinBridge()?.perform(staleCancel)).toBe("refused");
     await actThin("Cancel");
@@ -1031,6 +1033,7 @@ describe("Browser hit-test", () => {
     expect(world.clock.timers).toEqual([]);
 
     // spec/app/clock/timers.md, "Starting, pausing, and resuming preserve remaining time accurately"
+    await page.viewport(390, 1_100);
     const timers = page.getByRole("region", { name: "Timers", exact: true });
     const preset = (minutes: number) => timers.getByRole("button", { name: `Start ${minutes}m timer`, exact: true });
     const remove = (minutes: number) => timers.getByRole("button", { name: `Delete ${minutes}m timer`, exact: true });
@@ -1046,8 +1049,42 @@ describe("Browser hit-test", () => {
     await expect.element(secondTimer).toBeVisible();
     expect(thinBridge()?.perform(beforeSecond)).toBe("refused");
     await expect.poll(timerOffer).toBeUndefined();
+    const numbered = () => thinOffer()?.controls.filter(({ label }) => label.includes("timer in row")) ?? [];
+    await expect.poll(() => numbered().map(({ label }) => label)).toEqual(["Pause timer in row 1", "Pause timer in row 2"]);
+    expect(JSON.stringify(numbered())).not.toMatch(/5m timer|1m timer/u);
+    const secondPause = timers.getByRole("button", { name: "Pause 1m timer", exact: true });
+    const clippedOffer = numbered().find(({ label }) => label === "Pause timer in row 2")?.id ?? "";
+    expect(clippedOffer).not.toBe("");
+    await page.viewport(390, Math.floor(secondPause.element().getBoundingClientRect().bottom - 2));
+    await expect.poll(() => secondPause.element().getBoundingClientRect().bottom > innerHeight).toBe(true);
+    expect(thinBridge()?.perform(clippedOffer)).toBe("refused");
+    expect(numbered().map(({ label }) => label)).toEqual(["Pause timer in row 1"]);
+    await page.viewport(390, 1_100);
+
+    const firstBeforePause = progress.element().getAttribute("aria-valuenow");
+    await actThin("Pause timer in row 2");
+    await expect.element(timers.getByRole("button", { name: "Resume 1m timer", exact: true })).toBeEnabled();
+    const secondFrozen = secondTimer.element().getAttribute("aria-valuenow");
+    await later(clock.alpha, 2_000);
+    await expect.poll(() => progress.element().getAttribute("aria-valuenow")).not.toBe(firstBeforePause);
+    expect(secondTimer.element().getAttribute("aria-valuenow")).toBe(secondFrozen);
+    await actThin("Pause");
+    const firstFrozen = progress.element().getAttribute("aria-valuenow");
+    await actThin("Resume timer in row 2");
+    await expect.element(secondPause).toBeEnabled();
+    await later(clock.alpha, 2_000);
+    await expect.poll(() => secondTimer.element().getAttribute("aria-valuenow")).not.toBe(secondFrozen);
+    expect(progress.element().getAttribute("aria-valuenow")).toBe(firstFrozen);
+    await actThin("Resume");
+    const shifted = numbered().find(({ label }) => label === "Pause timer in row 2")?.id ?? "";
+    expect(shifted).not.toBe("");
+    await remove(5).click();
+    await expect.element(progress).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(shifted)).toBe("refused");
+    await expect.element(secondPause).toBeEnabled();
     await remove(1).click();
     await expect.element(secondTimer).not.toBeInTheDocument();
+    await preset(5).click();
 
     await expect.poll(() => timerOffer()?.id).toBeDefined();
     const beforeLeaving = timerOffer()?.id ?? "";
@@ -1088,6 +1125,7 @@ describe("Browser hit-test", () => {
     await expect.element(timers.getByRole("button", { name: "Resume 1m timer", exact: true })).toBeEnabled();
     expect(thinBridge()?.perform(beforePausedNeighbor)).toBe("refused");
     await expect.poll(resumeOffer).toBeUndefined();
+    expect(numbered().map(({ label }) => label)).toEqual(["Resume timer in row 1", "Resume timer in row 2"]);
     expect(progress.element().getAttribute("aria-valuenow")).toBe(frozen);
     await remove(1).click();
     await expect.element(secondTimer).not.toBeInTheDocument();
