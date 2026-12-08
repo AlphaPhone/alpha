@@ -41,8 +41,10 @@ import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ViewAgenda
@@ -50,8 +52,12 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,13 +69,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -133,6 +142,13 @@ internal fun NotesScreen(
     onAskAlpha: (String) -> Unit,
     onDismissAlphaAnalysis: () -> Unit,
     onAppendAlphaAnalysis: (String) -> Unit,
+    onToggleVoiceRecording: (String) -> Unit = {},
+    onCancelVoiceRecording: () -> Unit = {},
+    onTogglePlayVoiceClip: (VoiceNoteClip) -> Unit = {},
+    onSeekVoiceClip: (String, Long) -> Unit = { _, _ -> },
+    onTranscribeVoiceClip: (String, String) -> Unit = { _, _ -> },
+    onDeleteVoiceClip: (String, String) -> Unit = { _, _ -> },
+    onDismissVoiceStatus: () -> Unit = {},
 ) {
     val editingNote = uiState.editingNote
     if (editingNote == null) {
@@ -153,6 +169,10 @@ internal fun NotesScreen(
                 note = editingNote,
                 alphaAnalysis = uiState.alphaAnalysis,
                 isAskingAlpha = uiState.isAskingAlpha,
+                voiceRecording = uiState.voiceRecording,
+                voicePlayback = uiState.voicePlayback,
+                transcribingClipId = uiState.transcribingClipId,
+                voiceStatusMessage = uiState.voiceStatusMessage,
                 overflowExpanded = uiState.editor?.menuOpen == true,
                 onOverflowChange = onEditorMenuChange,
                 onControlPlaced = { control, coordinates -> onControlPlaced(control, editingNote.id, coordinates) },
@@ -172,6 +192,13 @@ internal fun NotesScreen(
                 onAskAlpha = { onAskAlpha(editingNote.id) },
                 onDismissAlphaAnalysis = onDismissAlphaAnalysis,
                 onAppendAlphaAnalysis = { onAppendAlphaAnalysis(editingNote.id) },
+                onToggleVoiceRecording = { onToggleVoiceRecording(editingNote.id) },
+                onCancelVoiceRecording = onCancelVoiceRecording,
+                onTogglePlayVoiceClip = onTogglePlayVoiceClip,
+                onSeekVoiceClip = onSeekVoiceClip,
+                onTranscribeVoiceClip = { clipId -> onTranscribeVoiceClip(editingNote.id, clipId) },
+                onDeleteVoiceClip = { clipId -> onDeleteVoiceClip(editingNote.id, clipId) },
+                onDismissVoiceStatus = onDismissVoiceStatus,
             )
         }
     }
@@ -425,6 +452,48 @@ private fun NoteGridCard(
                     maxLines = 7,
                     overflow = TextOverflow.Ellipsis,
                 )
+            } else {
+                val firstTranscript = note.voiceClips.firstOrNull { it.transcript.isNotBlank() }?.transcript
+                if (!firstTranscript.isNullOrBlank()) {
+                    Text(
+                        text = firstTranscript,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (note.voiceClips.isNotEmpty()) {
+                val totalDuration = note.voiceClips.sumOf { it.durationMs }
+                val countLabel = if (note.voiceClips.size == 1) {
+                    "1 voice note"
+                } else {
+                    "${note.voiceClips.size} voice notes"
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.GraphicEq,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "$countLabel | ${NotesTranscriptionCodec.formatDuration(totalDuration)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -436,6 +505,10 @@ private fun NoteEditorScreen(
     note: NoteEntry,
     alphaAnalysis: NoteAgentAnalysis?,
     isAskingAlpha: Boolean,
+    voiceRecording: VoiceRecordingUiState?,
+    voicePlayback: VoicePlaybackUiState,
+    transcribingClipId: String?,
+    voiceStatusMessage: String?,
     overflowExpanded: Boolean,
     onOverflowChange: (Boolean) -> Unit,
     onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
@@ -455,8 +528,16 @@ private fun NoteEditorScreen(
     onAskAlpha: () -> Unit,
     onDismissAlphaAnalysis: () -> Unit,
     onAppendAlphaAnalysis: () -> Unit,
+    onToggleVoiceRecording: () -> Unit,
+    onCancelVoiceRecording: () -> Unit,
+    onTogglePlayVoiceClip: (VoiceNoteClip) -> Unit,
+    onSeekVoiceClip: (String, Long) -> Unit,
+    onTranscribeVoiceClip: (String) -> Unit,
+    onDeleteVoiceClip: (String) -> Unit,
+    onDismissVoiceStatus: () -> Unit,
 ) {
     val context = LocalContext.current
+    val isRecordingThisNote = voiceRecording?.isRecording == true && voiceRecording.noteId == note.id
     val surfaceColor = if (note.tint == NoteTint.DEFAULT) {
         MaterialTheme.colorScheme.surface
     } else {
@@ -483,6 +564,13 @@ private fun NoteEditorScreen(
                     },
                     title = {},
                     actions = {
+                        IconButton(onClick = onToggleVoiceRecording) {
+                            Icon(
+                                imageVector = if (isRecordingThisNote) Icons.Rounded.StopCircle else Icons.Outlined.Mic,
+                                contentDescription = if (isRecordingThisNote) "Stop voice recording" else "Record voice note",
+                                tint = if (isRecordingThisNote) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         IconButton(
                             onClick = onTogglePin,
                             modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.PIN, it) },
@@ -563,7 +651,7 @@ private fun NoteEditorScreen(
                         }
                     },
                 )
-                if (isAskingAlpha) {
+                if (isAskingAlpha || transcribingClipId != null) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
@@ -718,6 +806,26 @@ private fun NoteEditorScreen(
                 }
             }
 
+            val activeRecording = voiceRecording?.takeIf { it.isRecording && it.noteId == note.id }
+            if (activeRecording != null) {
+                item(key = "voice-recording-banner") {
+                    VoiceRecordingBanner(
+                        recording = activeRecording,
+                        onStopAndSave = onToggleVoiceRecording,
+                        onCancel = onCancelVoiceRecording,
+                    )
+                }
+            }
+
+            if (!voiceStatusMessage.isNullOrBlank()) {
+                item(key = "voice-status-banner") {
+                    VoiceStatusBanner(
+                        message = voiceStatusMessage,
+                        onDismiss = onDismissVoiceStatus,
+                    )
+                }
+            }
+
             if (note.showsBodyEditor) {
                 item(key = "body") {
                     Box(modifier = Modifier.fillMaxWidth()) {
@@ -741,6 +849,36 @@ private fun NoteEditorScreen(
                                 .onGloballyPositioned { onControlPlaced(NotesScreenControl.BODY, it) },
                         )
                     }
+                }
+            }
+
+            if (note.voiceClips.isNotEmpty()) {
+                item(key = "voice-clips-header") {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                    )
+                    Text(
+                        text = if (note.voiceClips.size == 1) {
+                            "Voice recording (1)"
+                        } else {
+                            "Voice recordings (${note.voiceClips.size})"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                items(note.voiceClips, key = { "voice-${it.id}" }) { clip ->
+                    VoiceClipCard(
+                        clip = clip,
+                        playback = voicePlayback,
+                        isTranscribing = transcribingClipId == clip.id,
+                        onTogglePlay = { onTogglePlayVoiceClip(clip) },
+                        onSeek = { positionMs -> onSeekVoiceClip(clip.id, positionMs) },
+                        onTranscribe = { onTranscribeVoiceClip(clip.id) },
+                        onDelete = { onDeleteVoiceClip(clip.id) },
+                    )
                 }
             }
         }
@@ -858,6 +996,299 @@ private fun ChecklistEditorRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun VoiceRecordingBanner(
+    recording: VoiceRecordingUiState,
+    onStopAndSave: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val activeRed = Color(0xFFEF4444)
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, activeRed.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(activeRed),
+                    )
+                    Text(
+                        text = "Recording voice note",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Text(
+                    text = NotesTranscriptionCodec.formatDuration(recording.elapsedMs),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = activeRed,
+                )
+            }
+
+            VoiceWaveformStrip(
+                levels = recording.levels,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onCancel) {
+                    Text("Discard")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                FilledTonalButton(onClick = onStopAndSave) {
+                    Icon(
+                        imageVector = Icons.Rounded.StopCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save clip")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceWaveformStrip(
+    levels: List<Float>,
+    modifier: Modifier = Modifier,
+) {
+    val barCount = 32
+    val samples = remember(levels) {
+        if (levels.size >= barCount) {
+            levels.takeLast(barCount)
+        } else {
+            List(barCount - levels.size) { 0.1f } + levels
+        }
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        samples.forEach { level ->
+            val heightFraction = level.coerceIn(0.12f, 1f)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height((24f * heightFraction).dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f + 0.65f * heightFraction)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceStatusBanner(
+    message: String,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss status",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceClipCard(
+    clip: VoiceNoteClip,
+    playback: VoicePlaybackUiState,
+    isTranscribing: Boolean,
+    onTogglePlay: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onTranscribe: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val isActiveClip = playback.clipId == clip.id
+    val isPlaying = isActiveClip && playback.isPlaying
+    val effectiveDuration = if (isActiveClip && playback.durationMs > 0L) playback.durationMs else clip.durationMs
+    val currentPosition = if (isActiveClip) playback.positionMs.coerceIn(0L, effectiveDuration.coerceAtLeast(1L)) else 0L
+    val sliderFraction = (currentPosition.toFloat() / effectiveDuration.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onTogglePlay),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause voice note" else "Play voice note",
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Slider(
+                        value = sliderFraction,
+                        onValueChange = { fraction ->
+                            onSeek((fraction * effectiveDuration.coerceAtLeast(1L)).toLong())
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = NotesTranscriptionCodec.formatDuration(currentPosition),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = NotesTranscriptionCodec.formatDuration(effectiveDuration),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = "Delete voice note",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            if (clip.transcript.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Transcript",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = clip.transcript,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = onTranscribe,
+                    enabled = !isTranscribing,
+                ) {
+                    if (isTranscribing) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Transcribing...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.GraphicEq,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (clip.transcript.isBlank()) "Transcribe" else "Re-transcribe")
+                    }
+                }
+            }
         }
     }
 }
