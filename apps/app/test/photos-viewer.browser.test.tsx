@@ -103,11 +103,15 @@ it.each(["empty library", "no gallery access"] as const)('Cancel a selected imag
   await expect.element(shelf).toBeVisible();
   const library = document.querySelector('[data-alpha-subview="photos-list"]');
   const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
-  const canvas = new OffscreenCanvas(96, 48);
-  const paint = canvas.getContext("2d");
-  if (!paint) throw new Error("No canvas for the selected image");
-  paint.fillRect(0, 0, 96, 48);
-  const second = await new OffscreenCanvas(48, 96).convertToBlob({ type: "image/png" });
+  const drawnImage = (width: number, height: number) => {
+    const canvas = new OffscreenCanvas(width, height);
+    const paint = canvas.getContext("2d");
+    if (!paint) throw new Error("No canvas for the selected image");
+    paint.fillRect(0, 0, width, height);
+    return canvas;
+  };
+  const canvas = drawnImage(96, 48);
+  const second = await drawnImage(48, 96).convertToBlob({ type: "image/png" });
   const imageName = "Private selected source.png";
   const scan = page.getByRole("dialog", { name: "Scan text", exact: true });
   const openChooser = async () => {
