@@ -178,7 +178,8 @@ function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Name
   const exposed = place.exposed.get(target.element)
   const controlVisit = screenControlVisit(target.element)
   if (visit.view === "wallet" && role === "tab" && target.control.value === "selected") return undefined
-  const insideHome = homeAdd ? target.element.hasAttribute("data-home-add-row") && place.root.contains(target.element)
+  const closesHomeAdd = role === "button" && label === "Close Add to Home" && target.element.hasAttribute("data-screen-press-receipt")
+  const insideHome = homeAdd ? (target.element.hasAttribute("data-home-add-row") || closesHomeAdd) && place.root.contains(target.element)
     : home?.contains(target.element) === true
   return exposed?.control.label === label && exposed.control.role === role && exposed.control.answers === target.control.answers
     && controlVisit !== false && exposed.controlVisit === controlVisit

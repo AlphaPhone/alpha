@@ -113,13 +113,14 @@ export effect function actOnAddHome(id: string, tile?: Tile) {
     if (!admitted(before)) return
     if (tile === undefined) {
       try retireAdd(visit)
+      if ((try Ref.get(owner.visit)) === undefined && !(try home.get()).adding) return { tag: "Closed" } as const
       return
     }
     const event = { type: "addToHome", tile, shell: where, beside: visit.beside } as const
     if (!(try contained(home.send(event, From.owner, admitted), "restoring a Home tile"))) return
     const sheetStays = (try home.get()).adding
     if (!sheetStays) try retireAdd(visit)
-    return { ticket: before.tiles.save.id + 1, sheetStays, current }
+    return { tag: "Added" as const, ticket: before.tiles.save.id + 1, sheetStays, current }
   })
 }
 

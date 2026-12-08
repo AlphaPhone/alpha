@@ -485,13 +485,13 @@ describe("Browser hit-test", () => {
       const { x, y } = centerOf(control);
       expect(document.elementFromPoint(x, y)?.closest("button")).toBe(control);
     }
-    const askFor = async (label: string) => {
-      const composer = ask.getByRole("textbox", { name: "Message Alpha" });
+    const askFor = async (label: string, dock = ask) => {
+      const composer = dock.getByRole("textbox", { name: "Message Alpha" });
       await composer.click();
       await userEvent.keyboard(`Press ${label}`);
       world.ask.nextReplyChunks = [`Pressing ${label}.`];
       world.ask.nextActions = () => bindDirect(world, review);
-      await ask.getByRole("button", { name: "Send", exact: true }).click();
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
     };
     await askFor("Add to Home");
     const shelf = page.getByRole("dialog", { name: "Add to Home", exact: true });
@@ -503,11 +503,32 @@ describe("Browser hit-test", () => {
     await userEvent.keyboard("{Escape}");
     await expect.element(shelf).not.toBeInTheDocument();
     await openAsk();
+    Object.assign(review.proposal, { id: "portrait-reopen-add", state: "pending" });
+    await askFor("Add to Home");
+    await deviceReceipts(alpha, review).toEqual([
+      expect.objectContaining({ outcome: "applied", operationId: "portrait-open-add" }),
+      expect.objectContaining({ outcome: "applied", operationId: "portrait-reopen-add" }),
+    ]);
+    await expect.element(shelf.getByRole("button", { name: "Close Add to Home", exact: true })).toBeEnabled();
+    Object.assign(review.proposal, { id: "portrait-close-add", state: "pending" });
+    review.proposal.payload.operation = { type: "screen_press", label: "Close Add to Home" };
+    await askFor("Close Add to Home", shelf.getByRole("region", { name: "Ask Alpha", exact: true }));
+    await deviceReceipts(alpha, review).toEqual([
+      expect.objectContaining({ outcome: "applied", operationId: "portrait-open-add" }),
+      expect.objectContaining({ outcome: "applied", operationId: "portrait-reopen-add" }),
+      expect.objectContaining({ outcome: "applied", operationId: "portrait-close-add" }),
+    ]);
+    await expect.element(shelf).not.toBeInTheDocument();
+    await expect.element(add).toBeEnabled();
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    expect(localStorage.getItem(savedKey)).toBe(kept);
     Object.assign(review.proposal, { id: "portrait-home-done", state: "pending" });
     review.proposal.payload.operation = { type: "screen_press", label: "Done" };
     await askFor("Done");
     await deviceReceipts(alpha, review).toEqual([
       expect.objectContaining({ outcome: "applied", operationId: "portrait-open-add" }),
+      expect.objectContaining({ outcome: "applied", operationId: "portrait-reopen-add" }),
+      expect.objectContaining({ outcome: "applied", operationId: "portrait-close-add" }),
       expect.objectContaining({ outcome: "applied", operationId: "portrait-home-done" }),
     ]);
     await expect.element(done).not.toBeInTheDocument();
