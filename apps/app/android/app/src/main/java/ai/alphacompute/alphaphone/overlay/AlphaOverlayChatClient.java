@@ -212,7 +212,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (AlphaNativeScreen.isOwnedScreenPackage(previousPackage)) {
             return new ScreenSnapshot(previousPackage, resolveAppLabel(previousPackage), null, false, true, "", 0);
         }
-        AlphaAccessibilityService.CapturedObservation obs = service.captureObservation(false, 40);
+        AlphaAccessibilityService.CapturedObservation obs = service.peekObservation(false, 40);
         if (obs == null) {
             return new ScreenSnapshot("", "", null, false, false, "", 0);
         }
