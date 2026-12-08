@@ -16,10 +16,11 @@ import { Talk } from "../src/assistant/talk.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
 import { closeAll, drawn, later, only, type open, press, underAct, until } from "./alpha.tsx";
 import { agentRequest } from "./fakes/calendar.ts";
+import { prepared } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
-import { textReview, type TextReviewScene } from "./fakes/text-review.ts";
+import { alsoPending, textReview, type TextReviewScene } from "./fakes/text-review.ts";
 import { agentAsks } from "./fakes/wallet.ts";
-import { openAssistant, reviewProposal, speak, startVoice } from "./review-support.tsx";
+import { directProposal, lastOwnerTurn, openAssistant, reviewProposal, speak, startVoice } from "./review-support.tsx";
 
 underAct();
 afterEach(closeAll);
@@ -377,5 +378,65 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     expect(walletOutcome.note).toBeUndefined();
     expect(world.wallet.requests).toMatchObject([{ id: 1, asker: "agent", amount: "1" }]);
     expect([world.wallet.decisions, world.wallet.operations]).toEqual([[], []]);
+  });
+
+  it("stacks a direct dark-mode action with two sms_send review cards in one Talk turn", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const sms1 = { type: "sms_send", recipients: ["+14155550101"], body: "On my way.", subscriptionId: 1 } as const;
+    const sms2 = { type: "sms_send", recipients: ["+14155550102"], body: "Running five minutes late.", subscriptionId: 1 } as const;
+    const review = textReview(world.notes.owner, "stack-dark", { type: "system_appearance", theme: "dark" });
+    review.extraCapabilities.push("system.controls.v1", "sms.send.v1");
+    alsoPending(review, "stack-sms-1", sms1);
+    alsoPending(review, "stack-sms-2", sms2);
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootCompactTalk(world);
+
+    await speakAndAwaitReview(
+      world,
+      alpha,
+      area,
+      "Turned on dark mode and prepared both texts for review.",
+      () => {
+        review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
+        return [directProposal("stack-dark"), reviewProposal("stack-sms-1"), reviewProposal("stack-sms-2")];
+      },
+      "Turn on dark mode and text both Maya and Sam.",
+      1,
+    );
+
+    await drawn(() => vi.waitFor(() => expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "stack-dark" })), { timeout: 10_000 }));
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("On my way.");
+      expect(document.body.textContent).toContain("Running five minutes late.");
+    });
+
+    world.ask.nextReplyChunks = ["Sent the first text and cancelled the second."];
+    world.ask.nextActions = () => [decide("media:stack-sms-1", "approve"), decide("media:stack-sms-2", "decline")];
+    await drawn(() => speak(world, "Send the first one and skip the second."));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 2 && !s.reviewPending && s.phase === "Listening");
+    expect(world.telephony.sent).toEqual([{ operationId: "stack-sms-1", recipients: ["+14155550101"], body: "On my way." }]);
+    expect(review.others.find((p) => p.id === "stack-sms-2")?.state).toBe("rejected");
+  });
+
+  it("preserves a stacked review card when VIEWS navigation opens an app in the same Talk turn", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const review = textReview(world.notes.owner, "nav-vol", { type: "system_volume", stream: "media", percent: 25 });
+    review.extraCapabilities.push("system.controls.v1");
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootCompactTalk(world);
+
+    world.ask.nextReplyChunks = ["Opening Settings and preparing volume review."];
+    world.ask.nextActions = (metadata) => {
+      const rawClientId = (metadata as { viewClientId?: unknown } | undefined)?.viewClientId;
+      const clientId = typeof rawClientId === "string" ? rawClientId : "";
+      return [prepared(clientId, "settings", false), reviewProposal("nav-vol")];
+    };
+    await drawn(() => speak(world, "Open Settings and set volume to 25 percent."));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, "Settings"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.reviewPending && s.phase === "Listening");
+    await drawn(() => vi.waitFor(() => expect(button("Approve")).toBeDefined(), { timeout: 10_000 }));
+    await drawn(() => button("Approve")?.click());
+    await drawn(() => vi.waitFor(() => expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "nav-vol" })), { timeout: 10_000 }));
   });
 });

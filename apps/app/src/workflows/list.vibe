@@ -8,7 +8,7 @@ import { fromAreas } from "../home/cards.vibe"
 import type { Shell as ShellState } from "../../gen/app__shell.effect.vibe"
 import type { Agent } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
-import { type ResidentOwner, launchOwnerOf, ownerAt, residentOwnerKey } from "../platform/index.vibe"
+import { type ResidentOwner, forgetOwner, launchOwnerOf, ownerAt, residentOwnerKey } from "../platform/index.vibe"
 import { type Job, answer, applying, reacting, started, together } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { WorkflowsApi, type Prompt, type ScheduledTask, readPrompts, readSchedules, workflowsApi } from "./api.vibe"
@@ -216,6 +216,7 @@ export effect function refresh(request?: { readonly source: RefreshSource; reado
     : undefined
   if (visit !== undefined && request?.source === "Filters" && dismissed === undefined) return undefined
   const current = dismissed?.state ?? before
+  try forgetOwner()
   const key = ownerAt() catch () => ""
   const store = try Rows
   const proof = key === "" ? undefined : (launchOwnerOf(key) catch () => undefined)

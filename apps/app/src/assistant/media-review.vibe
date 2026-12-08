@@ -865,8 +865,8 @@ export service MediaReview {
   decideWorkflow(offer: WorkflowDeviceOffer, approve: boolean, current: Effect.Effect<boolean>, authorized: Effect.Effect<boolean>): boolean!!
   filesOrigin(spoken?: boolean): (FilesOrigin | undefined)!!
   filesContext(): (FilesReadContext | undefined)!!
-  /** The text review a spoken turn's reply proposed; with `again`, only that same pending proposal, unchanged, that a later spoken turn's reply named again. */
-  spokenSms(session: Session, message: string, actions: DeviceActionReply["actionResults"], source: SpokenSmsReview, again?: Pick<MediaCard, "id" | "digest" | "message">): (MediaCard | undefined)!!
+  /** The text reviews a spoken turn's reply proposed; with `again`, only that same pending proposal, unchanged, that a later spoken turn's reply named again. */
+  spokenSms(session: Session, message: string, actions: DeviceActionReply["actionResults"], source: SpokenSmsReview, again?: Pick<MediaCard, "id" | "digest" | "message">): (readonly MediaCard[])!!
   /** Checks for a matching pending proposal while Talk is compact, without staging a review. */
   hasSpokenReview(session: Session, message: string, reply: DeviceActionReply): boolean!!
   spokenFiles(session: Session, message: string, request: DirectFiles, actions: DeviceActionReply["actionResults"]): boolean!!
@@ -1835,46 +1835,63 @@ function makeSpokenReview(deps: {
     // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
     effect spokenSms(opened, message, results, source, again) {
       const actions = repliedDeviceActions(results)
-      if (actions.size !== 1 || !opened.capabilities.has("sms.send.v1") || !(try source.current)
-        || !(try enrollmentIsCurrent(opened)) || !isLatest(opened)) return undefined
+      if (actions.size === 0 || !opened.capabilities.has("sms.send.v1") || !(try source.current)
+        || !(try enrollmentIsCurrent(opened)) || !isLatest(opened)) return []
+      const order = [...actions.keys()]
       const candidates = (try proposals(opened))?.filter((proposal) => proposal.state === "pending" && proposal.payload.workflow === undefined
         && actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
         && (again === undefined || (proposal.id === again.id && proposal.digest === again.digest))
         && (proposal.payload.requestMessageId === undefined || proposal.payload.requestMessageId === (again?.message ?? message)))
-      const proposal = candidates?.length === 1 ? candidates[0] : undefined
-      if (proposal === undefined) return undefined
-      const op = operation(proposal.payload.operation)
-      const expiresAt = Date.parse(proposal.expiresAt)
-      if (op?.type !== "sms_send" || op.recipients.length !== 1 || !Number.isFinite(expiresAt)) return undefined
+        .toSorted((one, other) => order.indexOf(one.id) - order.indexOf(other.id))
+      if (candidates === undefined || candidates.length === 0) return []
+      if (again !== undefined && candidates.length !== 1) return []
+      const smsCandidates: { readonly proposal: Proposal; readonly op: Extract<DeviceOperation, { type: "sms_send" }>; readonly expiresAt: number }[] = []
+      for (const proposal of candidates) {
+        const op = operation(proposal.payload.operation)
+        const expiresAt = Date.parse(proposal.expiresAt)
+        if (op?.type === "sms_send" && op.recipients.length === 1 && Number.isFinite(expiresAt)) {
+          smsCandidates.push({ proposal, op, expiresAt })
+        }
+      }
+      if (smsCandidates.length === 0) return []
       let slot: number
       let line: ComposeLine | undefined
+      let expectedSubscriptionId: number
       if (source.selection !== undefined) {
-        if (op.subscriptionId !== source.selection.subscription.id) return undefined
         const status = timeout(effect {
           const clients = try telephony.clients()
           return try tryPromise(() => clients.messages.status())
         }, "350 millis") catch () => undefined
         if (status?.sendMode !== "direct" || status.permissions.sms !== "granted" || status.permissions.phoneState !== "granted"
           || status.permissions.sendSms !== "granted" || !activeSmsSelection(source.selection, status.subscriptions)
-          || !(try sameSms(source.selection))) return undefined
+          || !(try sameSms(source.selection))) return []
         slot = source.selection.subscription.slot
+        expectedSubscriptionId = source.selection.subscription.id
       } else {
         line = source.line ?? (try Effect.provideService(composeLine(false, undefined), Telephony, telephony))
-        if (line === undefined || op.subscriptionId !== line.subscription.id) return undefined
+        if (line === undefined) return []
         slot = line.subscription.slot
+        expectedSubscriptionId = line.subscription.id
       }
-      if (!(try enrollmentIsCurrent(opened)) || !isLatest(opened) || !(try source.current)
-        || (try Clock.currentTimeMillis) >= expiresAt) return undefined
-      const review = words(op)
-      const named = try recipientName(op.recipients[0] ?? "")
-      return {
-        id: proposal.id, digest: proposal.digest, operation: op, expiresAt, message: again?.message ?? message, conversation: source.conversation,
-        revision: source.revision, enrollmentId: opened.identity.enrollmentId, ...review, ...(named === undefined ? {} : { recipientName: named }),
-        detail: (source.selection?.multiple ?? line?.multiple ?? false) ? `SIM ${slot + 1}\n${review.detail}` : review.detail,
-        ...(source.selection === undefined ? {} : { sms: source.selection }),
-        ...(line === undefined ? {} : { composeLine: line }),
-        spokenSms: line === undefined ? source : { ...source, line },
+      const matching = smsCandidates.filter(({ op }) => op.subscriptionId === expectedSubscriptionId)
+      if (matching.length === 0) return []
+      const now = try Clock.currentTimeMillis
+      if (!(try enrollmentIsCurrent(opened)) || !isLatest(opened) || !(try source.current)) return []
+      const cards: MediaCard[] = []
+      for (const { proposal, op, expiresAt } of matching) {
+        if (now >= expiresAt) continue
+        const review = words(op)
+        const named = try recipientName(op.recipients[0] ?? "")
+        cards.push({
+          id: proposal.id, digest: proposal.digest, operation: op, expiresAt, message: again?.message ?? message, conversation: source.conversation,
+          revision: source.revision, enrollmentId: opened.identity.enrollmentId, ...review, ...(named === undefined ? {} : { recipientName: named }),
+          detail: (source.selection?.multiple ?? line?.multiple ?? false) ? `SIM ${slot + 1}\n${review.detail}` : review.detail,
+          ...(source.selection === undefined ? {} : { sms: source.selection }),
+          ...(line === undefined ? {} : { composeLine: line }),
+          spokenSms: line === undefined ? source : { ...source, line },
+        })
       }
+      return cards
     },
   }
 }

@@ -15,7 +15,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Layers, pageInert } from "../../gen/app__shell__layers.effect.vibe"
 import { Machine as Toasts, duration } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, offer, say, withdraw } from "../notices/index.vibe"
-import { Agent, Device, NoteStore, withDomainRefreshes, isIOS, noteStore, ownerAt } from "../platform/index.vibe"
+import { Agent, Device, NoteStore, withDomainRefreshes, forgetOwner, isIOS, noteStore, ownerAt } from "../platform/index.vibe"
 import { type Job, answer, reacting, run, started, stream, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { actions } from "./actions.vibe"
@@ -261,6 +261,7 @@ export effect function enter() {
   const trash = try Trash.Machine
   const link = try Link.Machine
   const voice = try Voice.Machine
+  try forgetOwner()
   const identity = ownerAt() catch () => ""
   const owner = identity === "" ? 0 : numberOf("owner", identity)
   if ((try list.get()).owner !== owner) {
