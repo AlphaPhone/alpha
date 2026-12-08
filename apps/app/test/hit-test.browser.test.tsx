@@ -6634,7 +6634,7 @@ describe("Browser hit-test", () => {
     await expect.element(on).not.toBeInTheDocument();
     expect(world.camera.preview?.direction).toBe("front");
     expect(bridge?.perform(flip)).toBe("refused");
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to back camera"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to back camera", "Open last photo"]);
     await actThin("Switch to back camera");
     await expect.element(front).toBeEnabled();
     await expect.element(on).toBeEnabled();
