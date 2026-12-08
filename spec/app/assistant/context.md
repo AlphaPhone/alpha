@@ -741,6 +741,17 @@ installation and removal controls stay with the owner. Ask Alpha can use
 Back from either uncovered page.
 Private setting values, package audit details and installation errors stay
 in native Settings.
+The native translucent Phone Use HUD offers the other visible Phone Use
+or Digest tab when its tabs are drawn and no owner takeover or protected
+surface is in front. The phone confirms only when the same HUD draws the
+tab selected through the owner's handler. The offer carries neither
+digest entries nor session and target-app content. Stop, Resume, Take
+Over and Close HUD stay with the owner. When Android also reports an
+activity behind the HUD, this offer requires the exact signed, focused
+HUD activity and the exact other activity identifier from the same Assist
+request, with both still visible. No content or controls come from that
+other activity. An activity leaving the pair withdraws the offer. All
+other split app offers continue to require a single visible activity.
 In native Messages, Attach opens the options on the current ordinary
 conversation. The options offer Close attachments. Alpha waits for the
 sheet to appear or for the same composer to return, with the unsent

@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
@@ -13,7 +14,10 @@ import static org.robolectric.util.ReflectionHelpers.setField;
 
 import android.app.Activity;
 import android.app.Application;
+import android.app.DirectAction;
+import android.content.ComponentName;
 import android.content.Context;
+import android.os.Bundle;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -39,6 +43,32 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
+    @Test public void readsOnlyTheCurrentTabAndAlternateButtonFromTheExactHudActivity() {
+        var hud = new ComponentName("ai.alphacompute.os.overlay", "ai.alphacompute.os.overlay.AlphaPhoneUseHudActivity");
+        var sibling = new ComponentName(hud.getPackageName(), "ai.alphacompute.os.overlay.AlphaAssistSheetActivity");
+        var toDigest = hudAction("phone-use-hud-phone", "Digest");
+        var toPhone = hudAction("phone-use-hud-digest", "Phone Use");
+
+        assertEquals("Phone Use", AlphaNativeScreen.Offer.parse(hud, List.of(toDigest), 1).text());
+        assertEquals("Digest", AlphaNativeScreen.Offer.parse(hud, List.of(toPhone), 2).text());
+        assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(toDigest), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(hud, List.of(hudAction("phone-use-hud-phone", "Phone Use")), 2));
+        for (String ownerAction : List.of("Stop", "Resume", "Take Over", "Close HUD")) {
+            assertNull(AlphaNativeScreen.Offer.parse(hud, List.of(hudAction("phone-use-hud-phone", ownerAction)), 1));
+        }
+    }
+
+    private static DirectAction hudAction(String layer, String label) {
+        Bundle extras = new Bundle();
+        extras.putString("protocol", "ai.alphacompute.screen.v1");
+        extras.putString("view", "phone-use-hud");
+        extras.putString("layer", layer);
+        extras.putLong("revision", 1);
+        extras.putString("role", "button");
+        extras.putString("label", label);
+        return new DirectAction.Builder("tab").setExtras(extras).build();
+    }
+
     @Test public void keepsAnExplicitAssistantDraftLocalWhenTheAppIsUnavailable() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();

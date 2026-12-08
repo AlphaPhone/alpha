@@ -72,7 +72,6 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
 
         receiptStore = OverlayReceiptStore.create(this)
         agentClient = AlphaOverlayAgentClient(this)
@@ -186,6 +185,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
         topResumed = isTopResumedActivity
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(isTopResumedActivity)
         if (!topResumed) ownerComposer.retire()
     }
 
