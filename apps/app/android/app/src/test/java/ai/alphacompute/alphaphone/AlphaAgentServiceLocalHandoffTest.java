@@ -12,6 +12,7 @@ import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentService;
+import ai.eliza.voice.VoiceAssets;
 import android.app.Application;
 import android.app.Service;
 import android.content.Context;
@@ -23,6 +24,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.UserManager;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -46,6 +48,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 import org.robolectric.util.ReflectionHelpers;
 
 /**
@@ -391,10 +395,13 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void keepGoogleConsentPersistsAndPreservesActiveLocalRunner() {
+        UnavailableVoiceBundle.requested.set(false);
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(UnavailableVoiceBundle.requested.get());
         assertTrue(runner.isActive());
 
         assertTrue(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(true, false)));
@@ -407,6 +414,17 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertFalse(prefs.getBoolean("google-gmail-changes", true));
         assertTrue(prefs.getBoolean("google-calendar-edits", false));
         assertTrue(runner.isActive());
+    }
+
+    @Implements(value = VoiceAssets.class, isInAndroidSdk = false)
+    public static final class UnavailableVoiceBundle {
+        private static final AtomicBoolean requested = new AtomicBoolean();
+
+        @Implementation
+        protected static VoiceAssets.Bundle install(Context context) throws FileNotFoundException {
+            requested.set(true);
+            throw new FileNotFoundException(VoiceAssets.ASSET_ROOT);
+        }
     }
 
     @Test
