@@ -204,7 +204,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             List.of(nativeAction("launcher", "launcher-apps", "button", "Uninstall")), 4));
         assertNull(AlphaNativeScreen.Offer.parse(launcher,
             List.of(nativeAction("launcher", "launcher-home-menu", "field", "Search apps")), 5));
-        var widgetPicker = new ComponentName("com.android.launcher3", "com.android.launcher3.widget.picker.WidgetPickerActivity");
+        var widgetPicker = new ComponentName("com.android.launcher3", "com.android.launcher3.QuickstepWidgetPickerActivity");
         assertNull(AlphaNativeScreen.Offer.parse(widgetPicker, List.of(appsList), 6));
     }
 
@@ -215,7 +215,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         String activityName = "com.android.launcher3.uioverrides.QuickstepLauncher";
         String apk = "/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
         var launcher = new ComponentName(packageName, activityName);
-        var picker = new ComponentName(packageName, "com.android.launcher3.widget.picker.WidgetPickerActivity");
+        var picker = new ComponentName(packageName, "com.android.launcher3.QuickstepWidgetPickerActivity");
         var home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
         var packages = Shadows.shadowOf(app.getPackageManager());
         var screen = new AlphaNativeScreen(null, app, null);
