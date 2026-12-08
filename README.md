@@ -172,7 +172,11 @@ With signed Core and Photos from `df46b01ee1` on Android 35, the owner
 opened a synthetic library clip in **Edit video**. Two **Press Crop
 video** requests displayed the crop at 130% and returned to 100% on the
 same player. The original file kept the same digest. The lab removed
-the fixture and restored the original media permissions.
+the fixture and restored the original media permissions. With signed
+Core and Photos from `84a9ec367a`, **Press Rotate video** rotated
+the same player by 90 degrees. **Fill Start seconds with 5** and
+**Fill End seconds with 20** confirmed after the paused player sought to
+the requested endpoint. The original clip kept the same digest.
 
 On the same Android 35 lab, signed standalone Assistant from `9088330536`
 paired with signed Core from `6559db8f02`. Ask Alpha opened and closed
@@ -746,7 +750,12 @@ With signed Core and Clock from `5ec415d2b3`, **Press Pause** and
 paused, then advanced from the paused time after resuming. **Press Edit
 alarm** opened the sole idle saved alarm. **Press Cancel** returned to
 the same disabled alarm in the same activity, with its saved settings
-intact. The synthetic timer and alarm were removed afterward.
+intact. The synthetic timer and alarm were removed afterward. With
+signed Core and Clock from `84a9ec367a`, Ask Alpha paused and resumed
+the second countdown by row while the first kept its prior state.
+**Press Edit alarm in row 2** opened the second saved alarm. **Cancel**
+left both alarms disabled with their saved values intact. The lab
+removed both synthetic timers and alarms afterward.
 
 With signed Core from `a606ac81de` and Browser from `fc99d6c0d2`, Ask Alpha
 opened Edit address on an existing blank tab, filled the Address field, and
