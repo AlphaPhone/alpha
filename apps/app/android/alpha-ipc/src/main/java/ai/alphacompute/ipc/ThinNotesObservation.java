@@ -66,6 +66,9 @@ public final class ThinNotesObservation {
     private static final String FILES_ANCESTOR_POSITION = "Go to folder in path position";
     private static final Pattern FILES_LIBRARY_POSITION_LABEL = Pattern.compile(
         "(?:" + FILES_FOLDER_POSITION + "|" + FILES_PDF_POSITION + "|" + FILES_ANCESTOR_POSITION + ") [1-9][0-9]{0,8}");
+    private static final String WORKFLOWS_RUN_HISTORY = "workflows-run-history";
+    private static final String WORKFLOWS_RUN_POSITION = "Open finished run in position";
+    private static final Pattern WORKFLOWS_RUN_POSITION_LABEL = Pattern.compile(WORKFLOWS_RUN_POSITION + " [1-9][0-9]{0,8}");
     private static final Pattern CLIP_TRIM_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
     private static final String MUTE_AUDIO = "Mute audio";
     private static final String UNMUTE_AUDIO = "Unmute audio";
@@ -449,6 +452,13 @@ public final class ThinNotesObservation {
             && "workflows-run-details".equals(layer) && "button".equals(role) && "Retry".equals(label);
     }
 
+    public static boolean readsWorkflowRunPosition(Profile profile, String layer, String role, String label) {
+        return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier())
+            && "workflows".equals(profile.app().id()) && "ai.alphacompute.workflows".equals(profile.app().applicationId())
+            && WORKFLOWS_RUN_HISTORY.equals(layer) && "button".equals(role)
+            && label != null && WORKFLOWS_RUN_POSITION_LABEL.matcher(label).matches();
+    }
+
     public static boolean clearsPhotoFilter(Profile profile, String layer, String role, String label) {
         return profile != null && APP_ACTION.equals(profile.carrier()) && "photos".equals(profile.app().id())
             && ("photos-sections".equals(layer) || "photos-library-grid".equals(layer))
@@ -688,7 +698,7 @@ public final class ThinNotesObservation {
             boolean workflowsReview = "workflows-save-review".equals(layer);
             boolean workflowsGenerated = "workflows-generated-draft".equals(layer);
             boolean workflowsDrafting = "workflows-drafting".equals(layer);
-            boolean runHistory = "workflows-run-history".equals(layer);
+            boolean runHistory = WORKFLOWS_RUN_HISTORY.equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
             boolean digestList = "workflows-digests".equals(layer);
             boolean digestDraft = "workflows-digest-draft".equals(layer);
@@ -752,7 +762,7 @@ public final class ThinNotesObservation {
             if ("contacts-access".equals(layer) || ("contacts-list".equals(layer) && controls.length() == 0)) {
                 return controls.length() == 0 ? new Offer(revision.longValue(), layer, List.of(), contactsTitle) : null;
             }
-            if (runHistory && (!workflows || controls.length() > 1)) return null;
+            if (runHistory && !workflows) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
             if ((digestList || digestDraft) && (!workflows || controls.length() > (digestList ? 2 : 3))) return null;
             if (controls.length() == 0 && !fileActions && scannerTitle == null && !photoAlbum && !photoScanReturn && !inboxList && !messageConversation && !directions && !runHistory && !runDetails
@@ -844,7 +854,7 @@ public final class ThinNotesObservation {
                 case "telegram-new-chat" -> "New chat";
                 case "telegram-profile" -> "Profile";
                 case "telegram-file" -> "File";
-                case "workflows-run-history" -> "Run history";
+                case WORKFLOWS_RUN_HISTORY -> "Run history";
                 case "workflows-add", "workflows-add-more" -> workflows ? "Add to Workflows" : null;
                 case WORKFLOWS_CLOCK -> "Clock alarms";
                 case "workflows-filters" -> "Filter workflows";
@@ -895,7 +905,10 @@ public final class ThinNotesObservation {
                     || ("Clear".equals(label) && !"button".equals(role)))) return null;
                 if (!voicemailPlayback && "phone".equals(profile.app().id()) && ("Play".equals(label) || "Pause".equals(label))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
-                if (runHistory && !("button".equals(role) && "More history".equals(label))) return null;
+                boolean runPosition = readsWorkflowRunPosition(profile, layer, role, label);
+                if (runHistory && !runPosition && !("button".equals(role) && "More history".equals(label))) return null;
+                if (label.regionMatches(true, 0, WORKFLOWS_RUN_POSITION, 0, WORKFLOWS_RUN_POSITION.length())
+                    && (!runPosition || control.length() != 3)) return null;
                 if (runDetails && !("button".equals(role) && "Done".equals(label))
                     && !retriesWorkflowRun(profile, layer, role, label)) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));

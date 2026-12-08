@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.Test;
 
 /** Unit tests for least-privilege package authorization in {@link AlphaSuitePolicy}. */
@@ -2569,6 +2570,44 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, extended.replace("\"label\":", "\"disabled\":true,\"label\":")));
         assertNull(ThinNotesObservation.offer(workflows, extended.replace(historyButton, historyButton + "," + done)));
         assertNull(ThinNotesObservation.offer(wrongCarrier, extended));
+
+        String opening = "{\"role\":\"button\",\"label\":\"Open finished run in position %s\",\"id\":\"%s\"}";
+        String firstId = "10493082-3527-41bb-b2c8-441ee7b6ab92";
+        String lastId = "95b2707a-a6c1-439a-bc3d-4d62dc0efa92";
+        String first = opening.formatted(1, firstId);
+        String last = opening.formatted(999999999, lastId);
+        String openOnly = history.replace("[]", "[" + first + "]");
+        var withRuns = ThinNotesObservation.offer(workflows, history.replace("[]", "[" + first + "," + last + "," + historyButton + "]"));
+        assertNotNull(withRuns);
+        assertEquals("Run history", withRuns.publicTitle());
+        assertEquals(List.of("Open finished run in position 1", "Open finished run in position 999999999", "More history"),
+            withRuns.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        for (var run : withRuns.controls().subList(0, 2)) {
+            assertTrue(ThinNotesObservation.readsWorkflowRunPosition(workflows, withRuns.layer(), run.role(), run.label()));
+            assertFalse(ThinNotesObservation.needsActionFocus(workflows, withRuns.layer(), run.role(), run.label()));
+            assertNull(ThinNotesObservation.ownerReviewConsequence(workflows, withRuns.layer(), run.role(), run.label()));
+        }
+        assertNull(ThinNotesObservation.offer(wrongCarrier, openOnly));
+        assertNull(ThinNotesObservation.offer(workflows, openOnly.replace("workflows-run-history", "workflows-list")));
+        assertNull(ThinNotesObservation.offer(workflows, openOnly.replace("workflows-run-history", "workflows-run-details")));
+        assertNull(ThinNotesObservation.offer(photos, openOnly.replace("\"view\":\"workflows\"", "\"view\":\"photos\"")
+            .replace("workflows-run-history", "photos-list")));
+        assertNull(ThinNotesObservation.offer(workflows, openOnly.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(workflows, openOnly.replace("Open finished run", "open finished run")));
+        for (String bogus : List.of("0", "01", "-1", "1 ", "1000000000")) {
+            assertNull(ThinNotesObservation.offer(workflows, openOnly.replace(first, opening.formatted(bogus, firstId))));
+        }
+        for (String extra : List.of("\"value\":\"private\"", "\"disabled\":false", "\"consequence\":\"outward\"", "\"runId\":\"private\"")) {
+            assertNull(ThinNotesObservation.offer(workflows, openOnly.replace("\"id\":", extra + ",\"id\":")));
+        }
+        assertNull(ThinNotesObservation.offer(workflows, openOnly.replace(first, first + "," + opening.formatted(1, lastId))));
+        assertNull(ThinNotesObservation.offer(workflows, openOnly.replace(first, first + "," + opening.formatted(2, firstId))));
+        var fullHistory = new ArrayList<String>();
+        for (int position = 1; position <= 60; position++) {
+            fullHistory.add(opening.formatted(position, new UUID(0, position)));
+        }
+        assertEquals(60, ThinNotesObservation.offer(workflows, history.replace("[]", "[" + String.join(",", fullHistory) + "]")).controls().size());
+        assertNull(ThinNotesObservation.offer(workflows, history.replace("[]", "[" + String.join(",", fullHistory) + "," + historyButton + "]")));
 
         String details = history.replace("workflows-run-history", "workflows-run-details").replace("[]", "[" + done + "]");
         var finished = ThinNotesObservation.offer(workflows, details);
