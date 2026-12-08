@@ -176,7 +176,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
       boardConfiguration: board, vendorManifest: vendor,
       patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
-        { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }] } });
+        { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" }] } });
   });
 
   it('pins alpha-shared-storage cleanly for Pixel images without overlapping secure camera or other reviewed patches (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
@@ -413,7 +413,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     expect(built.ok ? [] : built.problems).toContain("the built product has not the staged launcher at /product/priv-app/AlphaPhone");
   });
 
-  it.skipIf(sdkTools === undefined)('reads a built product\'s role and access defaults after every overlay, so a product that builds Alpha\'s overlays into its own runtime overlay passes and a device overlay that takes one back is refused (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption")', async () => {
+  it.skipIf(sdkTools === undefined)('reads a built product\'s role and access defaults after every overlay, so a product that builds Alpha\'s overlays into its own runtime overlay passes and a device overlay that takes one back is refused (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption"; spec/app/image/index.md, "Once setup is done, a built image\'s Home falls to its Home app alone: Alpha\'s core, or Launcher3 beside a headless core")', async () => {
     const tools = sdkTools;
     if (tools === undefined) return;
     const directory = scratch();
@@ -434,10 +434,19 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     resourceApk("system/priv-app/SettingsProvider/SettingsProvider.apk", `<manifest package="example.settings" />\n`, { "integer/def_location_mode": "0" });
     resourceApk("product/overlay/framework-res__stallion__auto_generated_rro_product.apk", overlay("framework", "android", 1), alpha);
     resourceApk("product/overlay/SettingsProvider__stallion__auto_generated_rro_product.apk", overlay("settings", "com.android.providers.settings", 1), { "integer/def_location_mode": "3" });
-    mkdirSync(join(out, "product/priv-app/AlphaPhone"), { recursive: true });
-    copyFileSync(held.apk, join(out, "product/priv-app/AlphaPhone/AlphaPhone.apk"));
+    const home = (to: string, pkg: string, priority?: number, setup = false) => resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">\n    <application>\n        <activity android:name=".Home" android:exported="true">\n            <intent-filter${priority === undefined ? "" : ` android:priority="${priority}"`}>\n                <action android:name="android.intent.action.MAIN" />\n                <category android:name="android.intent.category.HOME" />\n                <category android:name="android.intent.category.DEFAULT" />\n${setup ? `                <category android:name="android.intent.category.SETUP_WIZARD" />\n` : ""}            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n`, {});
+    const quickstep = "system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
+    home("product/priv-app/AlphaPhone/AlphaPhone.apk", ALPHA);
+    copyFileSync(join(out, "product/priv-app/AlphaPhone/AlphaPhone.apk"), held.apk);
+    home("system_ext/priv-app/Provision/Provision.apk", "com.android.provision", 1, true);
+    home("system_ext/priv-app/Settings/Settings.apk", "com.android.settings", -1000);
+    home(quickstep, "com.android.launcher3", -1);
     const built = () => check(held, "--out", out, "--aapt2", tools.aapt2);
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    // spec/app/image/index.md, "Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core": stock Quickstep at Alpha's priority, as on Pixel release v1435, leaves Home to the chooser
+    home(quickstep, "com.android.launcher3");
+    expect(await built()).toMatchObject({ ok: false, problems: [`after setup the built product's Home would not fall to CoreHome alone: ${ALPHA}/${ALPHA}.Home priority 0, com.android.launcher3/com.android.launcher3.Home priority 0, com.android.provision/com.android.provision.Home priority 1 (setup), com.android.settings/com.android.settings.Home priority -1000`] });
+    home(quickstep, "com.android.launcher3", -1);
     resourceApk("product/overlay/PixelConfigOverlayCommon.apk", overlay("pixel", "android", 8), { config_defaultDialer: "com.google.android.dialer" });
     expect(await built()).toMatchObject({ ok: false, problems: [`the built product's string/config_defaultDialer is "com.google.android.dialer" from /product/overlay/PixelConfigOverlayCommon.apk, not Alpha`] });
   });

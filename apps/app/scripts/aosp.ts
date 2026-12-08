@@ -9,15 +9,15 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
-  aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, loadCandidate, loadUpdate, manifestFacts, otaMain, parseArgs,
+  aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, loadCandidate, loadUpdate, manifestFacts, otaMain, parseAaptAttributeValue, parseArgs, parseXmlTree,
   prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
 } from "@elizaos/os";
 import { Data, Effect, Schema } from "effect";
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
 import {
-  alphaChannel, alphaPrivileged, channelIsAlphas, coreAccess, coreAdmitted, firstBootGrants, grantsAdmitted, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
-  readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type OtaCommand, type Patch, type Stage, type Target,
+  alphaChannel, alphaPrivileged, channelIsAlphas, coreAccess, coreAdmitted, expectedHome, firstBootGrants, grantsAdmitted, homeFallsTo, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
+  readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type HomeCandidate, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
@@ -741,7 +741,35 @@ const builtLauncherProblems = (options: { readonly out: string; readonly apk: st
       }
     }
   };
-  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`])];
+  const homes = yield* builtHomeActivities(out, aapt2, launcher.packageName);
+  const home = homeFallsTo(homes.map(({ candidate }) => candidate), expectedHome(core)) ? []
+    : [`after setup the built product's Home would not fall to ${expectedHome(core)} alone: ${homes.map(({ component, candidate }) => `${component} priority ${candidate.priority}${candidate.setup ? " (setup)" : ""}`).join(", ") || "no Home activity"}`];
+  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...home];
+});
+
+const APP_PARTITIONS = ["system", "system_ext", "product", "vendor", "odm"];
+const STOCK_LAUNCHER3 = "com.android.launcher3";
+
+/** Every MAIN/HOME/DEFAULT activity the built product installs, read from each app's compiled manifest, as Android's Home role weighs it (spec/app/image/index.md, "Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core"). */
+const builtHomeActivities = (out: string, aapt2: string, packageName: string) => attempt(() => {
+  const apks = APP_PARTITIONS.flatMap((partition) => ["app", "priv-app"].map((kind) => join(out, partition, kind))).filter((directory) => existsSync(directory))
+    .flatMap((directory) => readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory()).flatMap((module) =>
+      readdirSync(join(directory, module.name)).filter((file) => file.endsWith(".apk")).map((file) => join(directory, module.name, file)))).sort();
+  return apks.flatMap((apk) => {
+    const tree = parseXmlTree(execFileSync(aapt2, ["dump", "xmltree", "--file", "AndroidManifest.xml", apk], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }), { decodeAttribute: parseAaptAttributeValue });
+    const manifest = tree.children.find((node) => node.name === "manifest");
+    const pkg = manifest?.attrs.package ?? "";
+    const owner = pkg === packageName ? "CoreHome" : pkg === STOCK_LAUNCHER3 ? "StockLauncher3" : "OtherHome";
+    const activities = manifest?.children.find((node) => node.name === "application")?.children
+      .filter((node) => (node.name === "activity" || node.name === "activity-alias") && node.attrs.enabled !== "false") ?? [];
+    return activities.flatMap((activity) => activity.children.filter((filter) => {
+      const named = (tag: string, name: string) => filter.children.some((child) => child.name === tag && child.attrs.name === name);
+      return filter.name === "intent-filter" && named("action", "android.intent.action.MAIN") && named("category", "android.intent.category.HOME") && named("category", "android.intent.category.DEFAULT");
+    }).map((filter) => ({
+      component: `${pkg}/${(activity.attrs.name ?? "").startsWith(".") ? pkg : ""}${activity.attrs.name ?? ""}`,
+      candidate: { owner, priority: Number(filter.attrs.priority ?? "0") | 0, setup: filter.children.some((child) => child.name === "category" && child.attrs.name === "android.intent.category.SETUP_WIZARD") } satisfies HomeCandidate,
+    })));
+  });
 });
 
 /** Refuses a stage whose launcher would not be a privileged product app holding everything it asks for. */

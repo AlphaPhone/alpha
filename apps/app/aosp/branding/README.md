@@ -38,6 +38,14 @@ provisioning and default Home selection; its wallpaper action uses the normal pl
 Existing user theme preferences are preserved during first-run completion. Applying Alpha
 wallpaper/colors is an explicit user action.
 
+Release Pixel images do not stage that provisioner yet: stock Provision runs setup, and Android's
+Home role then falls to the one highest-priority Home activity left. `launcher-home-priority/`
+lowers stock Quickstep's Home filter to -1, below Alpha's 0, so that activity is Alpha's and no
+chooser appears; Quickstep stays installed for recents and as a Home the owner can pick. It is
+one of `pixel-image-patches.json`, applied fail-closed by the Pixel builder bake and verified by
+every Pixel stage, and `pnpm aosp launcher-check --out` refuses a built product whose Home would
+fall to another app.
+
 Component compile, packaged image verification and physical screen checks are separate gates.
 Current source/assets are preparation, not evidence that every branded screen is installed
 or accepted. Verify light/dark contrast, 200% text, RTL, lock/AOD, shade/Quick Settings,
