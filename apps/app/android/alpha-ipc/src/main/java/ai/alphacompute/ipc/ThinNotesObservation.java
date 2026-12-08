@@ -36,6 +36,8 @@ public final class ThinNotesObservation {
     private static final String PHOTO_SCAN_TEXT = "photos-scan-text";
     private static final String PHOTO_SCAN_RETURN = "photos-scan-return";
     private static final String PHOTO_SEARCHABLE_PDF = "photos-scan-searchable-review";
+    private static final Set<String> PHOTO_BUILT_IN_ALBUMS = Set.of("Open Favorites album", "Open Videos album",
+        "Open Camera album", "Open Screenshots album");
     private static final String WORKFLOWS_CLOCK = "workflows-clock-alarms";
     private static final Set<String> WORKFLOWS_CLOCK_KINDS = Set.of("Set alarm", "Show alarms", "Snooze", "Dismiss");
     private static final Set<String> WORKFLOWS_REPEAT_DAYS = Set.of("Repeat on Mon", "Repeat on Tue",
@@ -465,6 +467,12 @@ public final class ThinNotesObservation {
             && "button".equals(role) && "Clear filter".equals(label);
     }
 
+    public static boolean opensBuiltInPhotoAlbum(Profile profile, String layer, String role, String label) {
+        return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier()) && "photos".equals(profile.app().id())
+            && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId()) && "photos-sections".equals(layer)
+            && "button".equals(role) && label != null && PHOTO_BUILT_IN_ALBUMS.contains(label);
+    }
+
     public static boolean readsSlackSearch(Profile profile, String layer, String role, String label) {
         return profile != null && APP_ACTION.equals(profile.carrier()) && "slack".equals(profile.app().id())
             && "slack-sections".equals(layer) && ("field".equals(role) && "Search Slack".equals(label)
@@ -724,7 +732,7 @@ public final class ThinNotesObservation {
                 && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (voicemailPlayback && (!phoneVoicemailPlayback(profile, layer) || controls.length() != 1)) return null;
             if (photoAlbum && (!photos || controls.length() > 2)) return null;
-            if (photoSections && (!photos || controls.length() > 4)) return null;
+            if (photoSections && (!photos || controls.length() > 7)) return null;
             if (photoLibrary && (!photos || controls.length() > 2)) return null;
             if ((photoAlbumTools || photoSelectionTools || photoSelection || photoAlbumChooser) && (!photos || controls.length() != 1)) return null;
             if (photoSelectedItems && (!photos || controls.length() > 2)) return null;
@@ -914,6 +922,9 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                boolean openPhotoAlbum = opensBuiltInPhotoAlbum(profile, layer, role, label);
+                if (PHOTO_BUILT_IN_ALBUMS.stream().anyMatch(label::equalsIgnoreCase)
+                    && (!openPhotoAlbum || control.length() != 3 || id == null || disabled || consequence != null)) return null;
                 if (MUTE_VIDEO.equalsIgnoreCase(label) || UNMUTE_VIDEO.equalsIgnoreCase(label)) {
                     if (videoSoundSeen || !photos || !"photos-clip-viewer".equals(layer) || !"toggle".equals(role)
                         || !(MUTE_VIDEO.equals(label) || UNMUTE_VIDEO.equals(label)) || control.length() != 3 || id == null) return null;
@@ -1126,7 +1137,7 @@ public final class ThinNotesObservation {
                         && (fileDestinationTitle == null || id == null || disabled || consequence != null
                             || !"button".equals(role) || !("Cancel".equals(label) || readsFilesDestinationParent(profile, layer, role, label))))
                     || (photoAlbum && !photoTools && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
-                    || (photoSections && !(photoTools || photoTab || clearPhotoFilter))
+                    || (photoSections && !(photoTools || photoTab || clearPhotoFilter || openPhotoAlbum))
                     || (photoLibrary && !(photoTools || clearPhotoFilter))
                     || (photosApp && "Clear filter".equals(label) && !clearPhotoFilter)
                     || (photoSelectionTools && (id == null || !"button".equals(role) || !"Select".equals(label)))
@@ -1235,6 +1246,10 @@ public final class ThinNotesObservation {
                 String visibleValue = remindersSortFilter && id == null ? "selected" : wireValue;
                 allowed.add(new Control(id, role, label, consequence, disabled, visibleValue));
             }
+            if (photoSections) {
+                boolean opensAlbum = allowed.stream().anyMatch(control -> PHOTO_BUILT_IN_ALBUMS.contains(control.label()));
+                if (opensAlbum ? !activePhotoAlbums(allowed) : allowed.size() > 4) return null;
+            }
             if (fileDestinationTitle != null && !labels.contains("press Cancel")) return null;
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
@@ -1268,6 +1283,11 @@ public final class ThinNotesObservation {
         } catch (JSONException | IllegalArgumentException invalid) {
             return null;
         }
+    }
+
+    private static boolean activePhotoAlbums(List<Control> controls) {
+        return controls.stream().anyMatch(control -> "Albums".equals(control.label()) && control.id() == null && !control.disabled())
+            && controls.stream().noneMatch(control -> "Library".equals(control.label()) && control.id() == null);
     }
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {

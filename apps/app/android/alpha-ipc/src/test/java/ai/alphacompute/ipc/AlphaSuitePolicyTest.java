@@ -2438,6 +2438,68 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, selection.replace("\"label\":", "\"disabled\":true,\"label\":")));
     }
 
+    // spec/app/photos/index.md, "An album opens from the albums listed, and closes back to them"
+    @Test public void onlyActivePhotosAlbumsOffersTheFourBuiltInAlbumButtons() {
+        String photosPackage = AlphaCameraCaptureHandoff.PHOTOS_PACKAGE;
+        var photos = ThinNotesObservation.profileFor(photosPackage, AlphaSuitePolicy.THIN_ACTIVITY);
+        assertNotNull(photos);
+        var capture = ThinNotesObservation.profileFor(photosPackage, AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_ACTIVITY);
+        assertNotNull(capture);
+        var wrongCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
+        var files = ThinNotesObservation.profileFor("ai.alphacompute.files", AlphaSuitePolicy.THIN_ACTIVITY);
+        assertNotNull(files);
+
+        String page = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-sections","revision":8,"controls":[%s]}
+            """;
+        String button = "{\"role\":\"button\",\"label\":\"%s\",\"id\":\"%s\"}";
+        String selectedAlbumTab = "{\"role\":\"tab\",\"label\":\"Albums\"}";
+        String library = "{\"role\":\"tab\",\"label\":\"Library\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"}";
+        String tools = button.formatted("Photos tools", "644ec0a6-e56e-4ed4-aaf0-53b384d24285");
+        String favoriteId = "10493082-3527-41bb-b2c8-441ee7b6ab92";
+        String videosId = "95b2707a-a6c1-439a-bc3d-4d62dc0efa92";
+        String favorite = button.formatted("Open Favorites album", favoriteId);
+        String videos = button.formatted("Open Videos album", videosId);
+        String camera = button.formatted("Open Camera album", "bdeca617-7afb-4242-905f-ca38754fbceb");
+        String screenshots = button.formatted("Open Screenshots album", "dc477777-58ab-4100-964a-8c8678f5dacd");
+        String clear = button.formatted("Clear filter", "2b457ccb-d89b-4da6-8904-26f7c62fb862");
+        String albumButtons = String.join(",", favorite, videos, camera, screenshots);
+        String sections = page.formatted(String.join(",", tools, library, selectedAlbumTab, albumButtons));
+        var offer = ThinNotesObservation.offer(photos, sections);
+        assertNotNull(offer);
+        assertEquals(List.of("Photos tools", "Library", "Albums", "Open Favorites album", "Open Videos album",
+            "Open Camera album", "Open Screenshots album"), offer.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(offer.controls().get(2).id());
+        assertEquals(new ThinNotesObservation.Control(favoriteId, "button", "Open Favorites album", null, false), offer.controls().get(3));
+        for (var album : offer.controls().subList(3, 7)) {
+            assertTrue(ThinNotesObservation.opensBuiltInPhotoAlbum(photos, offer.layer(), album.role(), album.label()));
+            assertNull(ThinNotesObservation.ownerReviewConsequence(photos, offer.layer(), album.role(), album.label()));
+            assertFalse(ThinNotesObservation.needsActionFocus(photos, offer.layer(), album.role(), album.label()));
+        }
+
+        assertNull(ThinNotesObservation.offer(photos, sections.replace(albumButtons, albumButtons + "," + clear)));
+        assertNull(ThinNotesObservation.offer(photos, page.formatted(albumButtons)));
+        assertNull(ThinNotesObservation.offer(photos, sections.replace(library, selectedAlbumTab.replace("Albums", "Library"))));
+        assertNull(ThinNotesObservation.offer(photos, sections.replace(library, selectedAlbumTab.replace("Albums", "Library"))
+            .replace(selectedAlbumTab, library.replace("Library", "Albums"))));
+        assertNull(ThinNotesObservation.offer(photos, sections.replace(selectedAlbumTab, selectedAlbumTab.replace("}", ",\"disabled\":true}"))));
+        assertNull(ThinNotesObservation.offer(photos, sections.replace(favorite, favorite.replace(",\"id\":\"" + favoriteId + "\"", ""))));
+        assertNull(ThinNotesObservation.offer(photos, sections.replace(favorite, favorite.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(photos, sections.replace("Open Favorites album", "open Favorites album")));
+        assertNull(ThinNotesObservation.offer(photos, sections.replace("Open Favorites album", "Open Private album")));
+        assertNull(ThinNotesObservation.offer(photos, sections.replace(videosId, favoriteId)));
+        assertNull(ThinNotesObservation.offer(photos, sections.replace("Open Videos album", "Open Favorites album")));
+        for (String extra : List.of("\"value\":\"private\"", "\"disabled\":false", "\"disabled\":true", "\"consequence\":\"outward\"", "\"albumId\":\"private\"")) {
+            assertNull(ThinNotesObservation.offer(photos, sections.replace(favorite, favorite.replace("\"id\":", extra + ",\"id\":"))));
+        }
+        String albumOnly = page.formatted(favorite);
+        assertNull(ThinNotesObservation.offer(photos, albumOnly.replace("photos-sections", "photos-album-grid")));
+        assertNull(ThinNotesObservation.offer(photos, albumOnly.replace("photos-sections", "photos-library-grid")));
+        assertNull(ThinNotesObservation.offer(files, albumOnly.replace("\"photos\"", "\"files\"").replace("photos-sections", "files-library")));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, sections));
+        assertNull(ThinNotesObservation.offer(capture, sections));
+    }
+
     @Test public void photosCropCarriesOnlyItsPublicTitleAndLocalControls() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);

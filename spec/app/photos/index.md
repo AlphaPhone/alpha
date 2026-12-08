@@ -608,6 +608,12 @@ pure def narrow(s: Photos, narrowing: Filter, query: str, by: Actor): Done =
 
 ### An album opens from the albums listed, and closes back to them
 
+In standalone Photos, Ask Alpha can open a fully visible built-in
+Favorites, Videos, Camera or Screenshots album. Photos checks the still
+mounted card and its built-in identity, then confirms when that album's
+grid or empty result appears. The offer carries only the fixed control
+name and leaves library contents on the phone.
+
 ```quint
 pure def canOpenAlbum(s: Photos, album: int, by: Actor): bool =
   by == Owner and unlocked(s) and s.tab == Albums and s.album == 0 and s.albums.contains(album) and s.shelf.dialog == AL::NoDialog

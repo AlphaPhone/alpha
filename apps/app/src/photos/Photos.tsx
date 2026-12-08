@@ -4,12 +4,16 @@ import { Camera, ChevronLeft, ChevronRight, Ellipsis, Folder, Heart, Image, Imag
 import { use, useCallback, useMemo, useRef, useState, type ReactNode, type RefCallback, type RefObject } from "react";
 import { Alert, AppHeader, Button, Chip, ConfirmDialog, Dialog, DialogContent, DialogTitle, EmptyState, Input, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Spinner, cn, dockClearance } from "@repo/ui";
 import { Machine as PhotosMachine } from "../../gen/app__photos.effect.vibe";
+import { Machine as PhotoTrashMachine } from "../../gen/app__photos__trash.effect.vibe";
+import { Machine as PhotoAgentMachine } from "../../gen/app__photos__agent.effect.vibe";
+import { Machine as PhotoViewerMachine } from "../../gen/app__photos__viewer.effect.vibe";
+import { Machine as PhotoScanMachine } from "../../gen/app__files__scan.effect.vibe";
 import { useMachine as useLibrary } from "../../gen/app__photos.react.ts";
 import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { canChooseAlbum, canCloseDialog, canEndSelect, canNarrow, canNewAlbum, canRenameAlbum, canStartSelect, chooseAlbum, chooserTakes, chooserTypes, closeAlbum, memoryShown, narrow, sameImageScanRoute, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
+import { canChooseAlbum, canCloseDialog, canEndSelect, canNarrow, canNewAlbum, canOpenAlbum, canRenameAlbum, canStartSelect, chooseAlbum, chooserTakes, chooserTypes, closeAlbum, memoryShown, narrow, openAlbum, sameImageScanRoute, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
@@ -17,7 +21,7 @@ import type { Shell } from "../../gen/app__shell.ts";
 import { shallow, useStore, type Shown, type Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
-import { bindScreenFill, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenFill, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { Catalog, type CatalogView, type ListedAlbum } from "./catalog.vibe";
 import { cameraBehind, closeBorrowedCameraCapture } from "./area.vibe";
 import { MediaGrid, startOfDay } from "./Grid.tsx";
@@ -279,6 +283,14 @@ const albumNameRoutes = {
   new: { grid: "photos-sections", tools: "photos-albums-tools", draft: "photos-new-album", dialog: "NewAlbum", event: newAlbumEvent, label: "New album" },
   rename: { grid: "photos-album-grid", tools: "photos-album-tools", draft: "photos-rename-album", dialog: "RenameAlbum", event: renameAlbumEvent, label: "Rename album" },
 } as const;
+const albumGridLayer = albumNameRoutes.rename.grid;
+const builtInAlbumCards = new Map<ListedAlbum["target"], { readonly icon: typeof Folder; readonly label: string }>([
+  ["favorites", { icon: Heart, label: "Open Favorites album" }],
+  ["videos", { icon: Video, label: "Open Videos album" }],
+  ["camera", { icon: Camera, label: "Open Camera album" }],
+  ["screenshots", { icon: Images, label: "Open Screenshots album" }],
+]);
+type OpenListedAlbum = Extract<Event, { readonly type: "openAlbum" }>;
 type AlbumDraftOrigin = { readonly kind: "new"; readonly number: 0 }
   | { readonly kind: "rename"; readonly number: number; readonly owned: NonNullable<ListedAlbum["owned"]> };
 type AlbumStage = "grid" | "tools" | "draft";
@@ -377,7 +389,7 @@ function useGridActions({ library, trash, viewer, inTrash, selection, ids, secur
   return { talk, binTalk, open, startSelect, startWith, more, resize };
 }
 
-function PhotosAlbumsList({ state, content, owner, binOwner, openBin, talk, binTalk }: {
+function PhotosAlbumsList({ state, content, owner, binOwner, openBin, talk, binTalk, albumOpen }: {
   readonly state: NonNullable<ReturnType<typeof useLibrary>["state"]>;
   readonly content: CatalogView;
   readonly owner: (event: Event) => boolean;
@@ -385,16 +397,26 @@ function PhotosAlbumsList({ state, content, owner, binOwner, openBin, talk, binT
   readonly openBin: TrashEvent;
   readonly talk: (event: Event) => void;
   readonly binTalk: (event: TrashEvent) => void;
+  readonly albumOpen: ReturnType<typeof useBuiltInAlbumOpen> | undefined;
 }) {
   return (
-    <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-4", dockClearance)} data-alpha-app-scroll="photos">
+    <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-4", dockClearance)} data-alpha-app-scroll="photos"
+      data-screen-scrollport={albumOpen === undefined ? undefined : ""}>
       <div className="grid grid-cols-2 gap-x-3 gap-y-4 pt-2">
         {state.albums.map((number) => {
           const card = content.albums.get(number);
-          const event = { type: "openAlbum", album: number } satisfies Event;
+          const event = { type: "openAlbum", album: number } satisfies OpenListedAlbum;
           if (!card || !owner(event)) return null;
-          const Symbol = card.target === "favorites" ? Heart : card.target === "videos" ? Video : card.target === "camera" ? Camera : card.target === "screenshots" ? Images : Folder;
-          return <button key={number} type="button" aria-label={card.title} className="flex min-w-0 flex-col gap-0.75 text-left focus-visible:outline-focus focus-visible:outline-offset-focus" onClick={() => talk(event)}>
+          const builtIn = builtInAlbumCards.get(card.target);
+          const label = card.owned === undefined ? builtIn?.label : undefined;
+          const offered = albumOpen !== undefined && label !== undefined;
+          const Symbol = builtIn?.icon ?? Folder;
+          return <button key={number} type="button" aria-label={card.title}
+            ref={offered ? (button) => albumOpen.bind(button, event, card) : undefined}
+            data-screen-label={offered ? label : undefined} data-alpha-thin-control={offered ? albumGridLayer : undefined}
+            data-alpha-thin-row={offered ? "" : undefined}
+            className="flex min-w-0 flex-col gap-0.75 text-left focus-visible:outline-focus focus-visible:outline-offset-focus"
+            onClick={(click) => { if (!albumOpen?.press(click.currentTarget, click.isTrusted)) talk(event); }}>
             <span className="relative mb-1.75 block aspect-square w-full overflow-hidden rounded-md bg-secondary">
               {card.cover && <img src={card.cover} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />}
             </span>
@@ -411,6 +433,84 @@ function PhotosAlbumsList({ state, content, owner, binOwner, openBin, talk, binT
       </button>}
     </div>
   );
+}
+
+function albumResultDrawn(grid: Element, hasRows: boolean): boolean {
+  if (!hasRows) {
+    const empty = grid.querySelector("[data-alpha-photos-empty]");
+    return empty !== null && screenFullyVisible(empty);
+  }
+  return Array.from(grid.querySelectorAll("[data-alpha-grid-line]")).some((row) => {
+    const scrollport = row.closest('[data-alpha-app-scroll="photos"]');
+    if (scrollport === null || !screenFullyVisible(row)) return false;
+    const visible = scrollport.getBoundingClientRect();
+    const bounds = row.getBoundingClientRect();
+    return bounds.top >= visible.top && bounds.bottom <= visible.bottom;
+  });
+}
+
+function useBuiltInAlbumOpen({ runtime, state, gridRef, catalogShelf }: {
+  readonly runtime: PhotosProps["runtime"];
+  readonly state: PhotosState;
+  readonly gridRef: RefObject<HTMLDivElement | null>;
+  readonly catalogShelf: { snapshot(): CatalogView };
+}) {
+  const prepared = useRef(new WeakMap<HTMLButtonElement, () => void>());
+  const read = () => runtime.runSync(Effect.flatMap(PhotosMachine, (machine) => machine.get()));
+  const unobstructed = () => runtime.runSync(Effect.gen(function* () {
+    const viewer = yield* Effect.flatMap(PhotoViewerMachine, (machine) => machine.get());
+    const trash = yield* Effect.flatMap(PhotoTrashMachine, (machine) => machine.get());
+    const scan = yield* Effect.flatMap(PhotoScanMachine, (machine) => machine.get());
+    const agent = yield* Effect.flatMap(PhotoAgentMachine, (machine) => machine.get());
+    return viewer.open === 0 && !trash.open && !scan.open && agent.stage !== "Shown";
+  }));
+  const bind = (button: HTMLButtonElement | null, event: OpenListedAlbum, card: ListedAlbum) => {
+    if (!button) return undefined;
+    return thinScreenDestination(button, () => {
+      const source = gridRef.current;
+      const parent = source?.parentElement;
+      const doc = button.ownerDocument;
+      const root = seeScreen(doc)?.root;
+      if (!source || !parent || !root?.contains(source) || source.dataset.alphaThinLayer !== albumNameRoutes.new.grid) return undefined;
+      const front = () => doc.visibilityState === "visible" && seeScreen(doc)?.root === root && unobstructed();
+      const sameAlbum = () => {
+        const current = catalogShelf.snapshot().albums.get(event.album);
+        return current?.target === card.target && current.owned === undefined;
+      };
+      const sameLibrary = (live: PhotosState) => unlocked(live) && !live.locked && live.tab === "Albums" && !live.memory
+        && !live.selecting && !live.choosingImage && live.cameraAlbum === 0 && still(live)
+        && live.access.grant === state.access.grant && live.access.asked === state.access.asked && live.videos === state.videos
+        && live.shelf.write === state.shelf.write && live.shelf.write.outcome !== "Sent"
+        && sameAlbum();
+      const current = (live: PhotosState) => gridRef.current === source && source.parentElement === parent && source.contains(button)
+        && !button.disabled && screenFullyVisible(button) && front() && sameLibrary(live)
+        && live.library.status === "Loaded" && live.library.ticket === state.library.ticket && live.revision === state.revision
+        && live.albums === state.albums && canOpenAlbum(live, event.album, "Owner");
+      const before = read();
+      if (!current(before)) return undefined;
+      const ticket = openAlbum(before, event.album, "Owner").state.library.ticket;
+      let accepted = false;
+      prepared.current.set(button, () => {
+        void runtime.runPromiseExit(Effect.flatMap(PhotosMachine, (machine) => machine.send(event, From.owner, current)))
+          .then((result) => { accepted = result._tag === "Success"; });
+      });
+      return (shown) => {
+        if (!accepted || shown !== gridRef.current || source.isConnected || shown.parentElement !== parent
+          || !root.contains(shown) || shown.getAttribute("data-alpha-photo-album") !== `${event.album}/${ticket}` || !front()) return false;
+        const after = read();
+        return sameLibrary(after) && after.album === event.album && after.library.ticket === ticket
+          && after.library.status === "Loaded" && albumResultDrawn(shown, after.rows.length > 0);
+      };
+    }, JSON.stringify([state.library.ticket, state.revision, event.album, card.target]), "read");
+  };
+  const press = (button: HTMLButtonElement, trusted: boolean) => {
+    const open = prepared.current.get(button);
+    prepared.current.delete(button);
+    if (trusted || !open) return false;
+    open();
+    return true;
+  };
+  return { bind, press };
 }
 
 function PhotosDialogs({ state, bin, agent, content, album, dialog, albumOutcome, customAlbumRows, thinAlbumName, standalone, offersChooserCancel, albumChooserRef, bindAlbumChooser, owner, talk, binTalk, canConfirmForever }: {
@@ -604,7 +704,7 @@ function usePhotosThinBindings({
       cancel: (button) => bindAlbumStage(button, "draft", "grid"),
     } : undefined;
   const gridShowing = ordinaryLibrary && (state.tab === "Library" ? state.album === 0 : album !== undefined);
-  const photosGridLayer = album !== undefined ? "photos-album-grid" : hasSections ? "photos-sections" : "photos-library-grid";
+  const photosGridLayer = album !== undefined ? albumGridLayer : hasSections ? "photos-sections" : "photos-library-grid";
   const clearFilterSurface = standalone && ordinaryLibrary && opened === 0 && state.tab === "Library"
     && state.album === 0 && unlocked(state) && still(state);
   const offersClearFilter = clearFilterSurface && state.filter !== "Everything" && owner(clearFilter);
@@ -906,6 +1006,9 @@ function PhotosReady({
   const albumVisit = standalone && ordinaryLibrary && (albumLayer !== undefined || (albumList && sectionsLayer !== undefined))
     ? [state.album, state.library.ticket].join("/") : undefined;
   const offersAlbumBack = albumVisit !== undefined && albumLayer !== undefined && opened === 0 && owner(closeAlbumEvent);
+  const openBuiltInAlbum = useBuiltInAlbumOpen({ runtime, state, gridRef, catalogShelf });
+  const offersBuiltInAlbum = albumList && albumVisit !== undefined && opened === 0 && unlocked(state) && !state.memory
+    && state.library.status === "Loaded" && still(state) && state.shelf.write.outcome !== "Sent";
   const cancelSelection = () => inTrash ? binTalk({ type: "endSelect" }) : talk({ type: "endSelect" });
   const inner = Boolean(selection) || inTrash || album !== undefined;
   const header = <AppHeader title={title} detail={inner} className={cn("shrink-0", inner ? launcherInnerHeader : launcherFirstHeader)}
@@ -976,13 +1079,14 @@ function PhotosReady({
             clearButtonProps={offersClearFilter ? { ref: bindClearFilter, "data-alpha-thin-control": photosGridLayer, "data-consequence": "none" } : undefined}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
         {inTrash && bin.expired && <Alert className="mx-4 mb-2">Confirmation expired</Alert>}
         {!inTrash && dialog === "NoDialog" && albumOutcome && <Alert className="mx-4 mb-2">{albumOutcome}</Alert>}
-        {albumList && <PhotosAlbumsList state={state} content={content} owner={owner} binOwner={binOwner} openBin={openBin} talk={talk} binTalk={binTalk} />}
+        {albumList && <PhotosAlbumsList state={state} content={content} owner={owner} binOwner={binOwner} openBin={openBin} talk={talk} binTalk={binTalk}
+          albumOpen={offersBuiltInAlbum ? openBuiltInAlbum : undefined} />}
         {!albumList && (rows.length > 0 || canMore) &&
           <MediaGrid rows={rows} runtime={runtime} revision={inTrash ? bin.revision : state.revision} trash={inTrash} density={state.density} resize={resize} selection={selection ? selectedSet : undefined} grouped={!album && !inTrash}
             day={startOfDay(latest)} now={inTrash ? latest : undefined} open={openFromGrid} start={!selection && canStart ? startWith : undefined} more={canMore ? more : undefined} />}
         {status === "Loading" && <div role="status" aria-label="Loading photos" className="grid place-items-center p-5"><Spinner /></div>}
         {status === "Loaded" && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35"
-          data-alpha-photos-empty={clearFilterSurface && state.filter === "Everything" ? "" : undefined}
+          data-alpha-photos-empty={(clearFilterSurface && state.filter === "Everything") || (albumVisit !== undefined && albumLayer !== undefined) ? "" : undefined}
           icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={inTrash ? "Trash empty" : state.filter !== "Everything" ? "No matches" : "No photos"} />}
         {status === "Failed" && <EmptyState className="m-4" icon={<Image className="size-7" />} title={state.locked && !inTrash ? "Unlock the phone, then reopen Photos" : "Couldn’t load"}>
           {(inTrash ? binOwner({ type: "retry" }) : owner({ type: "retry" })) && <Button variant="secondary" onClick={() => inTrash ? binTalk({ type: "retry" }) : talk({ type: "retry" })}>Try again</Button>}
