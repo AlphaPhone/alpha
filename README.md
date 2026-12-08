@@ -520,6 +520,12 @@ prompt. **Press Cancel** closed the sheet without adding a workflow
 step. Reopening it showed the original prompt. Mounted Chromium separately
 checked cancellation during generation and discarding a completed suggestion.
 
+In the signed monolithic Launcher from `dd35873b82` on Android 35,
+Ask Alpha pressed **Add to Home** from portrait Home edit mode. The
+chooser opened with its own mounted Ask Alpha composer. **Press Close
+Add to Home** from that composer dismissed the chooser and returned to
+the same edit mode with all 14 tiles in their original order.
+
 With signed Core from `8795b94c9c` and Reminders from `9bda640037`, **Press
 Close list editor** dismissed a New list dialog with a synthetic unsaved
 name and returned to My Lists. Core confirmed the press. The draft name
