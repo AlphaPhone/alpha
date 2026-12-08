@@ -58,7 +58,15 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
     val visible = frame.visible
     if (state.editor != null) {
         val note = state.editingNote ?: return null
-        if (state.editor.menuOpen || state.alphaAnalysis != null || state.isAskingAlpha) return null
+        if (
+            state.editor.menuOpen ||
+            state.alphaAnalysis != null ||
+            state.isAskingAlpha ||
+            state.voiceRecording?.isRecording == true ||
+            state.transcribingClipId != null
+        ) {
+            return null
+        }
         val controls = buildList {
             if (NotesScreenControl.BACK in visible) {
                 add(ScreenControl.Button(NotesScreenControl.BACK.label) {

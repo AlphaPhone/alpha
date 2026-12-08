@@ -154,7 +154,13 @@ class PhoneLogicTest {
         val search = "Search contacts & places"
         assertEquals("phone-recents", recents.layer)
         assertEquals(
-            setOf(search to "field", "Recents" to "button", "Contacts" to "button", "Keypad" to "button"),
+            setOf(
+                search to "field",
+                "Recents" to "button",
+                "Contacts" to "button",
+                "Keypad" to "button",
+                "Voicemail" to "button",
+            ),
             recents.targets.map { it.label to it.role }.toSet(),
         )
         assertEquals(false, actions.perform(Any(), store.uiState.value, recents.id(search), ScreenInput.Fill("Maya")))
@@ -232,7 +238,7 @@ class PhoneLogicTest {
 
         assertTrue(perform(requireNotNull(offer()).id("Keypad"), ScreenInput.Press))
         val keypad = requireNotNull(offer())
-        val tabs = setOf("Recents", "Contacts", "Keypad")
+        val tabs = setOf("Recents", "Contacts", "Keypad", "Voicemail")
         val keys = ('0'..'9').map(Char::toString).toSet() + setOf("*", "#")
         assertEquals("phone-keypad", keypad.layer)
         assertEquals((tabs + keys).map { it to "button" }.toSet(), keypad.targets.map { it.label to it.role }.toSet())
