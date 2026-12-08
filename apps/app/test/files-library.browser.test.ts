@@ -558,7 +558,8 @@ it.each(["Launcher", "standalone Files"] as const)('Scan and close from Files to
     };
     if (standalone) {
       await press("Files tools");
-      expect(offer()).toMatchObject({ layer: "files-options", controls: expect.arrayContaining([
+      await expect.element(page.getByRole("menuitem", { name: "Scan document", exact: true })).toBeVisible();
+      await expect.poll(offer).toMatchObject({ layer: "files-options", controls: expect.arrayContaining([
         expect.objectContaining({ label: "Scan document", role: "button" }),
       ]) });
       await press("Scan document");
