@@ -895,6 +895,12 @@ filled **Search cities** with `Japan`, and pressed **Add city in result
 position 2**. Core confirmed each action. The same Clock activity returned
 to World Clock and showed Osaka once. The lab removed its Osaka pin through
 Clock's owner menu and verified that the original pinned order was restored.
+With signed Core and Clock from `fe312540b2`, **City options in position 2**
+opened the pinned city's menu. Ask Alpha described **City options** and
+offered **Move up** without the city name. **Move up** and **Move down**
+each returned **Done.** The same World Clock activity showed both new
+orders. The lab removed only its two fixture pins and restored the original
+list.
 With signed Core from `d3fadf1b8a` and Photos from `a697832d0b`, Ask Alpha
 pressed **Play video** on a five-minute synthetic clip. The same video
 advanced and displayed **Pause video**. Core confirmed the action after
