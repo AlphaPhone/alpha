@@ -19,7 +19,7 @@ import { Time } from "../runtime/index.vibe";
 import { Handles } from "./handles.vibe";
 import { changedOn, folderLocation, itemCount, parentPath, sized, validFileName } from "./entries.vibe";
 import { CategoryGroups } from "./category.vibe";
-import type { Machine as PreviewMachine } from "../../gen/app__files__preview.effect.vibe";
+import { Machine as PreviewMachine } from "../../gen/app__files__preview.effect.vibe";
 import type { Machine as RecentMachine } from "../../gen/app__files__recent.effect.vibe";
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useRecent } from "../../gen/app__files__recent.react.ts";
@@ -28,8 +28,8 @@ import { useMachine as useScan } from "../../gen/app__files__scan.react.ts";
 import { canStart as canStartScanner, type Scan as Scanner } from "../../gen/app__files__scan.ts";
 import { useMachine as usePreview } from "../../gen/app__files__preview.react.ts";
 import { showing as showingPreview, type Preview as PreviewState } from "../../gen/app__files__preview.ts";
-import type { Opened } from "./preview.vibe";
-import { Preview, RecentFiles } from "./Preview.tsx";
+import { type Opened, viewListedPdf } from "./preview.vibe";
+import { firstPdfPageDrawn, Preview, RecentFiles } from "./Preview.tsx";
 import { Trash, Undo } from "./Trash.tsx";
 import type { TrashFacts } from "./trashFacts.vibe";
 import { Scan } from "./Scan.tsx";
@@ -479,12 +479,12 @@ interface ListingProps {
   readonly folderNavigation?: { readonly library: RefObject<HTMLDivElement | null>; readonly visit: string };
 }
 
-type ListedFolder = Extract<FilesEvent, { type: "openFolder" }>;
-const maxFolderPosition = 999_999_999;
-const listedFolderPresses = new WeakMap<HTMLButtonElement, () => void>();
+type ListedOpen = Extract<FilesEvent, { type: "openFolder" | "view" }>;
+const maxListedPosition = 999_999_999;
+const listedPresses = new WeakMap<HTMLButtonElement, () => void>();
 
-function bindListedFolder(button: HTMLButtonElement, { runtime, state, folderNavigation }: Pick<ListingProps, "runtime" | "state" | "folderNavigation">,
-  item: Item, position: number, open: ListedFolder) {
+function bindListedOpen(button: HTMLButtonElement, { runtime, state, folderNavigation }: Pick<ListingProps, "runtime" | "state" | "folderNavigation">,
+  item: Item, position: number, open: ListedOpen) {
   if (folderNavigation === undefined) return undefined;
   const { library, visit } = folderNavigation;
   return thinScreenDestination(button, () => {
@@ -501,9 +501,21 @@ function bindListedFolder(button: HTMLButtonElement, { runtime, state, folderNav
       && enabled(live, open, "Owner");
     const before = readFilesState(runtime);
     if (!current(before)) return undefined;
+    if (open.type === "view") {
+      let viewer: number | undefined;
+      listedPresses.set(button, () => {
+        void runtime.runPromise(viewListedPdf(open.file, Effect.sync(() => current(readFilesState(runtime)))))
+          .then((opened) => { viewer = opened; });
+      });
+      return (anchor) => {
+        if (viewer === undefined) return false;
+        const shown = runtime.runSync(Effect.flatMap(PreviewMachine, (preview) => preview.get()));
+        return shown.viewer === viewer && shown.item === item.id && shown.revision === item.revision && firstPdfPageDrawn(anchor, shown);
+      };
+    }
     const destination = libraryVisit(step(before, open, "Owner").state);
     let accepted = false;
-    listedFolderPresses.set(button, () => {
+    listedPresses.set(button, () => {
       void runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(open, From.owner, current)))
         .then((result) => { accepted = Exit.isSuccess(result); });
     });
@@ -513,7 +525,7 @@ function bindListedFolder(button: HTMLButtonElement, { runtime, state, folderNav
       const after = readFilesState(runtime);
       return settledLibrary(after) && libraryVisit(after) === destination;
     };
-  }, JSON.stringify([visit, state.layout, sortSetting(state), position, item.id]), "read");
+  }, JSON.stringify([visit, state.layout, sortSetting(state), position, item.id, item.revision]), "read");
 }
 
 /** What a folder or category lists, re-rendered only when the listing, the marks or the machine change, never for a draft or a dialog of Files. */
@@ -535,12 +547,12 @@ const Listing = memo(function Listing(props: ListingProps) {
         const detail = summaryOf(runtime, item, showFolder, today);
         const action = selecting ? toggle : open;
         const canClick = owner(action);
-        const openedFolder = folderNavigation !== undefined && position < maxFolderPosition
-          && action.type === "openFolder" && canClick ? action : undefined;
+        const listedOpen = folderNavigation !== undefined && position < maxListedPosition && canClick
+          && (action.type === "openFolder" || (action.type === "view" && item.kind === "Pdf")) ? action : undefined;
         const onClick: ComponentProps<typeof FilesRow>["onClick"] = canClick ? (event) => {
           const button = event.currentTarget;
-          const prepared = event.isTrusted ? undefined : listedFolderPresses.get(button);
-          listedFolderPresses.delete(button);
+          const prepared = event.isTrusted ? undefined : listedPresses.get(button);
+          listedPresses.delete(button);
           if (prepared !== undefined) prepared();
           else tell(action);
         } : undefined;
@@ -550,9 +562,9 @@ const Listing = memo(function Listing(props: ListingProps) {
               layout={grid ? "tile" : "row"}
               aria-label={item.name}
               aria-description={[kind, detail].filter(Boolean).join(" · ")}
-              data-screen-label={openedFolder === undefined ? undefined : `Open folder in position ${position + 1}`}
-              data-alpha-thin-control={openedFolder === undefined ? undefined : "files-library"}
-              ref={openedFolder === undefined ? undefined : (button) => button === null ? undefined : bindListedFolder(button, props, item, position, openedFolder)}
+              data-screen-label={listedOpen === undefined ? undefined : `Open ${listedOpen.type === "openFolder" ? "folder" : "PDF"} in position ${position + 1}`}
+              data-alpha-thin-control={listedOpen === undefined ? undefined : listedOpen.type === "openFolder" ? "files-library" : "files-preview"}
+              ref={listedOpen === undefined ? undefined : (button) => button === null ? undefined : bindListedOpen(button, props, item, position, listedOpen)}
               name={item.name}
               detail={detail}
               icon={createElement(icon)}

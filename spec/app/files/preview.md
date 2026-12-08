@@ -31,6 +31,15 @@ card as File details and offer Close details. The press confirms once the
 card closes and the same file preview returns. The file name, paths and
 facts in the card stay on the phone.
 
+In the standalone Files app, Ask Alpha can press **Open PDF in position N**
+for a fully visible PDF in a settled storage listing. N is the file's row
+in the current sort, including folders and other files. The press uses the
+row's ordinary preview and confirms only once the first page has drawn in
+the viewer opened for that exact file and revision. A row from an earlier
+listing or position is refused. A failed PDF read never opens Android's
+external chooser or confirms that the page has drawn. The filename, path
+and document contents stay on the phone.
+
 ### The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries
 
 Viewers are numbered as they open; no viewer is showing when the number is

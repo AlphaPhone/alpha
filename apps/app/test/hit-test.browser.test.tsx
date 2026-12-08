@@ -3590,13 +3590,48 @@ describe("Browser hit-test", () => {
     await expect.element(currentList.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
     expect([names(), currentList.element().parentElement === scroll, library.files.calls.slice(callsBeforeClear)]).toEqual([namesBefore, true, []]);
 
-    library.files.drawsPages = true;
-    await currentList.getByRole("button", { name: "lease.pdf", exact: true }).click();
     const pdf = page.getByRole("dialog", { name: "Preview", exact: true });
+    const pdfRowOffer = (position: number, offer = thinOffer()) => offer?.controls.find(({ label }) => label === `Open PDF in position ${position}`);
+    await expect.poll(() => pdfRowOffer(4)?.id).toBeDefined();
+    const beforePdfReorder = pdfRowOffer(4)?.id ?? "";
+    await ownerSortFolderRows("Name A–Z");
+    await expect.poll(names).toEqual(displayOrders[0][1]);
+    expect(thinBridge()?.perform(beforePdfReorder)).toBe("refused");
+    await expect.element(pdf).not.toBeInTheDocument();
+    await expect.poll(() => pdfRowOffer(3)?.id).toBeDefined();
+    await ownerSortFolderRows("Newest first");
+    await expect.poll(names).toEqual(namesBefore);
+
+    library.files.drawsPages = true;
     const drawnPage = (number: number) => pdf.getByRole("img", { name: `Page ${number} of 3`, exact: true });
+    await expect.poll(() => pdfRowOffer(4)?.id).toBeDefined();
+    const libraryOffer = thinOffer();
+    const openPdfOffer = pdfRowOffer(4, libraryOffer);
+    expect(openPdfOffer).toEqual({ role: "button", label: "Open PDF in position 4", id: expect.any(String) as unknown });
+    expect(JSON.stringify(libraryOffer)).not.toMatch(/lease\.pdf|beach\.jpg|Private download folder|Internal storage|Download\//iu);
+    const openPdf = openPdfOffer?.id ?? "";
+    const firstPage = Promise.withResolvers<void>();
+    library.files.hold = firstPage.promise;
+    try {
+      expect(thinBridge()?.perform(openPdf)).toBe("pending");
+      await expect.element(pdf.getByRole("status", { name: "Opening the file", exact: true })).toBeVisible();
+      await expect.element(drawnPage(1)).not.toBeInTheDocument();
+      expect(thinBridge()?.status(openPdf)).toBe("pending");
+      firstPage.resolve();
+      await expect.poll(() => thinBridge()?.status(openPdf)).toBe("applied");
+      await expect.element(pdf.getByRole("heading", { name: "lease.pdf", exact: true })).toBeVisible();
+      await expect.element(drawnPage(1)).toBeVisible();
+      const image = drawnPage(1).element();
+      expect(image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0).toBe(true);
+      const previewOffer = thinOffer();
+      expect(previewOffer?.layer).toBe("files-preview");
+      expect(JSON.stringify(previewOffer)).not.toMatch(/lease\.pdf|Download\//iu);
+    } finally {
+      firstPage.resolve();
+      delete library.files.hold;
+    }
     const nextPage = pdf.getByRole("button", { name: "Next page", exact: true });
     const nextPageOffer = () => thinOffer()?.controls.find(({ label }) => label === "Next page");
-    await expect.element(drawnPage(1)).toBeVisible();
     await expect.element(nextPage).toBeVisible();
     const pageOffer = nextPageOffer();
     expect(pageOffer).toMatchObject({ role: "button", label: "Next page", id: expect.any(String) as unknown });

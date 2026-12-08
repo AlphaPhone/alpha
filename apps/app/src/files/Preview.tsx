@@ -59,6 +59,14 @@ function pdfPageDrawn(preview: Element, mark: string): boolean {
   return image?.dataset.alphaFilesPdfPage === mark && image.complete && image.naturalWidth > 0 && image.getClientRects().length > 0;
 }
 
+/** Whether this preview has drawn the requested viewer's first PDF page. @throws {never} */
+export function firstPdfPageDrawn(preview: Element, state: PreviewState): boolean {
+  return state.kind === "Pdf" && !state.secret && state.page === 1 && loaded(state) && state.drawing.status === "Loaded"
+    && preview.getAttribute("data-alpha-thin-layer") === "files-preview"
+    && preview.getAttribute("data-alpha-thin-ready") === JSON.stringify([state.viewer, state.revision])
+    && pdfPageDrawn(preview, pdfPageMark(state));
+}
+
 /**
  * The viewer: one file full screen, its text, picture, recording or PDF page, while it loads or why it cannot be
  * shown, and what the owner can do with it, each offered exactly when the rules take it.
@@ -97,6 +105,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
   const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, From.owner);
   const mine = content.viewer === state.viewer && loaded(state);
+  const pdf = state.kind === "Pdf";
   const privateFile = state.secret || (state.kind === "Text" && !mine);
   const grant = recent.state.shown.key === state.item ? recent.state.shown.grant : 0;
   const file = Option.getOrUndefined(runtime.runSync(Effect.flatMap(Opened, (opened) => opened.grant(grant))));
@@ -147,7 +156,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
       return confirmed === undefined ? undefined : (anchor) => anchor === previewRef.current && confirmed();
     }, details, "local-draft");
   };
-  const pdfDrawing = mine && state.kind === "Pdf" && state.drawing.status === "Loaded" && content.page !== undefined
+  const pdfDrawing = mine && pdf && state.drawing.status === "Loaded" && content.page !== undefined
     ? { image: content.page, mark: pdfPageMark(state) } : undefined;
   const offeredPdf = privateFile ? undefined : pdfDrawing;
   const pageButton = (direction: "Previous" | "Next") => {
@@ -229,10 +238,13 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
           )}
         </div>
         <div data-screen-withheld={privateFile ? "" : undefined} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-6 pt-1", dockClearance)}>
-          <h2 aria-label={renameTitle ? name : undefined} className="font-display text-title font-light break-words">
-            {renameTitle ? <button ref={nameButtonRef} type="button" aria-label={`Rename ${name}`} data-alpha-thin-control="files-rename" className="block w-full text-left" onClick={startRename}>{name}</button> : name}
+          <h2 aria-label={renameTitle ? name : undefined} data-screen-withheld={pdf && !renameTitle ? "" : undefined} className="font-display text-title font-light break-words">
+            {renameTitle ? <button ref={nameButtonRef} type="button" aria-label={`Rename ${name}`} data-screen-label={pdf ? "Rename" : undefined}
+              data-alpha-thin-control="files-rename" className="block w-full text-left" onClick={startRename}>
+              {pdf ? <span data-screen-withheld="">{name}</span> : name}
+            </button> : name}
           </h2>
-          {facts !== undefined && <p className="mt-2.5 mb-5 flex items-start gap-2.5 text-sm wrap-anywhere text-muted-foreground"><span aria-hidden data-facts-slot className="size-4.5 shrink-0" />{caption}</p>}
+          {facts !== undefined && <p data-screen-withheld={pdf ? "" : undefined} className="mt-2.5 mb-5 flex items-start gap-2.5 text-sm wrap-anywhere text-muted-foreground"><span aria-hidden data-facts-slot className="size-4.5 shrink-0" />{caption}</p>}
           {state.attempt.outcome === "Unknown" && state.offered.item === state.item && state.offered.revision === state.revision && <Alert variant="warn">Offer unconfirmed</Alert>}
           {!usable(state) && <Alert variant="warn">File unavailable</Alert>}
           {state.content.status === "Loading" && <Spinner label="Opening the file" />}
