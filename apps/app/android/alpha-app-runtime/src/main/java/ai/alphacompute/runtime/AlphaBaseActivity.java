@@ -959,8 +959,9 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         ViewCompat.requestApplyInsets(decor);
     }
 
-    private static boolean webIsLocal(Uri uri) {
-        return "https".equals(uri.getScheme()) && "localhost".equals(uri.getEncodedAuthority());
+    private boolean webIsLocal(Uri uri) {
+        String host = isCameraCaptureTask() ? AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_HOST : "localhost";
+        return "https".equals(uri.getScheme()) && host.equals(uri.getEncodedAuthority());
     }
 
     private void registerPreferencesObserver() {

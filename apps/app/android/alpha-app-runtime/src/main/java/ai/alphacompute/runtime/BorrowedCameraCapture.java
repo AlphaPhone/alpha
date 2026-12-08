@@ -48,7 +48,7 @@ final class BorrowedCameraCapture implements AutoCloseable {
         this.dimensions = dimensions;
         boolean photo = AlphaCameraCaptureHandoff.PHOTO.equals(kind);
         mime = photo ? "image/jpeg" : "video/mp4";
-        source = "https://localhost" + PATH + UUID.randomUUID() + (photo ? ".jpg" : ".mp4");
+        source = "https://" + AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_HOST + PATH + UUID.randomUUID() + (photo ? ".jpg" : ".mp4");
     }
 
     static BorrowedCameraCapture inspect(ParcelFileDescriptor file, IAlphaCameraCaptureSource sourceBinder, String claim, String kind) {
