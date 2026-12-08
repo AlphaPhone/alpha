@@ -163,6 +163,12 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         return nativeScreen;
     }
 
+    void cancelCameraScreenAction() {
+        CoreAssistVisit visit = coreAssistVisit;
+        if (visit != null) visit.cancelCameraRetarget();
+        nativeScreen.cancelCameraTransition();
+    }
+
     @Override public void onPrepareShow(Bundle args, int showFlags) {
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
             setUiEnabled(false);

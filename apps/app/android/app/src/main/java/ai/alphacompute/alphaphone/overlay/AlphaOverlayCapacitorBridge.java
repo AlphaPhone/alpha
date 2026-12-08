@@ -451,7 +451,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         coreScreenTurn = null;
         if (turn == null) return;
         ScreenAttachment attachment = screenAttachment;
-        if (attachment != null) attachment.session().nativeScreen().cancelCameraTransition();
+        if (attachment != null) attachment.session().cancelCameraScreenAction();
         stoppingCoreScreen = turn;
         emitPluginEvent("AlphaCoreScreen", "stop", jsonObject("id", turn.id()));
         turn.end(AlphaCoreScreenTurn.End.FAILED, "");
