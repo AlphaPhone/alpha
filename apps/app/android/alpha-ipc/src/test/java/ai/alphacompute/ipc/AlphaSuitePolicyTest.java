@@ -3014,7 +3014,7 @@ public final class AlphaSuitePolicyTest {
 
     @Test public void defaultsContainCoreAndAllEighteenViews() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
-        assertEquals(25, policy.allRules().size());
+        assertEquals(40, policy.allRules().size());
         assertTrue(policy.isKnownPackage(AlphaIpcContract.CORE_PACKAGE));
         assertNotNull(policy.ruleForView("Notes"));
         assertNotNull(policy.ruleForView("Browser"));
@@ -3036,20 +3036,42 @@ public final class AlphaSuitePolicyTest {
 
     @Test public void enforcesLeastPrivilegeForNativeCompanionPackages() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
-        for (String pkg : new String[] {
+        String[] allNativePackages = new String[] {
             "ai.alphacompute.native.assistant",
             "ai.alphacompute.native.phone",
             "ai.alphacompute.native.messages",
             "ai.alphacompute.native.notes",
             "ai.alphacompute.os.overlay",
-            "ai.alphacompute.os.settings"
-        }) {
+            "ai.alphacompute.os.settings",
+            "ai.alphacompute.native.contacts",
+            "ai.alphacompute.native.browser",
+            "ai.alphacompute.native.inbox",
+            "ai.alphacompute.native.telegram",
+            "ai.alphacompute.native.slack",
+            "ai.alphacompute.native.signal",
+            "ai.alphacompute.native.calendar",
+            "ai.alphacompute.native.clock",
+            "ai.alphacompute.native.reminders",
+            "ai.alphacompute.native.camera",
+            "ai.alphacompute.native.photos",
+            "ai.alphacompute.native.maps",
+            "ai.alphacompute.native.files",
+            "ai.alphacompute.native.workflows",
+            "ai.alphacompute.native.wallet"
+        };
+        for (String pkg : allNativePackages) {
             assertTrue("Expected native package in policy: " + pkg, policy.isKnownPackage(pkg));
             assertTrue(policy.isAgentRouteAllowed(pkg, "/api/health"));
             assertTrue(policy.isAgentRouteAllowed(pkg, "/api/status"));
-            assertFalse(policy.isAgentRouteAllowed(pkg, "/api/wallet"));
             assertFalse(policy.isAgentRouteAllowed(pkg, "/api/alpha-control/interrupt"));
-            assertFalse(policy.isCloudRouteAllowed(pkg, "/api/v1/user"));
+            if (!"ai.alphacompute.native.wallet".equals(pkg)) {
+                assertFalse(policy.isAgentRouteAllowed(pkg, "/api/wallet"));
+            }
+            boolean cloudUserAllowed = "ai.alphacompute.os.settings".equals(pkg)
+                || "ai.alphacompute.native.inbox".equals(pkg)
+                || "ai.alphacompute.native.calendar".equals(pkg)
+                || "ai.alphacompute.native.maps".equals(pkg);
+            assertEquals(cloudUserAllowed, policy.isCloudRouteAllowed(pkg, "/api/v1/user"));
         }
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.assistant", "/api/chat"));
@@ -3062,8 +3084,10 @@ public final class AlphaSuitePolicyTest {
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.phone", "/api/views/phone/lookup"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.phone", "/api/views/notes"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.messages", "/api/messages/reply-draft"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.messages", "/api/notes/ask"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/ask"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/alpha/notes/transcription?format=wav"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/delete"));
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/chat"));
@@ -3074,13 +3098,67 @@ public final class AlphaSuitePolicyTest {
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/notifications/status"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/notifications"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/alpha/control/lease"));
-        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/approvals"));
+        assertFalse(policy.isLifecycleCommandAllowed("ai.alphacompute.os.overlay"));
+        assertFalse(policy.isGoogleConsentAllowed("ai.alphacompute.os.overlay"));
+        assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.os.overlay", AlphaIpcContract.KEY_APPEARANCE));
 
-        for (String pkg : new String[] {"ai.alphacompute.os.overlay", "ai.alphacompute.os.settings"}) {
-            assertFalse(policy.isLifecycleCommandAllowed(pkg));
-            assertFalse(policy.isGoogleConsentAllowed(pkg));
-            assertFalse(policy.isSharedPreferenceWriteAllowed(pkg, AlphaIpcContract.KEY_APPEARANCE));
-        }
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/auth/me"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/local-llm/status"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/approvals"));
+        assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/billing/limits"));
+        assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/subscriptions/plans"));
+        assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/subscription/redeem"));
+        assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/referrals/apply"));
+        assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/eliza/google/accounts"));
+        assertFalse(policy.isCloudRouteAllowed("ai.alphacompute.os.settings", "/api/v1/maps/routes"));
+        assertTrue(policy.isLifecycleCommandAllowed("ai.alphacompute.os.settings"));
+        assertTrue(policy.isGoogleConsentAllowed("ai.alphacompute.os.settings"));
+        assertTrue(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.os.settings", AlphaIpcContract.KEY_APPEARANCE));
+        assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.os.settings", AlphaIpcContract.KEY_INSTALL));
+        assertTrue(policy.isSignInMethodAllowed("ai.alphacompute.os.settings", "startGoogle"));
+        assertTrue(policy.isSignInMethodAllowed("ai.alphacompute.os.settings", "signOut"));
+        assertTrue(policy.isSignInMethodAllowed("ai.alphacompute.os.settings", "upgradeMailLease"));
+
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.browser", "/api/auth/me"));
+        assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.native.inbox", "/api/v1/eliza/google/gmail/search?q=alpha"));
+        assertFalse(policy.isCloudRouteAllowed("ai.alphacompute.native.inbox", "/api/v1/billing/limits"));
+        assertTrue(policy.isSignInMethodAllowed("ai.alphacompute.native.inbox", "upgradeMailLease"));
+        assertFalse(policy.isSignInMethodAllowed("ai.alphacompute.native.inbox", "signOut"));
+
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.telegram", "/api/telegram/account"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.telegram", "/api/telegram/account/status"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.telegram", "/api/messages/reply-draft"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.telegram", "/api/slack/accounts"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.telegram", "/api/telegram/accounting/status"));
+
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.slack", "/api/slack"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.slack", "/api/slack/accounts"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.slack", "/api/messages/reply-draft"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.slack", "/api/signal/account/status"));
+
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.signal", "/api/signal/account"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.signal", "/api/signal/account/status"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.signal", "/api/messages/reply-draft"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.signal", "/api/telegram/account/status"));
+
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.calendar", "/api/lifeops/calendar/feed"));
+        assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.native.calendar", "/api/v1/eliza/google/calendar/events"));
+        assertFalse(policy.isCloudRouteAllowed("ai.alphacompute.native.calendar", "/api/v1/eliza/google/gmail/read"));
+        assertTrue(policy.isSignInMethodAllowed("ai.alphacompute.native.calendar", "upgradeMailLease"));
+
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.clock", "/api/alpha/clock"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.reminders", "/api/alpha/reminders/items"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.reminders", "/api/scheduled-tasks?ownerVisibleOnly=1"));
+        assertTrue(policy.isCloudRouteAllowed("ai.alphacompute.native.maps", "/api/v1/maps/routes"));
+        assertFalse(policy.isCloudRouteAllowed("ai.alphacompute.native.maps", "/api/v1/eliza/google/status"));
+
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.workflows", "/api/workflow/workflows"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.workflows", "/api/triggers"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.workflows", "/api/approvals"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.wallet", "/api/wallet"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.wallet", "/api/wallet/holdings"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.wallet", "/api/approvals"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.wallet", "/api/wallet-other"));
     }
 
     @Test public void enforcesLeastPrivilegeAgentRoutes() {

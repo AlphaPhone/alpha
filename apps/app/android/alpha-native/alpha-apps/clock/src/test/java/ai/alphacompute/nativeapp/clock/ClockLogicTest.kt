@@ -1,0 +1,306 @@
+package ai.alphacompute.nativeapp.clock
+
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ClockLogicTest {
+
+    private class RecordingScheduler : ClockAlertScheduler {
+        val scheduledAlarms = mutableListOf<AlarmRecord>()
+        val canceledAlarmIds = mutableListOf<String>()
+        val scheduledTimers = mutableListOf<TimerRecord>()
+        val canceledTimerIds = mutableListOf<String>()
+
+        override fun scheduleAlarm(alarm: AlarmRecord) {
+            scheduledAlarms += alarm
+        }
+
+        override fun cancelAlarm(alarmId: String) {
+            canceledAlarmIds += alarmId
+        }
+
+        override fun scheduleTimer(timer: TimerRecord) {
+            scheduledTimers += timer
+        }
+
+        override fun cancelTimer(timerId: String) {
+            canceledTimerIds += timerId
+        }
+    }
+
+    @Test
+    fun nextAlarmCalculationHandlesOneShotRepeatingAndNextDayRollover() {
+        val utc = ZoneOffset.UTC
+        val tuesdayMorning = LocalDateTime.of(2026, 12, 8, 8, 0).atZone(utc).toInstant().toEpochMilli()
+
+        val laterToday = AlarmScheduleCalculator.computeNextTriggerEpochMs(9, 30, 0, tuesdayMorning, utc)
+        val expectedLater = LocalDateTime.of(2026, 12, 8, 9, 30).atZone(utc).toInstant().toEpochMilli()
+        assertEquals(expectedLater, laterToday)
+
+        val tomorrowMorning = AlarmScheduleCalculator.computeNextTriggerEpochMs(7, 0, 0, tuesdayMorning, utc)
+        val expectedTomorrow = LocalDateTime.of(2026, 12, 9, 7, 0).atZone(utc).toInstant().toEpochMilli()
+        assertEquals(expectedTomorrow, tomorrowMorning)
+
+        val fridayOnly = AlarmScheduleCalculator.computeNextTriggerEpochMs(
+            hour = 6,
+            minute = 45,
+            daysMask = AlarmScheduleCalculator.MASK_FRI,
+            afterEpochMs = tuesdayMorning,
+            zone = utc,
+        )
+        val expectedFriday = LocalDateTime.of(2026, 12, 11, 6, 45).atZone(utc).toInstant().toEpochMilli()
+        assertEquals(expectedFriday, fridayOnly)
+
+        assertEquals("Weekdays", AlarmScheduleCalculator.formatRepeatSummary(AlarmScheduleCalculator.MASK_WEEKDAYS))
+        assertEquals("Every day", AlarmScheduleCalculator.formatRepeatSummary(AlarmScheduleCalculator.MASK_EVERY_DAY))
+        assertEquals("Once", AlarmScheduleCalculator.formatRepeatSummary(0))
+    }
+
+    @Test
+    fun alarmLifecycleSchedulesCancelsSnoozesAndDismissesCorrectly() {
+        var nowMs = LocalDateTime.of(2026, 12, 8, 6, 0).atZone(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val persistence = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+        val store = ClockStore(
+            persistence = persistence,
+            scheduler = scheduler,
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+        )
+
+        val visit = store.openNewAlarmDraft(hour = 7, minute = 15)
+        assertTrue(store.updateAlarmDraftLabel(visit, "Morning Run"))
+        assertTrue(store.toggleAlarmDraftDay(visit, AlarmScheduleCalculator.MASK_MON))
+        assertTrue(store.toggleAlarmDraftDay(visit, AlarmScheduleCalculator.MASK_WED))
+        assertTrue(store.updateAlarmDraftSnooze(visit, 15))
+        val saved = requireNotNull(store.saveAlarmDraft(visit))
+
+        assertEquals("Morning Run", saved.label)
+        assertTrue(saved.enabled)
+        assertEquals(1, scheduler.scheduledAlarms.size)
+        assertEquals(1, persistence.loadAlarms().size)
+
+        assertTrue(store.toggleAlarm(saved.id))
+        assertFalse(store.uiState.value.alarms.single().enabled)
+        assertEquals(listOf(saved.id), scheduler.canceledAlarmIds)
+
+        assertTrue(store.toggleAlarm(saved.id))
+        assertTrue(store.uiState.value.alarms.single().enabled)
+
+        assertTrue(store.triggerAlarmRinging(saved.id))
+        assertNotNull(store.uiState.value.ringingAlert)
+
+        assertTrue(store.snoozeAlarm(saved.id))
+        assertNull(store.uiState.value.ringingAlert)
+        assertEquals(nowMs + 15 * 60_000L, store.uiState.value.alarms.single().nextTriggerEpochMs)
+
+        assertTrue(store.triggerAlarmRinging(saved.id))
+        assertTrue(store.dismissAlarm(saved.id))
+        assertNull(store.uiState.value.ringingAlert)
+        assertTrue(store.uiState.value.alarms.single().enabled)
+
+        assertTrue(store.deleteAlarm(saved.id))
+        assertTrue(store.uiState.value.alarms.isEmpty())
+        assertTrue(persistence.loadAlarms().isEmpty())
+    }
+
+    @Test
+    fun countdownTimerTicksPausesResumesAddsMinuteAndCompletes() {
+        var nowMs = 1_765_000_000_000L
+        val scheduler = RecordingScheduler()
+        val store = ClockStore(
+            persistence = InMemoryClockPersistence(),
+            scheduler = scheduler,
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+        )
+
+        val timer = requireNotNull(store.createAndStartTimer(120_000L, "Pour over"))
+        assertEquals(TimerStatus.RUNNING, timer.status)
+        assertEquals(1, scheduler.scheduledTimers.size)
+
+        nowMs += 30_000L
+        store.tick()
+        assertEquals(90_000L, store.uiState.value.timers.single().remainingMs)
+
+        assertTrue(store.pauseTimer(timer.id))
+        assertEquals(TimerStatus.PAUSED, store.uiState.value.timers.single().status)
+        assertEquals(listOf(timer.id), scheduler.canceledTimerIds)
+
+        nowMs += 45_000L
+        store.tick()
+        assertEquals(90_000L, store.uiState.value.timers.single().remainingMs)
+
+        assertTrue(store.resumeTimer(timer.id))
+        assertTrue(store.addMinuteToTimer(timer.id))
+        assertEquals(150_000L, store.uiState.value.timers.single().remainingMs)
+
+        nowMs += 150_000L
+        store.tick()
+        assertEquals(TimerStatus.RINGING, store.uiState.value.timers.single().status)
+        assertNotNull(store.uiState.value.ringingAlert)
+
+        store.dismissRingingAlert()
+        assertNull(store.uiState.value.ringingAlert)
+        assertEquals(TimerStatus.IDLE, store.uiState.value.timers.single().status)
+    }
+
+    @Test
+    fun stopwatchTracksElapsedTimeLapsFastestAndSlowestAccurately() {
+        var monoMs = 10_000L
+        val store = ClockStore(
+            persistence = InMemoryClockPersistence(),
+            monotonicClockMs = { monoMs },
+            zoneProvider = { ZoneOffset.UTC },
+        )
+
+        store.startStopwatch()
+        monoMs += 5_250L
+        store.tick()
+        assertEquals("00:05.25", AlarmScheduleCalculator.formatStopwatch(store.uiState.value.stopwatch.currentElapsedMs))
+
+        val lap1 = requireNotNull(store.recordStopwatchLap())
+        assertEquals(1, lap1.number)
+        assertEquals(5_250L, lap1.lapDurationMs)
+
+        monoMs += 3_100L
+        val lap2 = requireNotNull(store.recordStopwatchLap())
+        assertEquals(2, lap2.number)
+        assertEquals(3_100L, lap2.lapDurationMs)
+        assertEquals(8_350L, lap2.totalElapsedMs)
+
+        assertEquals(2, store.uiState.value.stopwatch.fastestLapNumber)
+        assertEquals(1, store.uiState.value.stopwatch.slowestLapNumber)
+
+        store.pauseStopwatch()
+        monoMs += 9_000L
+        store.tick()
+        assertEquals(8_350L, store.uiState.value.stopwatch.currentElapsedMs)
+
+        store.resetStopwatch()
+        assertEquals(0L, store.uiState.value.stopwatch.currentElapsedMs)
+        assertTrue(store.uiState.value.stopwatch.laps.isEmpty())
+    }
+
+    @Test
+    fun worldClockSearchAddRemoveAndOffsetsWorkAcrossZones() {
+        val fixedEpoch = LocalDateTime.of(2026, 12, 8, 18, 0).atZone(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val store = ClockStore(
+            persistence = InMemoryClockPersistence(),
+            wallClockMs = { fixedEpoch },
+            zoneProvider = { ZoneOffset.UTC },
+        )
+
+        val tokyoMatch = WorldClockCatalog.search("tokyo").first()
+        val added = requireNotNull(store.addWorldCity(tokyoMatch.city, tokyoMatch.region, tokyoMatch.timeZoneId))
+        assertEquals("Tokyo", added.city)
+        assertEquals("Asia/Tokyo", added.timeZoneId)
+        assertEquals(1, store.uiState.value.worldCities.size)
+
+        val offsetLabel = AlarmScheduleCalculator.formatWorldOffsetRelative(fixedEpoch, "Asia/Tokyo", ZoneOffset.UTC)
+        assertEquals("Tomorrow | +9h", offsetLabel)
+
+        assertNull(store.addWorldCity("Tokyo", "Japan", "Asia/Tokyo"))
+        assertTrue(store.removeWorldCity(added.id))
+        assertTrue(store.uiState.value.worldCities.isEmpty())
+    }
+
+    @Test
+    fun intentParserDatabaseSchemaScreenActionsAndAgentOpenAreWired() = runTest {
+        assertTrue(ClockDbSchema.CREATE_ALARMS_TABLE_SQL.contains(ClockDbSchema.TABLE_ALARMS))
+        assertTrue(ClockDbSchema.CREATE_TIMERS_TABLE_SQL.contains(ClockDbSchema.TABLE_TIMERS))
+        assertTrue(ClockDbSchema.CREATE_WORLD_CITIES_TABLE_SQL.contains(ClockDbSchema.TABLE_WORLD_CITIES))
+
+        val setAlarm = ClockIntentParser.parse(
+            action = ClockIntentParser.ACTION_SET_ALARM,
+            hour = 6,
+            minute = 30,
+            message = "Flight",
+            days = listOf(2, 4),
+            vibrate = true,
+        ) as ParsedClockIntent.SetAlarm
+        assertEquals(6, setAlarm.hour)
+        assertEquals(30, setAlarm.minute)
+        assertEquals(AlarmScheduleCalculator.MASK_MON or AlarmScheduleCalculator.MASK_WED, setAlarm.daysMask)
+
+        val setTimer = ClockIntentParser.parse(
+            action = ClockIntentParser.ACTION_SET_TIMER,
+            lengthSeconds = 300,
+            message = "Tea",
+        ) as ParsedClockIntent.SetTimer
+        assertEquals(300, setTimer.lengthSeconds)
+        assertEquals("Tea", setTimer.message)
+
+        assertEquals(ParsedClockIntent.ShowAlarms, ClockIntentParser.parse(ClockIntentParser.ACTION_SHOW_ALARMS))
+        assertTrue(ClockIntentParser.parse(ClockIntentParser.ACTION_DISMISS_ALARM) is ParsedClockIntent.DismissAlarm)
+        assertTrue(ClockIntentParser.parse(ClockIntentParser.ACTION_SNOOZE_ALARM, snoozeMinutes = 5) is ParsedClockIntent.SnoozeAlarm)
+
+        val store = ClockStore(persistence = InMemoryClockPersistence(), zoneProvider = { ZoneId.of("UTC") })
+        val caller = Any()
+        val actions = ScreenActions<Any, ClockUiState> { store.clockScreenSurface(it) }
+        val offer = requireNotNull(actions.offer(caller, store.uiState.value))
+        assertEquals("clock-alarms", offer.layer)
+        val swBtn = offer.targets.single { it.label == ClockTab.STOPWATCH.label }.id
+        assertEquals(true, actions.perform(caller, store.uiState.value, swBtn, ScreenInput.Press))
+        assertEquals(ClockTab.STOPWATCH, store.uiState.value.selectedTab)
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val openTimer = VerifiedAgentOpen(
+            uri = "alpha://clock/timer?seconds=90&label=Tea",
+            claimId = "clk-1",
+            ticket = 1,
+            nonce = "n-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(ClockAgentOpenHandler.apply(store, openTimer))
+        assertEquals(ClockTab.TIMER, store.uiState.value.selectedTab)
+        assertEquals(1, store.uiState.value.timers.size)
+        assertEquals(90_000L, store.uiState.value.timers.single().durationMs)
+        assertEquals(true to null, replies.last())
+
+        val ctx = ClockContextBuilder.fromState(store.uiState.value)
+        assertEquals("clock", ctx.view)
+        assertEquals("timer", ctx.screen)
+        assertTrue(ctx.summary.contains("1 running timer(s)"))
+    }
+
+    @Test
+    fun oneShotAlarmDisablesOnDismissAndRingtoneVibratePersist() {
+        val nowMs = LocalDateTime.of(2026, 12, 8, 22, 0).atZone(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val persistence = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+        val store = ClockStore(
+            persistence = persistence,
+            scheduler = scheduler,
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+        )
+
+        val visit = store.openNewAlarmDraft(hour = 6, minute = 0)
+        assertTrue(store.updateAlarmDraftRingtone(visit, "content://media/internal/audio/media/7", "Radar"))
+        assertTrue(store.updateAlarmDraftVibrate(visit, false))
+        val saved = requireNotNull(store.saveAlarmDraft(visit))
+        assertEquals("Radar", saved.ringtoneTitle)
+        assertFalse(saved.vibrate)
+
+        assertTrue(store.triggerAlarmRinging(saved.id))
+        assertTrue(store.dismissAlarm(saved.id))
+        val afterDismiss = store.uiState.value.alarms.single()
+        assertFalse(afterDismiss.enabled)
+        assertFalse(afterDismiss.isRinging)
+        assertTrue(scheduler.canceledAlarmIds.contains(saved.id))
+    }
+}

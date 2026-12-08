@@ -1002,7 +1002,7 @@ here, instead of a promise that it is opening. Which view a request means
 stays the model's choice; nothing matches the owner's words.
 
 ```quint
-pure val everyView: List[S::View] = List(S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Calendar, S::Clock, S::Reminders,
+pure val everyView: List[S::View] = List(S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Signal, S::Calendar, S::Clock, S::Reminders,
   S::Browser, S::Camera, S::Photos, S::Maps, S::Notes, S::Contacts, S::Files, S::Workflows, S::Wallet, S::Settings)
 pure def screenViews(image: bool, contacts: bool): List[S::View] =
   everyView.select(v => S::available({ ...S::initial, image: image, contacts: contacts }, v))

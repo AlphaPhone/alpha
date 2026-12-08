@@ -1,0 +1,183 @@
+package ai.alphacompute.nativeapp.reminders
+
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+
+object RemindersApiRoutes {
+    const val BASE = "/api/alpha/reminders"
+    const val ITEMS = "/api/alpha/reminders/items"
+    const val LISTS = "/api/alpha/reminders/lists"
+    const val SCHEDULED_TASKS = "/api/scheduled-tasks?ownerVisibleOnly=1"
+
+    fun item(id: String): String = "$ITEMS/${encodeSegment(id)}"
+    fun complete(id: String): String = "${item(id)}/complete"
+    fun reopen(id: String): String = "${item(id)}/reopen"
+    fun snooze(id: String): String = "${item(id)}/snooze"
+    fun restore(id: String): String = "${item(id)}/restore"
+
+    private fun encodeSegment(raw: String): String =
+        URLEncoder.encode(raw, StandardCharsets.UTF_8.name()).replace("+", "%20")
+}
+
+data class RemindersSyncResult(
+    val snapshot: RemindersSnapshot?,
+    val scheduledTasks: List<ScheduledReminderTask>,
+    val ok: Boolean,
+    val error: String? = null,
+)
+
+class RemindersAgentClient(
+    private val probe: BinderBrokerProbe,
+) {
+    val isLive: Boolean
+        get() = probe.isConnected
+
+    suspend fun fetchSnapshotAndTasks(): RemindersSyncResult {
+        if (!probe.isConnected) {
+            return RemindersSyncResult(snapshot = null, scheduledTasks = emptyList(), ok = false, error = "Agent offline")
+        }
+        val remResp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-get"),
+                method = "GET",
+                path = RemindersApiRoutes.BASE,
+            ),
+        )
+        val tasksResp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-tasks"),
+                method = "GET",
+                path = RemindersApiRoutes.SCHEDULED_TASKS,
+            ),
+        )
+        val snapshot = if (remResp?.isSuccess == true) {
+            RemindersJsonCodec.parseSnapshot(remResp.bodyJson)
+        } else {
+            null
+        }
+        val tasks = if (tasksResp?.isSuccess == true) {
+            RemindersJsonCodec.parseScheduledTasks(tasksResp.bodyJson)
+        } else {
+            emptyList()
+        }
+        val ok = snapshot != null || tasksResp?.isSuccess == true
+        val error = if (ok) null else remResp?.errorMessage ?: "Could not reach Alpha reminders"
+        return RemindersSyncResult(snapshot = snapshot, scheduledTasks = tasks, ok = ok, error = error)
+    }
+
+    suspend fun createItem(item: ReminderItem): RemindersSnapshot? {
+        if (!probe.isConnected) return null
+        val resp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-add"),
+                method = "POST",
+                path = RemindersApiRoutes.ITEMS,
+                bodyJson = RemindersJsonCodec.encodeCreateItemBody(item, createOnly = true),
+            ),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
+    }
+
+    suspend fun updateItem(item: ReminderItem, expectedRevision: Int? = null): RemindersSnapshot? {
+        if (!probe.isConnected) return null
+        val resp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-upd"),
+                method = "PATCH",
+                path = RemindersApiRoutes.item(item.id),
+                bodyJson = RemindersJsonCodec.encodeUpdateItemBody(item, expectedRevision),
+            ),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
+    }
+
+    suspend fun completeItem(itemId: String): RemindersSnapshot? {
+        if (!probe.isConnected) return null
+        val resp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-done"),
+                method = "POST",
+                path = RemindersApiRoutes.complete(itemId),
+                bodyJson = "{}",
+            ),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
+    }
+
+    suspend fun reopenItem(itemId: String): RemindersSnapshot? {
+        if (!probe.isConnected) return null
+        val resp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-open"),
+                method = "POST",
+                path = RemindersApiRoutes.reopen(itemId),
+                bodyJson = "{}",
+            ),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
+    }
+
+    suspend fun snoozeItem(itemId: String, minutes: Int, snoozedUntilMs: Long): RemindersSnapshot? {
+        if (!probe.isConnected) return null
+        val resp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-snz"),
+                method = "POST",
+                path = RemindersApiRoutes.snooze(itemId),
+                bodyJson = RemindersJsonCodec.encodeSnoozeBody(minutes, snoozedUntilMs),
+            ),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
+    }
+
+    suspend fun deleteItem(itemId: String): RemindersSnapshot? {
+        if (!probe.isConnected) return null
+        val resp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-del"),
+                method = "DELETE",
+                path = RemindersApiRoutes.item(itemId),
+            ),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
+    }
+
+    suspend fun restoreItem(item: ReminderItem): RemindersSnapshot? {
+        if (!probe.isConnected) return null
+        val resp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-rst"),
+                method = "POST",
+                path = RemindersApiRoutes.restore(item.id),
+                bodyJson = RemindersJsonCodec.encodeRestoreBody(item),
+            ),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
+    }
+
+    suspend fun createList(list: ReminderList): RemindersSnapshot? {
+        if (!probe.isConnected) return null
+        val resp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-lst"),
+                method = "POST",
+                path = RemindersApiRoutes.LISTS,
+                bodyJson = RemindersJsonCodec.encodeCreateListBody(list),
+            ),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return RemindersJsonCodec.parseSnapshot(resp.bodyJson)
+    }
+
+    private fun nextId(prefix: String): String = "$prefix-${UUID.randomUUID().toString().take(8)}"
+}

@@ -122,7 +122,7 @@ data class BrokerRequestFrame(
     val method: String,
     val path: String,
     val bodyJson: String? = null,
-    val headersJson: String = """{"content-type":"application/json"}""",
+    val headersJson: String = "{}",
 ) {
     fun inlineBodyBytes(): ByteArray = bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
 }
@@ -1090,7 +1090,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                     data.writeInt(1)
                     bodyPipeReadEnd.writeToParcel(data, 0)
                 } else {
-                    data.writeByteArray(payload)
+                    data.writeByteArray(if (payload.isEmpty()) null else payload)
                     data.writeInt(0)
                 }
                 data.writeString(frame.headersJson)

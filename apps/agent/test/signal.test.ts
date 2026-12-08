@@ -898,4 +898,57 @@ describe("Signal resident agent plugin", () => {
     expect(disconnectedProvider.values).toMatchObject({ signalConnected: false });
     await coordinator.dispose();
   });
+
+  it("auto-selects a sole word-token chat match over incidental substrings and keeps genuine multi-match options crisp", async () => {
+    const chats: SignalChat[] = [
+      { id: "chat-shaw", title: "Shaw Walters", type: "direct", number: "+14155550199", aci: "44444444-4444-4444-8444-444444444444", unreadCount: 0, lastMessage: null, lastMessageAt: null },
+      { id: "chat-bradshaw", title: "Bradshaw", type: "direct", number: "+14155550188", aci: "55555555-5555-4555-8555-555555555555", unreadCount: 0, lastMessage: null, lastMessageAt: null },
+    ];
+    const backend: SignalBackend = {
+      kind: "android-loopback",
+      getStatus: () => Promise.resolve({
+        state: "connected",
+        connected: true,
+        linking: false,
+        aci: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        pni: null,
+        number: "+14155550100",
+        deviceId: 2,
+        deviceName: "Alpha Phone",
+        provisioningUri: null,
+        chatCount: chats.length,
+        unreadCount: 0,
+        websocketConnected: true,
+        lastSyncAt: 1_765_000_250_000,
+        error: null,
+      }),
+      startLink: () => Promise.reject(new Error("unused")),
+      listChats: () => Promise.resolve(chats),
+      getMessages: () => Promise.resolve([]),
+      searchMessages: () => Promise.resolve([]),
+      sendMessage: () => Promise.reject(new Error("unused")),
+      disconnect: () => Promise.resolve({ state: "disconnected", wiped: false }),
+      dispose: () => Promise.resolve(),
+    };
+    const coordinator = new SignalCoordinator({ backend });
+    const sole = await coordinator.resolveChat("Shaw");
+    expect(sole).toEqual({ kind: "found", chat: chats[0] });
+
+    chats.push({
+      id: "chat-shaw-lin",
+      title: "Shaw Lin",
+      type: "direct",
+      number: "+14155550177",
+      aci: "66666666-6666-4666-8666-666666666666",
+      unreadCount: 0,
+      lastMessage: null,
+      lastMessageAt: null,
+    });
+    const multiple = await coordinator.resolveChat("Shaw");
+    expect(multiple).toEqual({ kind: "several", titles: ["Shaw Walters", "Shaw Lin"] });
+
+    const partialFallback = await coordinator.resolveChat("Bradsh");
+    expect(partialFallback).toEqual({ kind: "found", chat: chats[1] });
+    await coordinator.dispose();
+  });
 });

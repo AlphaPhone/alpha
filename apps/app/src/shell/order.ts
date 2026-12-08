@@ -6,6 +6,7 @@ const listed = {
   Inbox: true,
   Telegram: true,
   Slack: true,
+  Signal: true,
   Calendar: true,
   Clock: true,
   Reminders: true,

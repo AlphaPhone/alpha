@@ -55,6 +55,13 @@ class AssistantActivity : ComponentActivity() {
             persistence = SqliteAssistantPersistence(database),
             voiceBridge = voiceBridge,
         )
+        if (savedInstanceState == null) {
+            AssistantOnboardingGate.launchWelcomeIfUnconfigured(
+                context = this,
+                intent = intent,
+                hasExistingThreads = store.uiState.value.threads.isNotEmpty(),
+            )
+        }
         handleIncomingIntent(intent)
 
         setContent {

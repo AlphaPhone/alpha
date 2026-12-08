@@ -14,7 +14,7 @@ on:
         default: true
         type: boolean
       include_thin_suite:
-        description: Also build and sign thin-suite Capacitor APKs alongside the 6 pure-native APKs
+        description: Also build and sign thin-suite Capacitor APKs alongside the 21 pure-native APKs
         required: false
         default: false
         type: boolean
@@ -258,6 +258,21 @@ jobs:
             ["alpha-native-phone-release-unsigned.apk"]="$native_root/alpha-apps/phone/build/outputs/apk/release/phone-release-unsigned.apk"
             ["alpha-native-messages-release-unsigned.apk"]="$native_root/alpha-apps/messages/build/outputs/apk/release/messages-release-unsigned.apk"
             ["alpha-native-notes-release-unsigned.apk"]="$native_root/alpha-apps/notes/build/outputs/apk/release/notes-release-unsigned.apk"
+            ["alpha-native-contacts-release-unsigned.apk"]="$native_root/alpha-apps/contacts/build/outputs/apk/release/contacts-release-unsigned.apk"
+            ["alpha-native-browser-release-unsigned.apk"]="$native_root/alpha-apps/browser/build/outputs/apk/release/browser-release-unsigned.apk"
+            ["alpha-native-inbox-release-unsigned.apk"]="$native_root/alpha-apps/inbox/build/outputs/apk/release/inbox-release-unsigned.apk"
+            ["alpha-native-telegram-release-unsigned.apk"]="$native_root/alpha-apps/telegram/build/outputs/apk/release/telegram-release-unsigned.apk"
+            ["alpha-native-slack-release-unsigned.apk"]="$native_root/alpha-apps/slack/build/outputs/apk/release/slack-release-unsigned.apk"
+            ["alpha-native-signal-release-unsigned.apk"]="$native_root/alpha-apps/signal/build/outputs/apk/release/signal-release-unsigned.apk"
+            ["alpha-native-calendar-release-unsigned.apk"]="$native_root/alpha-apps/calendar/build/outputs/apk/release/calendar-release-unsigned.apk"
+            ["alpha-native-clock-release-unsigned.apk"]="$native_root/alpha-apps/clock/build/outputs/apk/release/clock-release-unsigned.apk"
+            ["alpha-native-reminders-release-unsigned.apk"]="$native_root/alpha-apps/reminders/build/outputs/apk/release/reminders-release-unsigned.apk"
+            ["alpha-native-camera-release-unsigned.apk"]="$native_root/alpha-apps/camera/build/outputs/apk/release/camera-release-unsigned.apk"
+            ["alpha-native-photos-release-unsigned.apk"]="$native_root/alpha-apps/photos/build/outputs/apk/release/photos-release-unsigned.apk"
+            ["alpha-native-maps-release-unsigned.apk"]="$native_root/alpha-apps/maps/build/outputs/apk/release/maps-release-unsigned.apk"
+            ["alpha-native-files-release-unsigned.apk"]="$native_root/alpha-apps/files/build/outputs/apk/release/files-release-unsigned.apk"
+            ["alpha-native-workflows-release-unsigned.apk"]="$native_root/alpha-apps/workflows/build/outputs/apk/release/workflows-release-unsigned.apk"
+            ["alpha-native-wallet-release-unsigned.apk"]="$native_root/alpha-apps/wallet/build/outputs/apk/release/wallet-release-unsigned.apk"
           )
           for dest in "${!native_apks[@]}"; do
             src="${native_apks[$dest]}"
@@ -285,7 +300,7 @@ jobs:
           apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           mapfile -t staged < <(cd "$out" && LC_ALL=C ls -1 *.apk)
           apk_count="${#staged[@]}"
-          expected_count=$((6 + core_count + thin_count))
+          expected_count=$((21 + core_count + thin_count))
           (( apk_count == expected_count )) || {
             echo "Unexpected total APK count: found $apk_count, expected $expected_count" >&2
             exit 1

@@ -4,7 +4,6 @@ import ai.alphacompute.alphaphone.R;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.widget.RemoteViews;
@@ -39,22 +38,14 @@ public final class AlphaSearchWidgetProvider extends AppWidgetProvider {
 
     /** Re-renders all placed instances of {@link AlphaSearchWidgetProvider}. */
     public static void refreshAll(Context context) {
-        if (context == null) return;
-        AppWidgetManager manager = AppWidgetManager.getInstance(context);
-        if (manager == null) return;
-        int[] ids = manager.getAppWidgetIds(new ComponentName(context, AlphaSearchWidgetProvider.class));
-        if (ids == null || ids.length == 0) return;
-        RemoteViews views = buildViews(context);
-        for (int widgetId : ids) {
-            manager.updateAppWidget(widgetId, views);
-        }
+        AlphaWidgetTheme.refreshProvider(context, AlphaSearchWidgetProvider.class, AlphaSearchWidgetProvider::buildViews);
     }
 
-    private static RemoteViews buildViews(Context context) {
+    static RemoteViews buildViews(Context context) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.alpha_search_widget);
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
         views.setInt(R.id.alpha_search_widget_root, "setBackgroundResource", palette.searchBackgroundRes());
-        views.setInt(R.id.alpha_search_widget_dot, "setColorFilter", palette.accentColor());
+        views.setInt(R.id.alpha_search_widget_mark, "setColorFilter", palette.accentColor());
         views.setTextColor(R.id.alpha_search_widget_label, palette.mutedColor());
         views.setInt(R.id.alpha_search_widget_mic, "setColorFilter", palette.foregroundColor());
 

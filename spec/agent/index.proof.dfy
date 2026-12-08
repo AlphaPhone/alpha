@@ -250,6 +250,19 @@ lemma TelegramNotNative(route: Route)
   if i < 12 { TelegramNotNativeA(i); } else if i < 24 { TelegramNotNativeB(i); } else { TelegramNotNativeC(i); }
 }
 
+lemma SignalNotNative(route: Route)
+  requires route in pageRoutesSignal
+  ensures route !in nativeSpeechRoutes
+  ensures route !in nativeControlRoutes
+  ensures route !in nativeMessagesReviewRoutes
+{
+  assert |pageRoutesSignal| == 11;
+  var i :| 0 <= i < 11 && pageRoutesSignal[i] == route;
+  if i == 0 { NotNativeSpeechOrControl(pageRoutesSignal[0]); } else if i == 1 { NotNativeSpeechOrControl(pageRoutesSignal[1]); } else if i == 2 { NotNativeSpeechOrControl(pageRoutesSignal[2]); } else if i == 3 { NotNativeSpeechOrControl(pageRoutesSignal[3]); } else if i == 4 { NotNativeSpeechOrControl(pageRoutesSignal[4]); }
+  else if i == 5 { NotNativeSpeechOrControl(pageRoutesSignal[5]); } else if i == 6 { NotNativeSpeechOrControl(pageRoutesSignal[6]); } else if i == 7 { NotNativeSpeechOrControl(pageRoutesSignal[7]); } else if i == 8 { NotNativeSpeechOrControl(pageRoutesSignal[8]); } else if i == 9 { NotNativeSpeechOrControl(pageRoutesSignal[9]); }
+  else { NotNativeSpeechOrControl(pageRoutesSignal[10]); }
+}
+
 lemma PageRouteNotNative(route: Route)
   requires route in pageRoutes
   ensures route !in nativeSpeechRoutes
@@ -261,7 +274,8 @@ lemma PageRouteNotNative(route: Route)
   else if route in pageRoutesWorkflows { WorkflowsNotNative(route); }
   else if route in pageRoutesTasksWallet { TasksWalletNotNative(route); }
   else if route in pageRoutesMessaging { MessagingNotNative(route); }
-  else { TelegramNotNative(route); }
+  else if route in pageRoutesTelegram { TelegramNotNative(route); }
+  else { SignalNotNative(route); }
 }
 
 lemma lawSpeechRoutesAreAbsentFromThePage_ensures(route: Route)
@@ -314,5 +328,6 @@ lemma lawBrowserNotesCleanupIsOnThePage_ensures(method_: Method)
     NotOtherCleanup(pageRoutesTasksWallet, method_);
     NotOtherCleanup(pageRoutesMessaging, method_);
     NotOtherCleanup(pageRoutesTelegram, method_);
+    NotOtherCleanup(pageRoutesSignal, method_);
   }
 }
