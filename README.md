@@ -723,14 +723,13 @@ for device tests. Alpha's named actions use fresh Direct Actions offers.
 [Android Assist session](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#onHandleAssist(android.service.voice.VoiceInteractionSession.AssistState)) ·
 [Android UI Automator](https://developer.android.com/training/testing/other-components/ui-automator)
 
-The optional AOSP Launcher3 home bar is separate from the packaged Alpha
-Launcher's views. The pinned Launcher3 source no longer contains the
-`QsbContainerView.java` targeted by the old Ask Alpha patch. It renders
-the search widget through `QsbWidgetFactory.kt` and `OseWidgetView.kt`.
-The old patch verifies neither a source transformation nor device
-behavior at that revision. A home-bar click needs a current, platform
-backed Assist entry to see Launcher3 Home, and Home needs its own
-mounted control offers.
+On the optional AOSP Launcher3 Home, the foreground-action prototype uses
+Android's Assistant gesture. Open the workspace menu, ask Ask Alpha to press
+**Apps list**, then ask it to fill **Search apps** in the drawer. The patch
+binds each action to the mounted control and reports success after the drawer
+or field updates. Offers contain the control label and omit the search text
+and installed app list. The stock search widget is a separate chat entry point.
+[Launcher3 qualification steps](docs/development.md#launcher3-foreground-action-qualification)
 [Pinned Launcher3 search widget](https://android.googlesource.com/platform/packages/apps/Launcher3/+/c612e6ece389f21c40f8cb9cd9a4b44239f00009/src/com/android/launcher3/qsb/)
 
 On supported Android devices, AppFunctions lets approved callers invoke

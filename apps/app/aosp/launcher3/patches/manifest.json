@@ -2,19 +2,32 @@
   "schema": 1,
   "project": "packages/apps/Launcher3",
   "revision": "c612e6ece389f21c40f8cb9cd9a4b44239f00009",
-  "patch": "alpha-qsb-ask-bar.patch",
-  "patchSha256": "d909d1290539d959777a2a81fd6c848cae7dc009b1ceb0de67242a78ae8f59f0",
+  "patch": "alpha-foreground-actions.patch",
+  "patchSha256": "faa95c3dbdba36d6fb5c57d5935ba71824049c444a7f813fe2a25cf1382f5abb",
   "files": [
     {
-      "path": "src/com/android/launcher3/qsb/QsbContainerView.java",
-      "beforeSha256": "UNPINNED_ANDROID17_CP2A_PREIMAGE",
-      "afterSha256": "UNPINNED_ANDROID17_CP2A_POSTIMAGE",
-      "url": "https://android.googlesource.com/platform/packages/apps/Launcher3/+/c612e6ece389f21c40f8cb9cd9a4b44239f00009/src/com/android/launcher3/qsb/QsbContainerView.java"
+      "path": "quickstep/AndroidManifest-launcher.xml",
+      "beforeSha256": "8e8e019489fecb9f6f221e55e2a11e0d594edb873eb7698fb4e9b4dd95477ea5",
+      "afterSha256": "bae1cdbc3d6cb4a07014e07fe8d805fc7efc3e51362e1802b291726be8cce8d6",
+      "url": "https://android.googlesource.com/platform/packages/apps/Launcher3/+/c612e6ece389f21c40f8cb9cd9a4b44239f00009/quickstep/AndroidManifest-launcher.xml"
     },
     {
-      "path": "res/values/alpha-qsb.xml",
+      "path": "quickstep/src/com/android/launcher3/uioverrides/AlphaForegroundActions.java",
       "beforeSha256": null,
-      "afterSha256": "a3e0688aed250edc4fd86a1dfc1268eff0c61ef53d07c92f9409b35570502f24"
+      "afterSha256": "c166f14307bce661a6919a01e4586fa7c09a973959ba104ef76c8a80c4b9f9aa",
+      "url": null
+    },
+    {
+      "path": "quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java",
+      "beforeSha256": "ce0e2e861eced434751957d84b59a808fa3217d5d2a04658c6bd89fc570fb5f1",
+      "afterSha256": "f8013f366d7b0ec226feb675fa3f98bb9a97fa422567322ebb2ad459b5b94177",
+      "url": "https://android.googlesource.com/platform/packages/apps/Launcher3/+/c612e6ece389f21c40f8cb9cd9a4b44239f00009/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java"
+    },
+    {
+      "path": "src/com/android/launcher3/popup/PopupContainer.kt",
+      "beforeSha256": "ea701da088944a2de4aa4f9ea1b17a1944eda57ec048e1336046b1c5da4bf78c",
+      "afterSha256": "90f2375387e21e0d66de19671ee589c1494369d5976bc7eac48ad0ac47ebbb17",
+      "url": "https://android.googlesource.com/platform/packages/apps/Launcher3/+/c612e6ece389f21c40f8cb9cd9a4b44239f00009/src/com/android/launcher3/popup/PopupContainer.kt"
     }
   ],
   "quickSwitchBehaviorChanged": false,

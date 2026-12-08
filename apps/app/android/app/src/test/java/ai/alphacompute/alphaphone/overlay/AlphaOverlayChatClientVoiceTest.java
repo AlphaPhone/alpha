@@ -19,7 +19,14 @@ import android.app.Application;
 import android.app.DirectAction;
 import android.app.KeyguardManager;
 import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.view.WindowManager;
@@ -33,7 +40,9 @@ import java.io.OutputStream;
 import java.io.SequenceInputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -176,13 +185,102 @@ public final class AlphaOverlayChatClientVoiceTest {
             List.of(terminalBack, settingsAction("settings-os-linux-terminal", "Copy setup")), 3));
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void aospHomeOffersOnlyItsMountedMenuButtonOrDrawerSearch() {
+        var launcher = new ComponentName("com.android.launcher3", "com.android.launcher3.uioverrides.QuickstepLauncher");
+        var appsList = nativeAction("launcher", "launcher-home-menu", "button", "Apps list");
+        var searchApps = nativeAction("launcher", "launcher-apps", "field", "Search apps");
+        var menu = AlphaNativeScreen.Offer.parse(launcher, List.of(appsList), 1);
+        assertNotNull(menu);
+        assertEquals("launcher-home-menu", menu.layer());
+        assertEquals(1, menu.actions().size());
+        var drawer = AlphaNativeScreen.Offer.parse(launcher, List.of(searchApps), 2);
+        assertNotNull(drawer);
+        assertEquals("launcher-apps", drawer.layer());
+        assertEquals(1, drawer.actions().size());
+        assertNull(AlphaNativeScreen.Offer.parse(launcher, List.of(appsList, searchApps), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(launcher,
+            List.of(nativeAction("launcher", "launcher-apps", "button", "Uninstall")), 4));
+        assertNull(AlphaNativeScreen.Offer.parse(launcher,
+            List.of(nativeAction("launcher", "launcher-home-menu", "field", "Search apps")), 5));
+        var widgetPicker = new ComponentName("com.android.launcher3", "com.android.launcher3.widget.picker.WidgetPickerActivity");
+        assertNull(AlphaNativeScreen.Offer.parse(widgetPicker, List.of(appsList), 6));
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void onlyTheImageSignedSelectedQuickstepHomeCanOfferLauncherActions() throws Exception {
+        String packageName = "com.android.launcher3";
+        String activityName = "com.android.launcher3.uioverrides.QuickstepLauncher";
+        String apk = "/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
+        var launcher = new ComponentName(packageName, activityName);
+        var picker = new ComponentName(packageName, "com.android.launcher3.widget.picker.WidgetPickerActivity");
+        var home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        var screen = new AlphaNativeScreen(null, app, null);
+        var signer = releaseCertificate("releasekey");
+        var wrongSigner = releaseCertificate("alphaphone_app");
+        var expected = launcherPackage(launcher, apk, List.of(signer));
+
+        packages.installPackage(expected);
+        var resolved = new ResolveInfo();
+        resolved.isDefault = true;
+        resolved.activityInfo = expected.activities[0];
+        packages.setResolveInfosForIntent(home, List.of(resolved));
+        assertTrue(screen.isSignedOwnedActivity(launcher));
+        assertFalse(screen.isSignedOwnedActivity(picker));
+
+        packages.setResolveInfosForIntent(home, List.of());
+        assertFalse(screen.isSignedOwnedActivity(launcher));
+        packages.setResolveInfosForIntent(home, List.of(resolved));
+
+        packages.installPackage(launcherPackage(launcher, "/data/app/Launcher3QuickStep.apk", List.of(signer)));
+        assertFalse(screen.isSignedOwnedActivity(launcher));
+        packages.installPackage(launcherPackage(launcher, apk, List.of(wrongSigner)));
+        assertFalse(screen.isSignedOwnedActivity(launcher));
+        packages.installPackage(launcherPackage(launcher, apk, List.of(signer, wrongSigner)));
+        assertFalse(screen.isSignedOwnedActivity(launcher));
+    }
+
+    private static Signature releaseCertificate(String name) throws Exception {
+        var file = Path.of("..", "..", "aosp", "signing", "public", name + ".x509.pem");
+        try (var stream = Files.newInputStream(file)) {
+            return new Signature(CertificateFactory.getInstance("X.509")
+                .generateCertificate(stream).getEncoded());
+        }
+    }
+
+    private static PackageInfo launcherPackage(ComponentName component, String apk, List<Signature> signers) {
+        var installed = new PackageInfo();
+        installed.packageName = component.getPackageName();
+        installed.applicationInfo = new ApplicationInfo();
+        installed.applicationInfo.packageName = installed.packageName;
+        installed.applicationInfo.enabled = true;
+        installed.applicationInfo.sourceDir = apk;
+        installed.applicationInfo.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_INSTALLED;
+        installed.signingInfo = new SigningInfo(2, signers, Set.of(), List.of());
+        var activity = new ActivityInfo();
+        activity.packageName = installed.packageName;
+        activity.name = component.getClassName();
+        activity.applicationInfo = installed.applicationInfo;
+        activity.enabled = true;
+        activity.exported = true;
+        installed.activities = new ActivityInfo[] {activity};
+        return installed;
+    }
+
     private static DirectAction settingsAction(String layer, String label) {
+        return nativeAction("settings", layer, "button", label);
+    }
+
+    private static DirectAction nativeAction(String view, String layer, String role, String label) {
         var extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");
-        extras.putString("view", "settings");
+        extras.putString("view", view);
         extras.putString("layer", layer);
         extras.putLong("revision", 1);
-        extras.putString("role", "button");
+        extras.putString("role", role);
         extras.putString("label", label);
         return new DirectAction.Builder(label).setExtras(extras).build();
     }

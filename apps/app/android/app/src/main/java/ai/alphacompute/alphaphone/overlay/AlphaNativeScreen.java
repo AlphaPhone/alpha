@@ -12,6 +12,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
@@ -22,6 +24,9 @@ import android.os.UserManager;
 import android.service.voice.VisibleActivityInfo;
 import android.service.voice.VoiceInteractionSession;
 import android.service.voice.VoiceInteractionSession.ActivityId;
+import android.util.Base64;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,6 +51,10 @@ final class AlphaNativeScreen {
         + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS + 2_000;
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
     private static final int MAX_FIELD_LENGTH = 4_000;
+    private static final ComponentName AOSP_LAUNCHER = new ComponentName("com.android.launcher3",
+        "com.android.launcher3.uioverrides.QuickstepLauncher");
+    private static final String AOSP_LAUNCHER_APK = "/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
+    private static final String AOSP_LAUNCHER_CERTIFICATE_SHA256 = "ZgRqByn+jRS5u1MFGyIls5b3vLB7KnV+rG/HmbGu4R4=";
     private static final ComponentName NATIVE_ASSISTANT = new ComponentName("ai.alphacompute.native.assistant",
         "ai.alphacompute.nativeapp.assistant.AssistantActivity");
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
@@ -115,6 +124,9 @@ final class AlphaNativeScreen {
     private static final Control PHONE_KEYPAD = new Control("button", "Keypad");
     private static final Control PHONE_SEARCH = new Control("field", "Search contacts & places");
     private static final List<App> APPS = List.of(
+        new App(AOSP_LAUNCHER, "Launcher", Map.of(
+            "launcher-home-menu", Set.of(new Control("button", "Apps list")),
+            "launcher-apps", Set.of(new Control("field", "Search apps")))),
         new App(NATIVE_ASSISTANT, "Assistant", Map.of(
             ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(), ASSISTANT_DRAFT),
             AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control()),
@@ -828,7 +840,29 @@ final class AlphaNativeScreen {
     }
 
     private boolean hasOwnerSignature(ComponentName component) {
-        return AlphaIpcContract.hasCoreSignature(context, component.getPackageName());
+        return AOSP_LAUNCHER.equals(component) ? isSignedAospHome()
+            : AlphaIpcContract.hasCoreSignature(context, component.getPackageName());
+    }
+
+    private boolean isSignedAospHome() {
+        PackageManager packages = context.getPackageManager();
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            var selected = packages.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+            if (selected == null || selected.activityInfo == null
+                || !AOSP_LAUNCHER.equals(new ComponentName(selected.activityInfo.packageName, selected.activityInfo.name))) return false;
+            var installed = packages.getPackageInfo(AOSP_LAUNCHER.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+            var app = installed.applicationInfo;
+            if (app == null || !app.enabled || (app.flags & ApplicationInfo.FLAG_SYSTEM) == 0
+                || !AOSP_LAUNCHER_APK.equals(app.sourceDir)) return false;
+            var signing = installed.signingInfo;
+            var signers = signing == null ? null : signing.getApkContentsSigners();
+            if (signers == null || signers.length != 1) return false;
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(signers[0].toByteArray());
+            return AOSP_LAUNCHER_CERTIFICATE_SHA256.equals(Base64.encodeToString(digest, Base64.NO_WRAP));
+        } catch (PackageManager.NameNotFoundException | NoSuchAlgorithmException | RuntimeException unavailable) {
+            return false;
+        }
     }
 
     private boolean unlockedOwner() {

@@ -531,6 +531,12 @@ tile supplies no screen, field, or prompt. If Core cannot accept the
 request, the split chat can open without access to the previous activity.
 An Assist request made while the split chat itself is open does not forward
 the chat's incoming share intent, attachment grants, or previous app URI.
+For the optional AOSP Home, Android must identify the selected, preinstalled
+Launcher3 activity, and Launcher3 verifies the attached Alpha assistant.
+The mounted workspace menu can offer Apps list. The app drawer can offer
+Search apps from its mounted local search editor. A successful press confirms
+the drawer appeared. A successful fill confirms the field changed in that
+same drawer. The offer shares no existing query, installed apps, or results.
 
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
