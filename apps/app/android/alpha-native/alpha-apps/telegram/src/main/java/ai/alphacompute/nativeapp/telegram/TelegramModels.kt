@@ -1,0 +1,235 @@
+package ai.alphacompute.nativeapp.telegram
+
+import ai.alphacompute.nativeapp.chatkit.UrlQueryCodec
+import java.net.URI
+import java.util.Locale
+
+enum class TelegramAuthStage(val wireName: String) {
+    SIGNED_OUT("SignedOut"),
+    PHONE_ENTRY("PhoneEntry"),
+    CODE_PENDING("CodePending"),
+    TWO_FACTOR_REQUIRED("TwoFactorRequired"),
+    QR_PENDING("QrPending"),
+    AUTHENTICATED("Authenticated"),
+    UNKNOWN("Unknown");
+
+    val isSignedIn: Boolean
+        get() = this == AUTHENTICATED
+
+    companion object {
+        fun fromWire(raw: String?): TelegramAuthStage =
+            entries.firstOrNull { it.wireName.equals(raw?.trim(), ignoreCase = true) } ?: UNKNOWN
+    }
+}
+
+enum class TelegramChatFilter(val wireValue: String, val label: String) {
+    ALL("all", "All"),
+    UNREAD("unread", "Unread"),
+    ARCHIVED("archived", "Archived"),
+}
+
+data class TelegramCountry(
+    val code: String,
+    val dial: String,
+    val name: String,
+)
+
+object TelegramPhoneNormalizer {
+    val defaultCountry = TelegramCountry("US", "+1", "United States / Canada")
+
+    val countries: List<TelegramCountry> = listOf(
+        defaultCountry,
+        TelegramCountry("GB", "+44", "United Kingdom"),
+        TelegramCountry("DE", "+49", "Germany"),
+        TelegramCountry("FR", "+33", "France"),
+        TelegramCountry("ES", "+34", "Spain"),
+        TelegramCountry("IT", "+39", "Italy"),
+        TelegramCountry("NL", "+31", "Netherlands"),
+        TelegramCountry("CH", "+41", "Switzerland"),
+        TelegramCountry("SE", "+46", "Sweden"),
+        TelegramCountry("PL", "+48", "Poland"),
+        TelegramCountry("AU", "+61", "Australia"),
+        TelegramCountry("JP", "+81", "Japan"),
+        TelegramCountry("KR", "+82", "South Korea"),
+        TelegramCountry("SG", "+65", "Singapore"),
+        TelegramCountry("IN", "+91", "India"),
+        TelegramCountry("BR", "+55", "Brazil"),
+        TelegramCountry("MX", "+52", "Mexico"),
+        TelegramCountry("AE", "+971", "United Arab Emirates"),
+        TelegramCountry("IL", "+972", "Israel"),
+        TelegramCountry("TR", "+90", "Turkey"),
+        TelegramCountry("UA", "+380", "Ukraine"),
+    )
+
+    private val countriesByPrefix = countries.sortedByDescending { it.dial.length }
+
+    fun normalize(dialCode: String, raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("+")) {
+            val digits = trimmed.substring(1).filter(Char::isDigit)
+            return if (digits.length < 4) null else "+$digits"
+        }
+        val digits = trimmed.filter(Char::isDigit)
+        val national = if (dialCode == "+39") digits else digits.trimStart('0')
+        return if (national.length < 4) null else "$dialCode$national"
+    }
+
+    fun matchCountry(raw: String): TelegramCountry? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("+")) return null
+        val compact = "+" + trimmed.substring(1).filter(Char::isDigit)
+        if (compact.length <= 1) return null
+        return countriesByPrefix.firstOrNull { compact.startsWith(it.dial) }
+    }
+}
+
+data class TelegramUser(
+    val id: Long,
+    val firstName: String,
+    val lastName: String? = null,
+    val username: String? = null,
+    val phone: String? = null,
+) {
+    val displayName: String
+        get() = listOfNotNull(firstName.takeIf { it.isNotBlank() }, lastName?.takeIf { it.isNotBlank() })
+            .joinToString(" ")
+            .ifBlank { username?.let { "@$it" } ?: "Telegram User" }
+}
+
+data class TelegramCodeHint(
+    val delivery: String,
+    val length: Int,
+    val phone: String,
+)
+
+data class TelegramAccountStatus(
+    val configured: Boolean,
+    val stage: TelegramAuthStage,
+    val trouble: String = "Fine",
+    val work: String = "Idle",
+    val user: TelegramUser? = null,
+    val codeHint: TelegramCodeHint? = null,
+    val passwordHint: String? = null,
+    val qrUrl: String? = null,
+    val qrExpiresAt: Long = 0L,
+) {
+    val isSignedIn: Boolean
+        get() = stage.isSignedIn
+
+    fun troubleMessage(): String? = when (trouble) {
+        "", "Fine" -> null
+        "WrongCode" -> "That verification code did not match. Check the code and try again."
+        "ExpiredCode" -> "That code expired. Request a new code to continue."
+        "WrongPassword" -> "Two-step password did not match. Try again."
+        "FloodWait" -> "Telegram temporarily rate-limited sign-in. Wait a moment and retry."
+        "InvalidPhone" -> "Enter a valid phone number including country code."
+        else -> trouble
+    }
+}
+
+data class TelegramReaction(
+    val emoji: String,
+    val count: Int,
+    val chosen: Boolean,
+)
+
+data class TelegramMessage(
+    val id: Long,
+    val chat: String,
+    val dateSec: Long,
+    val text: String,
+    val out: Boolean,
+    val fromName: String? = null,
+    val replyTo: Long? = null,
+    val editDateSec: Long? = null,
+    val reactions: List<TelegramReaction> = emptyList(),
+) {
+    val epochMs: Long
+        get() = dateSec * 1_000L
+}
+
+data class TelegramChat(
+    val chat: String,
+    val title: String,
+    val kind: String = "DirectMessage",
+    val username: String? = null,
+    val unread: Int = 0,
+    val mentions: Int = 0,
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+    val muteUntil: Long = 0L,
+    val canPost: Boolean = true,
+    val lastMessage: TelegramMessage? = null,
+) {
+    val isMuted: Boolean
+        get() = muteUntil > 0L
+
+    val isBroadcastChannel: Boolean
+        get() = kind.equals("BroadcastChannel", ignoreCase = true)
+}
+
+data class TelegramProposal(
+    val id: Long,
+    val chat: String,
+    val title: String,
+    val text: String,
+    val revision: Int,
+)
+
+data class TelegramSearchResults(
+    val query: String,
+    val chats: List<TelegramChat>,
+    val messages: List<TelegramMessage>,
+)
+
+data class ParsedTelegramIntent(
+    val username: String? = null,
+    val chatId: String? = null,
+    val phone: String? = null,
+    val draftText: String = "",
+)
+
+object TelegramIntentParser {
+    fun parse(action: String?, dataUri: String?): ParsedTelegramIntent? {
+        if (action != "android.intent.action.VIEW" && action != "android.intent.action.SENDTO") {
+            return null
+        }
+        val raw = dataUri?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+        if (!"tg".equals(uri.scheme, ignoreCase = true)) return null
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        val query = UrlQueryCodec.parseQueryParams(uri.rawQuery)
+        return when (host) {
+            "resolve" -> {
+                val domain = query["domain"]?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+                val phone = query["phone"]?.trim()?.takeIf { it.isNotEmpty() }
+                val text = query["text"]?.trim().orEmpty()
+                if (domain == null && phone == null && text.isEmpty()) null
+                else ParsedTelegramIntent(username = domain, phone = phone, draftText = text)
+            }
+            "msg", "msg_url", "share" -> {
+                val to = query["to"]?.trim()?.takeIf { it.isNotEmpty() }
+                val urlPart = query["url"]?.trim().orEmpty()
+                val textPart = query["text"]?.trim().orEmpty()
+                val combined = listOf(textPart, urlPart).filter { it.isNotEmpty() }.joinToString(" ")
+                if (to == null && combined.isEmpty()) null
+                else ParsedTelegramIntent(
+                    username = to?.takeIf { !it.all { ch -> ch.isDigit() || ch == '+' } }?.removePrefix("@"),
+                    phone = to?.takeIf { it.all { ch -> ch.isDigit() || ch == '+' } },
+                    draftText = combined,
+                )
+            }
+            "user", "openmessage" -> {
+                val userId = (query["id"] ?: query["user_id"])?.trim()?.filter(Char::isDigit)?.takeIf { it.isNotEmpty() }
+                    ?: return null
+                ParsedTelegramIntent(
+                    chatId = "user:$userId",
+                    draftText = query["text"]?.trim().orEmpty(),
+                )
+            }
+            else -> null
+        }
+    }
+}

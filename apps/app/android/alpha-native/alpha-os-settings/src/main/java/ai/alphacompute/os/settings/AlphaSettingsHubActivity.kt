@@ -5,12 +5,15 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
+import ai.alphacompute.os.settings.screens.AccountBillingScreen
 import ai.alphacompute.os.settings.screens.HubScreen
 import ai.alphacompute.os.settings.screens.LinuxTerminalScreen
 import ai.alphacompute.os.settings.screens.LocalAiScreen
 import ai.alphacompute.os.settings.screens.NotificationsScreen
+import ai.alphacompute.os.settings.screens.PasswordVaultScreen
 import ai.alphacompute.os.settings.screens.PhoneUseScreen
 import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
+import ai.alphacompute.os.settings.screens.SystemUpdatesScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
 import ai.alphacompute.os.settings.screens.VisibleSettingsChoices
 import android.content.Intent
@@ -143,6 +146,9 @@ private fun AlphaSettingsNavApp(
 ) {
     val navController = rememberNavController()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val accountState by viewModel.accountState.collectAsStateWithLifecycle()
+    val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
+    val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     val linuxClipboardFeedback by viewModel.linuxClipboardFeedback.collectAsStateWithLifecycle()
 
     DisposableEffect(navController) {
@@ -183,6 +189,9 @@ private fun AlphaSettingsNavApp(
             }
             HubScreen(
                 state = state,
+                accountState = accountState,
+                updatesState = updatesState,
+                vaultState = vaultState,
                 onNavigate = { navigate(it) },
                 onSectionPlaced = { section, coordinates ->
                     visit.placed(section) { coordinates.isAttached && !coordinates.boundsInRoot().isEmpty }
@@ -194,6 +203,90 @@ private fun AlphaSettingsNavApp(
             )
             SideEffect {
                 if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
+            }
+        }
+
+        composable(AlphaSettingsRoute.ACCOUNT) { entry ->
+            LaunchedEffect(Unit) {
+                viewModel.refreshAccountBilling()
+            }
+            SettingsDetail(SettingsHubSection.ACCOUNT, entry, navController, onRouteRendered) { back ->
+                AccountBillingScreen(
+                    state = accountState,
+                    onBack = back,
+                    onRefresh = viewModel::refreshAccountBilling,
+                    onOpenSignIn = viewModel::openAccountSignIn,
+                    onStartGoogleSignIn = viewModel::startGoogleSignIn,
+                    onOpenEmailSignIn = viewModel::openEmailSignInForm,
+                    onCloseEmailSignIn = viewModel::closeEmailSignInForm,
+                    onSendEmailCode = viewModel::sendEmailSignInCode,
+                    onVerifyEmailCode = viewModel::verifyEmailSignInCode,
+                    onSignOut = viewModel::signOutAccount,
+                    onChoosePlan = viewModel::chooseBillingPlan,
+                    onOpenBillingPortal = viewModel::openBillingPortal,
+                    onOpenInvoice = viewModel::openBillingInvoice,
+                    onCancelSubscription = viewModel::cancelSubscription,
+                    onKeepSubscription = viewModel::keepSubscription,
+                    onRedeemCode = viewModel::redeemSubscriptionCode,
+                    onCopyReferralCode = viewModel::copyReferralCode,
+                    onShareReferralCode = viewModel::shareReferralCode,
+                    onApplyReferralCode = viewModel::applyReferralCode,
+                    onConnectGoogle = viewModel::connectGoogleAccount,
+                    onDisconnectGoogle = viewModel::disconnectGoogleAccount,
+                    onUpdateGoogleConsent = viewModel::updateAgentGoogleConsent,
+                )
+            }
+        }
+
+        composable(AlphaSettingsRoute.UPDATES) { entry ->
+            LaunchedEffect(Unit) {
+                viewModel.refreshSystemUpdates()
+            }
+            SettingsDetail(SettingsHubSection.UPDATES, entry, navController, onRouteRendered) { back ->
+                SystemUpdatesScreen(
+                    state = updatesState,
+                    onBack = back,
+                    onRefresh = viewModel::refreshSystemUpdates,
+                    onCheckForUpdates = viewModel::checkForSystemUpdates,
+                    onInstallUpdate = viewModel::installAvailableUpdate,
+                    onOpenInstallPermission = viewModel::openUpdateInstallPermission,
+                    onOpenAndroidSystemUpdate = viewModel::openAndroidSystemUpdate,
+                    onRequestReboot = viewModel::requestRebootConfirmation,
+                    onDismissReboot = viewModel::dismissRebootConfirmation,
+                    onConfirmReboot = viewModel::confirmReboot,
+                )
+            }
+        }
+
+        composable(AlphaSettingsRoute.PASSWORDS) { entry ->
+            LaunchedEffect(Unit) {
+                viewModel.refreshPasswordVaultStatus()
+            }
+            SettingsDetail(SettingsHubSection.PASSWORDS, entry, navController, onRouteRendered) { back ->
+                PasswordVaultScreen(
+                    state = vaultState,
+                    onBack = back,
+                    onRefresh = viewModel::refreshPasswordVaultStatus,
+                    onUnlockAuthenticated = viewModel::onVaultUnlockAuthenticated,
+                    onAuthenticationFailed = viewModel::onVaultAuthFailed,
+                    onLockVault = viewModel::lockPasswordVault,
+                    onRevealAuthenticated = viewModel::onVaultRevealAuthenticated,
+                    onHidePassword = viewModel::hideRevealedVaultPassword,
+                    onCopyPassword = viewModel::copyVaultPassword,
+                    onSearchQueryChange = viewModel::updateVaultSearchQuery,
+                    onOpenNewEntry = viewModel::openNewVaultEntry,
+                    onOpenEditEntry = viewModel::openEditVaultEntry,
+                    onUpdateDraft = viewModel::updateVaultDraft,
+                    onGeneratePassword = viewModel::generateVaultPassword,
+                    onSaveDraft = viewModel::saveVaultDraft,
+                    onDismissEditor = viewModel::dismissVaultEditor,
+                    onDeleteEntry = viewModel::deleteVaultEntry,
+                    onOpenAutofillSettings = viewModel::openAutofillSettings,
+                    onOpenCredentialProviderSettings = viewModel::openCredentialProviderSettings,
+                    onOpenSecurityLockSettings = viewModel::openSecurityLockSettings,
+                    onOpenProtonPass = viewModel::openProtonPass,
+                    onInstallProtonPass = viewModel::installProtonPass,
+                )
             }
         }
 

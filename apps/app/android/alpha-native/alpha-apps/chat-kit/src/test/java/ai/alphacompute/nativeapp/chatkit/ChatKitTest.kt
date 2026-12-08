@@ -1,0 +1,204 @@
+package ai.alphacompute.nativeapp.chatkit
+
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import java.time.ZoneOffset
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatKitTest {
+
+    private class FakeProbe(
+        private var connected: Boolean = true,
+        private val statusJson: String? = """{"model":"Gemma 4 E2B"}""",
+        private val handler: (BrokerRequestFrame) -> BrokerResponseFrame?,
+    ) : BinderBrokerProbe {
+        val requests = mutableListOf<BrokerRequestFrame>()
+
+        override val isConnected: Boolean
+            get() = connected
+
+        override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+            if (!connected) return false
+            onConnected(statusJson)
+            return true
+        }
+
+        override fun unbind() {
+            connected = false
+        }
+
+        override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
+            requests.add(frame)
+            return handler(frame)
+        }
+    }
+
+    @Test
+    fun jsonParserHandlesNestedObjectsArraysNumbersAndEscapes() {
+        val raw = """
+            {
+              "title": "Line 1\nLine \"2\" \\ \u0041",
+              "count": 42,
+              "epoch": 1764750000123,
+              "ok": true,
+              "empty": null,
+              "nested": { "flag": false, "items": ["a", "b"] }
+            }
+        """.trimIndent()
+        val obj = requireNotNull(JsonParser.parseObjectOrNull(raw))
+        assertEquals("Line 1\nLine \"2\" \\ A", obj.stringOrNull("title"))
+        assertEquals(42, obj.intOrNull("count"))
+        assertEquals(1764750000123L, obj.longOrNull("epoch"))
+        assertEquals(true, obj.boolOrNull("ok"))
+        assertNull(obj.stringOrNull("empty"))
+        val nested = requireNotNull(obj.objectOrNull("nested"))
+        assertEquals(false, nested.boolOrNull("flag"))
+        assertEquals(listOf("a", "b"), nested.arrayOrNull("items")?.strings())
+        assertNull(JsonParser.parseOrNull("{invalid"))
+    }
+
+    @Test
+    fun jsonWriterRoundTripsStructuredPayloads() {
+        val serialized = JsonWriter.obj {
+            put("chat", "user:42")
+            put("text", "Hello\n\"Alpha\"")
+            put("replyTo", 7)
+            put("silent", false)
+            putArray("tags") {
+                add(JsonString("one"))
+                add(JsonString("two"))
+            }
+        }
+        val parsed = requireNotNull(JsonParser.parseObjectOrNull(serialized))
+        assertEquals("user:42", parsed.stringOrNull("chat"))
+        assertEquals("Hello\n\"Alpha\"", parsed.stringOrNull("text"))
+        assertEquals(7, parsed.intOrNull("replyTo"))
+        assertEquals(false, parsed.boolOrNull("silent"))
+        assertEquals(listOf("one", "two"), parsed.arrayOrNull("tags")?.strings())
+    }
+
+    @Test
+    fun urlQueryCodecEncodesDecodesAndBuildsPaths() {
+        val built = UrlQueryCodec.buildPathWithQuery(
+            "/api/signal/account/search",
+            listOf("query" to "hello world+1", "chat" to "aci:abc/123", "unused" to null),
+        )
+        assertEquals(
+            "/api/signal/account/search?query=hello%20world%2B1&chat=aci%3Aabc%2F123",
+            built,
+        )
+        val parsed = UrlQueryCodec.parseQueryParams("domain=alpha_dev&text=See+you+at+7%3A30")
+        assertEquals("alpha_dev", parsed["domain"])
+        assertEquals("See you at 7:30", parsed["text"])
+    }
+
+    @Test
+    fun binderClientCallsReplyDraftAndMapsErrors() = runTest {
+        val probe = FakeProbe { frame ->
+            when (frame.path) {
+                BinderResidentAgentClient.PATH_REPLY_DRAFT -> BrokerResponseFrame(
+                    callId = frame.callId,
+                    status = 200,
+                    bodyJson = """{"draft":"Sounds good, see you at 7."}""",
+                )
+                "/api/fail" -> BrokerResponseFrame(
+                    callId = frame.callId,
+                    status = 409,
+                    bodyJson = """{"error":{"code":"STALE_PROPOSAL","message":"Proposal expired."}}""",
+                )
+                else -> null
+            }
+        }
+        val client = BinderResidentAgentClient(probe, "test")
+        client.connect()
+        assertEquals(TransportMode.BINDER_LIVE, client.connectionState.value.mode)
+
+        val drafted = client.requestReplyDraft(
+            participant = "Alex",
+            messages = listOf(
+                ReplyDraftTurn("in", 1700000001000L, "Dinner at 7?"),
+                ReplyDraftTurn("out", 1700000000000L, "Hey"),
+            ),
+        )
+        assertEquals(ReplyDraftResult.Drafted("Sounds good, see you at 7."), drafted)
+        val body = requireNotNull(JsonParser.parseObjectOrNull(probe.requests.first().bodyJson))
+        assertEquals("Alex", body.stringOrNull("participant"))
+        val sentTurns = requireNotNull(body.arrayOrNull("messages")).objects()
+        assertEquals(2, sentTurns.size)
+        assertEquals("out", sentTurns[0].stringOrNull("direction"))
+        assertEquals("in", sentTurns[1].stringOrNull("direction"))
+
+        val err = client.get("/api/fail")
+        assertTrue(err is AgentHttpResult.HttpError)
+        err as AgentHttpResult.HttpError
+        assertEquals(409, err.status)
+        assertEquals("STALE_PROPOSAL", err.code)
+        assertEquals("Proposal expired.", err.message)
+
+        client.disconnect()
+        assertTrue(client.get("/api/any") is AgentHttpResult.Unreachable)
+    }
+
+    @Test
+    fun qrCodeEncoderProducesValidSpecMatricesForSignalAndTelegramUris() {
+        val signalUri = "sgnl://linkdevice?uuid=6b9e2d4f-8a14-4d9c-9f22-1c2d3e4f5a6b&pub_key=BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU%3D"
+        val signalMatrix = QrCodeEncoder.encode(signalUri)
+        assertTrue(signalMatrix.version in 5..10)
+        assertEquals(signalMatrix.version * 4 + 17, signalMatrix.size)
+        assertTrue(signalMatrix[0, 0])
+        assertTrue(signalMatrix[3, 3])
+        assertFalse(signalMatrix[1, 1])
+        assertTrue(signalMatrix[signalMatrix.size - 1, 0])
+        assertTrue(signalMatrix[0, signalMatrix.size - 1])
+        assertTrue(signalMatrix[8, signalMatrix.size - 8])
+        for (i in 8 until signalMatrix.size - 8) {
+            assertEquals(i % 2 == 0, signalMatrix[6, i])
+            assertEquals(i % 2 == 0, signalMatrix[i, 6])
+        }
+
+        val telegramUri = "tg://login?token=AQIDBAUGBwgJCgsMDQ4PEA"
+        val telegramMatrix = QrCodeEncoder.encode(telegramUri)
+        assertTrue(telegramMatrix.version in 2..5)
+        assertTrue(telegramMatrix.darkModuleCount() > 50)
+
+        val longUri = "sgnl://linkdevice?uuid=12345678-1234-4234-8234-1234567890ab&pub_key=" + "A".repeat(180)
+        val v7Plus = QrCodeEncoder.encode(longUri)
+        assertTrue(v7Plus.version >= 7)
+        val expectedVersionBits = QrCodeEncoder.computeVersionBits(v7Plus.version)
+        for (i in 0 until 18) {
+            val expectedDark = ((expectedVersionBits ushr i) and 1) != 0
+            val a = v7Plus.size - 11 + (i % 3)
+            val b = i / 3
+            assertEquals(expectedDark, v7Plus[a, b])
+            assertEquals(expectedDark, v7Plus[b, a])
+        }
+
+        val divisor = QrCodeEncoder.reedSolomonComputeDivisor(10)
+        val sampleData = ByteArray(16) { (it * 13 + 7).toByte() }
+        val remainder = QrCodeEncoder.reedSolomonComputeRemainder(sampleData, divisor)
+        val codeword = sampleData + remainder
+        val check = QrCodeEncoder.reedSolomonComputeRemainder(codeword, divisor)
+        assertTrue(check.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun otpGuardAndTimeFormatterWorkDeterministically() {
+        assertTrue(OtpRedactionGuard.looksLikeVerificationMessage("Your login code is 492817"))
+        assertFalse(OtpRedactionGuard.looksLikeVerificationMessage("Dinner at 7:30 works"))
+        assertTrue(OtpRedactionGuard.looksLikeSensitiveThread("user:777000", emptyList()))
+        assertEquals("Code ****** ready", OtpRedactionGuard.redactCodes("Code 918273 ready"))
+
+        val nowMs = 1_764_750_000_000L
+        assertEquals("Now", ChatTimeFormatter.formatListTimestamp(nowMs - 15_000L, nowMs, ZoneOffset.UTC))
+        assertEquals("Yesterday", ChatTimeFormatter.formatListTimestamp(nowMs - 86_400_000L, nowMs, ZoneOffset.UTC))
+        assertEquals("Today", ChatTimeFormatter.formatDateGroup(nowMs, nowMs, ZoneOffset.UTC))
+    }
+}

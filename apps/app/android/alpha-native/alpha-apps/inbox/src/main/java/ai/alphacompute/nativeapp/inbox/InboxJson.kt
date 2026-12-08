@@ -1,0 +1,391 @@
+package ai.alphacompute.nativeapp.inbox
+
+import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+
+internal sealed interface MailJson {
+    data class Obj(val map: Map<String, MailJson>) : MailJson
+    data class Arr(val items: List<MailJson>) : MailJson
+    data class Str(val value: String) : MailJson
+    data class Num(val raw: String) : MailJson {
+        fun asLong(): Long? = raw.toLongOrNull() ?: raw.toDoubleOrNull()?.toLong()
+        fun asInt(): Int? = raw.toIntOrNull() ?: raw.toDoubleOrNull()?.toInt()
+    }
+    data class Bool(val value: Boolean) : MailJson
+    data object Null : MailJson
+}
+
+internal object MailJsonParser {
+    fun parse(input: String?): MailJson? {
+        if (input.isNullOrBlank()) return null
+        val cursor = Cursor(input)
+        val value = cursor.readValue() ?: return null
+        cursor.skipWs()
+        return if (cursor.pos == input.length) value else null
+    }
+
+    private class Cursor(private val s: String) {
+        var pos: Int = 0
+
+        fun skipWs() {
+            while (pos < s.length && s[pos].isWhitespace()) pos += 1
+        }
+
+        fun readValue(): MailJson? {
+            skipWs()
+            if (pos >= s.length) return null
+            return when (s[pos]) {
+                '{' -> readObj()
+                '[' -> readArr()
+                '"' -> readStr()?.let { MailJson.Str(it) }
+                't' -> if (s.startsWith("true", pos)) { pos += 4; MailJson.Bool(true) } else null
+                'f' -> if (s.startsWith("false", pos)) { pos += 5; MailJson.Bool(false) } else null
+                'n' -> if (s.startsWith("null", pos)) { pos += 4; MailJson.Null } else null
+                '-', in '0'..'9' -> readNum()
+                else -> null
+            }
+        }
+
+        private fun readObj(): MailJson.Obj? {
+            pos += 1
+            val map = LinkedHashMap<String, MailJson>()
+            skipWs()
+            if (pos < s.length && s[pos] == '}') {
+                pos += 1
+                return MailJson.Obj(map)
+            }
+            while (pos < s.length) {
+                skipWs()
+                if (pos >= s.length || s[pos] != '"') return null
+                val key = readStr() ?: return null
+                skipWs()
+                if (pos >= s.length || s[pos] != ':') return null
+                pos += 1
+                val value = readValue() ?: return null
+                map[key] = value
+                skipWs()
+                if (pos >= s.length) return null
+                when (s[pos]) {
+                    ',' -> pos += 1
+                    '}' -> { pos += 1; return MailJson.Obj(map) }
+                    else -> return null
+                }
+            }
+            return null
+        }
+
+        private fun readArr(): MailJson.Arr? {
+            pos += 1
+            val out = ArrayList<MailJson>()
+            skipWs()
+            if (pos < s.length && s[pos] == ']') {
+                pos += 1
+                return MailJson.Arr(out)
+            }
+            while (pos < s.length) {
+                val value = readValue() ?: return null
+                out += value
+                skipWs()
+                if (pos >= s.length) return null
+                when (s[pos]) {
+                    ',' -> pos += 1
+                    ']' -> { pos += 1; return MailJson.Arr(out) }
+                    else -> return null
+                }
+            }
+            return null
+        }
+
+        private fun readStr(): String? {
+            if (pos >= s.length || s[pos] != '"') return null
+            pos += 1
+            val sb = StringBuilder()
+            while (pos < s.length) {
+                val ch = s[pos]
+                if (ch == '"') {
+                    pos += 1
+                    return sb.toString()
+                }
+                if (ch == '\\') {
+                    pos += 1
+                    if (pos >= s.length) return null
+                    when (val esc = s[pos]) {
+                        '"', '\\', '/' -> { sb.append(esc); pos += 1 }
+                        'b' -> { sb.append('\b'); pos += 1 }
+                        'f' -> { sb.append('\u000C'); pos += 1 }
+                        'n' -> { sb.append('\n'); pos += 1 }
+                        'r' -> { sb.append('\r'); pos += 1 }
+                        't' -> { sb.append('\t'); pos += 1 }
+                        'u' -> {
+                            if (pos + 4 >= s.length) return null
+                            val hex = s.substring(pos + 1, pos + 5).toIntOrNull(16) ?: return null
+                            sb.append(hex.toChar())
+                            pos += 5
+                        }
+                        else -> return null
+                    }
+                } else {
+                    sb.append(ch)
+                    pos += 1
+                }
+            }
+            return null
+        }
+
+        private fun readNum(): MailJson.Num? {
+            val start = pos
+            if (s[pos] == '-') pos += 1
+            var digits = 0
+            while (pos < s.length && s[pos] in '0'..'9') {
+                pos += 1
+                digits += 1
+            }
+            if (digits == 0) return null
+            if (pos < s.length && s[pos] == '.') {
+                pos += 1
+                while (pos < s.length && s[pos] in '0'..'9') pos += 1
+            }
+            if (pos < s.length && (s[pos] == 'e' || s[pos] == 'E')) {
+                pos += 1
+                if (pos < s.length && (s[pos] == '+' || s[pos] == '-')) pos += 1
+                while (pos < s.length && s[pos] in '0'..'9') pos += 1
+            }
+            return MailJson.Num(s.substring(start, pos))
+        }
+    }
+}
+
+private fun MailJson.Obj.str(key: String): String? = (map[key] as? MailJson.Str)?.value
+private fun MailJson.Obj.bool(key: String): Boolean? = (map[key] as? MailJson.Bool)?.value
+private fun MailJson.Obj.long(key: String): Long? = (map[key] as? MailJson.Num)?.asLong()
+private fun MailJson.Obj.obj(key: String): MailJson.Obj? = map[key] as? MailJson.Obj
+private fun MailJson.Obj.arr(key: String): List<MailJson> = (map[key] as? MailJson.Arr)?.items.orEmpty()
+private fun MailJson.Obj.strList(key: String): List<String> = arr(key).mapNotNull { (it as? MailJson.Str)?.value }
+
+data class MailSearchPage(
+    val messages: List<MailSummary>,
+    val nextPageToken: String?,
+    val mailboxHistoryId: String?,
+)
+
+data class MailOperationReceipt(
+    val requestId: String,
+    val kind: String,
+    val reviewDigest: String,
+    val state: String,
+)
+
+object InboxJsonCodec {
+    fun encodeQueryMap(params: Map<String, String>): String {
+        if (params.isEmpty()) return "{}"
+        return params.entries.joinToString(prefix = "{", postfix = "}") { (k, v) ->
+            """"${BinderJsonCodec.escape(k)}":"${BinderJsonCodec.escape(v)}""""
+        }
+    }
+
+    fun parseAccounts(json: String?): List<GoogleMailAccount> {
+        val parsed = MailJsonParser.parse(json) ?: return emptyList()
+        return when (parsed) {
+            is MailJson.Arr -> parsed.items.mapNotNull { parseAccountObj(it as? MailJson.Obj) }
+            is MailJson.Obj -> {
+                val arr = parsed.arr("accounts")
+                if (arr.isNotEmpty()) {
+                    arr.mapNotNull { parseAccountObj(it as? MailJson.Obj) }
+                } else {
+                    listOfNotNull(parseAccountObj(parsed))
+                }
+            }
+            else -> emptyList()
+        }
+    }
+
+    fun parseConnectAuthUrl(json: String?): String? {
+        val obj = MailJsonParser.parse(json) as? MailJson.Obj ?: return null
+        val url = obj.str("authUrl")?.trim() ?: return null
+        return url.takeIf { it.startsWith("https://", ignoreCase = true) }
+    }
+
+    fun parseSearchPage(json: String?): MailSearchPage? {
+        val obj = MailJsonParser.parse(json) as? MailJson.Obj ?: return null
+        val messages = obj.arr("messages").mapNotNull { parseCard(it as? MailJson.Obj) }
+        return MailSearchPage(
+            messages = messages,
+            nextPageToken = obj.str("nextPageToken")?.takeIf { it.isNotBlank() },
+            mailboxHistoryId = obj.str("mailboxHistoryId")?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    fun parseSingleMessage(json: String?): MailFullMessage? {
+        val obj = MailJsonParser.parse(json) as? MailJson.Obj ?: return null
+        return parseFullMessageObj(obj)
+    }
+
+    fun parseThreadMessages(json: String?): List<MailFullMessage> {
+        val obj = MailJsonParser.parse(json) as? MailJson.Obj ?: return emptyList()
+        return obj.arr("messages").mapNotNull { parseFullMessageObj(it as? MailJson.Obj) }
+    }
+
+    fun parseOperationReceipt(json: String?): MailOperationReceipt? {
+        val root = MailJsonParser.parse(json) as? MailJson.Obj ?: return null
+        val receipt = root.obj("receipt") ?: return null
+        val requestId = receipt.str("requestId") ?: return null
+        val kind = receipt.str("kind") ?: return null
+        val state = receipt.str("state") ?: return null
+        val digest = receipt.str("reviewDigest").orEmpty()
+        return MailOperationReceipt(
+            requestId = requestId,
+            kind = kind,
+            reviewDigest = digest,
+            state = state,
+        )
+    }
+
+    fun encodeConnectInitiateBody(): String {
+        val caps = listOf(
+            "google.basic_identity",
+            "google.gmail.triage",
+            "google.gmail.mailbox",
+            "google.gmail.manage",
+            "google.gmail.drafts",
+            "google.gmail.send",
+        )
+        return """{"capabilities":[${caps.joinToString(",") { "\"$it\"" }}]}"""
+    }
+
+    fun encodeRelabelPrepareBody(
+        grantId: String,
+        requestId: String,
+        kind: String,
+        messageId: String,
+        expectedHistoryId: String,
+    ): String = """{"grantId":"${BinderJsonCodec.escape(grantId)}","requestId":"${BinderJsonCodec.escape(requestId)}","proposal":{"kind":"${BinderJsonCodec.escape(kind)}","messageId":"${BinderJsonCodec.escape(messageId)}","expectedHistoryId":"${BinderJsonCodec.escape(expectedHistoryId)}"}}"""
+
+    fun encodeRelabelDispatchBody(
+        grantId: String,
+        requestId: String,
+        reviewDigest: String,
+        kind: String,
+        messageId: String,
+        expectedHistoryId: String,
+    ): String = """{"grantId":"${BinderJsonCodec.escape(grantId)}","requestId":"${BinderJsonCodec.escape(requestId)}","reviewDigest":"${BinderJsonCodec.escape(reviewDigest)}","proposal":{"kind":"${BinderJsonCodec.escape(kind)}","messageId":"${BinderJsonCodec.escape(messageId)}","expectedHistoryId":"${BinderJsonCodec.escape(expectedHistoryId)}"}}"""
+
+    fun encodeSendProposal(
+        mode: ComposeMode,
+        to: List<String>,
+        cc: List<String>,
+        bcc: List<String>,
+        subject: String,
+        bodyText: String,
+        replyMessageId: String?,
+    ): String = buildString {
+        append("""{"kind":"send","mode":"${mode.wire}"""")
+        append(""","to":[${encodeStringArray(to)}]""")
+        append(""","cc":[${encodeStringArray(cc)}]""")
+        append(""","bcc":[${encodeStringArray(bcc)}]""")
+        append(""","subject":"${BinderJsonCodec.escape(subject)}"""")
+        append(""","bodyText":"${BinderJsonCodec.escape(bodyText)}"""")
+        if (!replyMessageId.isNullOrBlank()) {
+            append(""","replyMessageId":"${BinderJsonCodec.escape(replyMessageId)}"""")
+        }
+        append('}')
+    }
+
+    fun encodeOperationPrepareEnvelope(grantId: String, requestId: String, proposalJson: String): String =
+        """{"grantId":"${BinderJsonCodec.escape(grantId)}","requestId":"${BinderJsonCodec.escape(requestId)}","proposal":$proposalJson}"""
+
+    fun encodeOperationDispatchEnvelope(
+        grantId: String,
+        requestId: String,
+        reviewDigest: String,
+        proposalJson: String,
+    ): String =
+        """{"grantId":"${BinderJsonCodec.escape(grantId)}","requestId":"${BinderJsonCodec.escape(requestId)}","reviewDigest":"${BinderJsonCodec.escape(reviewDigest)}","proposal":$proposalJson}"""
+
+    fun encodeStringList(items: List<String>): String = "[${encodeStringArray(items)}]"
+
+    fun decodeStringList(raw: String?): List<String> {
+        val arr = MailJsonParser.parse(raw) as? MailJson.Arr ?: return emptyList()
+        return arr.items.mapNotNull { (it as? MailJson.Str)?.value }
+    }
+
+    fun encodeAttachments(items: List<MailAttachment>): String {
+        if (items.isEmpty()) return "[]"
+        return items.joinToString(prefix = "[", postfix = "]") { att ->
+            """{"partId":"${BinderJsonCodec.escape(att.partId)}","name":"${BinderJsonCodec.escape(att.name)}","mimeType":"${BinderJsonCodec.escape(att.mimeType)}","size":${att.sizeBytes}}"""
+        }
+    }
+
+    fun decodeAttachments(raw: String?): List<MailAttachment> {
+        val arr = MailJsonParser.parse(raw) as? MailJson.Arr ?: return emptyList()
+        return arr.items.mapNotNull { parseAttachment(it as? MailJson.Obj) }
+    }
+
+    private fun parseAccountObj(obj: MailJson.Obj?): GoogleMailAccount? {
+        if (obj == null) return null
+        val connected = obj.bool("connected") ?: false
+        if (!connected) return null
+        val connectionId = obj.str("connectionId")?.takeIf { it.isNotBlank() } ?: return null
+        val email = obj.obj("identity")?.str("email")?.takeIf { it.isNotBlank() }
+            ?: obj.str("email")?.takeIf { it.isNotBlank() }
+            ?: connectionId
+        return GoogleMailAccount(
+            connectionId = connectionId,
+            email = email,
+            connected = true,
+            capabilities = obj.strList("grantedCapabilities"),
+            linkedAt = obj.str("linkedAt"),
+        )
+    }
+
+    private fun parseCard(obj: MailJson.Obj?): MailSummary? {
+        if (obj == null) return null
+        val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
+        val labels = obj.strList("labels")
+        val isUnread = obj.bool("isUnread") ?: labels.contains("UNREAD")
+        val isStarred = labels.contains("STARRED")
+        val historyId = obj.obj("metadata")?.str("historyId") ?: obj.str("historyId")
+        return MailSummary(
+            id = id,
+            threadId = obj.str("threadId")?.takeIf { it.isNotBlank() } ?: id,
+            subject = obj.str("subject")?.ifBlank { "(No subject)" } ?: "(No subject)",
+            from = obj.str("from") ?: "Unknown",
+            to = obj.strList("to"),
+            cc = obj.strList("cc"),
+            snippet = obj.str("snippet") ?: "",
+            receivedAt = obj.str("receivedAt") ?: "",
+            labels = labels,
+            isUnread = isUnread,
+            isStarred = isStarred,
+            hasAttachments = obj.bool("hasAttachments") ?: false,
+            historyId = historyId?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    private fun parseFullMessageObj(obj: MailJson.Obj?): MailFullMessage? {
+        if (obj == null) return null
+        val card = parseCard(obj.obj("message")) ?: return null
+        val attachments = obj.arr("attachments").mapNotNull { parseAttachment(it as? MailJson.Obj) }
+        val rawBody = obj.str("bodyText") ?: ""
+        val rawHtml = obj.str("bodyHtml")
+        return MailFullMessage(
+            summary = card.copy(hasAttachments = card.hasAttachments || attachments.isNotEmpty()),
+            bodyText = MailTextUtils.formatReadableBody(rawBody, rawHtml),
+            bodyHtml = rawHtml,
+            attachments = attachments,
+        )
+    }
+
+    private fun parseAttachment(obj: MailJson.Obj?): MailAttachment? {
+        if (obj == null) return null
+        val partId = obj.str("partId")?.takeIf { it.isNotBlank() } ?: return null
+        val name = obj.str("name")?.takeIf { it.isNotBlank() } ?: "Attachment"
+        return MailAttachment(
+            partId = partId,
+            name = name,
+            mimeType = obj.str("mimeType") ?: "application/octet-stream",
+            sizeBytes = obj.long("size") ?: 0L,
+        )
+    }
+
+    private fun encodeStringArray(items: List<String>): String =
+        items.joinToString(",") { "\"${BinderJsonCodec.escape(it)}\"" }
+}

@@ -1,0 +1,376 @@
+package ai.alphacompute.nativeapp.photos
+
+import android.content.ClipData
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.LruCache
+import android.util.Size
+import androidx.exifinterface.media.ExifInterface
+import java.io.ByteArrayOutputStream
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+class PhotoThumbnailCache(
+    maxBytes: Int = defaultCacheBytes(),
+) {
+    private val cache = object : LruCache<String, Bitmap>(maxBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+    }
+
+    fun getCached(uriString: String, targetPx: Int): Bitmap? = cache.get(cacheKey(uriString, targetPx))
+
+    suspend fun loadThumbnail(context: Context, uriString: String, targetPx: Int = 360): Bitmap? {
+        val key = cacheKey(uriString, targetPx)
+        cache.get(key)?.let { return it }
+        val decoded = withContext(Dispatchers.IO) {
+            decodeThumbnail(context, Uri.parse(uriString), targetPx)
+        }
+        if (decoded != null) {
+            cache.put(key, decoded)
+        }
+        return decoded
+    }
+
+    suspend fun loadFullImage(context: Context, uriString: String, maxEdgePx: Int = 2048): Bitmap? {
+        val key = cacheKey(uriString, maxEdgePx)
+        cache.get(key)?.let { return it }
+        val decoded = withContext(Dispatchers.IO) {
+            decodeBoundedBitmap(context, Uri.parse(uriString), maxEdgePx)
+        }
+        if (decoded != null) {
+            cache.put(key, decoded)
+        }
+        return decoded
+    }
+
+    fun evictAll() {
+        cache.evictAll()
+    }
+
+    private fun cacheKey(uriString: String, px: Int): String = "$px:$uriString"
+
+    private fun decodeThumbnail(context: Context, uri: Uri, targetPx: Int): Bitmap? {
+        val nativeThumb = runCatching {
+            context.contentResolver.loadThumbnail(uri, Size(targetPx, targetPx), null)
+        }.getOrNull()
+        if (nativeThumb != null) return nativeThumb
+        return decodeBoundedBitmap(context, uri, targetPx)
+    }
+
+    private fun decodeBoundedBitmap(context: Context, uri: Uri, maxEdgePx: Int): Bitmap? = runCatching {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+            ByteArrayOutputStream().apply { input.copyTo(this) }.toByteArray()
+        } ?: return@runCatching null
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) return@runCatching null
+
+        var sampleSize = 1
+        while ((rawW / sampleSize) > maxEdgePx * 2 || (rawH / sampleSize) > maxEdgePx * 2) {
+            sampleSize *= 2
+        }
+        val decoded = BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sampleSize },
+        ) ?: return@runCatching null
+
+        val orientation = runCatching {
+            ExifInterface(bytes.inputStream()).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        applyExifOrientation(decoded, orientation)
+    }.getOrNull()
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (rotated !== bitmap) {
+            bitmap.recycle()
+        }
+        return rotated
+    }
+
+    companion object {
+        private fun defaultCacheBytes(): Int {
+            val maxHeap = Runtime.getRuntime().maxMemory().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            return (maxHeap / 8).coerceIn(8 * 1024 * 1024, 32 * 1024 * 1024)
+        }
+    }
+}
+
+object MediaStorePhotosRepository {
+    suspend fun loadLibrary(context: Context): List<PhotoItem> = withContext(Dispatchers.IO) {
+        val images = queryCollection(
+            context = context,
+            collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            kind = MediaKind.IMAGE,
+        )
+        val videos = queryCollection(
+            context = context,
+            collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            kind = MediaKind.VIDEO,
+        )
+        (images + videos).sortedByDescending { it.dateTakenMs }
+    }
+
+    suspend fun resolveExternalUri(
+        context: Context,
+        uri: Uri,
+        fallbackMimeType: String?,
+    ): PhotoItem = withContext(Dispatchers.IO) {
+        val resolvedMime = fallbackMimeType
+            ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            ?: "image/*"
+        val kind = if (resolvedMime.startsWith("video/", ignoreCase = true)) {
+            MediaKind.VIDEO
+        } else {
+            MediaKind.IMAGE
+        }
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "Media item"
+        var size = 0L
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) {
+                        cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        size = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        }
+        PhotoItem(
+            id = uri.toString().hashCode().toLong(),
+            uriString = uri.toString(),
+            displayName = name,
+            mimeType = resolvedMime,
+            kind = kind,
+            dateTakenMs = System.currentTimeMillis(),
+            sizeBytes = size,
+            bucketId = "external",
+            bucketName = "Opened externally",
+        )
+    }
+
+    suspend fun readExifMetadata(context: Context, item: PhotoItem): PhotoExifMetadata =
+        withContext(Dispatchers.IO) {
+            val baseDimensions = if (item.width > 0 && item.height > 0) {
+                "${item.width} x ${item.height}"
+            } else {
+                null
+            }
+            val baseMp = PhotosOrganizer.formatMegapixels(item.width, item.height)
+            if (item.kind == MediaKind.VIDEO) {
+                return@withContext PhotoExifMetadata(
+                    dimensionsLabel = baseDimensions,
+                    megapixelsLabel = baseMp,
+                )
+            }
+            runCatching {
+                context.contentResolver.openInputStream(Uri.parse(item.uriString))?.use { stream ->
+                    val exif = ExifInterface(stream)
+                    val width = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, item.width)
+                        .takeIf { it > 0 } ?: item.width
+                    val height = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, item.height)
+                        .takeIf { it > 0 } ?: item.height
+                    val aperture = exif.getAttribute(ExifInterface.TAG_F_NUMBER)
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { "f/$it" }
+                    val shutter = PhotosOrganizer.formatShutterSpeed(
+                        exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME),
+                    )
+                    val iso = exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { "ISO $it" }
+                    val focal = exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, -1.0)
+                        .takeIf { it > 0.0 }
+                        ?.let { String.format(Locale.US, "%.1f mm", it) }
+                    val latLong = exif.latLong
+                    val gps = if (latLong != null && latLong.size == 2) {
+                        String.format(Locale.US, "%.5f, %.5f", latLong[0], latLong[1])
+                    } else {
+                        null
+                    }
+                    PhotoExifMetadata(
+                        cameraMake = exif.getAttribute(ExifInterface.TAG_MAKE),
+                        cameraModel = exif.getAttribute(ExifInterface.TAG_MODEL),
+                        aperture = aperture,
+                        shutterSpeed = shutter,
+                        iso = iso,
+                        focalLength = focal,
+                        dateTimeOriginal = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL),
+                        gpsSummary = gps,
+                        dimensionsLabel = if (width > 0 && height > 0) "$width x $height" else baseDimensions,
+                        megapixelsLabel = PhotosOrganizer.formatMegapixels(width, height) ?: baseMp,
+                    )
+                }
+            }.getOrNull() ?: PhotoExifMetadata(
+                dimensionsLabel = baseDimensions,
+                megapixelsLabel = baseMp,
+            )
+        }
+
+    private fun queryCollection(
+        context: Context,
+        collection: Uri,
+        kind: MediaKind,
+    ): List<PhotoItem> {
+        val projection = buildList {
+            add(MediaStore.MediaColumns._ID)
+            add(MediaStore.MediaColumns.DISPLAY_NAME)
+            add(MediaStore.MediaColumns.MIME_TYPE)
+            add(MediaStore.MediaColumns.DATE_TAKEN)
+            add(MediaStore.MediaColumns.DATE_ADDED)
+            add(MediaStore.MediaColumns.SIZE)
+            add(MediaStore.MediaColumns.WIDTH)
+            add(MediaStore.MediaColumns.HEIGHT)
+            add(MediaStore.MediaColumns.BUCKET_ID)
+            add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+            add(MediaStore.MediaColumns.RELATIVE_PATH)
+            if (kind == MediaKind.VIDEO) {
+                add(MediaStore.Video.VideoColumns.DURATION)
+            }
+        }.toTypedArray()
+
+        val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+        val results = mutableListOf<PhotoItem>()
+        runCatching {
+            context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val dateTakenIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
+                val dateAddedIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val widthIdx = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+                val heightIdx = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+                val bucketIdIdx = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
+                val bucketNameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                val relPathIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                val durationIdx = if (kind == MediaKind.VIDEO) {
+                    cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION)
+                } else {
+                    -1
+                }
+
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idIdx)
+                    val uri = ContentUris.withAppendedId(collection, id)
+                    val displayName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    val mimeType = if (mimeIdx >= 0) {
+                        cursor.getString(mimeIdx).orEmpty()
+                    } else {
+                        if (kind == MediaKind.VIDEO) "video/mp4" else "image/jpeg"
+                    }
+                    val takenMs = if (dateTakenIdx >= 0 && !cursor.isNull(dateTakenIdx)) {
+                        cursor.getLong(dateTakenIdx)
+                    } else {
+                        0L
+                    }
+                    val addedMs = if (dateAddedIdx >= 0 && !cursor.isNull(dateAddedIdx)) {
+                        cursor.getLong(dateAddedIdx) * 1_000L
+                    } else {
+                        0L
+                    }
+                    val resolvedDate = if (takenMs > 0L) takenMs else addedMs
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                    val width = if (widthIdx >= 0 && !cursor.isNull(widthIdx)) cursor.getInt(widthIdx) else 0
+                    val height = if (heightIdx >= 0 && !cursor.isNull(heightIdx)) cursor.getInt(heightIdx) else 0
+                    val duration = if (durationIdx >= 0 && !cursor.isNull(durationIdx)) cursor.getLong(durationIdx) else 0L
+                    val bucketId = if (bucketIdIdx >= 0) cursor.getString(bucketIdIdx).orEmpty().ifBlank { "default" } else "default"
+                    val bucketName = if (bucketNameIdx >= 0) cursor.getString(bucketNameIdx).orEmpty().ifBlank { "Library" } else "Library"
+                    val relPath = if (relPathIdx >= 0) cursor.getString(relPathIdx).orEmpty() else ""
+
+                    results += PhotoItem(
+                        id = id,
+                        uriString = uri.toString(),
+                        displayName = displayName.ifBlank { if (kind == MediaKind.VIDEO) "Video_$id" else "Photo_$id" },
+                        mimeType = mimeType,
+                        kind = kind,
+                        dateTakenMs = resolvedDate,
+                        sizeBytes = size,
+                        width = width,
+                        height = height,
+                        durationMs = duration,
+                        bucketId = bucketId,
+                        bucketName = bucketName,
+                        relativePath = relPath,
+                    )
+                }
+            }
+        }
+        return results
+    }
+}
+
+object AskAlphaPhotoLauncher {
+    const val OVERLAY_PACKAGE = "ai.alphacompute.os.overlay"
+    const val ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant"
+
+    fun buildSendIntent(targetPackage: String, item: PhotoItem): Intent {
+        val uri = Uri.parse(item.uriString)
+        val prompt = PhotosOrganizer.buildAskAlphaPrompt(item)
+        return Intent(Intent.ACTION_SEND).apply {
+            setPackage(targetPackage)
+            type = item.mimeType.ifBlank { "image/*" }
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TEXT, prompt)
+            putExtra("prompt", prompt)
+            putExtra(Intent.EXTRA_SUBJECT, item.displayName)
+            clipData = ClipData.newRawUri(item.displayName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    fun launch(context: Context, item: PhotoItem): Boolean {
+        val targets = listOf(OVERLAY_PACKAGE, ASSISTANT_PACKAGE)
+        for (pkg in targets) {
+            val intent = buildSendIntent(pkg, item)
+            if (runCatching { context.startActivity(intent); true }.getOrDefault(false)) {
+                return true
+            }
+        }
+        return false
+    }
+}
