@@ -5873,6 +5873,8 @@ describe("Browser hit-test", () => {
 
     await page.viewport(390, 844);
     const maps = { ...scene(), phone: true };
+    const quietFix = { latitude: 43.73, longitude: 7.42, accuracy: 8 };
+    maps.maps.here = undefined;
     const savedKey = "alpha/maps/saved@1";
     const savedName = "Private lookout";
     const savedPlaces = JSON.stringify([{ name: savedName, spot: { name: savedName, at: { lat: 43740000, lng: 7426000 } } }]);
@@ -5893,6 +5895,8 @@ describe("Browser hit-test", () => {
       await disclosure.click();
     }
     await expect.poll(() => thinOffer()?.layer).toBe("maps-browse");
+    await expect.poll(() => [...maps.maps.watches]).toHaveLength(1);
+    const quietWatch = [...maps.maps.watches];
     await page.getByRole("button", { name: savedName, exact: true }).click();
     const savedPlace = page.getByRole("region", { name: "Place details", exact: true });
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
@@ -5926,6 +5930,10 @@ describe("Browser hit-test", () => {
     expect(savedPlace.element()).toBe(placePane);
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
     expect(maps.maps.asked).toEqual(providerBeforeResize);
+    expect([...maps.maps.watches]).toEqual(quietWatch);
+    maps.maps.here = quietFix;
+    for (const heard of maps.maps.listeners) heard({ coords: { ...quietFix, timestamp: maps.now }, cached: false });
+    await expect.poll(() => maps.maps.watches.size).toBe(0);
     const placeOffer = thinOffer();
     expect(placeOffer?.controls.find(({ label }) => label === "Directions")).toMatchObject({ role: "button", id: expect.any(String) as unknown });
     const placeDirections = placeOffer?.controls.find(({ label }) => label === "Directions")?.id ?? "";

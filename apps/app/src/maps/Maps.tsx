@@ -655,8 +655,9 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
   );
 }
 
-function ordinaryMaps(state: State): boolean {
-  return state.link.known && state.link.locator === "Nobody" && !holding(state.link)
+function ordinaryMaps(state: State, location: "idle" | "idle-or-quiet" = "idle"): boolean {
+  const quietFix = location === "idle-or-quiet" && state.link.locator === "Finder" && state.quiet;
+  return state.link.known && (state.link.locator === "Nobody" || quietFix) && !holding(state.link)
     && !canContinueDisclosure(state) && !state.explaining && !state.handedOver && state.fromEvent === 0 && state.question === "NoQuestion";
 }
 
@@ -666,6 +667,10 @@ function ordinarySearch(state: State): boolean {
 
 function ordinaryBrowse(state: State): boolean {
   return ordinaryMaps(state) && mode(state) === "Browse" && state.link.coverage.status !== "Loading";
+}
+
+function ordinaryPlaceResize(state: State): boolean {
+  return ordinaryMaps(state, "idle-or-quiet") && mode(state) === "Place" && !state.renaming && !state.waitingProvider;
 }
 
 const mapSurfaceVisit = ({ link }: State) => JSON.stringify([link.account, link.basemap, link.coverage.ticket, link.coverage.status, link.plane]);
@@ -841,7 +846,7 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   const placeLayer = returnLayer === undefined || sharingPlace || (state.renaming && !editingName) ? undefined
     : editingName ? "maps-place-name" : "maps-place";
   const directionsVisit = placeLayer === "maps-place" ? visit : undefined;
-  const resizeFrame: SheetResizeFrame | undefined = thinRuntime !== undefined && placeLayer === "maps-place" && ordinaryMaps(state)
+  const resizeFrame: SheetResizeFrame | undefined = thinRuntime !== undefined && placeLayer === "maps-place" && ordinaryPlaceResize(state)
     ? { layer: "maps-place", runtime: thinRuntime, state } : undefined;
   return (
     <MapsSheet aria-label="Place details" height={height} grows className="z-sheet"
@@ -1016,7 +1021,7 @@ function bindRouteChoice(button: HTMLButtonElement | null, mount: DirectionsMoun
 
 function currentPlaceResize(runtime: MapsRuntime): State | undefined {
   const [state, credits] = readMapScreen(runtime);
-  return ordinaryMaps(state) && mode(state) === "Place" && !state.renaming && !state.waitingProvider && !credits.infoOpen ? state : undefined;
+  return ordinaryPlaceResize(state) && !credits.infoOpen ? state : undefined;
 }
 
 const placeResizeVisit = (state: State) => JSON.stringify([
