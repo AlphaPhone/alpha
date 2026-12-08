@@ -1,0 +1,213 @@
+package ai.alphacompute.os.overlay
+
+import ai.alphacompute.os.overlay.model.AssistSheetReducer
+import ai.alphacompute.os.overlay.model.AssistSheetState
+import ai.alphacompute.os.overlay.model.InlineApprovalRequest
+import ai.alphacompute.os.overlay.model.OverlayDockMode
+import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
+import ai.alphacompute.os.overlay.ui.components.AlphaLucideIcons
+import ai.alphacompute.os.overlay.ui.components.AlphaOverlayMotion
+import ai.alphacompute.os.overlay.ui.components.AlphaWaveformGeometry
+import ai.alphacompute.os.overlay.voice.VoiceCapturePhase
+import ai.alphacompute.os.overlay.voice.VoiceCaptureReducer
+import ai.alphacompute.os.overlay.voice.VoiceCaptureState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OgDockStateAndAnimationTest {
+
+    @Test
+    fun assistSheetReducerHandlesAllOgVoiceAndDockStateTransitions() {
+        var state = AssistSheetState.defaultState()
+        assertEquals(OverlayDockMode.EXPANDED_SHEET, state.dockMode)
+        assertEquals(OverlayVoiceUiPhase.IDLE, state.voicePhase)
+        assertFalse(state.isVoiceSessionActive)
+
+        state = AssistSheetReducer.setDockMode(state, OverlayDockMode.CAMERA_BUBBLE)
+        assertEquals(OverlayDockMode.CAMERA_BUBBLE, state.dockMode)
+
+        state = AssistSheetReducer.setDockMode(state, OverlayDockMode.COMPACT_PILL)
+        assertEquals(OverlayDockMode.COMPACT_PILL, state.dockMode)
+
+        state = AssistSheetReducer.setDockMode(state, OverlayDockMode.IDLE_BAR)
+        assertEquals(OverlayDockMode.IDLE_BAR, state.dockMode)
+
+        state = AssistSheetReducer.toggleVoiceListening(state)
+        assertTrue(state.isVoiceListening)
+        assertEquals(OverlayVoiceUiPhase.LISTENING, state.voicePhase)
+        assertTrue(state.isVoiceSessionActive)
+
+        state = AssistSheetReducer.setVoiceLevel(state, 0.85f)
+        assertEquals(0.85f, state.voiceLevel, 0.001f)
+        assertEquals(1f, AssistSheetReducer.setVoiceLevel(state, 5f).voiceLevel, 0.001f)
+        assertEquals(0f, AssistSheetReducer.setVoiceLevel(state, Float.NaN).voiceLevel, 0.001f)
+
+        state = AssistSheetReducer.pauseVoice(state)
+        assertFalse(state.isVoiceListening)
+        assertEquals(OverlayVoiceUiPhase.PAUSED, state.voicePhase)
+        assertTrue(state.isVoiceSessionActive)
+        assertEquals(0f, state.voiceLevel, 0.001f)
+
+        state = AssistSheetReducer.resumeVoice(state)
+        assertTrue(state.isVoiceListening)
+        assertEquals(OverlayVoiceUiPhase.LISTENING, state.voicePhase)
+
+        state = AssistSheetReducer.setVoicePhase(state, OverlayVoiceUiPhase.TRANSCRIBING, "Opening camera")
+        assertFalse(state.isVoiceListening)
+        assertEquals(OverlayVoiceUiPhase.TRANSCRIBING, state.voicePhase)
+        assertEquals("Opening camera", state.voicePartialTranscript)
+
+        state = AssistSheetReducer.setVoicePhase(state, OverlayVoiceUiPhase.SPEAKING)
+        assertEquals(OverlayVoiceUiPhase.SPEAKING, state.voicePhase)
+
+        val muted = AssistSheetReducer.toggleSpeakerMuted(state)
+        assertTrue(muted.isSpeakerMuted)
+        assertEquals(OverlayVoiceUiPhase.IDLE, muted.voicePhase)
+
+        val bargedIn = AssistSheetReducer.interruptSpeakingAndListen(state)
+        assertTrue(bargedIn.isVoiceListening)
+        assertEquals(OverlayVoiceUiPhase.LISTENING, bargedIn.voicePhase)
+
+        val stopped = AssistSheetReducer.stopVoice(bargedIn)
+        assertFalse(stopped.isVoiceListening)
+        assertEquals(OverlayVoiceUiPhase.IDLE, stopped.voicePhase)
+        assertFalse(stopped.isVoiceSessionActive)
+
+        val approval = InlineApprovalRequest(
+            id = "req-1",
+            title = "Press Send",
+            detail = "Messages will send your draft.",
+        )
+        val withApproval = AssistSheetReducer.setPendingApproval(stopped, approval)
+        assertNotNull(withApproval.pendingApproval)
+        assertEquals("Press Send", withApproval.pendingApproval?.title)
+        val resolved = AssistSheetReducer.resolvePendingApproval(withApproval)
+        assertNull(resolved.pendingApproval)
+    }
+
+    @Test
+    fun voiceCaptureReducerSupportsPauseResumeAndNormalizedRmsLevel() {
+        val initial = VoiceCaptureState()
+        val listening = VoiceCaptureReducer.onMicToggle(initial, speechAvailable = true, hasAudioPermission = true)
+        assertEquals(VoiceCapturePhase.LISTENING_SYSTEM, listening.phase)
+        assertEquals(OverlayVoiceUiPhase.LISTENING, listening.toUiPhase())
+
+        val leveled = VoiceCaptureReducer.onVoiceLevel(listening, 4f)
+        assertEquals(0.5f, leveled.voiceLevel, 0.01f)
+        assertEquals(0f, VoiceCaptureReducer.normalizeRmsDb(-10f), 0.001f)
+        assertEquals(1f, VoiceCaptureReducer.normalizeRmsDb(20f), 0.001f)
+        assertEquals(0f, VoiceCaptureReducer.normalizeRmsDb(Float.NaN), 0.001f)
+
+        val paused = VoiceCaptureReducer.onPause(leveled)
+        assertEquals(VoiceCapturePhase.PAUSED, paused.phase)
+        assertTrue(paused.isPaused)
+        assertEquals(OverlayVoiceUiPhase.PAUSED, paused.toUiPhase())
+        assertEquals(0f, paused.voiceLevel, 0.001f)
+
+        val resumed = VoiceCaptureReducer.onResume(paused, speechAvailable = true, hasAudioPermission = true)
+        assertEquals(VoiceCapturePhase.LISTENING_SYSTEM, resumed.phase)
+        assertFalse(resumed.isPaused)
+        assertTrue(resumed.isActive)
+
+        val processing = VoiceCaptureReducer.onEndOfSpeech(resumed)
+        assertEquals(VoiceCapturePhase.PROCESSING, processing.phase)
+        assertEquals(OverlayVoiceUiPhase.TRANSCRIBING, processing.toUiPhase())
+    }
+
+    @Test
+    fun motionAndWaveformHonorReducedMotionAndExactOgCadence() {
+        assertTrue(AlphaOverlayMotion.isReducedMotionScale(0f))
+        assertTrue(AlphaOverlayMotion.isReducedMotionScale(-0.5f))
+        assertTrue(AlphaOverlayMotion.isReducedMotionScale(Float.NaN))
+        assertFalse(AlphaOverlayMotion.isReducedMotionScale(1f))
+        assertFalse(AlphaOverlayMotion.isReducedMotionScale(0.5f))
+
+        assertEquals(0, AlphaOverlayMotion.resolveDurationMs(AlphaOverlayMotion.DURATION_RISE_MS, reducedMotion = true))
+        assertEquals(460, AlphaOverlayMotion.resolveDurationMs(AlphaOverlayMotion.DURATION_RISE_MS, reducedMotion = false))
+        assertEquals(0.65f, AlphaOverlayMotion.computeBlinkAlpha(0, 0.3f, reducedMotion = true), 0.001f)
+        for (dot in 0 until 3) {
+            val alpha = AlphaOverlayMotion.computeBlinkAlpha(dot, 0.25f, reducedMotion = false)
+            assertTrue(alpha in 0.2f..1.0f)
+        }
+
+        assertEquals(920, AlphaWaveformGeometry.cycleDurationMs(OverlayVoiceUiPhase.LISTENING))
+        assertEquals(720, AlphaWaveformGeometry.cycleDurationMs(OverlayVoiceUiPhase.TRANSCRIBING))
+        assertEquals(1_600, AlphaWaveformGeometry.cycleDurationMs(OverlayVoiceUiPhase.THINKING))
+        assertEquals(640, AlphaWaveformGeometry.cycleDurationMs(OverlayVoiceUiPhase.SPEAKING))
+        assertEquals(0, AlphaWaveformGeometry.cycleDurationMs(OverlayVoiceUiPhase.PAUSED))
+
+        assertEquals(
+            0.24f,
+            AlphaWaveformGeometry.computeBarScale(OverlayVoiceUiPhase.PAUSED, 2, 0.5f, 1f, reducedMotion = false),
+            0.001f,
+        )
+        assertEquals(
+            0.45f,
+            AlphaWaveformGeometry.computeBarScale(OverlayVoiceUiPhase.LISTENING, 2, 0.5f, 1f, reducedMotion = true),
+            0.001f,
+        )
+        val quietScale = AlphaWaveformGeometry.computeBarScale(OverlayVoiceUiPhase.LISTENING, 2, 0.25f, 0.0f, reducedMotion = false)
+        val loudScale = AlphaWaveformGeometry.computeBarScale(OverlayVoiceUiPhase.LISTENING, 2, 0.25f, 1.0f, reducedMotion = false)
+        assertTrue(loudScale > quietScale)
+    }
+
+    @Test
+    fun officialLucideIconsAndStarburstBuildNonEmptyVectors() {
+        val icons = AlphaLucideIcons.allIcons
+        assertTrue(icons.size >= 30)
+        for (icon in icons) {
+            assertTrue(icon.root.size > 0)
+            assertTrue(icon.viewportWidth > 0f)
+            assertTrue(icon.viewportHeight > 0f)
+        }
+        assertEquals(200f, AlphaLucideIcons.Starburst.viewportWidth, 0.01f)
+        assertEquals(200f, AlphaLucideIcons.Starburst.viewportHeight, 0.01f)
+    }
+
+    @Test
+    fun bargeInFromSpeakingStartsListeningOrRequestsPermissionWithoutStopping() {
+        val speaking = AssistSheetReducer.setVoicePhase(
+            AssistSheetState.defaultState(),
+            OverlayVoiceUiPhase.SPEAKING,
+        )
+
+        val granted = AlphaAssistSheetActivity.resolveBargeInOutcome(
+            state = speaking,
+            speechAvailable = true,
+            hasAudioPermission = true,
+        )
+        assertEquals(AlphaAssistSheetActivity.BargeInVoiceAction.START_LISTENING, granted.action)
+        assertTrue(granted.nextState.isVoiceListening)
+        assertEquals(OverlayVoiceUiPhase.LISTENING, granted.nextState.voicePhase)
+
+        val voiceStarted = VoiceCaptureReducer.onMicToggle(
+            state = VoiceCaptureState(),
+            speechAvailable = true,
+            hasAudioPermission = true,
+        )
+        assertEquals(VoiceCapturePhase.LISTENING_SYSTEM, voiceStarted.phase)
+        assertTrue(voiceStarted.isActive)
+
+        val needsPermission = AlphaAssistSheetActivity.resolveBargeInOutcome(
+            state = speaking,
+            speechAvailable = true,
+            hasAudioPermission = false,
+        )
+        assertEquals(AlphaAssistSheetActivity.BargeInVoiceAction.REQUEST_AUDIO_PERMISSION, needsPermission.action)
+        assertFalse(needsPermission.nextState.isVoiceListening)
+        assertEquals(OverlayVoiceUiPhase.IDLE, needsPermission.nextState.voicePhase)
+
+        val fallback = AlphaAssistSheetActivity.resolveBargeInOutcome(
+            state = speaking,
+            speechAvailable = false,
+            hasAudioPermission = false,
+        )
+        assertEquals(AlphaAssistSheetActivity.BargeInVoiceAction.START_LISTENING, fallback.action)
+        assertTrue(fallback.nextState.isVoiceListening)
+        assertEquals(OverlayVoiceUiPhase.LISTENING, fallback.nextState.voicePhase)
+    }
+}

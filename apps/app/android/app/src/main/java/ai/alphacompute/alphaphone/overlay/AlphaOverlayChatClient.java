@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -94,6 +95,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         void onVoiceState(boolean listening, String statusText);
         void onVoiceTranscript(String transcript);
         default void onVoicePlaybackState(boolean speaking) {}
+        default void onVoicePausedChanged(boolean paused) {}
+        default void onVoicePartialTranscript(String partial) {}
+        default void onVoiceLevelChanged(float normalizedLevel) {}
         void onLeaseRequested(String packageName, String appLabel);
         void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps);
         default void onScreenReview(String title, String detail, Consumer<Boolean> choose) { choose.accept(false); }
@@ -143,8 +147,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicReference<AgentChannel.Call> activeCall = new AtomicReference<>();
     private final AtomicReference<AlphaCoreScreenTurn> activeCoreTurn = new AtomicReference<>();
     private final AtomicReference<String> latestSpeechRequest = new AtomicReference<>();
+    private final AtomicLong activeTurnGeneration = new AtomicLong();
     private final AtomicBoolean listening = new AtomicBoolean(false);
+    private final AtomicBoolean voicePaused = new AtomicBoolean(false);
     private final AtomicBoolean speaking = new AtomicBoolean(false);
+    private final AtomicBoolean speakerMuted = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Object speechLock = new Object();
 
@@ -220,11 +227,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         String prompt = rawPrompt == null ? "" : rawPrompt.trim();
         if (prompt.isEmpty()) return;
         cancelActiveTurn();
-        worker.execute(() -> runTurn(prompt, screen, seeScreen, speakReply, notes, coreScreen));
+        long turnGen = activeTurnGeneration.incrementAndGet();
+        worker.execute(() -> runTurn(turnGen, prompt, screen, seeScreen, speakReply, notes, coreScreen));
     }
 
     /** Cancels any in-flight assistant stream. */
     public void cancelActiveTurn() {
+        activeTurnGeneration.incrementAndGet();
         stopSpeech(latestSpeechRequest.getAndSet(null));
         AlphaCoreScreenTurn coreTurn = activeCoreTurn.getAndSet(null);
         if (coreTurn != null) coreTurn.end(AlphaCoreScreenTurn.End.FAILED, "");
@@ -245,6 +254,64 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         } else {
             startVoiceCapture();
         }
+    }
+
+    /** Pauses active voice capture while keeping the dock in the OG voice-paused state. */
+    public void pauseVoiceCapture() {
+        if (closed.get()) return;
+        if (!listening.get()) return;
+        listening.set(false);
+        voicePaused.set(true);
+        activeRecordingId = "";
+        listener.onVoicePausedChanged(true);
+        listener.onVoiceState(false, "Paused");
+        SpeechDispatch dispatcher = existingSpeechDispatch();
+        if (dispatcher == null) return;
+        dispatcher.dispatch(
+            VOICE_CAPTURE_PLUGIN,
+            "cancelRecording",
+            "overlay-pause-" + UUID.randomUUID(),
+            new JSONObject(),
+            ignored -> {},
+            (code, message) -> {}
+        );
+    }
+
+    /** Resumes voice capture directly from the OG voice-paused state. */
+    public void resumeVoiceCapture() {
+        if (closed.get()) return;
+        voicePaused.set(false);
+        listener.onVoicePausedChanged(false);
+        startVoiceCapture();
+    }
+
+    /** Interrupts active speech playback (barge-in) and transitions straight to listening. */
+    public void interruptSpeechAndListen() {
+        if (closed.get()) return;
+        stopSpeech(latestSpeechRequest.getAndSet(null));
+        voicePaused.set(false);
+        listener.onVoicePausedChanged(false);
+        if (!listening.get()) {
+            startVoiceCapture();
+        }
+    }
+
+    /** Toggles speaker mute for spoken replies; stops active playback immediately when muting. */
+    public boolean toggleSpeakerMuted() {
+        boolean muted = !speakerMuted.get();
+        speakerMuted.set(muted);
+        if (muted) {
+            stopSpeech(latestSpeechRequest.getAndSet(null));
+        }
+        return muted;
+    }
+
+    public boolean isSpeakerMuted() {
+        return speakerMuted.get();
+    }
+
+    public boolean isVoicePaused() {
+        return voicePaused.get();
     }
 
     /** Grants an owner-approved device-control lease for {@code packageName}. */
@@ -349,15 +416,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         foregroundAppMode = appMode == null || appMode.isBlank() ? "standard" : appMode.trim();
     }
 
-    /** Returns true while voice capture or spoken reply playback is active. */
+    /** Returns true while voice capture, paused voice, or spoken reply playback is active. */
     public boolean isVoiceActivityActive() {
-        return listening.get() || speaking.get();
+        return listening.get() || speaking.get() || voicePaused.get();
     }
 
-    /** Explicitly stops any active voice capture and spoken reply playback. */
+    /** Explicitly stops any active voice capture, paused voice state, and spoken reply playback. */
     public void stopActiveVoiceSession() {
+        boolean wasPaused = voicePaused.getAndSet(false);
+        if (wasPaused) {
+            listener.onVoicePausedChanged(false);
+        }
         if (listening.get()) {
             cancelVoiceCapture();
+        } else if (wasPaused) {
+            listener.onVoiceState(false, "");
         }
         stopSpeech(latestSpeechRequest.getAndSet(null));
     }
@@ -383,6 +456,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
         listening.set(false);
+        voicePaused.set(false);
         setSpeakingState(false);
         activeRecordingId = "";
         cancelActiveTurn();
@@ -396,11 +470,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         worker.shutdownNow();
     }
 
-    private void runTurn(String prompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
+    private boolean isTurnCurrent(long turnGen) {
+        return !closed.get() && activeTurnGeneration.get() == turnGen;
+    }
+
+    private void runTurn(long turnGen, String prompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
         CoreScreenAccess coreScreen) {
+        if (!isTurnCurrent(turnGen)) return;
         try {
             AlphaVoiceInteractionService.ensureResidentAgentStarted(appContext);
             String convId = ensureConversationId();
+            if (!isTurnCurrent(turnGen)) return;
             if (convId.isEmpty()) {
                 listener.onAssistantError("Alpha agent is starting up. Try again in a moment.");
                 return;
@@ -408,18 +488,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             AgentChannel channel = AgentService.channel();
             long epoch = channel.policy().servingEpoch();
             AlphaNativeScreen.Description description = seeScreen && notes != null ? readNotes(channel, epoch, notes) : null;
+            if (!isTurnCurrent(turnGen)) return;
             if (description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 JSONObject shown = description.metadata().optJSONObject("screen");
                 JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
                 if (coreScreen != null && controls != null && controls.length() > 0 && !conversationRoom.isEmpty()
                     && coreScreen.current().getAsBoolean() && runCoreScreen(convId, prompt, speakReply, epoch, channel, coreScreen)) return;
             }
+            if (!isTurnCurrent(turnGen)) return;
             boolean ownedScreen = coreScreen != null && coreScreen.admittedOwnedApp().getAsBoolean();
             if (!ownedScreen && screen != null && screen.blockedTarget && AlphaNativeScreen.isOwnedScreenPackage(screen.packageName)) {
                 ownedScreen = AlphaIpcContract.hasCoreSignature(appContext, screen.packageName);
             }
             String unavailable = missingOwnedScreenReply(prompt, ownedScreen, seeScreen);
             if (unavailable != null) {
+                if (!isTurnCurrent(turnGen)) return;
                 if (speakReply) speakText(unavailable);
                 listener.onAssistantDone(unavailable, speakReply);
                 return;
@@ -427,9 +510,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             JSONObject payload = description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()
                 ? new JSONObject().put("text", prompt).put("metadata", description.metadata())
                 : existingTurnPayload(prompt, screen, seeScreen);
+            if (!isTurnCurrent(turnGen)) return;
             streamTurn(channel, convId, payload.toString().getBytes(StandardCharsets.UTF_8), screen, speakReply,
                 new StreamedReply(prompt), CHAT_TIMEOUT_MS);
         } catch (Exception failed) {
+            if (!isTurnCurrent(turnGen)) return;
             Log.w(TAG, "Overlay turn failed: " + failed.getMessage());
             listener.onAssistantError("Could not reach Alpha right now.");
         }
@@ -791,6 +876,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         if (!text.isEmpty()) {
                             listener.onVoiceTranscript(text);
                         }
+                    } else if (("partial".equals(eventName) || "partialTranscript".equals(eventName)) && data != null) {
+                        String partial = data.optString("text", "").trim();
+                        if (!partial.isEmpty()) {
+                            listener.onVoicePartialTranscript(partial);
+                        }
+                    } else if (("level".equals(eventName) || "rms".equals(eventName)) && data != null) {
+                        double level = data.optDouble("level", data.optDouble("rms", 0.5));
+                        listener.onVoiceLevelChanged((float) Math.max(0.0, Math.min(1.0, level)));
                     }
                 });
             }
@@ -819,6 +912,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private void startVoiceCapture() {
         String plugin = VOICE_CAPTURE_PLUGIN;
         SpeechDispatch dispatcher = speechDispatch();
+        if (voicePaused.getAndSet(false)) {
+            listener.onVoicePausedChanged(false);
+        }
         listening.set(true);
         listener.onVoiceState(true, "Listening...");
         String callId = "overlay-rec-" + UUID.randomUUID();
@@ -926,7 +1022,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     void speakText(String text) {
-        if (closed.get() || text == null || text.isBlank()) return;
+        if (closed.get() || speakerMuted.get() || text == null || text.isBlank()) return;
         SpeechDispatch dispatcher = speechDispatch();
         String requestId = "overlay-tts-" + UUID.randomUUID();
         stopSpeech(latestSpeechRequest.getAndSet(requestId));

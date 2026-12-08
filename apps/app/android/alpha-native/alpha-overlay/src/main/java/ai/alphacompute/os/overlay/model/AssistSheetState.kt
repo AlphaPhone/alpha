@@ -33,7 +33,35 @@ data class AssistTurn(
     val attachments: List<ScreenshotAttachment> = emptyList(),
 )
 
-/** Immutable state for the pure native Ask Alpha System Bottom Sheet. */
+/** OG Alpha dock presentation mode for the overlay bar and expanded sheet. */
+enum class OverlayDockMode {
+    EXPANDED_SHEET,
+    IDLE_BAR,
+    COMPACT_PILL,
+    CAMERA_BUBBLE,
+    ACTING_STRIP,
+}
+
+/** Canonical OG Alpha voice pipeline phase matching VoiceWaveform.tsx and tokens.json. */
+enum class OverlayVoiceUiPhase {
+    IDLE,
+    LISTENING,
+    PAUSED,
+    TRANSCRIBING,
+    THINKING,
+    SPEAKING,
+}
+
+/** Inline owner approval card rendered inside the Ask Alpha expanded sheet. */
+data class InlineApprovalRequest(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val approveLabel: String = "Approve",
+    val declineLabel: String = "Decline",
+)
+
+/** Immutable state for the pure native Ask Alpha System Bottom Sheet and OG dock. */
 data class AssistSheetState(
     val contexts: List<ActiveAppContext> = emptyList(),
     val activeContextIndex: Int = 0,
@@ -46,12 +74,21 @@ data class AssistSheetState(
     val brokerConnected: Boolean = false,
     val statusMessage: String? = null,
     val nextSnapId: Int = 1,
+    val dockMode: OverlayDockMode = OverlayDockMode.EXPANDED_SHEET,
+    val voicePhase: OverlayVoiceUiPhase = OverlayVoiceUiPhase.IDLE,
+    val voiceLevel: Float = 0f,
+    val voicePartialTranscript: String = "",
+    val isSpeakerMuted: Boolean = false,
+    val pendingApproval: InlineApprovalRequest? = null,
 ) {
     val activeContext: ActiveAppContext?
         get() = contexts.getOrNull(activeContextIndex)
 
     val canSendPrompt: Boolean
         get() = !isSending && (composerText.isNotBlank() || attachedScreenshots.isNotEmpty())
+
+    val isVoiceSessionActive: Boolean
+        get() = isVoiceListening || voicePhase != OverlayVoiceUiPhase.IDLE
 
     companion object {
         fun defaultState(): AssistSheetState = AssistSheetState()
@@ -67,11 +104,98 @@ object AssistSheetReducer {
     fun updateComposer(state: AssistSheetState, text: String): AssistSheetState =
         state.copy(composerText = text)
 
-    fun toggleVoiceListening(state: AssistSheetState): AssistSheetState =
-        state.copy(isVoiceListening = !state.isVoiceListening)
+    fun toggleVoiceListening(state: AssistSheetState): AssistSheetState {
+        val nextListening = !state.isVoiceListening
+        return state.copy(
+            isVoiceListening = nextListening,
+            voicePhase = if (nextListening) OverlayVoiceUiPhase.LISTENING else OverlayVoiceUiPhase.IDLE,
+            voiceLevel = if (nextListening) state.voiceLevel else 0f,
+            voicePartialTranscript = if (nextListening) state.voicePartialTranscript else "",
+        )
+    }
 
     fun setVoiceListening(state: AssistSheetState, listening: Boolean): AssistSheetState =
-        state.copy(isVoiceListening = listening)
+        state.copy(
+            isVoiceListening = listening,
+            voicePhase = when {
+                listening -> OverlayVoiceUiPhase.LISTENING
+                state.voicePhase == OverlayVoiceUiPhase.PAUSED -> OverlayVoiceUiPhase.PAUSED
+                state.voicePhase == OverlayVoiceUiPhase.SPEAKING -> OverlayVoiceUiPhase.SPEAKING
+                state.voicePhase == OverlayVoiceUiPhase.TRANSCRIBING -> OverlayVoiceUiPhase.TRANSCRIBING
+                state.voicePhase == OverlayVoiceUiPhase.THINKING -> OverlayVoiceUiPhase.THINKING
+                else -> OverlayVoiceUiPhase.IDLE
+            },
+            voiceLevel = if (listening) state.voiceLevel else 0f,
+        )
+
+    fun setVoicePhase(
+        state: AssistSheetState,
+        phase: OverlayVoiceUiPhase,
+        partialTranscript: String = state.voicePartialTranscript,
+    ): AssistSheetState = state.copy(
+        isVoiceListening = phase == OverlayVoiceUiPhase.LISTENING,
+        voicePhase = phase,
+        voicePartialTranscript = if (phase == OverlayVoiceUiPhase.IDLE) "" else partialTranscript,
+        voiceLevel = if (phase == OverlayVoiceUiPhase.LISTENING) state.voiceLevel else 0f,
+    )
+
+    fun setVoiceLevel(state: AssistSheetState, level: Float): AssistSheetState {
+        val clamped = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
+        return state.copy(voiceLevel = clamped)
+    }
+
+    fun pauseVoice(state: AssistSheetState): AssistSheetState {
+        if (!state.isVoiceListening && state.voicePhase != OverlayVoiceUiPhase.LISTENING) return state
+        return state.copy(
+            isVoiceListening = false,
+            voicePhase = OverlayVoiceUiPhase.PAUSED,
+            voiceLevel = 0f,
+        )
+    }
+
+    fun resumeVoice(state: AssistSheetState): AssistSheetState {
+        if (state.voicePhase != OverlayVoiceUiPhase.PAUSED) return state
+        return state.copy(
+            isVoiceListening = true,
+            voicePhase = OverlayVoiceUiPhase.LISTENING,
+        )
+    }
+
+    fun stopVoice(state: AssistSheetState): AssistSheetState = state.copy(
+        isVoiceListening = false,
+        voicePhase = OverlayVoiceUiPhase.IDLE,
+        voiceLevel = 0f,
+        voicePartialTranscript = "",
+    )
+
+    fun interruptSpeakingAndListen(state: AssistSheetState): AssistSheetState = state.copy(
+        isVoiceListening = true,
+        voicePhase = OverlayVoiceUiPhase.LISTENING,
+        voicePartialTranscript = "",
+    )
+
+    fun toggleSpeakerMuted(state: AssistSheetState): AssistSheetState {
+        val nextMuted = !state.isSpeakerMuted
+        return state.copy(
+            isSpeakerMuted = nextMuted,
+            voicePhase = if (nextMuted && state.voicePhase == OverlayVoiceUiPhase.SPEAKING) {
+                OverlayVoiceUiPhase.IDLE
+            } else {
+                state.voicePhase
+            },
+        )
+    }
+
+    fun setDockMode(state: AssistSheetState, dockMode: OverlayDockMode): AssistSheetState =
+        state.copy(dockMode = dockMode)
+
+    fun setPendingApproval(
+        state: AssistSheetState,
+        approval: InlineApprovalRequest?,
+    ): AssistSheetState = state.copy(pendingApproval = approval)
+
+    fun resolvePendingApproval(state: AssistSheetState): AssistSheetState =
+        state.copy(pendingApproval = null)
 
     fun setBrokerConnected(state: AssistSheetState, connected: Boolean): AssistSheetState =
         state.copy(
@@ -175,6 +299,9 @@ object AssistSheetReducer {
             sharedAttachments = emptyList(),
             attachedScreenshots = emptyList(),
             isVoiceListening = false,
+            voicePhase = OverlayVoiceUiPhase.THINKING,
+            voiceLevel = 0f,
+            voicePartialTranscript = "",
             isSending = true,
             statusMessage = null,
         )
@@ -204,6 +331,11 @@ object AssistSheetReducer {
         return state.copy(
             turns = updatedTurns,
             isSending = false,
+            voicePhase = if (state.voicePhase == OverlayVoiceUiPhase.THINKING) {
+                OverlayVoiceUiPhase.IDLE
+            } else {
+                state.voicePhase
+            },
             statusMessage = null,
             nextSnapId = maxOf(state.nextSnapId, maxSnap + 1),
         )
@@ -239,6 +371,11 @@ object AssistSheetReducer {
             turns = updatedTurns,
             attachedScreenshots = restoredScreenshots,
             isSending = false,
+            voicePhase = if (state.voicePhase == OverlayVoiceUiPhase.THINKING) {
+                OverlayVoiceUiPhase.IDLE
+            } else {
+                state.voicePhase
+            },
             statusMessage = message,
         )
     }
