@@ -1025,6 +1025,14 @@ Alpha described the visible **Contacts access** screen with Accessibility
 off. Android still showed both contact permissions denied after Ask Alpha
 closed.
 
+With signed Core from `37c696f013` and Contacts from `522acbe3a8`, Ask
+Alpha described three fully visible list rows by position at the Android
+viewport boundary. **Open contact in position 3** opened the exact
+synthetic card. **Back to contacts** restored the original list and the
+same activity. Both descriptions kept names and phone numbers private.
+Contacts' write permission stayed denied, and the lab restored its read
+permission afterward.
+
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core. With signed Core
 from `fba2c26ee6` and Reminders from `5588e9303b`, **Quick add reminder**
