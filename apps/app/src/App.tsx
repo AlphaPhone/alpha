@@ -568,7 +568,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       const publishContext = Effect.gen(function* () {
         const pageState = yield* pages.get();
         const msgSnap = bridge.snapshot();
-        const platform = view === "Telegram" ? "Telegram" : view === "Slack" ? "Slack" : undefined;
+        const platform = view === "Telegram" ? "Telegram" : view === "Slack" ? "Slack" : view === "Signal" ? "Signal" : undefined;
         const msgCtx = platform === undefined ? undefined : msgSnap.contexts[platform];
         const sensitive = (view === "Settings" && Pages.sensitive(pageState))
           || (platform !== undefined && (msgCtx?.sensitive === true || msgCtx?.pane === "auth"));

@@ -315,12 +315,17 @@
         "86d5e945762e"
       ],
       "Story: Run Alpha's agent on the phone / The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by": [
-        "381cb8ed2280",
-        "ea02a5f48971"
+        "d700487727bd",
+        "0a794ed1cf91"
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
         "6c9507fc8260",
         "423c97a74fe5"
+      ],
+      "Story: Run Alpha's agent on the phone / Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin": [
+        "7c2c69d7a621",
+        "eeaf29300808",
+        "32af2b68c5b9"
       ],
       "Story: Run Alpha's agent on the phone / The local browser can request a private transcription of a reviewed note": [
         "db92a6bc67d0",
@@ -4025,132 +4030,132 @@
       ],
       "Story: Move between Home and the apps / The shell holds the apps opened on the way here, the Apps drawer, how far Ask Alpha is raised, and what this phone admits": [
         "2f836e3d04f7",
-        "2bac836745b0"
+        "dc50a90054bf"
       ],
       "Story: Move between Home and the apps / Changing the open app trail, drawer or panel takes a new route number": [
         "b3a58be6023a",
         "315d9e06c0df",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it": [
         "e3b0c44298fc",
         "7b2b32739ecd",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / The phone says what it admits, and an app it no longer admits leaves the trail": [
         "e3b0c44298fc",
         "9f988f30164b",
-        "aba99427ce0c"
+        "6377dc807e0c"
       ],
       "Story: Move between Home and the apps / Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app": [
         "5253835f8c5e",
         "c15eca5321f1",
-        "aba99427ce0c"
+        "6377dc807e0c"
       ],
       "Story: Move between Home and the apps / The Apps drawer opens on phone Home with Ask Alpha at rest": [
         "82b264af9bdc",
         "d1da34193d68",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / Apps can open beside the landscape Ask sheet and Close leaves Ask open": [
         "e0f4380b272a",
         "9e456e401bd1",
-        "551ce77a1059"
+        "c8bd1cc9d9e3"
       ],
       "Story: Move between Home and the apps / Ask Alpha rises to typing, a sheet or the full screen": [
         "e3b0c44298fc",
         "4ed4cebc7a11",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises": [
         "19e630d31458",
         "bbb9854711cd",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / Back closes one layer: Ask Alpha by a step, then the app on top": [
         "1d0d38a21234",
         "4a471a539bd8",
-        "551ce77a1059"
+        "c8bd1cc9d9e3"
       ],
       "Story: Move between Home and the apps / On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it": [
         "f342d9edcb9d",
         "7d4c1a6ae3f3",
-        "a551e973ae80"
+        "4caa956a4dd3"
       ],
       "Story: Move between Home and the apps / Returning to the prior communications app keeps Ask Alpha open at its current height": [
         "14bcbf33ddcf",
         "fa52bab11a2d",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / Opening another communications app from the stage keeps Ask Alpha open": [
         "c748bc57cc2f",
         "a11b13e83a6c",
-        "5832a32c255c"
+        "5ce582b78c40"
       ],
       "Story: Move between Home and the apps / Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home": [
         "25ede5eaf5c7",
         "6813113af048",
-        "a551e973ae80"
+        "4caa956a4dd3"
       ],
       "Story: Move between Home and the apps / Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": [
         "0b4024b4ad74",
         "1220cb6cb473",
-        "15175620057b"
+        "ed0f9919c32a"
       ],
       "Story: Move between Home and the apps / A page the agent opens in Browser lowers Ask Alpha to its bar": [
         "01eb86617bdb",
         "8c2efbeb2c04",
-        "15175620057b"
+        "ed0f9919c32a"
       ],
       "Story: Move between Home and the apps / Only a spoken move from its exact source route is marked as Talk's navigation": [
         "51f38ae63a41",
         "80affe4b8a18",
-        "1b663e71daf7"
+        "56df89a4ce5d"
       ],
       "Story: Move between Home and the apps / When Alpha opens again the trail is kept, and Ask Alpha is closed": [
         "ad0d4dd8ea12",
         "619aca3b1756",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / The trail never holds more than six apps": [
         "e3b0c44298fc",
         "b403210348ae",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / Every app on the trail is one this phone admits": [
         "e3b0c44298fc",
         "79c0eeafe8eb",
-        "aba99427ce0c"
+        "6377dc807e0c"
       ],
       "Story: Move between Home and the apps / Back never closes more than one layer": [
         "e3b0c44298fc",
         "ea0bb508d8ec",
-        "a551e973ae80"
+        "4caa956a4dd3"
       ],
       "Story: Move between Home and the apps / Home always ends on Home, with nothing over it but Ask Alpha's sheet or typing kept from an app": [
         "e3b0c44298fc",
         "df462cc6ea3a",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / Ask Alpha can fill the screen over an app": [
         "e3b0c44298fc",
         "90b68e75d8fc",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / The trail can fill": [
         "e3b0c44298fc",
         "046a9bbca748",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / The Apps drawer can be open": [
         "e3b0c44298fc",
         "6f611e88870f",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / Contacts can be showing": [
         "e3b0c44298fc",
         "bac341b0df6e",
-        "15175620057b"
+        "ed0f9919c32a"
       ],
       "## Story: Open each app in its own task": [
         "b4817e568890"
@@ -4158,12 +4163,12 @@
       "Story: Open each app in its own task / Android bringing an app's window forward shows that app, with Ask Alpha where it was": [
         "1d4be12fb555",
         "40dcac746f29",
-        "aba99427ce0c"
+        "6377dc807e0c"
       ],
       "Story: Open each app in its own task / The app drawn is the one whose window is in front": [
         "ac0b2c10d10a",
         "e27d045a83ac",
-        "927d25ff28fd"
+        "b4ab387b6ea8"
       ],
       "## Story: Open text Ask Alpha from Android": [
         "478cc6b7b498"
@@ -4171,7 +4176,7 @@
       "Story: Open text Ask Alpha from Android / Only a native Android visit opens text Ask, and Back or Close settles that exact visit": [
         "5f236b6603fd",
         "8b6be92e82cb",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ]
     },
     "spec/app/assistant/context.md": {
@@ -4265,7 +4270,7 @@
       "Story: Tell my agent what my screen shows, and nothing more / A turn reports the assistant overlay height from the shell detent and dock state, only when the screen is not sensitive and the peer takes optional fields": [
         "03f3d94183ae",
         "ae07c5d92831",
-        "059747da6d75"
+        "2445c513751c"
       ],
       "Story: Tell my agent what my screen shows, and nothing more / A turn an agent refuses whole for a direct-request mode it does not know is sent once more without it": [
         "9bead405a567",
@@ -4312,8 +4317,8 @@
         "ce2a2ea48689"
       ],
       "Story: Let my agent see the Telegram or Slack chat I have open / A turn carries bounded Telegram or Slack context only while that app is in front, authenticated, non-sensitive, allowed by Settings' privacy share, and taken by the peer": [
-        "7cb174f8a3d1",
-        "27eef7b3fdd6",
+        "d08fd758d82a",
+        "baa79dde8736",
         "e74ec73b2f8e"
       ],
       "## Story: Let my agent see what Maps shows when I ask about it": [
@@ -4355,42 +4360,42 @@
       "Story: Drag Ask Alpha where I want it / A released drag lands on the bar, a sheet at a height, or the full screen": [
         "17ef3ff1762b",
         "09787e8e9731",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "Story: Drag Ask Alpha where I want it / A gesture asks the shell to raise Ask Alpha, to go back a step or two, or nothing; a press that did not move is a tap on its control": [
         "e3b0c44298fc",
         "91a5bcd05bae",
-        "f4dfa4307804"
+        "849e268ede2f"
       ],
       "Story: Drag Ask Alpha where I want it / What the shell is asked brings Ask Alpha exactly where the gesture landed": [
         "e3b0c44298fc",
         "f9ae31f94f52",
-        "8df89cda2ff8"
+        "c49b1114fb3a"
       ],
       "Story: Drag Ask Alpha where I want it / A flick of an open sheet goes by its direction alone": [
         "e3b0c44298fc",
         "c7ad96e23714",
-        "e83dc026c9d3"
+        "00a731a2764f"
       ],
       "Story: Drag Ask Alpha where I want it / Pulled down from the bar or from typing, Ask Alpha rests on the bar": [
         "7ebc35bf413c",
         "a384c150f25c",
-        "e83dc026c9d3"
+        "00a731a2764f"
       ],
       "Story: Drag Ask Alpha where I want it / A sheet keeps the height it was left at only between the two zones": [
         "e3b0c44298fc",
         "93d0c8561b0e",
-        "e83dc026c9d3"
+        "00a731a2764f"
       ],
       "Story: Drag Ask Alpha where I want it / A short, slow pull of the bar or the pill leaves Ask Alpha where it was": [
         "1618bdfaa61a",
         "2d05f8dc93d9",
-        "50e18b0fdd50"
+        "1a1960fd009b"
       ],
       "Story: Drag Ask Alpha where I want it / A sheet keeps the share of the screen it was left at": [
         "b71e50587d8e",
         "18d68fc06d2a",
-        "e83dc026c9d3"
+        "00a731a2764f"
       ],
       "Story: Drag Ask Alpha where I want it / While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen": [
         "73364d22471e",
@@ -4399,7 +4404,7 @@
       "Story: Drag Ask Alpha where I want it / The dock holds the gesture under the finger, where it started, until when a click is ignored, the height the sheet was left at, whether a resting bar was tucked to the pill, and whether a drag left the bar or pill in place": [
         "bba19703e268",
         "df7a48b11078",
-        "88bcfa4f8eaa"
+        "b8fdae999acf"
       ],
       "Story: Drag Ask Alpha where I want it / What the simulator tries": [
         "e3b0c44298fc",
@@ -4408,67 +4413,67 @@
       "Story: Drag Ask Alpha where I want it / A press starts one gesture, on Ask Alpha as it stands": [
         "e3b0c44298fc",
         "3d23ba8c6a34",
-        "a686f77af594"
+        "29a7c56ff9a3"
       ],
       "Story: Drag Ask Alpha where I want it / A drag released asks the shell once for where it landed, and keeps a sheet's height": [
         "a56e14f1e90a",
         "e085cab49111",
-        "b88d73858ce6"
+        "31c68adf9d09"
       ],
       "Story: Drag Ask Alpha where I want it / A press that did not move taps its control once": [
         "e3b0c44298fc",
         "4b26e5655187",
-        "a686f77af594"
+        "29a7c56ff9a3"
       ],
       "Story: Drag Ask Alpha where I want it / An empty Browser composer can start a drag without taking focus": [
         "43674e6a5640",
         "3f089f13adaf",
-        "99eb6526c1e5"
+        "77945b02c677"
       ],
       "Story: Drag Ask Alpha where I want it / A click of a control taps it, unless it is the late click of a gesture just ended": [
         "e3b0c44298fc",
         "42be5d70bfc0",
-        "a686f77af594"
+        "29a7c56ff9a3"
       ],
       "Story: Drag Ask Alpha where I want it / A gesture under the finger is dropped when the shell changes beneath it": [
         "96d66b9651ba",
         "a78afabdbfee",
-        "4e60af3fce55"
+        "5f5b2f54d14e"
       ],
       "Story: Drag Ask Alpha where I want it / A bar or pill a drag left in place changes between them without an entrance until the sheet next opens": [
         "aa659dab5f35",
         "38ad1abcb47b",
-        "25684e88ef74"
+        "a823abdbdf52"
       ],
       "Story: Drag Ask Alpha where I want it / While voice owns Ask Alpha nothing drags it, a drag under way is let go, and it is dragged again once voice ends": [
         "0c4817c81f48",
         "103d7f086de8",
-        "4e60af3fce55"
+        "5f5b2f54d14e"
       ],
       "Story: Drag Ask Alpha where I want it / Ask Alpha put away forgets the height its sheet was left at": [
         "06aecbcee2b9",
         "587547887bba",
-        "a686f77af594"
+        "29a7c56ff9a3"
       ],
       "Story: Drag Ask Alpha where I want it / One gesture asks the shell once, and only a drag released asks it to move": [
         "e3b0c44298fc",
         "34a40c4d21f9",
-        "a686f77af594"
+        "29a7c56ff9a3"
       ],
       "Story: Drag Ask Alpha where I want it / A press does one thing: a tap is never also a drag, and a late click never taps": [
         "26747c67079d",
         "a2335b50616f",
-        "a686f77af594"
+        "29a7c56ff9a3"
       ],
       "Story: Drag Ask Alpha where I want it / The dock's clock never goes back": [
         "6957a6c05354",
         "f40232852abb",
-        "b88d73858ce6"
+        "31c68adf9d09"
       ],
       "Story: Drag Ask Alpha where I want it / A drag can be under way, a sheet can keep its height, and a click can be ignored": [
         "81b725f76848",
         "94274f69afbb",
-        "a686f77af594"
+        "29a7c56ff9a3"
       ],
       "## Story: Type without losing the composer": [
         "b6e2bae2cd9e"
@@ -4480,27 +4485,27 @@
       "Story: Type without losing the composer / Focusing the composer on the bar raises Ask Alpha to typing": [
         "73f9c711e11e",
         "2b654d78621d",
-        "88bcfa4f8eaa"
+        "b8fdae999acf"
       ],
       "Story: Type without losing the composer / Sending from the bar opens the sheet, where the reply shows": [
         "43ab2f357274",
         "130c4a54f94f",
-        "8df89cda2ff8"
+        "c49b1114fb3a"
       ],
       "Story: Type without losing the composer / A touch of the bar or of Type while the conversation holds a card about the draft opens the sheet, where the card shows": [
         "5c049c5779be",
         "9501ee8bb660",
-        "c8287bb01bba"
+        "f4220356abd9"
       ],
       "Story: Type without losing the composer / A tap of Alpha's mark opens the sheet, and a tap of the open sheet's handle fills the screen": [
         "781b450d94cd",
         "f29c6d7a429f",
-        "8df89cda2ff8"
+        "c49b1114fb3a"
       ],
       "Story: Type without losing the composer / A keyboard closed while typing puts Ask Alpha back on the bar": [
         "e25720b7fc70",
         "f48d290921a0",
-        "88bcfa4f8eaa"
+        "b8fdae999acf"
       ],
       "## Story: Keep the app's screen while Ask Alpha rests": [
         "e901057598da"
@@ -4508,7 +4513,7 @@
       "Story: Keep the app's screen while Ask Alpha rests / Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet": [
         "f1c2867ae947",
         "12cc6631f3b7",
-        "51b3a68ac525"
+        "4fde675328e0"
       ]
     },
     "spec/app/assistant/entry.md": {
@@ -4725,172 +4730,172 @@
       "Story: Ask Alpha something / A conversation has at most one turn: a message sent once, and the reply to it": [
         "bfe46f18820f",
         "df9fad6810ac",
-        "4af1b13fd5f0"
+        "6a7cb6d5d80a"
       ],
       "Story: Ask Alpha something / The conversation knows whether the agent can be reached and takes the screen, what the screen is, how a stopped reply was checked, and the view opened for a reply": [
         "97bd0d54ddfd",
         "97e7f8f637f6",
-        "1b1ff559f8de"
+        "80d2f3fcacd6"
       ],
       "Story: Ask Alpha something / What a turn needs done outside comes back as an answer naming its ticket": [
         "7ef6d24a7d5d",
         "e697fbffed33",
-        "2fb305c3589a"
+        "bd75a0d4eee6"
       ],
       "Story: Ask Alpha something / What the simulator tries": [
         "aa6cb2f22d52",
         "701339d109b9",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / The resident agent says whether it can be reached, and losing it ends the turn in flight honestly": [
         "429b457a3a53",
         "72399215bf34",
-        "93449bc96d65"
+        "1c962340853f"
       ],
       "Story: Ask Alpha something / A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again": [
         "4666c6840b1e",
         "5a51dfcf4c73",
-        "d97cf4c064b6"
+        "57e957f70780"
       ],
       "Story: Ask Alpha something / The screen is told only to an agent that said, on this connection, that it takes it": [
         "50eccb7645ac",
         "c66b444141d7",
-        "91856fcad17e"
+        "813ec132f8eb"
       ],
       "Story: Ask Alpha something / A message is asked when the agent can be reached, the screen may be sent and no turn is in flight": [
         "b3f95f46fccd",
         "d66bb542489d",
-        "09ed635d2f73"
+        "d61bc19f8a91"
       ],
       "Story: Ask Alpha something / A selected Contact can send the files its owner reviewed for that Contact": [
         "5d32c30c9e87",
         "a7d9ed8784ac",
-        "99e81cdc4167"
+        "af249e2e3116"
       ],
       "Story: Ask Alpha something / A message that cannot be asked is given back at once: a typed one to the composer, a card's prompt to its card": [
         "6c3343b7f278",
         "ec255d1c4789",
-        "99e81cdc4167"
+        "af249e2e3116"
       ],
       "Story: Ask Alpha something / Every message asked is posted exactly once, under a new ticket, whoever gave the text, with the screen showing and never a sensitive one": [
         "363f0dbb1cdf",
         "705205dd1f7c",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Ask Alpha something / Every message and card prompt offered is taken or given back, once": [
         "e3b0c44298fc",
         "c8ec10e5369c",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Ask Alpha something / Stored attachments are posted with their message, and a message whose attachments could not be stored never left": [
         "e3b0c44298fc",
         "5e512a4a6720",
-        "098ff38e9591"
+        "07c966a7f319"
       ],
       "Story: Ask Alpha something / The first word of a reply shows that the agent has the message, and a withdrawal that came too late stops it there": [
         "a8c4a4232bea",
         "a8789a666d2a",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Ask Alpha something / A reply completes, streamed or all at once, even after the owner asked to stop it": [
         "e3b0c44298fc",
         "c8c2fc5c244c",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Ask Alpha something / An explicit voice mode command can answer on this phone": [
         "b1f51894058e",
         "a166c90f2329",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Ask Alpha something / The agent keeps a message, and the attachments sent with it, only once the agent is heard": [
         "8c78279a3e5e",
         "8128350548c5",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Ask Alpha something / A message the bridge says never left the phone was not sent": [
         "ea715ae84692",
         "4e32cc096ac7",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Ask Alpha something / A turn that fails or runs out of time ends as unknown before any reply, and as broken off after": [
         "96c3c6d7b27d",
         "c4c0c11086e4",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Ask Alpha something / A reply belongs to a message the agent has": [
         "7115b459e48a",
         "e8727f9f6925",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / A reply is awaited only from an agent within reach": [
         "e3b0c44298fc",
         "a5a9fb3554f1",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / Only the held composer or a selected Contact starts a message with attachments": [
         "e3b0c44298fc",
         "a4b50a58d2ad",
-        "9f94df7e119b"
+        "6091c26bb436"
       ],
       "Story: Ask Alpha something / A turn that has ended keeps its outcome": [
         "3db1c8c23991",
         "5d5057159dab",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / Tickets never go back": [
         "e3b0c44298fc",
         "ddd641d3fa1c",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / The composer is told once how its message left: sent or possibly sent, or not sent": [
         "4494b10471fe",
         "050133c63899",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Ask Alpha something / Every turn in flight ends": [
         "dc417f68fd9e",
         "25e52914eab9",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / A reply can complete": [
         "e3b0c44298fc",
         "0278c25191b5",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / A prompt from a card or another app can be in flight": [
         "e3b0c44298fc",
         "ae24aca0b3cb",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / Attachments can be being stored before their message is posted": [
         "e3b0c44298fc",
         "3ab49e6fe3e9",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / A typed message can turn out never to have left the phone": [
         "e3b0c44298fc",
         "458dda600d6f",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / Whether a message arrived can stay unknown": [
         "e3b0c44298fc",
         "b609155df843",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / A reply can break off": [
         "e3b0c44298fc",
         "2eac503d7b28",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / The agent can be away with a check left to do": [
         "e3b0c44298fc",
         "a63d71b2fbd8",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Ask Alpha something / Alpha asks the agent to warm up at launch, on return to the foreground, after a sign-in and when Ask Alpha is raised from its bar, only while the agent can answer, and shows nothing of it": [
         "9a598bd2e8d7",
         "f3b9a574864e",
-        "8fc50f37e5d4"
+        "6046d9d640f9"
       ],
       "## Story: Stop a reply": [
         "16d073de0525"
@@ -4898,92 +4903,92 @@
       "Story: Stop a reply / Stop reply ends a streaming reply, and takes back a message nothing was heard of": [
         "696569c898a9",
         "c874b22478bc",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Stop a reply / Only a message nothing was heard of is taken back, and only once": [
         "e3b0c44298fc",
         "d5784fa8ee3b",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Stop a reply / A stopped message that may have arrived is always checked, or the owner is told to look later": [
         "e3b0c44298fc",
         "d209b917bb8b",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Stop a reply / The agent's answer to the abort starts the one read of the conversation": [
         "e3b0c44298fc",
         "d55e5e4353c1",
-        "ed8e2281b262"
+        "8a5f5fe8a361"
       ],
       "Story: Stop a reply / The owner can check for a reply to a message whose turn has ended": [
         "b280e9f93248",
         "448b03c03c90",
-        "ed8e2281b262"
+        "8a5f5fe8a361"
       ],
       "Story: Stop a reply / The read says the reply finished anyway, was stopped for sure, was never recorded, or to look later": [
         "1b1440f0b066",
         "5157647230c7",
-        "ec2489dd96c1"
+        "cb336d1efeb2"
       ],
       "Story: Stop a reply / A reply that finished anyway is read again only by a check that began after the last message was asked": [
         "5d08d23bc3f0",
         "a5bfeb16e8e9",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Stop a reply / A stopped reply is read once": [
         "ce87215cee06",
         "7f2ae5b57e80",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Stop a reply / The agent is asked to abort only as a check begins, and never while its read is loading": [
         "e3b0c44298fc",
         "014ee7305f7c",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Stop a reply / A stopped reply is checked only after its turn has ended, and a new message retires the check": [
         "e3b0c44298fc",
         "818d7bdfe20e",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Stop a reply / A reply counts as stopped for sure only on the agent's word": [
         "e3b0c44298fc",
         "c2df728bd14b",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Stop a reply / When another conversation is shown, the last turn stays behind with its own": [
         "733a89244ca9",
         "9079ebe7ae94",
-        "352111622df9"
+        "346f028f1e26"
       ],
       "Story: Stop a reply / A stop can be waiting on the bridge": [
         "e3b0c44298fc",
         "168742eef34e",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Stop a reply / A reply can be stopped": [
         "e3b0c44298fc",
         "4cda7d09887a",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Stop a reply / A stopped reply can turn out to have finished anyway": [
         "e3b0c44298fc",
         "b2bfb597a479",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Stop a reply / A reply can be stopped for sure": [
         "e3b0c44298fc",
         "90e6f32a6956",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Stop a reply / A message can turn out never to have been recorded": [
         "e3b0c44298fc",
         "d53485e3a029",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Stop a reply / A check can say to look later": [
         "e3b0c44298fc",
         "d2bad90cc2f9",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "## Story: Tell the agent what I am looking at": [
         "2e61b7bbfc60"
@@ -4991,42 +4996,42 @@
       "Story: Tell the agent what I am looking at / The agent is told the view, the time zone, the day only from Calendar, and whether something is selected": [
         "4a52afd3da34",
         "64aab96420e2",
-        "8f6797ee4433"
+        "ed04a2a8e5f9"
       ],
       "Story: Tell the agent what I am looking at / A sensitive screen says only that it is sensitive: no selection and no day": [
         "a5867d861270",
         "34e9398fdd32",
-        "2fb305c3589a"
+        "bd75a0d4eee6"
       ],
       "Story: Tell the agent what I am looking at / A screen that changed takes a new revision and stops the turn in flight, unless the turn's own request brought it forward; an unchanged one is ignored": [
         "1c535df70b36",
         "89b4781c8975",
-        "a00400b8d833"
+        "e013037ce30f"
       ],
       "Story: Tell the agent what I am looking at / A turn's own request may bring one view forward while the turn is awaited": [
         "7d9ae46752ef",
         "f4f1cbbdb1fc",
-        "8df5f9d435ab"
+        "e09dd870ac3c"
       ],
       "Story: Tell the agent what I am looking at / A reply is awaited only for the screen it was asked from": [
         "ed91de7f7198",
         "8db7ad7e04e4",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Tell the agent what I am looking at / A sensitive screen is never sent, and no reply is awaited over one": [
         "e3b0c44298fc",
         "1216a17f5c41",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Tell the agent what I am looking at / A screen can be sensitive": [
         "e3b0c44298fc",
         "bd0eafbe44e3",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "Story: Tell the agent what I am looking at / The day on the calendar can be told to an agent that takes it": [
         "e3b0c44298fc",
         "b5686268f13d",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "## Story: Let Alpha open what it is talking about": [
         "56f9f6f37b0c"
@@ -5034,37 +5039,37 @@
       "Story: Let Alpha open what it is talking about / A complete reply may open one view, once, while the screen it was asked from still shows": [
         "f0adfb56f8d8",
         "406c28bac6bd",
-        "2c976a2414ef"
+        "9b5bc8bec5d9"
       ],
       "Story: Let Alpha open what it is talking about / A complete reply may take the owner Home, once, as it may open a view": [
         "81cd2cadc09b",
         "e832cbd1a2ab",
-        "2c976a2414ef"
+        "9b5bc8bec5d9"
       ],
       "Story: Let Alpha open what it is talking about / A turn tells the agent the views this screen can show, so a reply never promises one it cannot open": [
         "145e4c199559",
-        "59047aa175a2",
-        "aba99427ce0c"
+        "3cb4d26b6053",
+        "6377dc807e0c"
       ],
       "Story: Let Alpha open what it is talking about / An explicit Files continuation opens only from the same app trail and Ask Alpha panel": [
         "b2e7814b5dbd",
         "b8f56be6d466",
-        "deb5331f7936"
+        "40a723ee4a28"
       ],
       "Story: Let Alpha open what it is talking about / The agent is told once whether the view opened": [
         "e3b0c44298fc",
         "0d90d8540d23",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Let Alpha open what it is talking about / A view is opened at most once for each turn, and its result told once": [
         "e3b0c44298fc",
         "dcba4fab6599",
-        "d61c334769f5"
+        "7588dbb0a660"
       ],
       "Story: Let Alpha open what it is talking about / A view can be opened for a reply": [
         "e3b0c44298fc",
         "9a185247c267",
-        "600ec82992a5"
+        "efa855b816b6"
       ],
       "## Story: Close what Ask Alpha opened before leaving it": [
         "90b5e5361ff4"
@@ -10944,140 +10949,140 @@
       "Story: See my day at a glance / Home keeps, for the phone's calendar and the agent's calendar, the last read, what it answered, the day of the items it gave, and when and for which day it was asked; and the owner's day": [
         "7cd5708e0527",
         "af62afc235ce",
-        "35df44705812"
+        "4235cd0df517"
       ],
       "Story: See my day at a glance / What the simulator tries": [
         "e3b0c44298fc",
-        "7edf61e3cde2",
-        "5e7be56f0acf"
+        "721d347d2961",
+        "0444f0d06089"
       ],
       "Story: See my day at a glance / What a calendar gave is current only if it was read for the owner's day": [
         "e3b0c44298fc",
         "0a8ecaa70924",
-        "c9b428266d37"
+        "59e95ade29ea"
       ],
       "Story: See my day at a glance / A read stays current through the day it was asked for, and goes stale when the next day begins": [
         "e3b0c44298fc",
         "81ab909a77a7",
-        "76d5dab2481e"
+        "b1d5a9f17fb8"
       ],
       "Story: See my day at a glance / When Home shows and when Alpha comes back to the front, Home asks again for every calendar not read today that is not already being read": [
         "e3b0c44298fc",
         "7a84ccd462b9",
-        "b8b529b07563"
+        "4ae485fa919c"
       ],
       "Story: See my day at a glance / When the owner's day begins, Home counts the new day and asks both calendars for it, in place of any read still asked for an earlier day": [
         "422f55c2a205",
         "02e86d1e12f1",
-        "5e71a0de9b18"
+        "5759fed79ef2"
       ],
       "Story: See my day at a glance / Each read is asked for under the next ticket, and only the newest ticket's answer is taken": [
         "e3b0c44298fc",
         "8cef56fd30e5",
-        "5e71a0de9b18"
+        "5759fed79ef2"
       ],
       "Story: See my day at a glance / An answer replaces what the calendar had; one whose access is off or has no account leaves nothing behind, and one that failed, could not reach it or ran out keeps what was read before, as not up to date": [
         "03088af45bb0",
         "8f8fd32a980d",
-        "d4eb2f85238b"
+        "fbe970e4bf0e"
       ],
       "Story: See my day at a glance / A read that gets no answer in time runs out, and keeps what was read before as not up to date": [
         "e3b0c44298fc",
         "94e3b4cf7d5d",
-        "acebc6074f4d"
+        "baf924c63719"
       ],
       "Story: See my day at a glance / Every read ends, as long as its calendar answers or time passes: it is answered, or it runs out": [
         "e3b0c44298fc",
         "5a26e42a53db",
-        "5e71a0de9b18"
+        "5759fed79ef2"
       ],
       "Story: See my day at a glance / A restart forgets every read and keeps its tickets rising, so nothing read before it is drawn after it; it counts the day the shell tells it, never an earlier one": [
         "e3b0c44298fc",
         "a793c04b83b4",
-        "76d5dab2481e"
+        "b1d5a9f17fb8"
       ],
       "Story: See my day at a glance / Each calendar holds only its own events, nothing comes from a calendar that never answered, whose access is off or that is not connected, and no read is dated after the day Home last looked": [
         "29ad6a171229",
         "f28ad9d41863",
-        "1e9b65d9a03b"
+        "0fdd43d48c05"
       ],
       "Story: See my day at a glance / A calendar is unanswered only before its first answer": [
         "e3b0c44298fc",
         "129d37200178",
-        "76d5dab2481e"
+        "b1d5a9f17fb8"
       ],
       "Story: See my day at a glance / Both calendars can be read at once; access can be off, a calendar unreachable or not connected, and a read can run out": [
         "e3b0c44298fc",
         "3f11427b46f3",
-        "5e71a0de9b18"
+        "5759fed79ef2"
       ],
       "Story: See my day at a glance / A restart can forget what was read": [
         "e3b0c44298fc",
         "13ae276c2908",
-        "76d5dab2481e"
+        "b1d5a9f17fb8"
       ],
       "## Story: The agenda card": [
         "03a9efcf1cd4"
       ],
       "Story: The agenda card / The agenda draws on both calendars and the reminders saved on the phone, leaving out a calendar Calendar hides and a reminder already done": [
         "773e3ab50260",
-        "e5021f1554e2",
-        "37657f8e6aea"
+        "1f4426f203df",
+        "08ed000489ed"
       ],
       "Story: The agenda card / An item stays on the card until it ends: a timed item through its last minute, an all-day item until its day is over, an overdue reminder until it is handled": [
         "83adc98a35ea",
         "396f42d01280",
-        "71daec60be7a"
+        "9f2feeac5488"
       ],
       "Story: The agenda card / The card leads with an overdue reminder, then the item that begins first; of two alike, the first read": [
         "e3b0c44298fc",
         "09d71d6e7c3d",
-        "809a4e534d88"
+        "55bacb677c62"
       ],
       "Story: The agenda card / Of two items alike, the card leads with the one read first": [
         "e3b0c44298fc",
         "8c5e2fa1de59",
-        "76d5dab2481e"
+        "b1d5a9f17fb8"
       ],
       "Story: The agenda card / Under an overdue reminder the card also names the next item that is not overdue, so the reminder never hides it": [
         "e3b0c44298fc",
         "958a9827e454",
-        "76d5dab2481e"
+        "b1d5a9f17fb8"
       ],
       "Story: The agenda card / The item the card leads with is one it was given, has not ended, and nothing given comes before it": [
         "e3b0c44298fc",
         "a5aaa8e11394",
-        "76d5dab2481e"
+        "b1d5a9f17fb8"
       ],
       "Story: The agenda card / There is a lead item whenever any item has not ended": [
         "e3b0c44298fc",
         "f1718f661cb7",
-        "76d5dab2481e"
+        "b1d5a9f17fb8"
       ],
       "Story: The agenda card / The item named under an overdue reminder is never overdue itself": [
         "e3b0c44298fc",
         "7257e82c4179",
-        "438f3a422202"
+        "8013fd3eb40d"
       ],
       "Story: The agenda card / A hidden calendar's event and a reminder already done are never on the card": [
         "e3b0c44298fc",
         "de34e96c3f26",
-        "76d5dab2481e"
+        "b1d5a9f17fb8"
       ],
       "Story: The agenda card / The agenda card shows its item current, marks it not up to date, or is not drawn": [
         "f62e7e213028",
         "3ec81e30ed3b",
-        "c880e8eb0c08"
+        "34b6784bcd8c"
       ],
       "Story: The agenda card / An event is shown as current only when its calendar answered today": [
         "e3b0c44298fc",
         "c9b4e6d98ef4",
-        "76d5dab2481e"
+        "b1d5a9f17fb8"
       ],
       "Story: The agenda card / An agenda read on an earlier day, or kept through a failed read, can be shown": [
         "e3b0c44298fc",
         "54242d5aa7f4",
-        "5e71a0de9b18"
+        "5759fed79ef2"
       ],
       "## Story: The other cards": [
         "a7271e183df8"
@@ -11085,32 +11090,32 @@
       "Story: The other cards / The Messages and Phone cards show their waiting rows, only on an Alpha image, and are not drawn without a row": [
         "75f0a097c4f7",
         "53869c0cd0ea",
-        "6a29c851be86"
+        "b866876e80cb"
       ],
       "Story: The other cards / The mail card shows the unread count, senders and subjects only, never a message body; marked not up to date when Inbox's page is not, and not drawn without an account or a row": [
         "d52421875315",
         "92875a97cd00",
-        "254b3b4e6ed4"
+        "552e8e691a4e"
       ],
       "Story: The other cards / The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread": [
         "28ce37f9b474",
         "b1385d0c8308",
-        "164b5544e1de"
+        "0084e42f0cff"
       ],
       "Story: The other cards / The Workflows card shows the first two enabled rows and how many more, marked when they are not current, stale or partly unavailable, and is not drawn without a row": [
         "11e0aa550e7e",
         "8f3a48c7aa83",
-        "18513c5fadcc"
+        "0ff8b1195324"
       ],
       "Story: The other cards / The brief card shows the brief kept for Home, or that its run failed, and is not drawn without one": [
         "5206bf3192d9",
         "203429fb317e",
-        "aecbcbb536dd"
+        "2fa81365beaa"
       ],
       "Story: The other cards / The row leads with a running or ringing timer, then holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack, brief and next alarm cards in that order, each only when drawn, and is not drawn when none is": [
         "e3b0c44298fc",
-        "ee0ca519db97",
-        "293f30f7d41b"
+        "10c88b64e6f7",
+        "b6c09615b39c"
       ],
       "## Story: See my running timer first": [
         "89553c88be22"
@@ -11118,35 +11123,35 @@
       "Story: See my running timer first / Clock tells Home whether a timer is running or ringing, or else whether an alarm is set ahead; a timer that runs or rings is shown as the timer card, otherwise the next alarm as the alarm card, and neither is drawn when Clock has neither": [
         "5e3c548724cc",
         "bd780ab66501",
-        "81e33217f71a"
+        "e6fdb11f2171"
       ],
       "Story: See my running timer first / A running or ringing timer is always the first card, and the next alarm is never drawn beside it": [
         "e3b0c44298fc",
         "5fd39de525a5",
-        "76d5dab2481e"
+        "b1d5a9f17fb8"
       ],
       "## Story: Open my day from a card": [
         "5e57d0627d34"
       ],
       "Story: Open my day from a card / A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed": [
         "b72cbb9f7928",
-        "fff7775feb3f",
-        "5e71a0de9b18"
+        "6c57a58939e6",
+        "5759fed79ef2"
       ],
       "Story: Open my day from a card / A Workflows or Brief card beside the landscape Ask sheet opens Workflows from the same Home visit": [
         "91e43e5f640f",
         "a9755ca7757a",
-        "a67422a348bf"
+        "d309b4de8ac3"
       ],
       "Story: Open my day from a card / The unread mail card opens Inbox without a search or message open": [
         "fd19eef83973",
         "95ec62112a9c",
-        "4b3975bc7e84"
+        "e68ee9ccfc4f"
       ],
       "Story: Open my day from a card / A tap opens exactly one app, and asks a calendar again only after its read did not succeed": [
         "e3b0c44298fc",
         "4b1e93d0b0b2",
-        "602dfa978a74"
+        "e0700da3ea3b"
       ]
     },
     "spec/app/home/drawer.md": {
@@ -11201,140 +11206,140 @@
       "Story: Keep my apps on Home / Home's tiles are Alpha's own apps and installed apps: the list shown, the list last saved, the read of what was saved and the save on its way": [
         "0574104449dc",
         "aba8e6377831",
-        "43262a4e2fc4"
+        "9d357db3587a"
       ],
       "Story: Keep my apps on Home / A tile is there on this phone when Alpha's own app is admitted by it, or the installed app was in the last reading of its apps": [
         "fcb4dc18d52b",
         "7e872f39822e",
-        "eead14e9acf6"
+        "a2f0e84c937d"
       ],
       "Story: Keep my apps on Home / Home's defaults use the product's Home order, and Home holds at most 4096 tiles": [
         "f0685cf59938",
-        "b874f8d2aab8",
-        "037d2373fd83"
+        "2f6aeba60b61",
+        "90a94c5b3c17"
       ],
       "Story: Keep my apps on Home / The defaults hold Alpha's own apps in Home order but Wallet, and Home offers each of Alpha's apps but Contacts": [
         "e3b0c44298fc",
         "7d993d2cb500",
-        "fb4cd9263e95"
+        "961a9abf0280"
       ],
       "Story: Keep my apps on Home / What the simulator tries": [
         "e3b0c44298fc",
         "afdc756e8f70",
-        "e7646f76a4d6"
+        "39f3e9d135b7"
       ],
       "Story: Keep my apps on Home / Home shows no tile until what was saved has been read, and changes nothing before then": [
         "e3b0c44298fc",
         "b767c50ceb26",
-        "037d2373fd83"
+        "90a94c5b3c17"
       ],
       "Story: Keep my apps on Home / When Alpha starts, it reads what was saved, once": [
         "e3b0c44298fc",
         "c2bf2166fc76",
-        "9f75b84b5839"
+        "b2c9612af540"
       ],
       "Story: Keep my apps on Home / What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults": [
         "8c6014964b1d",
         "982ad1558a6b",
-        "9c7645d04a04"
+        "2eb5eaaa9111"
       ],
       "Story: Keep my apps on Home / A saved record that fits is shown as saved but for Contacts; any other comes back as the defaults, and only an unreadable one counts as a failed read": [
         "e3b0c44298fc",
         "81c4dc7b72ef",
-        "ea36d1a1426b"
+        "216cd70fc5c5"
       ],
       "Story: Keep my apps on Home / An app is added once, at the end, while Home holds fewer than its limit": [
         "e3b0c44298fc",
         "f9a27505aec5",
-        "66dec772461c"
+        "0d05de7f75f7"
       ],
       "Story: Keep my apps on Home / A tile on Home can be removed": [
         "e3b0c44298fc",
         "93dbcac39884",
-        "f680e68688f0"
+        "dec5bfb45318"
       ],
       "Story: Keep my apps on Home / A tile is moved to just before or just after another": [
         "e3b0c44298fc",
         "e04f6c745140",
-        "f680e68688f0"
+        "dec5bfb45318"
       ],
       "Story: Keep my apps on Home / A moved tile lands right beside the tile it was dropped on, with everything before that tile still before it and everything after still after": [
         "e3b0c44298fc",
         "309a09569060",
-        "2666f42475da"
+        "8b15a97bbf08"
       ],
       "Story: Keep my apps on Home / A move leaves every other tile in its order": [
         "e3b0c44298fc",
         "96849249ff0f",
-        "2666f42475da"
+        "8b15a97bbf08"
       ],
       "Story: Keep my apps on Home / A move keeps exactly the same tiles on Home": [
         "e3b0c44298fc",
         "53909cf57f4c",
-        "037d2373fd83"
+        "90a94c5b3c17"
       ],
       "Story: Keep my apps on Home / No tile is on Home twice, and Home never holds more than its limit": [
         "e3b0c44298fc",
         "818bc0e26be6",
-        "b579a1dfbec6"
+        "2d7d2ecd5643"
       ],
       "Story: Keep my apps on Home / Every change is sent whole to be saved, one save at a time, under the next number": [
         "e3b0c44298fc",
         "03ea1c5a9896",
-        "b2eda45d75b7"
+        "c50b7966d055"
       ],
       "Story: Keep my apps on Home / A save that lands becomes what is saved; one that fails puts Home back as it was": [
         "e3b0c44298fc",
         "ae94d2785454",
-        "01c5319d3cd9"
+        "640f2de2c751"
       ],
       "Story: Keep my apps on Home / Home shows what is saved, except while a save is on its way": [
         "e3b0c44298fc",
         "321adbd5fb88",
-        "b2eda45d75b7"
+        "c50b7966d055"
       ],
       "Story: Keep my apps on Home / Only the owner's changes, the read of what was saved, a save's answer and a restart change the tiles": [
         "e3b0c44298fc",
         "3cf02e28cf95",
-        "037d2373fd83"
+        "90a94c5b3c17"
       ],
       "Story: Keep my apps on Home / A restart forgets the tiles until they are read again, and keeps its numbers rising": [
         "6754fac9f51e",
         "b25cf76352a3",
-        "b2eda45d75b7"
+        "c50b7966d055"
       ],
       "Story: Keep my apps on Home / Every read and every save ends, as long as the phone's storage answers": [
         "e3b0c44298fc",
         "8a298764064e",
-        "b2eda45d75b7"
+        "c50b7966d055"
       ],
       "Story: Keep my apps on Home / An installed app can be saved on Home": [
         "e3b0c44298fc",
         "050be394842b",
-        "b2eda45d75b7"
+        "c50b7966d055"
       ],
       "Story: Keep my apps on Home / A save can be on its way, and can fail": [
         "e3b0c44298fc",
         "d62fbcb932fd",
-        "b2eda45d75b7"
+        "c50b7966d055"
       ],
       "Story: Keep my apps on Home / An empty Home can be read back, and an unreadable record gives the defaults": [
         "e3b0c44298fc",
         "dda70c3c0f4b",
-        "e7646f76a4d6"
+        "39f3e9d135b7"
       ],
       "Story: Keep my apps on Home / A rearranged Home can be read back after a restart": [
         "e3b0c44298fc",
         "2654375fa756",
-        "e7646f76a4d6"
+        "39f3e9d135b7"
       ],
       "## Story: See what waits in an app": [
         "67387af02689"
       ],
       "Story: See what waits in an app / Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited": [
         "09dbf2780c4c",
-        "7267d9ef7388",
-        "037d2373fd83"
+        "8cd8febe71e1",
+        "90a94c5b3c17"
       ]
     },
     "spec/app/home/index.md": {
@@ -11347,67 +11352,67 @@
       "Story: Start Home / Home holds how Alpha is presented, the phone's apps as last read, its tiles, what is open on it and the ask Android is answering": [
         "c1e9307740f6",
         "25f7a9403a83",
-        "ce3384b37693"
+        "193acc951fde"
       ],
       "Story: Start Home / A new Home has been told nothing, has read nothing and shows nothing": [
         "e3b0c44298fc",
         "023638761b88",
-        "129751dca13e"
+        "bfc53873c466"
       ],
       "Story: Start Home / What the simulator tries": [
         "e3b0c44298fc",
         "2d11ce54e1f3",
-        "6598c85ff25a"
+        "1ea17498b4e2"
       ],
       "Story: Start Home / Startup says once per run how Alpha is presented, and Home then reads its saved tiles": [
         "e3b0c44298fc",
         "4a0da16a5510",
-        "7f3f431444da"
+        "62b7c8d61343"
       ],
       "Story: Start Home / Until startup has spoken, Home has been told nothing": [
         "b7ade0aea3a6",
         "d62ac46d6233",
-        "41cd71688e0f"
+        "f2739fb6d9c8"
       ],
       "Story: Start Home / Once the saved tiles are read, the phone's apps are read if Home holds an installed app, and a record that could not be read is told": [
         "5ecc564b1c1f",
         "83ca5846ec19",
-        "4ae5a1244f95"
+        "de068a9f2811"
       ],
       "Story: Start Home / Alpha is told when it becomes, or stops being, the phone's launcher": [
         "e3b0c44298fc",
         "4599b6a57c48",
-        "0d81f3ab88a8"
+        "a89cc2325bad"
       ],
       "Story: Start Home / A restart forgets everything but its numbers, which keep rising, so nothing asked before it can answer after it": [
         "c0d17be636a8",
         "5aeaf8e53ddf",
-        "d2480af5bdaa"
+        "d1739d1283e6"
       ],
       "Story: Start Home / Home's tiles keep their own rules": [
         "e3b0c44298fc",
         "66911ce13b3e",
-        "d6a8e056ac2c"
+        "73f527f1d586"
       ],
       "Story: Start Home / Off the phone Home reads no apps, edits nothing and asks Android nothing": [
         "2cdfd76568a2",
         "af542aaeaf32",
-        "5e9f36d92541"
+        "533c9201a570"
       ],
       "Story: Start Home / On the assistant alone Home shows no tile and no card": [
         "e3b0c44298fc",
         "4e50765271d1",
-        "41cd71688e0f"
+        "f2739fb6d9c8"
       ],
       "Story: Start Home / Startup can present the assistant alone": [
         "e3b0c44298fc",
         "bc5a0170c46e",
-        "cf6f12d4b6c0"
+        "86646bb50935"
       ],
       "Story: Start Home / Alpha can stop being the launcher while Android is asked for its shade": [
         "e3b0c44298fc",
         "42d0fa2795bc",
-        "d5381b4cbfff"
+        "3a404bbf61f4"
       ],
       "## Story: See the apps on this phone": [
         "fdabd76b0716"
@@ -11415,32 +11420,32 @@
       "Story: See the apps on this phone / The phone's apps keep their own rules": [
         "e3b0c44298fc",
         "c72176b0334c",
-        "0c71b52ae718"
+        "f4439cbfd6cf"
       ],
       "Story: See the apps on this phone / When the phone's apps change, or Alpha comes back to the front after a change, they are read again on the phone": [
         "e3b0c44298fc",
         "d92afc65ad09",
-        "b330f3671dba"
+        "57dbab819b21"
       ],
       "Story: See the apps on this phone / A failed reading that takes an installed tile off Home says so": [
         "e3b0c44298fc",
         "0dad5f95a178",
-        "c54edf325736"
+        "6cdcfeedb05b"
       ],
       "Story: See the apps on this phone / Alpha says the apps could not be read exactly when a failed reading takes an installed tile off Home, and not after a refused opening": [
         "3e5a4e485e89",
         "e909c988ad4b",
-        "94670aa01452"
+        "b4b4764b6078"
       ],
       "Story: See the apps on this phone / Only a refused opening asks for a reading that tells nothing": [
         "e3b0c44298fc",
         "bf789bff515e",
-        "41cd71688e0f"
+        "f2739fb6d9c8"
       ],
       "Story: See the apps on this phone / A reading is asked for under the next ticket, and only on the phone": [
         "e3b0c44298fc",
         "8fea7d7c2ac6",
-        "0d81f3ab88a8"
+        "a89cc2325bad"
       ],
       "## Story: Find an installed app in Apps": [
         "22a07abeafc3"
@@ -11448,17 +11453,17 @@
       "Story: Find an installed app in Apps / The Apps tile and Apps drawer are suppressed on Home": [
         "4fbf4cfde9b5",
         "f0267b2a3f9e",
-        "6564d74872b1"
+        "b8bcad02f227"
       ],
       "Story: Find an installed app in Apps / Apps also lists Alpha's own apps that are not on Home, and opens one as its tile would": [
         "f5d0f0ef356d",
         "db1ff11e8e6e",
-        "2f9f5914be10"
+        "ae7aa03d3b2d"
       ],
       "Story: Find an installed app in Apps / The app in the menu can be added to Home or handed to Android as App info": [
         "b444b78f0912",
         "a6191ef52e52",
-        "d4ea8c9c58b2"
+        "8c0159835689"
       ],
       "## Story: Open an app": [
         "8332fba3e5dc"
@@ -11466,62 +11471,62 @@
       "Story: Open an app / A tap on one of Alpha's own tiles on Home, bare or under Ask Alpha's sheet, asks the shell to open that app, never while Home is being edited": [
         "12cf571d4558",
         "eebc7ea05b02",
-        "84e968f383ad"
+        "5f6d237c96ea"
       ],
       "Story: Open an app / An Alpha tile beside the landscape Ask sheet opens its app beside that sheet": [
         "8fcadaf27b66",
         "83d0f81c0836",
-        "abd36f314c52"
+        "a3466f86ec60"
       ],
       "Story: Open an app / Only an app in the last reading is opened, never while Home is being edited": [
         "4264e3a939f7",
         "65d998d80472",
-        "e1535f50d177"
+        "873bb82e4011"
       ],
       "Story: Open an app / A favorite on bare Home or beside the landscape Ask sheet opens the installed app and leaves Ask where it is": [
         "50fe9c9d30b2",
         "f609550f1bd0",
-        "6d8ac7a6ec1a"
+        "48d431a23135"
       ],
       "Story: Open an app / Nothing is opened while Home is being edited": [
         "e3b0c44298fc",
         "c0b6795b804d",
-        "41cd71688e0f"
+        "f2739fb6d9c8"
       ],
       "Story: Open an app / Android's answer ends the wait; a refusal is told with its reason, and the apps are read again": [
         "6b67ce5c7de7",
         "25dc5a51b48a",
-        "b27bd8f48630"
+        "f199704dc322"
       ],
       "Story: Open an app / When Android has not answered in time the wait ends; Alpha says nothing of an app, and says Android did not answer about the shade": [
         "e3b0c44298fc",
         "32669c918011",
-        "1232f3e8cde1"
+        "ffa57554c749"
       ],
       "Story: Open an app / Alpha says something was not opened only when Android refused it, and that Android did not answer only when the shade's wait ran out": [
         "e3b0c44298fc",
         "9cc2d269eba5",
-        "41cd71688e0f"
+        "f2739fb6d9c8"
       ],
       "Story: Open an app / Android is asked about an app only while that app is in the last reading, and for its shade only by the launcher": [
         "e3b0c44298fc",
         "be777a713040",
-        "41cd71688e0f"
+        "f2739fb6d9c8"
       ],
       "Story: Open an app / Each ask goes out alone, under the next number, so a late answer to an earlier one is refused": [
         "e3b0c44298fc",
         "c4bccbb60618",
-        "d5381b4cbfff"
+        "3a404bbf61f4"
       ],
       "Story: Open an app / Every wait ends: Android answers, or the five seconds pass": [
         "e3b0c44298fc",
         "5e9dd25259e9",
-        "d5381b4cbfff"
+        "3a404bbf61f4"
       ],
       "Story: Open an app / An app can be opening, Android can refuse it, and a wait can run out": [
         "e3b0c44298fc",
         "e4954c062139",
-        "d5381b4cbfff"
+        "3a404bbf61f4"
       ],
       "## Story: Keep my apps on Home": [
         "1e323ee2228d"
@@ -11529,47 +11534,47 @@
       "Story: Keep my apps on Home / Home shows a tile only while its app is on this phone; a tile whose app has gone keeps its place and comes back with the app": [
         "e3b0c44298fc",
         "c9e9e372ea5f",
-        "e0b2a4f53665"
+        "9aa37bc191bc"
       ],
       "Story: Keep my apps on Home / Add to Home adds one of Alpha's own apps it lists": [
         "5d812dbd7d36",
         "53a1cd44b555",
-        "9f0f5fbfbf19"
+        "675e007c1e76"
       ],
       "Story: Keep my apps on Home / Add to Home closes once there is nothing left to add": [
         "e3b0c44298fc",
         "a545b926a511",
-        "2f9f5914be10"
+        "ae7aa03d3b2d"
       ],
       "Story: Keep my apps on Home / A tile on Home is removed or moved only while Home is being edited": [
         "e3b0c44298fc",
         "7237ce697fac",
-        "f52caa7e3bc9"
+        "86ded6def883"
       ],
       "Story: Keep my apps on Home / Every change is sent whole to be saved under its number, and nothing else is ever saved": [
         "e3b0c44298fc",
         "edb3f138ab8f",
-        "cf6f12d4b6c0"
+        "86646bb50935"
       ],
       "Story: Keep my apps on Home / A save that lands becomes what is saved; one that fails puts Home back as it was and says so": [
         "e3b0c44298fc",
         "32accd217874",
-        "8d05081736e7"
+        "ff7958983d59"
       ],
       "Story: Keep my apps on Home / Alpha says a change was not saved exactly when its save failed, and that the saved Home could not be read exactly when that read failed": [
         "e3b0c44298fc",
         "d9d7ad696bd7",
-        "41cd71688e0f"
+        "f2739fb6d9c8"
       ],
       "Story: Keep my apps on Home / Every save ends, as long as the phone's storage answers": [
         "e3b0c44298fc",
         "553319dc7f84",
-        "cf6f12d4b6c0"
+        "86646bb50935"
       ],
       "Story: Keep my apps on Home / A save can be on its way, and can fail": [
         "e3b0c44298fc",
         "d440f3ef6915",
-        "cf6f12d4b6c0"
+        "86646bb50935"
       ],
       "## Story: Edit Home": [
         "76fa8075f95c"
@@ -11577,42 +11582,42 @@
       "Story: Edit Home / A long press on bare Home or beside the quiet landscape Ask sheet starts editing, only on the phone and once the tiles are read": [
         "1de4f94d2696",
         "412c177beb56",
-        "bddc220997e3"
+        "fcd5ab532917"
       ],
       "Story: Edit Home / While editing, Add to Home lists Alpha's own apps that this phone admits and Home does not hold, and opens only if there is one": [
         "def37d1b88c7",
         "9ad241cd4370",
-        "2f9f5914be10"
+        "ae7aa03d3b2d"
       ],
       "Story: Edit Home / Back closes one layer of Home's own: Add to Home, then editing; Done ends editing": [
         "2a44197b83a5",
         "4c578215bd98",
-        "41cd71688e0f"
+        "f2739fb6d9c8"
       ],
       "Story: Edit Home / Opening an app, Apps or the protected Ask Alpha visit ends Home editing": [
         "1503ab2be21a",
         "97b44b7cc3bb",
-        "6564d74872b1"
+        "b8bcad02f227"
       ],
       "Story: Edit Home / Editing and the pull stay off under a layer of the shell, and a tile opens under nothing but Ask Alpha's sheet": [
         "e3b0c44298fc",
         "1828afaa9b6c",
-        "30ab1266cd8b"
+        "c17cde552062"
       ],
       "Story: Edit Home / Home is edited only once its tiles are read, with Add to Home inside editing": [
         "e3b0c44298fc",
         "eefaf60da781",
-        "cf6f12d4b6c0"
+        "86646bb50935"
       ],
       "Story: Edit Home / Back never closes more than one layer": [
         "e3b0c44298fc",
         "94e724759ccc",
-        "41cd71688e0f"
+        "f2739fb6d9c8"
       ],
       "Story: Edit Home / Add to Home can be open": [
         "e3b0c44298fc",
         "81239f1eb958",
-        "41cd71688e0f"
+        "f2739fb6d9c8"
       ],
       "## Story: Pull down for notifications": [
         "4ae6a18ac297"
@@ -11620,17 +11625,17 @@
       "Story: Pull down for notifications / A pull on bare Home asks Android for its shade only when Alpha is the launcher; on a locked phone it asks nothing and says to unlock first": [
         "17c4a3a55ead",
         "4a2faedea5f4",
-        "d15f8e28fc83"
+        "e2b3d909cbd1"
       ],
       "Story: Pull down for notifications / Alpha speaks about the shade only to say that Android did not open it or did not answer": [
         "f8bdee144d6c",
         "cd715f42e258",
-        "d5381b4cbfff"
+        "3a404bbf61f4"
       ],
       "Story: Pull down for notifications / The shade can be refused and go unanswered": [
         "e3b0c44298fc",
         "92845684e91f",
-        "41cd71688e0f"
+        "f2739fb6d9c8"
       ],
       "## Story: Hear what went wrong where I am": [
         "fd13d929253e"
@@ -11638,7 +11643,7 @@
       "Story: Hear what went wrong where I am / A notice shows as a toast on bare Home and in the edit bar while editing": [
         "d4d4df5515e7",
         "d5ce87695551",
-        "3af9cd234fdf"
+        "8192cae0157f"
       ],
       "## Story: What Alpha's agent may do on Home": [
         "a421ca19984b"
@@ -11646,7 +11651,7 @@
       "Story: What Alpha's agent may do on Home / The agent cannot choose an app, open the shade, or rearrange Home on its own": [
         "220a118dea94",
         "2ee3379283d2",
-        "f24e0f075271"
+        "6dcb3641c399"
       ]
     },
     "spec/app/startup/steps.md": {
@@ -13510,7 +13515,7 @@
     },
     "spec/app/index.md": {
       "@document": [
-        "5f24b1e0de00"
+        "57bfbbf9e76d"
       ]
     },
     "spec/app/maps/navigation.md": {
@@ -21102,58 +21107,58 @@
       ],
       "Story: Choose how Alpha looks / Preferences hold the appearance chosen and the one kept, the phone's look, the text size the phone reported, and the device preferences as last read": [
         "ca6d509330fa",
-        "802e1f599f7d",
+        "1081ca4da070",
         "f8b84777a932"
       ],
       "Story: Choose how Alpha looks / The owner changes a preference, the agent only the appearance and the text size, and the phone none": [
         "d7b8a1db7a82",
         "b15a24e7d57d",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Choose how Alpha looks / Alpha is light or dark as chosen, and follows the phone when the choice is System": [
         "71e35117f456",
         "ec98cccc8246",
-        "c145a9411151"
+        "161b83953131"
       ],
       "Story: Choose how Alpha looks / Android's status and navigation bars follow the look Alpha draws": [
         "05d02d817832",
         "2e0dbc353e54",
-        "caa173d16fbe"
+        "64981ce42763"
       ],
       "Story: Choose how Alpha looks / A choice shows at once and is kept on the phone, one at a time, with ten seconds to be kept": [
         "e3b0c44298fc",
         "d934302d7f6e",
-        "101d318f80a4"
+        "be551bfc44ea"
       ],
       "Story: Choose how Alpha looks / Legible text is turned on or off by the owner and kept with the appearance, the same way": [
         "bdd59900952e",
         "e1b66989c811",
-        "101d318f80a4"
+        "be551bfc44ea"
       ],
       "Story: Choose how Alpha looks / A choice that could not be kept in time is taken back, and Alpha says it was not saved": [
         "e3b0c44298fc",
         "0d66dda08a45",
-        "f488673bf512"
+        "730c4e72fa70"
       ],
       "Story: Choose how Alpha looks / Once nothing is being kept, the appearance and legible text shown are the ones kept": [
         "e3b0c44298fc",
         "befb1a95d143",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Choose how Alpha looks / Asked to change the appearance, the agent chooses it as the owner would, and never the legible text": [
         "aff408083e7b",
         "6516b2c205e0",
-        "e2bd0948e970"
+        "079dd5d295fb"
       ],
       "Story: Choose how Alpha looks / A dark choice can be kept": [
         "e3b0c44298fc",
         "67eaaf82163a",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Choose how Alpha looks / A choice can fail to be kept": [
         "e3b0c44298fc",
         "1f1b567a4c70",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "## Story: Make the text larger or smaller": [
         "d76a34a976cb"
@@ -21161,57 +21166,57 @@
       "Story: Make the text larger or smaller / Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time": [
         "6eb92f8bc53d",
         "64549e2a7037",
-        "101d318f80a4"
+        "be551bfc44ea"
       ],
       "Story: Make the text larger or smaller / The size is read from the phone; until the phone reports one, Alpha says it is unavailable": [
         "e3b0c44298fc",
         "8d0bf14113c3",
-        "fbbdef7af8b4"
+        "68437b18bb10"
       ],
       "Story: Make the text larger or smaller / The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again": [
         "e27c2d13701c",
         "b13114c4b9eb",
-        "9100308394e9"
+        "93c28c7cb6a6"
       ],
       "Story: Make the text larger or smaller / A change not answered in time counts as not confirmed, and a read not answered in time leaves the size unavailable": [
         "e3b0c44298fc",
         "ad857f7ebff0",
-        "9742fc83e2ce"
+        "45bf5cb57e5f"
       ],
       "Story: Make the text larger or smaller / Every change or read of the text size ends": [
         "e3b0c44298fc",
         "d68436b7c087",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Make the text larger or smaller / The size is one of the five, or unavailable, and is unavailable while a read is pending": [
         "7d9209225198",
         "e2d2d41f06fb",
-        "e81dd097a0ef"
+        "89db8f7c315a"
       ],
       "Story: Make the text larger or smaller / The size shown changes to a size only when the phone reported or applied it": [
         "e3b0c44298fc",
         "38c3623df21d",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Make the text larger or smaller / At 150 percent other areas lay out one column": [
         "e3b0c44298fc",
         "dc90ffdd860d",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Make the text larger or smaller / The largest text can be applied": [
         "e3b0c44298fc",
         "edb4514c3332",
-        "1a381fc54fdc"
+        "9a2c057e3a14"
       ],
       "Story: Make the text larger or smaller / A size can go unconfirmed while Alpha reads it again": [
         "e3b0c44298fc",
         "f364a24f4666",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Make the text larger or smaller / The size can be unavailable": [
         "e3b0c44298fc",
         "53359fc10e1d",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "## Story: Decide whether Alpha asks before it acts": [
         "e1e3aae63683"
@@ -21223,97 +21228,97 @@
       "Story: Decide whether Alpha asks before it acts / The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight": [
         "42869d9847fc",
         "a7e44276131e",
-        "101d318f80a4"
+        "be551bfc44ea"
       ],
       "Story: Decide whether Alpha asks before it acts / A new phone lets Alpha act without asking first, load images in Inbox, use its location, the Browser page open, and Telegram or Slack screen context, and change Gmail and Calendar": [
         "45b09a66840c",
-        "4730e52fc2f3",
-        "58727f7cc501"
+        "a0aeb81e947a",
+        "cc6c07fd37a3"
       ],
       "Story: Decide whether Alpha asks before it acts / What the phone could not read is taken as asking first, loading no images and sharing nothing": [
         "5541519db648",
-        "b8d93b2b127b",
-        "f488673bf512"
+        "bbdf34b9324d",
+        "730c4e72fa70"
       ],
       "Story: Decide whether Alpha asks before it acts / Every read of the device preferences ends, answered or given up": [
         "e3b0c44298fc",
         "7b5288b325a7",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Decide whether Alpha asks before it acts / Alpha asks before it acts unless the phone read that the owner turned it off, and loads images only when the phone read that the owner turned it on": [
         "ce25a483023b",
         "6974865cb597",
-        "d12967a745d8"
+        "b743b627374a"
       ],
       "Story: Decide whether Alpha asks before it acts / Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it": [
         "1d25f07e0062",
         "49c6ef93e220",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Decide whether Alpha asks before it acts / The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer": [
         "56093e259784",
         "d40cfb8fabbb",
-        "4d06ddf30026"
+        "cb8793f605a3"
       ],
       "Story: Decide whether Alpha asks before it acts / The owner changes Ask before Alpha acts, Load images or what Alpha may share only once the phone has read them, one save at a time, with ten seconds to save": [
         "e3b0c44298fc",
         "2202d048316b",
-        "101d318f80a4"
+        "be551bfc44ea"
       ],
       "Story: Decide whether Alpha asks before it acts / A change takes effect when the phone saved it; when the phone refuses it, Alpha says it was not saved and nothing changes; when the phone does not answer in time, Alpha says it was not saved and reads the device preferences again": [
         "e3b0c44298fc",
         "2814bd8b8f79",
-        "9ffa191081c8"
+        "be9d77b3cd16"
       ],
       "Story: Decide whether Alpha asks before it acts / Every save of the device preferences ends": [
         "e3b0c44298fc",
         "a38b4e354590",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Decide whether Alpha asks before it acts / Alpha stops asking first only when the phone has read or saved that the owner turned it off": [
         "e3b0c44298fc",
         "ad44bff48a29",
-        "1d80c3a40971"
+        "e91a4f3834df"
       ],
       "Story: Decide whether Alpha asks before it acts / When the device preferences cannot be read, the owner can recover them: the phone resets them to its defaults, and they are read again": [
         "18b02fe447fa",
         "1a8675a59c8a",
-        "9ffa191081c8"
+        "be9d77b3cd16"
       ],
       "Story: Decide whether Alpha asks before it acts / Every recovery ends": [
         "e3b0c44298fc",
         "a04ae3d69d1d",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Decide whether Alpha asks before it acts / Recovery is under way only while the device preferences cannot be read, and nothing else is asked of them meanwhile": [
         "e3b0c44298fc",
         "27c57b873bb7",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Decide whether Alpha asks before it acts / The owner can turn off asking first": [
         "e3b0c44298fc",
         "3202f21449d4",
-        "1d80c3a40971"
+        "e91a4f3834df"
       ],
       "Story: Decide whether Alpha asks before it acts / The owner can stop Alpha sharing the Browser page": [
         "e3b0c44298fc",
         "8c5e5e035407",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Decide whether Alpha asks before it acts / The owner can let images load in Inbox": [
         "e3b0c44298fc",
         "f22317339d39",
-        "1d80c3a40971"
+        "e91a4f3834df"
       ],
       "Story: Decide whether Alpha asks before it acts / The owner can let the agent edit Calendar and not change Gmail": [
         "e3b0c44298fc",
         "f93c359619be",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "Story: Decide whether Alpha asks before it acts / The device preferences can be under recovery, and a recovery can fail": [
         "e3b0c44298fc",
         "789d09decf00",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ],
       "## Story: Keep my preferences through a restart": [
         "d30baf6eafd6"
@@ -21321,12 +21326,12 @@
       "Story: Keep my preferences through a restart / Alpha starts with the appearance and legible text it kept, or Light and ordinary text when nothing readable was kept, and the phone's look; it reads the text size and the device preferences again, and drops what was in flight": [
         "eb5d13cca47b",
         "55efeb92fd6d",
-        "8b1e2e3ceecc"
+        "eb968f3e9165"
       ],
       "Story: Keep my preferences through a restart / The appearance kept changes only when the phone saves the requested choice, or when Alpha starts with what it kept": [
         "18e6c44ef8a2",
         "3046cb739a1c",
-        "58727f7cc501"
+        "cc6c07fd37a3"
       ]
     },
     "spec/app/settings/reset.md": {
@@ -21640,6 +21645,49 @@
         "e3b0c44298fc",
         "2eb70bb938e0",
         "8f9b15363e33"
+      ]
+    },
+    "spec/app/signal/index.md": {
+      "@document": [
+        "155c1db0955f"
+      ],
+      "## Story: Link and use my Signal account on my phone": [
+        "1d1839e397fe"
+      ],
+      "Story: Link and use my Signal account on my phone / The chats show only while the agent says the account is linked, and linking shows otherwise": [
+        "9207432263ef",
+        "aed64447fc79"
+      ],
+      "Story: Link and use my Signal account on my phone / Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link": [
+        "42aad1581264",
+        "3828e6cff588"
+      ],
+      "Story: Link and use my Signal account on my phone / The open chat is read again when its row in the list names a newer message than the chat shows": [
+        "3500acd84813",
+        "ed44c711356a"
+      ],
+      "Story: Link and use my Signal account on my phone / A search goes to the agent once typing pauses, and clearing it shows the chats at once": [
+        "0ef5c4b4b76d",
+        "f93c13ac448a",
+        "659923029416"
+      ],
+      "## Story: Protect the local Signal bridge and agent send proposals": [
+        "0abe9927ff77"
+      ],
+      "Story: Protect the local Signal bridge and agent send proposals / The Android Signal bridge admits a request only from loopback with the matching per-launch bearer token": [
+        "9c2e2dbb541f",
+        "994061b940ea"
+      ],
+      "Story: Protect the local Signal bridge and agent send proposals / An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal": [
+        "d4aaa0e74a1f",
+        "2f3010230ceb"
+      ],
+      "## Story: Open Signal from its notice": [
+        "842e0bf79dc1"
+      ],
+      "Story: Open Signal from its notice / A Signal notice opens its chat while the account is linked and the list holds the chat; any other opens the chats, above which the agent's proposal waits": [
+        "e3b0c44298fc",
+        "c54121ced3a0"
       ]
     },
     "spec/app/slack/index.md": {
@@ -22012,7 +22060,7 @@
       "Story: Be asked when Alpha is ready for it / Sign-in, another panel or a running connection covers the walkthrough": [
         "64e4d0d1707c",
         "d324377c3421",
-        "f4b9aa5a113c"
+        "734340126f5d"
       ],
       "Story: Be asked when Alpha is ready for it / The walkthrough shows only for an owner who is set up, with nothing over it, until its last step": [
         "19e5918be69a",
