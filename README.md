@@ -767,6 +767,12 @@ pressed **Vibrate** in a saved alarm's open edit draft. Core reported
 owner canceled, reopened the alarm, and saw its saved Vibrate setting still
 on. The synthetic alarm was disabled for the test and removed afterward.
 
+With signed Core and Clock from `b0a59c83f6`, **Increase minute** and
+**Decrease minute** moved the same saved alarm editor from 15 to 16 and
+back to 15. **Cancel** returned to Alarms. Reopening showed the original
+saved revision and the alarm still disabled. The lab removed the synthetic
+alarm after the check.
+
 With signed Core and Clock from `793424d0b4` on Android 35, the owner
 started a countdown in **Timers** and asked Alpha to **Press Pause**.
 Core returned **Done.** The same Clock activity showed **Resume** on
@@ -876,6 +882,19 @@ Files returned to the same listing. The lab verified that the recording
 hash was unchanged, removed the synthetic recording, and restored the
 original storage access. The APK passed the packaged-runtime audit in
 [Android Foundation](https://github.com/AlphaPhone/alpha/actions/runs/48122638834).
+
+Signed Core and Files from `b0a59c83f6` described the nested Audio preview
+and confirmed **Play audio** and **Pause audio**. The same player advanced
+and then held its position. The description kept the filename and folder
+private. The lab verified the original file hash, removed the fixture, and
+restored storage access.
+
+In the same signed Files build, **Move page 1 later** showed the owner the
+two positions and said it would save the draft. Declining preserved the
+page order and draft revision. Approving saved exactly one swap. The lab
+closed the scanner, reopened it, and resumed the reversed draft. Both
+synthetic pages decoded in the saved order. The isolated lab copy removed
+its synthetic draft and restored its storage access.
 
 With signed Core and Maps from `48d039997d`, **Press Search** opened the
 signed-out Maps search view. **Fill Search Maps with Alpha synthetic
