@@ -212,10 +212,12 @@ private fun ConversationListScreen(
                 onClick = onNewChatClick,
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.navigationBarsPadding().onGloballyPositioned {
-                    layout.startChat.coordinates = it
-                    report()
-                },
+                modifier = Modifier.navigationBarsPadding()
+                    .semantics { contentDescription = MESSAGES_START_CHAT_LABEL }
+                    .onGloballyPositioned {
+                        layout.startChat.coordinates = it
+                        report()
+                    },
                 icon = {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Chat,
