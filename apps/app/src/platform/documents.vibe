@@ -4,7 +4,7 @@ import { registered } from "./device.vibe"
 
 module held {
   import { Capacitor } from "@capacitor/core"
-  import type { SelectedDocumentsClient, SelectedDocumentsPlugin } from "@elizaos/os-bridges"
+  import type { PdfPage, SelectedDocumentsClient, SelectedDocumentsPlugin } from "@elizaos/os-bridges"
   import { selectedDocumentsClient } from "@elizaos/os-bridges"
   import { plugin as capacitorPlugin } from "./capacitor.ts"
 
@@ -16,15 +16,30 @@ module held {
   }
 
   let made: SelectedDocumentsClient | undefined
+  const wrongPdfPage: PdfPage = { status: "failed", message: "This PDF page could not be verified." }
 
   /** @throws {never} */
   export function host(name: string): SelectedDocumentHost {
     return capacitorPlugin<SelectedDocumentHost>(name)
   }
 
-  /** @throws {never} */
+  /** Adapts Android's zero-based PDF page index to the one-based documents interface. @throws {never} */
   export function client(name: string): SelectedDocumentsClient {
-    return (made ??= selectedDocumentsClient(host(name), name))
+    if (made !== undefined) return made
+    const native = selectedDocumentsClient(host(name), name)
+    made = {
+      ...native,
+      async pdf(selectionId, page) {
+        if (!Number.isSafeInteger(page) || page < 1) return wrongPdfPage
+        const index = page - 1
+        const rendered = await native.pdf(selectionId, index)
+        if (rendered.status !== "rendered") return rendered
+        const count = rendered.pageCount
+        if (rendered.page !== index || count === undefined || !Number.isSafeInteger(count) || index >= count) return wrongPdfPage
+        return { ...rendered, page }
+      },
+    }
+    return made
   }
 
   /** @throws {never} */

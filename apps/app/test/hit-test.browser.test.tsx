@@ -3603,7 +3603,22 @@ describe("Browser hit-test", () => {
     await expect.poll(names).toEqual(namesBefore);
 
     library.files.drawsPages = true;
-    const drawnPage = (number: number) => pdf.getByRole("img", { name: `Page ${number} of 3`, exact: true });
+    library.files.pdfPages = 2;
+    const drawnPage = (number: number) => pdf.getByRole("img", { name: `Page ${number} of 2`, exact: true });
+    const expectPagePixels = async (number: number) => {
+      const pageImage = drawnPage(number);
+      await expect.element(pageImage).toBeVisible();
+      const image = pageImage.element();
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      const paint = canvas.getContext("2d");
+      if (!(image instanceof HTMLImageElement) || !image.complete || image.naturalWidth === 0 || !paint) {
+        throw new Error("The PDF page did not decode");
+      }
+      paint.drawImage(image, 4, 4, 1, 1, 0, 0, 1, 1);
+      expect(Array.from(paint.getImageData(0, 0, 1, 1).data)).toEqual([number, 0, 0, 255]);
+    };
     await expect.poll(() => pdfRowOffer(4)?.id).toBeDefined();
     const libraryOffer = thinOffer();
     const openPdfOffer = pdfRowOffer(4, libraryOffer);
@@ -3620,9 +3635,7 @@ describe("Browser hit-test", () => {
       firstPage.resolve();
       await expect.poll(() => thinBridge()?.status(openPdf)).toBe("applied");
       await expect.element(pdf.getByRole("heading", { name: "lease.pdf", exact: true })).toBeVisible();
-      await expect.element(drawnPage(1)).toBeVisible();
-      const image = drawnPage(1).element();
-      expect(image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0).toBe(true);
+      await expectPagePixels(1);
       const previewOffer = thinOffer();
       expect(previewOffer?.layer).toBe("files-preview");
       expect(JSON.stringify(previewOffer)).not.toMatch(/lease\.pdf|Download\//iu);
@@ -3643,18 +3656,18 @@ describe("Browser hit-test", () => {
     try {
       const next = nextPageOffer()?.id ?? "";
       expect(thinBridge()?.perform(next)).toBe("pending");
-      await expect.element(pdf.getByText("Page 2 of 3", { exact: true })).toBeVisible();
+      await expect.element(pdf.getByText("Page 2 of 2", { exact: true })).toBeVisible();
       await expect.element(drawnPage(2)).not.toBeInTheDocument();
       expect(thinBridge()?.status(next)).toBe("pending");
       drawing.resolve();
       await expect.poll(() => thinBridge()?.status(next)).toBe("applied");
-      await expect.element(drawnPage(2)).toBeVisible();
+      await expectPagePixels(2);
     } finally {
       drawing.resolve();
       delete library.files.hold;
     }
     await actThin("Previous page");
-    await expect.element(drawnPage(1)).toBeVisible();
+    await expectPagePixels(1);
     const staleNext = nextPageOffer()?.id ?? "";
     expect(staleNext).not.toBe("");
     await nextPage.click();

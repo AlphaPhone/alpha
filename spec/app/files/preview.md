@@ -22,6 +22,9 @@ As Sunday's v119 drew it, a text file is shown on white paper cards, eight
 of its lines to a card, each line with its number beside it; every card is
 headed with the file's name, and each after the first with the name and
 "(continued)". A PDF shows one page at a time with "Page x of y" below it.
+The first page is page 1. On Android its renderer receives index 0, and
+Alpha accepts a rendered reply only for the requested index within the
+reported page count.
 
 The foreground File actions menu in packaged Files reports its fixed
 menu name, including when it offers no controls to Ask Alpha. Ask Alpha
