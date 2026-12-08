@@ -384,19 +384,30 @@ export function scanSecurityInvariants(rootDir: string): readonly SecurityInvari
     "apps/app/aosp/control-bridge",
     "apps/app/aosp/launcher3",
   ];
-  const observer = path.join(rootDir, "apps/app/android/alpha-app-runtime/src/main/java/ai/alphacompute/runtime/AlphaBaseActivity.java");
-  const observationMethod = /\bprivate boolean observationCurrent\([^{}]*\)\s*\{[^{}]*\}/;
-  const packagedOrigins = /return "https"\.equals\(origin\.getScheme\(\)\) && "localhost"\.equals\(origin\.getEncodedAuthority\(\)\)\s*&& "https"\.equals\(current\.getScheme\(\)\) && "localhost"\.equals\(current\.getEncodedAuthority\(\)\)/;
-  const localhostPattern = /\b(?:127\.0\.0\.1|localhost)\b|InetAddress\.getLoopbackAddress|ServerSocket\b/;
+  const runtime = "apps/app/android/alpha-app-runtime/src/main/java/ai/alphacompute/runtime/";
+  const captureHost = "AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_HOST";
+  const webOrigins = new Map<string, string>([
+    [runtime + "AlphaBaseActivity.java", [
+      "private boolean webIsLocal(Uri uri) {",
+      'String host = isCameraCaptureTask() ? ' + captureHost + ' : "localhost";',
+      'return "https".equals(uri.getScheme()) && host.equals(uri.getEncodedAuthority());',
+      "}",
+    ].join(" ")],
+    ["apps/app/android/alpha-ipc/src/main/java/ai/alphacompute/ipc/AlphaCameraCaptureHandoff.java",
+      'public static final String PHOTOS_CAPTURE_HOST = "alpha-camera-capture.localhost";'],
+    [runtime + "BorrowedCameraCapture.java", 'source = "https://" + ' + captureHost + ' + PATH + UUID.randomUUID() + (photo ? ".jpg" : ".mp4");'],
+    ["apps/app/android/suite/thin-app/src/main/java/ai/alphacompute/thinapp/ThinCameraCaptureActivity.java",
+      '.setHostname(' + captureHost + ') .setAndroidScheme("https") .setAllowMixedContent(false)'],
+  ]);
+  const localhostPattern = /\b(?:127\.0\.0\.1|localhost|PHOTOS_CAPTURE_HOST)\b|InetAddress\.getLoopbackAddress|ServerSocket\b/;
   for (const relBase of ipcScanRoots) {
     const files = walkFiles(path.join(rootDir, relBase), (file) => /\.(?:java|kt|aidl|ts|xml)$/.test(file));
     for (const file of files) {
-      const source = fs.readFileSync(file, "utf8");
-      const ipc = file === observer ? source.replace(observationMethod, (method) =>
-        method.includes("String local = bridge.getLocalUrl();") && method.includes("String url = page.getUrl();")
-          ? method.replace(packagedOrigins, "") : method) : source;
-      if (localhostPattern.test(ipc)) {
-        localhostFindings.push(path.relative(rootDir, file).split(path.sep).join("/"));
+      const relative = path.relative(rootDir, file).split(path.sep).join("/");
+      const source = fs.readFileSync(file, "utf8").replace(/\s+/g, " ");
+      const webOrigin = webOrigins.get(relative);
+      if (localhostPattern.test(webOrigin === undefined ? source : source.replace(webOrigin, ""))) {
+        localhostFindings.push(relative);
       }
     }
   }
