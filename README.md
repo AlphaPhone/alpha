@@ -408,7 +408,12 @@ filled First name, Last name, Phone, Email and Notes on a synthetic
 existing contact before Cancel restored the original contact. Other
 journeys exercised the Workflows description draft, reviewed Notes fields,
 Camera Photo flash with microphone access denied, and Photos preview
-filters. In standalone Calendar, it opened the month chooser, moved from
+filters. With signed Core from `cc1d1d0cc2` and Camera from
+`105bb23223`, **Switch to front camera** and **Switch to back camera**
+both returned **Done.** after each lens mounted on the same viewfinder.
+The Android 35 lab had two synthetic cameras for this run. A single-lens
+run reported that it could not confirm the front switch. Both runs left
+the camera and microphone permissions in their original states. In standalone Calendar, it opened the month chooser, moved from
 December 2026 to January 2027 and back, then closed the chooser on the
 original selected day. In native Phone, Ask Alpha opened a new contact
 draft, filled Label (optional), and cancelled the draft. Ask Alpha filled and
