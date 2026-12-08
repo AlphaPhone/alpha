@@ -84,7 +84,7 @@ export function SheetContent({ title, description, actions, container, overlayCl
           ) : null}
         </div>
         {description ? <DialogPrimitive.Description className={cn(surfaceDescription, "shrink-0")}>{description}</DialogPrimitive.Description> : null}
-        {children ? <div className="-mx-5 -my-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-4 px-5 pt-1 pb-2">{children}</div> : null}
+        {children ? <div data-screen-scrollport="" className="-mx-5 -my-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-4 px-5 pt-1 pb-2">{children}</div> : null}
         {actions ? <div className={cn("flex shrink-0 gap-2.5 *:h-13.5 *:flex-1 *:text-md", children ? "border-t border-border/50 pt-3" : "mt-2")}>{actions}</div> : null}
         {companion ? <div ref={attach} className="min-w-0 shrink-0" /> : null}
       </DialogPrimitive.Content>

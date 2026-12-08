@@ -390,6 +390,8 @@ describe("Browser hit-test", () => {
 
     const worldTab = page.getByRole("tab", { name: "World", exact: true });
     await expect.element(worldTab).toHaveAttribute("aria-selected", "true");
+    const worldClock = page.getByRole("region", { name: "World Clock", exact: true });
+    const pinnedPane = worldClock.element();
     await page.getByRole("button", { name: "Add city", exact: true }).click();
     const sheet = page.getByRole("dialog", { name: "Add city", exact: true });
     const search = sheet.getByRole("searchbox", { name: "Search cities", exact: true });
@@ -460,6 +462,27 @@ describe("Browser hit-test", () => {
     await expect.element(search).toHaveValue("");
     await dock.getByRole("button", { name: "Open conversation" }).click();
     await dismissAskAndSheet(alpha, sheet);
+    await page.getByRole("button", { name: "Add city", exact: true }).click();
+    await search.fill("Japan");
+    await expect.element(sheet.getByRole("button", { name: /^Osaka\b/ })).toBeEnabled();
+    await dock.getByRole("button", { name: "Open conversation" }).click();
+    const pinOsaka = { type: "screen_press", label: "Add city in result position 2" } as const;
+    world.ask.nextReplyChunks = ["Adding the second city."];
+    world.ask.nextActions = () => {
+      alsoPending(review, "launcher-city-search-add-result", pinOsaka, lastOwnerTurn(world).messageId);
+      return [directProposal("launcher-city-search-add-result")];
+    };
+    await composer.fill("Press Add city in result position 2");
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await deviceReceipts(alpha, review).toEqual([
+      expect.objectContaining({ outcome: "applied", operationId: "fill-city-search" }),
+      expect.objectContaining({ outcome: "applied", operationId: "launcher-city-search-current-close" }),
+      expect.objectContaining({ outcome: "applied", operationId: "launcher-city-search-add-result" }),
+    ]);
+    await expect.element(sheet).not.toBeInTheDocument();
+    await expect.element(worldClock.getByRole("button", { name: "Osaka options", exact: true })).toBeVisible();
+    await expect.element(worldClock.getByRole("button", { name: "Tokyo options", exact: true })).not.toBeInTheDocument();
+    expect(worldClock.element()).toBe(pinnedPane);
   });
 
   // spec/app/home/index.md, "Story: What Alpha's agent may do on Home"
@@ -618,15 +641,36 @@ describe("Browser hit-test", () => {
     const close = sheet.getByRole("button", { name: "Close add city", exact: true });
     const search = sheet.getByRole("searchbox", { name: "Search cities", exact: true });
     const london = sheet.getByRole("button", { name: /^London\b/ });
+    const firstCity = sheet.getByRole("button", { name: /^New York\b/ });
+    const resultLabel = (position: number) => `Add city in result position ${position}`;
+    const resultControl = (position: number, offer = thinOffer()) => offer?.controls.find(({ label }) => label === resultLabel(position));
     await expect.element(close).toBeEnabled();
     await expect.element(search).toBeVisible();
     await expect.element(search).toHaveFocus();
     await expect.element(london).toBeVisible();
+    await expect.element(firstCity).toBeEnabled();
+    await expect.poll(() => resultControl(1)?.id).toBeDefined();
     const picker = thinOffer();
-    expect(picker).toMatchObject({ view: "clock", layer: "clock-add-city", controls: [
+    expect(picker).toMatchObject({ view: "clock", layer: "clock-add-city", controls: expect.arrayContaining([
       { id: expect.any(String) as unknown, role: "button", label: "Close add city" },
       { id: expect.any(String) as unknown, role: "field", label: "Search cities" },
-    ] });
+      { id: expect.any(String) as unknown, role: "button", label: resultLabel(1) },
+    ]) as unknown });
+    expect(JSON.stringify(picker)).not.toMatch(/New York|London|Rome|Paris/u);
+    const firstRow = firstCity.element();
+    const resultScroll = firstRow.closest<HTMLElement>("[data-screen-scrollport]");
+    if (resultScroll === null) throw new Error("City results need their sheet scrollport");
+    const { scrollTop } = resultScroll;
+    const clippedResult = resultControl(1, picker)?.id ?? "";
+    try {
+      resultScroll.scrollTop = resultScroll.scrollHeight;
+      expect(firstRow.getBoundingClientRect().bottom).toBeLessThanOrEqual(resultScroll.getBoundingClientRect().top);
+      expect(thinBridge()?.perform(clippedResult)).toBe("refused");
+      expect(resultControl(1)).toBeUndefined();
+      expect(world.clock.world).toEqual(pinned);
+    } finally {
+      resultScroll.scrollTop = scrollTop;
+    }
     const field = await actThin("Search cities", "Tokyo");
     await expect.element(search).toHaveValue("Tokyo");
     await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
@@ -665,6 +709,39 @@ describe("Browser hit-test", () => {
     await expect.element(sheet).not.toBeInTheDocument();
     await expect.element(add).toBeVisible();
     expect([worldButtons(), world.clock.world]).toEqual([["Rome options", "Paris options"], pinned]);
+
+    await actThin("Add city");
+    await actThin("Search cities", "New York");
+    await expect.poll(() => resultControl(1)?.id).toBeDefined();
+    const previousResult = resultControl(1)?.id ?? "";
+    await search.fill("Tokyo");
+    const tokyo = sheet.getByRole("button", { name: /^Tokyo\b/ });
+    const osaka = sheet.getByRole("button", { name: /^Osaka\b/ });
+    await expect.element(tokyo).toBeEnabled();
+    expect(thinBridge()?.perform(previousResult)).toBe("refused");
+    await expect.element(sheet).toBeVisible();
+    expect(world.clock.world).toEqual(pinned);
+    await expect.poll(() => resultControl(1)?.id).toBeDefined();
+    const tokyoOffer = thinOffer();
+    expect(resultControl(1, tokyoOffer)).toEqual({ id: expect.any(String) as unknown, role: "button", label: resultLabel(1) });
+    expect(JSON.stringify(tokyoOffer)).not.toMatch(/Tokyo|Osaka|New York|Asia\/Tokyo/u);
+    const added = await actThin(resultLabel(1));
+    await expect.element(sheet).not.toBeInTheDocument();
+    await expect.element(worldClock.getByRole("button", { name: "Tokyo options", exact: true })).toBeVisible();
+    expect([worldClock.element() === retainedWorld, worldButtons(), thinBridge()?.perform(added)])
+      .toEqual([true, ["Rome options", "Paris options", "Tokyo options"], "refused"]);
+    await expect.poll(() => world.clock.world.map(({ id, order }) => [id, order]), { timeout: 4_000 })
+      .toEqual([["city-54", 0], ["city-45", 1], ["city-118", 2]]);
+
+    await actThin("Add city");
+    await actThin("Search cities", "Tokyo");
+    await expect.element(tokyo).toBeDisabled();
+    await expect.element(osaka).toBeEnabled();
+    await expect.poll(() => resultControl(2)?.id).toBeDefined();
+    expect(resultControl(1)).toBeUndefined();
+    await actThin("Close add city");
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect(worldButtons()).toEqual(["Rome options", "Paris options", "Tokyo options"]);
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

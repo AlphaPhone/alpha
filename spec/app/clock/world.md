@@ -35,6 +35,14 @@ pure val syncedValues = Set(List(), List(1, 2), List(3, 1))
 
 ### Adding a city appends it once while under the limit
 
+Ask Alpha can press **Add city in result position N** for a fully visible,
+enabled city result once the picker has drawn the search. The position is
+its place in the displayed result list, including already pinned cities.
+In standalone Clock the offer carries the position and leaves the search
+text and city details on the phone. A request expires when its picker,
+query, visible row or pinned order changes. Confirmation waits for the
+same World Clock to return and show the newly appended city.
+
 ```quint
 pure val weight_addCity = 4
 

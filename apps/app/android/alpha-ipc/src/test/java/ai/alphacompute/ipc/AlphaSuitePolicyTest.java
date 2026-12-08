@@ -1070,6 +1070,37 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(clock, offered.replace("Close add city", "London")));
         assertNull(ThinNotesObservation.offer(clock, offered.replace("\"field\"", "\"button\"")));
         assertNull(ThinNotesObservation.offer(clock, offered.replace("\"label\":\"Search cities\"", "\"label\":\"Search cities\",\"value\":\"private query\"")));
+
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String result = """
+            {"role":"button","label":"Add city in result position 2","id":"7101d70f-e50c-4499-8d7f-9c8ec12598bc"}
+            """.strip();
+        String next = result.replace("position 2", "position 999")
+            .replace("7101d70f-e50c-4499-8d7f-9c8ec12598bc", "dc477777-58ab-4100-964a-8c8678f5dacd");
+        String results = offered.replace("}]}", "}," + result + "," + next + "]}");
+        var withResults = ThinNotesObservation.offer(clock, results);
+        assertNotNull(withResults);
+        assertEquals(List.of("Close add city", "Search cities", "Clear", "Add city in result position 2", "Add city in result position 999"),
+            withResults.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals(new ThinNotesObservation.Control("7101d70f-e50c-4499-8d7f-9c8ec12598bc", "button",
+            "Add city in result position 2", null, false, null), withResults.controls().get(3));
+        assertNull(ThinNotesObservation.offer(clock, results.replace("position 999", "position 2")));
+        String onlyResult = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-add-city","revision":3,"controls":[%s]}
+            """.formatted(result);
+        assertNull(ThinNotesObservation.offer(otherCarrier, onlyResult));
+        assertNull(ThinNotesObservation.offer(clock, onlyResult.replace("clock-add-city", "clock-world")));
+        assertNull(ThinNotesObservation.offer(files, onlyResult.replace("\"clock\"", "\"files\"").replace("clock-add-city", "files-library")));
+        assertNull(ThinNotesObservation.offer(clock, onlyResult.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(clock, onlyResult.replace(",\"id\":\"7101d70f-e50c-4499-8d7f-9c8ec12598bc\"", "")));
+        assertNull(ThinNotesObservation.offer(clock, onlyResult.replace("7101d70f-e50c-4499-8d7f-9c8ec12598bc", "London")));
+        for (String extra : List.of("\"value\":\"London\"", "\"consequence\":\"outward\"", "\"disabled\":true", "\"disabled\":false", "\"city\":\"London\"")) {
+            assertNull(ThinNotesObservation.offer(clock, onlyResult.replace("\"id\":", extra + ",\"id\":")));
+        }
+        for (String malformed : List.of("0", "02", "-2", "1000", "2 London")) {
+            assertNull(ThinNotesObservation.offer(clock, onlyResult.replace("position 2", "position " + malformed)));
+        }
+        assertNull(ThinNotesObservation.offer(clock, onlyResult.replace("Add city", "add city")));
     }
 
     @Test public void admitsOnlyTheFixedTimerActionsAlongsideClockNavigation() {
