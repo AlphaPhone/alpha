@@ -368,6 +368,7 @@ same public page open. The Browser APK uses the lab Eliza build from
 The lab revision repairs the Inbox route declarations so the resident can
 start. At Alpha's production pin `32593d70b1`, Ask Alpha offers the Find
 field and Close. The arrows become available with a compatible Eliza pin.
+[Eliza Inbox route fix](https://github.com/elizaOS/eliza/pull/41775) ·
 [Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
 
 The launcher and its optional per-view Android tasks share the React
@@ -598,6 +599,13 @@ and confirmed after its editor appeared. Ask Alpha described the editor's
 controls without exposing the title or body. Both saved notes were
 unchanged. The lab removed both fixtures and restored the starting Notes
 layout and search.
+
+With signed Core, Notes, Phone and Messages from `bcab0cc732`,
+**Press Clear search** cleared the mounted search in Notes, Phone
+Recents, Phone Contacts and Messages. The reply confirmed each press after
+the field emptied and its clear button disappeared. Screen descriptions
+named the controls without exposing the query. The lab restored all
+four queries and the original Phone tab.
 
 With signed Core from `7f49a77f98` and Notes from `8e817359fe`, the owner
 opened analysis for a synthetic note. Ask Alpha reported only **Close
@@ -831,6 +839,13 @@ With signed Core and Files from `f1e739579f`, Ask Alpha confirmed
 pickers. Each parent read returned to the exact folder. Both dismissals
 kept the same file selected, and its SHA-256 stayed the same. The lab
 restored Files' storage access and removed its synthetic fixture.
+
+With signed Core and Files from `bcab0cc732`, Ask Alpha opened the second
+visible saved folder and then its nested empty folder. Each action was
+confirmed after Files showed the destination. The description withheld
+folder names and paths. The lab verified the fixture file hashes, removed
+the fixtures and restored Files' prior storage access.
+
 With signed Core and Maps from `48d039997d`, **Press Search** opened the
 signed-out Maps search view. **Fill Search Maps with Alpha synthetic
 query** put the literal query in the real mounted field. **Press Back**
