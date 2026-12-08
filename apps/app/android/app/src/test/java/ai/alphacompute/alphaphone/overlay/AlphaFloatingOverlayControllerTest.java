@@ -61,7 +61,7 @@ public final class AlphaFloatingOverlayControllerTest {
     private static DirectAction hudAction(String layer, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");
-        extras.putString("view", "phone use hud");
+        extras.putString("view", "phone-use-hud");
         extras.putString("layer", layer);
         extras.putLong("revision", 1);
         extras.putString("role", "button");

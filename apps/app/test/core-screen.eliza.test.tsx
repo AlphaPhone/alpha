@@ -21,9 +21,10 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let lease = "";
   let layout = "Grid view";
   let search = "";
-  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" | "launcher" = "notes";
+  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" | "launcher" | "phone-use-hud" = "notes";
   let notesEditor = false;
   let appDrawer = false;
+  let digestOpen = false;
   let launcherSearch = "";
   let launcherLayer = "launcher-home-menu";
 
@@ -89,6 +90,10 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         } : view === "launcher" ? {
           view, layer: launcherLayer, revision: actions.length + 1, lease, actionable: [0],
           controls: appDrawer ? [{ role: "field", label: "Search apps" }] : [{ role: "button", label: "Apps list" }],
+        } : view === "phone-use-hud" ? {
+          view, layer: digestOpen ? "phone-use-hud-digest" : "phone-use-hud-phone",
+          revision: actions.length + 1, lease, actionable: [0],
+          controls: [{ role: "button", label: digestOpen ? "Phone Use" : "Digest" }],
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: activeDraft.label, consequence: "destructive" }],
@@ -109,6 +114,8 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
           launcherLayer = "launcher-apps";
         } else if (view === "launcher" && appDrawer && asked.role === "field" && asked.label === "Search apps" && asked.value !== undefined) {
           launcherSearch = asked.value;
+        } else if (view === "phone-use-hud" && asked.role === "button" && asked.label === (digestOpen ? "Phone Use" : "Digest")) {
+          digestOpen = !digestOpen;
         } else if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
         else if (asked.role === "field" && asked.label === currentDraft()?.label && asked.value !== undefined) draft = asked.value;
         else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
@@ -261,6 +268,14 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     await prompt("launcher-search", "Fill Search apps with Alpha Fixture", { type: "screen_fill", label: "Search apps", value: "Alpha Fixture" });
     await onScreen(() => expect(replies.find(({ id, kind }) => id === "launcher-search" && kind === "finished")?.text).toBe("Done."), 60_000);
     expect(launcherSearch).toBe("Alpha Fixture");
+
+    view = "phone-use-hud";
+    await prompt("hud-digest", "Press Digest", { type: "screen_press", label: "Digest" });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "hud-digest" && kind === "finished")?.text).toBe("Done."), 60_000);
+    expect(digestOpen).toBe(true);
+    await prompt("hud-phone", "Press Phone Use", { type: "screen_press", label: "Phone Use" });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "hud-phone" && kind === "finished")?.text).toBe("Done."), 60_000);
+    expect(digestOpen).toBe(false);
   } finally {
     unplug();
   }

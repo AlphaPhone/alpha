@@ -60,7 +60,7 @@ internal class HudTabNavigation(
             HudSheetTab.PHONE_USE -> "phone-use-hud-phone" to HudSheetTab.NOTIFICATION_DIGEST
             HudSheetTab.NOTIFICATION_DIGEST -> "phone-use-hud-digest" to HudSheetTab.PHONE_USE
         }
-        return ScreenSurface("phone use hud", layer, listOf(ScreenControl.Button(target.label) {
+        return ScreenSurface("phone-use-hud", layer, listOf(ScreenControl.Button(target.label) {
             if (current() !== frame) return@Button false
             select(target)
             frames.first { visit !== frame.visit || (it != null && it.visit === frame.visit && it.tab == target) }

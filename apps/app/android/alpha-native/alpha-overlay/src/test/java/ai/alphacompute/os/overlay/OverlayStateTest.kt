@@ -123,7 +123,7 @@ class OverlayStateTest {
         navigation.rendered(HudSheetTab.PHONE_USE)
         val phone = requireNotNull(navigation.current())
         val offer = requireNotNull(actions.offer(core, phone))
-        assertEquals("phone use hud", offer.view)
+        assertEquals("phone-use-hud", offer.view)
         assertEquals("phone-use-hud-phone", offer.layer)
         val digest = offer.targets.single()
         assertEquals("Digest" to "button", digest.label to digest.role)

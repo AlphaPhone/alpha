@@ -59,6 +59,7 @@ final class AlphaNativeScreen {
         "ai.alphacompute.nativeapp.assistant.AssistantActivity");
     private static final ComponentName PHONE_USE_HUD = new ComponentName("ai.alphacompute.os.overlay",
         "ai.alphacompute.os.overlay.AlphaPhoneUseHudActivity");
+    private static final String HUD_VIEW = "phone-use-hud";
     private static final String HUD_PHONE = "phone-use-hud-phone";
     private static final String HUD_DIGEST = "phone-use-hud-digest";
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
@@ -69,7 +70,7 @@ final class AlphaNativeScreen {
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
 
     private record App(ComponentName activity, String name, Map<String, Set<Control>> layers) {
-        String view() { return name.toLowerCase(Locale.ROOT); }
+        String view() { return PHONE_USE_HUD.equals(activity) ? HUD_VIEW : name.toLowerCase(Locale.ROOT); }
         boolean localAssistant() { return NATIVE_ASSISTANT.equals(activity); }
     }
 

@@ -458,6 +458,10 @@ const NativeScreen = Schema.Struct({
 })
 const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }))
 const NativeScreenActionReply = Schema.decodeUnknownOption(Schema.Struct({ applied: Schema.Boolean }))
+const nativeScreenLayers = new Map<string, ReadonlySet<string>>([
+  ["launcher", new Set(["launcher-home-menu", "launcher-apps"])],
+  ["phone-use-hud", new Set(["phone-use-hud-phone", "phone-use-hud-digest"])],
+])
 
 export type NativeScreenOffer = typeof NativeScreen.Type
 
@@ -468,9 +472,9 @@ export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
   const offered = NativeScreenReply(response)
   if (Option.isNone(offered)) return undefined
   const screen = offered.value.screen
-  const launcherScreen = screen.view === "launcher" && (screen.layer === "launcher-home-menu" || screen.layer === "launcher-apps")
+  const nativeScreen = nativeScreenLayers.get(screen.view)?.has(screen.layer) === true
   const appScreen = parseView(screen.view)?.toLowerCase() === screen.view && screen.layer.startsWith(`${screen.view}-`)
-  return screen.revision > 0 && (launcherScreen || appScreen) && screen.controls.length > 0
+  return screen.revision > 0 && (nativeScreen || appScreen) && screen.controls.length > 0
     && [...screen.actionable ?? [], ...screen.reviewable ?? [], ...screen.requiresOwnerReview ?? []]
       .every((index) => index >= 0 && index < screen.controls.length)
     ? screen : undefined
