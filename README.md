@@ -689,6 +689,10 @@ With the receipt recovery in Files from `775f27aa4a` and the same Core,
 Ask Alpha applied **Smallest first** and then **Newest first**. Core
 confirmed both, and the renderer showed the same two files in each chosen
 order before returning to the original order.
+With signed Core from `79ffbd889e` and Files from `7f49a77f98`, **Press
+Oldest first** returned **Done.** The same two synthetic Downloads rows
+reversed order in the same folder. The lab restored **Newest first** and
+the original storage access, then removed the synthetic folder.
 With signed Core from `81289d1a81` and Files from `77b56d20e2`,
 **Press Scan document** from **Files tools** opened the empty scanner and
 **Press Close document** returned to the same library in one conversation.
