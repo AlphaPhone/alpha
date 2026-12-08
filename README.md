@@ -704,6 +704,12 @@ pressed **Vibrate** in a saved alarm's open edit draft. Core reported
 owner canceled, reopened the alarm, and saw its saved Vibrate setting still
 on. The synthetic alarm was disabled for the test and removed afterward.
 
+With signed Core and Clock from `793424d0b4` on Android 35, the owner
+started a countdown in **Timers** and asked Alpha to **Press Pause**.
+Core returned **Done.** The same Clock activity showed **Resume** on
+the same timer, and the countdown did not advance across two readings
+three seconds apart. The synthetic timer was removed afterward.
+
 With signed Core from `a606ac81de` and Browser from `fc99d6c0d2`, Ask Alpha
 opened Edit address on an existing blank tab, filled the Address field, and
 cleared it through the visible controls. It named the open panel and its
