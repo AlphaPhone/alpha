@@ -1161,7 +1161,10 @@ elif a[:3]==["api","--method","POST"]:
         state["dispatched"].append(body["inputs"])
     save()
 elif a[:3]==["api","-H","Accept: application/vnd.github.raw+json"]:
-    emit(dict(releaseConfig="bd3a"))
+    path,ref=a[3].split("/contents/")[1].split("?ref=")
+    values={"apps/app/aosp/pixel10a.json":dict(releaseConfig="bd3a"), "package.json":dict(packageManager="pnpm@10.24.0"),
+            "apps/app/aosp/branding/pixel-image-patches.json":["usb-debugging/alpha-usb-debugging.patch"]}
+    emit(state.get("rawInputs",{}).get(ref,{}).get(path,values[path]))
 elif a[:3]==["api","-H","Accept: application/octet-stream"]:
     assert a[3].endswith("/releases/assets/99")
     sys.stdout.write(state["marker"])
@@ -1310,6 +1313,18 @@ else:
     signerProduct = osSource;
     save({ ...published, canReadDrafts: false, ciRuns: [] });
     expect(verifySigner).toThrow(/has no successful main push CI/);
+    for (const input of [
+      "apps/app/aosp/branding/pixel-image-patches.json",
+      "apps/app/aosp/branding/usb-debugging/alpha-usb-debugging.patch",
+      "apps/app/aosp/branding/usb-debugging/manifest.json",
+      "apps/app/scripts/pixel-source.ts",
+      ".nvmrc",
+    ]) {
+      save({ ...published, pixelInputs: { [sha]: { [input]: { sha: "earlier input" } } }, ciRuns: [osCI] });
+      expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    }
+    save({ ...published, rawInputs: { [sha]: { "package.json": { packageManager: "pnpm@10.23.0" } } }, ciRuns: [osCI] });
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
     const olderPin = { "eliza.lock.json": { sha: "older pin" }, "apps/app/aosp/pixel10a-enrollment.json": null };
     save({ ...published, pixelInputs: { [sha]: olderPin }, ciRuns: [osCI] });
     expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
