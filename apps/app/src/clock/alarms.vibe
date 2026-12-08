@@ -6,13 +6,17 @@ import type { Alarm, Event } from "../../gen/app__clock__alarms.effect.vibe"
 import type * as Toasts from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, offer, withdraw } from "../notices/index.vibe"
 import { Device, clockRecordId } from "../platform/index.vibe"
-import { contained, due, reacting, started, together, untimed } from "../runtime/index.vibe"
+import { persistentLocalValue } from "../platform/platform.vibe"
+import { contained, due, reacting, started, storeKey, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { activeClockRecords, activeSyncCoordinator, metaStoreKey } from "./shelf.vibe"
 import { localTimeZone } from "./cities.ts"
+import type { AlarmMeta } from "./records.ts"
 import { nextAlarmFireAt, ringsAtItsWallTime } from "./time.ts"
 
 const undoArea = "clock-alarms"
+const alarmStorageVersion = 1
+const alarmStoreKey = storeKey(Alarms.Machine.key, alarmStorageVersion)
 
 /** Persist Clock's external label/sound metadata to KeyValueStore. */
 export effect function persistClockMeta(): void!!KeyValueStore.KeyValueStore {
@@ -29,6 +33,46 @@ export interface AlarmDraft {
   readonly sound: ClockSound
   readonly snoozeMinutes: number
   readonly vibrate: boolean
+}
+
+/** The mounted owner draft and its original saved record, checked again inside the existing alarm write. */
+export interface ReviewedAlarmTime {
+  readonly original: Alarm
+  readonly meta: AlarmMeta
+  readonly current: () => boolean
+}
+
+export type AlarmUpdateOutcome = "refused" | "uncertain" | { readonly alarm: Alarm; readonly meta: AlarmMeta }
+
+/** The mutable fields of a disabled wall-time edit are only the displayed hour and minute. */
+export function reviewsAlarmTime(alarm: Alarm, meta: AlarmMeta, draft: AlarmDraft): boolean {
+  return !alarm.enabled && alarm.phase === "Idle" && !alarm.missed && alarm.fireAt === 0 && alarm.snoozeUntil === 0
+    && (draft.hour !== alarm.hour || draft.minute !== alarm.minute) && draft.daysMask === alarm.daysMask
+    && draft.snoozeMinutes === alarm.snoozeMinutes && draft.vibrate === alarm.vibrate
+    && draft.label === meta.label && draft.label.trim() === meta.label && draft.sound === meta.sound
+}
+
+/** The same saved alarm version, with all of its settings and lifecycle fields. */
+export function sameSavedAlarm(actual: Alarm | undefined, expected: Alarm): boolean {
+  return actual !== undefined && actual.id === expected.id && actual.revision === expected.revision
+    && actual.hour === expected.hour && actual.minute === expected.minute && actual.enabled === expected.enabled
+    && actual.daysMask === expected.daysMask && actual.snoozeMinutes === expected.snoozeMinutes && actual.vibrate === expected.vibrate
+    && actual.phase === expected.phase && actual.fireAt === expected.fireAt && actual.snoozeUntil === expected.snoozeUntil
+    && actual.missed === expected.missed
+}
+
+/** The same resident identity and saved label and sound metadata. */
+export function sameSavedAlarmMeta(actual: AlarmMeta, expected: AlarmMeta): boolean {
+  return actual.remoteId === expected.remoteId && actual.updatedAtMs === expected.updatedAtMs
+    && actual.label === expected.label && actual.sound === expected.sound
+}
+
+effect function persistedAlarm(id: number): (Alarm | undefined)!! {
+  const raw = persistentLocalValue(alarmStoreKey)
+  if (raw === undefined) return undefined
+  const parsed = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(raw) catch () => undefined
+  const state = Alarms.decodeState(parsed) catch () => undefined
+  return state?.items.find((alarm) => alarm.id === id)
 }
 
 /** A public Edit alarm label can name only one idle saved alarm. */
@@ -99,16 +143,23 @@ effect function loadAlarm(id: number): { readonly machine: Context.Service.Shape
 }
 
 /** Update an existing alarm's schedule and metadata. */
-export effect function updateAlarm(id: number, draft: AlarmDraft): boolean!!(Alarms.Machine | Time | KeyValueStore.KeyValueStore) {
-  const { machine, now, current } = try loadAlarm(id)
-  if (current === undefined) return false
-  const records = try activeClockRecords()
-  const fireAt = current.enabled ? nextAlarmFireAt(draft.hour, draft.minute, draft.daysMask, now) : 0
-  const hadPrior = records.snapshot().alarms.has(id)
-  const prior = records.alarm(id)
-  records.setAlarm(id, { label: draft.label.trim(), sound: draft.sound, updatedAtMs: now })
-  const sent = try contained(
-    machine.send({
+export effect function updateAlarm(id: number, draft: AlarmDraft, reviewed?: ReviewedAlarmTime): AlarmUpdateOutcome!!(Alarms.Machine | Time | KeyValueStore.KeyValueStore) {
+  const { alarmStateLock } = try activeSyncCoordinator()
+  return try Semaphore.withPermit(alarmStateLock, effect {
+    const { machine, now, current } = try loadAlarm(id)
+    if (current === undefined) return "refused" as const
+    const records = try activeClockRecords()
+    const prior = records.alarm(id)
+    if (reviewed !== undefined && (!reviewed.current() || !records.snapshot().alarms.has(id)
+      || !sameSavedAlarm(current, reviewed.original) || !sameSavedAlarmMeta(prior, reviewed.meta)
+      || !reviewsAlarmTime(current, prior, draft) || !sameSavedAlarm(try persistedAlarm(id), current))) return "refused" as const
+    const fireAt = current.enabled ? nextAlarmFireAt(draft.hour, draft.minute, draft.daysMask, now) : 0
+    const hadPrior = records.snapshot().alarms.has(id)
+    records.setAlarm(id, { label: draft.label.trim(), sound: draft.sound, updatedAtMs: now })
+    const meta = records.alarm(id)
+    const live = (state: Alarms.Alarms) => reviewed !== undefined && reviewed.current()
+      && sameSavedAlarm(state.items.find((alarm) => alarm.id === id), current) && sameSavedAlarmMeta(records.alarm(id), meta)
+    const event = {
       type: "update",
       id,
       hour: draft.hour,
@@ -117,17 +168,33 @@ export effect function updateAlarm(id: number, draft: AlarmDraft): boolean!!(Ala
       snoozeMinutes: draft.snoozeMinutes,
       vibrate: draft.vibrate,
       fireAt,
-    }),
-    "updating an alarm",
-  )
-  if (!sent) {
-    if (hadPrior) records.setAlarm(id, prior)
-    else records.deleteAlarm(id)
-    return false
-  }
-  records.markDirty()
-  try persistClockMeta()
-  return true
+    } as const
+    const sent = try exit(machine.send(event, reviewed === undefined ? undefined : live))
+    if (Exit.isFailure(sent)) {
+      if (reviewed !== undefined && !sameSavedAlarm(try persistedAlarm(id), current)) {
+        records.markDirty()
+        try persistClockMeta()
+        return "uncertain" as const
+      }
+      if (sameSavedAlarmMeta(records.alarm(id), meta)) {
+        if (hadPrior) records.setAlarm(id, prior)
+        else records.deleteAlarm(id)
+      }
+      return "refused" as const
+    }
+    const alarm = sent.value.items.find((item) => item.id === id)
+    if (alarm === undefined) return "uncertain" as const
+    records.markDirty()
+    if (reviewed === undefined) try persistClockMeta()
+    else {
+      const expected = { ...current, hour: draft.hour, minute: draft.minute, revision: current.revision + 1 }
+      const raw = records.serialize()
+      const written = effect { try (try KeyValueStore.KeyValueStore).set(metaStoreKey, raw); return true } catch () => false
+      if (!written || persistentLocalValue(metaStoreKey) !== raw || !sameSavedAlarm(alarm, expected)
+        || !sameSavedAlarm(try persistedAlarm(id), expected)) return "uncertain" as const
+    }
+    return { alarm, meta }
+  })
 }
 
 /** Enable or disable an alarm, computing its next fire time when enabling. */
@@ -340,7 +407,7 @@ const withdrawCommitted = started(effect {
 }, "withdrawing Clock deletion Undo toast")
 
 const keptAlarms = reacting(Alarms, {
-  keep: 1,
+  keep: alarmStorageVersion,
   open: [{ type: "reopen", now: untimed }],
   timers: alarmTimers,
 })

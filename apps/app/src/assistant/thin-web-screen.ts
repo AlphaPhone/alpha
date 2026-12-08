@@ -356,7 +356,13 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
         .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled
           && control.consequence === preparedConsequence(wireView, displayed.layer, label)));
-      const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
+      const alarmReview = wireView === "clock" && displayed.layer === "clock-alarm-edit";
+      const reviewLabels = new Set(reviewControls.map(({ label }) => label));
+      const admitsReviews = alarmReview
+        ? reviewControls.length > 0 && reviewLabels.size === reviewControls.length
+          && Array.from(reviewLabels).every((label) => label === "Cancel" || label === "Save")
+        : reviewControls.length === 1;
+      const reviewOffer = offer === undefined || !admitsReviews ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
       const draft = Array.from(handles.values()).some(({ ownerReview }) => ownerReview) ? draftValues(displayed) : undefined;
       const notesOptions = displayed.layer === "notes-list" ? Array.from(handles).find(([, { seen, action, ownerReview }]) =>
         !ownerReview && seen.control.role === "button" && seen.control.label === "Notes options"

@@ -382,6 +382,16 @@ public final class AlphaOverlayChatClientVoiceTest {
         reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
         reply.putString(ThinNotesObservation.REVIEW_TITLE, "A different alarm action");
         assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
+        String saveTitle = "Save alarm changes?";
+        String saveDetail = "Save this alarm's edited time. It will stay off.";
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, saveTitle);
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, saveDetail);
+        assertEquals(new AlphaNativeScreen.ReviewPreview(nonce, saveTitle, saveDetail),
+            AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Save"));
+        assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, title);
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
+        assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Save"));
         reply.putString(ThinNotesObservation.REVIEW_TITLE, "Remove World Clock city");
         reply.putString(ThinNotesObservation.REVIEW_DETAIL, "Remove Rome from World Clock.");
         assertNotNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, "clock-city-options", "Remove"));

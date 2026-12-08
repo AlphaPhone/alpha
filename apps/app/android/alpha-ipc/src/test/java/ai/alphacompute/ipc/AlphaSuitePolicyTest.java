@@ -1087,6 +1087,43 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.preparedReview(wrongCarrier, discard, prepared));
         assertNull(ThinNotesObservation.preparedReview(clock, discard, prepared.replace(title, "Save alarm changes?")));
         assertNull(ThinNotesObservation.preparedReview(clock, discard, prepared.replace(detail, "Private alarm label.")));
+
+        String save = "\"role\":\"button\",\"label\":\"Save\",\"consequence\":\"outward\"";
+        String edits = template.formatted("{" + dirtyCancel + "},{" + save + "},{" + step + "}");
+        var edited = ThinNotesObservation.offer(clock, edits);
+        assertNotNull(edited);
+        assertEquals(new ThinNotesObservation.Control(null, "button", "Save", "outward", false), edited.controls().get(1));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, edits));
+        assertNull(ThinNotesObservation.offer(clock, edits.replace(save, save + ",\"id\":\"d1222868-ee84-4b79-8f3b-85504961a3b0\"")));
+        assertNull(ThinNotesObservation.offer(clock, edits.replace(save, save + ",\"disabled\":false")));
+        assertNull(ThinNotesObservation.offer(clock, edits.replace(save, save + ",\"value\":\"Private alarm label\"")));
+        assertNull(ThinNotesObservation.offer(clock, edits.replace(save, save.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(clock, edits.replace(save, save.replace("outward", "destructive"))));
+
+        String saveId = "dc477777-58ab-4100-964a-8c8678f5dacd";
+        String saveReview = review.replace("Cancel", "Save").replace(reviewId, saveId);
+        String both = review.replace("}]}", "},{\"label\":\"Save\",\"id\":\"" + saveId + "\"}]}");
+        assertEquals(Map.of("Cancel", reviewId, "Save", saveId), ThinNotesObservation.reviewOffer(clock, edited, both));
+        assertEquals(Map.of("Save", saveId), ThinNotesObservation.reviewOffer(clock, edited, saveReview));
+        assertEquals(Map.of("Cancel", reviewId), ThinNotesObservation.reviewOffer(clock, edited, review));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, discard, both));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(wrongCarrier, edited, both));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, edited, both.replace("clock-alarm-edit", "clock-alarm-draft")));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, edited, both.replace("Save", "Cancel")));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, edited, both.replace(saveId, reviewId)));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, edited, both.replace(saveId, "d1222868-ee84-4b79-8f3b-85504961a3b0")));
+        assertEquals(Map.of(), ThinNotesObservation.reviewOffer(clock, edited,
+            both.replace("\"label\":\"Save\"", "\"label\":\"Save\",\"value\":\"Private time\"")));
+
+        String saveTitle = "Save alarm changes?";
+        String saveDetail = "Save this alarm's edited time. It will stay off.";
+        String preparedSave = prepared.replace(reviewId, saveId).replace(title, saveTitle).replace(detail, saveDetail);
+        assertEquals(new ThinNotesObservation.PreparedReview(saveId, saveTitle, saveDetail),
+            ThinNotesObservation.preparedReview(clock, edited, preparedSave));
+        assertEquals(new ThinNotesObservation.PreparedReview(reviewId, title, detail),
+            ThinNotesObservation.preparedReview(clock, edited, prepared));
+        assertNull(ThinNotesObservation.preparedReview(clock, discard, preparedSave));
+        assertNull(ThinNotesObservation.preparedReview(clock, edited, preparedSave.replace(saveDetail, detail)));
     }
 
     @Test public void admitsTheFixedControlsOnTheSignedClockCityPicker() {

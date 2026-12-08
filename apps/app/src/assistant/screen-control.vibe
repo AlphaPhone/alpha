@@ -306,6 +306,10 @@ export function screenSpotNow(operation: ScreenOperation, visit: ScreenVisit | u
 
 /** The words of the card that reviews a press or fill: the control as the screen labels it, what a fill types, and where the control stands. */
 export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { readonly title: string; readonly detail: string } {
+  if (operation.type === "screen_press" && operation.label === "Save" && visit?.view === "clock" && visit.place.kind === "dom"
+    && named(operation, visit)?.target.element.hasAttribute("data-alpha-alarm-save") === true) {
+    return { title: "Save alarm changes?", detail: "Save this alarm's edited time. It will stay off." }
+  }
   if (operation.type === "screen_press" && operation.label === "Cancel" && visit?.view === "clock" && visit.place.kind === "dom"
     && named(operation, visit)?.target.element.hasAttribute("data-alpha-alarm-discard") === true) {
     return { title: "Discard alarm changes?", detail: "Close this editor and discard its unsaved changes. The saved alarm stays unchanged." }

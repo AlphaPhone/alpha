@@ -492,9 +492,30 @@ describe("Browser hit-test", () => {
     await expect.element(savedDraft).not.toBeInTheDocument();
     await row.click();
     await expect.element(savedLabel).toHaveValue(saved.label);
-    await savedDraft.getByRole("button", { name: "Cancel", exact: true }).click();
+    await savedDraft.getByRole("button", { name: "Increase minute", exact: true }).click();
+    const savedMinute = savedDraft.getByLabelText("Selected minute", { exact: true });
+    await expect.element(savedMinute).toHaveTextContent("16");
+    await until(alpha, assistant.runtime(alpha), Conversation, (state) => state.turn.reply === "Complete");
+    const openSavedDock = savedDock.getByRole("button", { name: "Open conversation" });
+    if (openSavedDock.query() !== null) await openSavedDock.click();
+    const reviewedSave = textReview(world.notes.owner, "approve-alarm-save", { type: "screen_press", label: "Save" });
+    world.telephony.textReview = reviewedSave;
+    world.ask.nextReplyChunks = ["Review saving the edited time."];
+    world.ask.nextActions = () => bindDirect(world, reviewedSave);
+    await savedDock.getByRole("textbox", { name: "Message Alpha" }).fill("Press Save");
+    await savedDock.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.element(approveDiscard).toBeVisible();
+    await expect.element(savedDock.getByText("Save this alarm's edited time. It will stay off.", { exact: true })).toBeVisible();
     expect(world.clock.alarms).toEqual([saved]);
-  });
+    await approveDiscard.click();
+    await deviceReceipts(alpha, reviewedSave).toEqual([expect.objectContaining({ outcome: "applied", operationId: "approve-alarm-save" }) as unknown]);
+    await expect.element(savedDraft).not.toBeInTheDocument();
+    await row.click();
+    await expect.element(savedMinute).toHaveTextContent("16");
+    await expect.element(savedLabel).toHaveValue(saved.label);
+    await savedDraft.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.poll(() => world.clock.alarms[0]).toMatchObject({ id: saved.id, minute: 16, revision: 2, enabled: false, fireAtMs: null });
+  }, 45_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Works the World Clock city search (spec/app/clock/world.md, "Story: Track times around the world")', async () => {
@@ -1227,7 +1248,9 @@ describe("Browser hit-test", () => {
     await expect.poll(savedMinute).toBe("16");
     expect(thinBridge()?.perform(staleMinute)).toBe("refused");
     const reviewOnlyCancel = { role: "button", label: "Cancel", consequence: "destructive" };
-    expect(thinOffer()?.controls.filter(({ label }) => label === "Cancel" || label === "Save" || label === "Vibrate")).toEqual([reviewOnlyCancel]);
+    const reviewOnlySave = { role: "button", label: "Save", consequence: "outward" };
+    expect(thinOffer()?.controls.filter(({ label }) => label === "Cancel" || label === "Save" || label === "Vibrate"))
+      .toEqual([reviewOnlyCancel, reviewOnlySave]);
     await actThin("Decrease minute");
     await expect.poll(savedMinute).toBe("15");
     await actThin("Increase minute");
@@ -1330,7 +1353,51 @@ describe("Browser hit-test", () => {
     await expect.element(secondSaved).toBeEnabled();
     expect([alarms.element() === retainedAlarms, thinOffer()?.layer]).toEqual([true, "clock-alarms"]);
     expect([world.clock.alarms, clockWrites.slice(writesBefore)]).toEqual([[savedAlarm, otherAlarm], []]);
-  }, 30_000);
+
+    await actThin("Edit alarm in row 1");
+    savedIncrease.element().scrollIntoView({ block: "nearest" });
+    await actThin("Increase minute");
+    await expect.poll(savedMinute).toBe("16");
+    const prepareSave = async () => {
+      const observed = bridge.read();
+      const id = observed?.reviewOffer?.controls.find(({ label }) => label === "Save")?.id;
+      if (!observed?.offer || !id) throw new Error("The disabled alarm time draft has no owner Save review");
+      expect(observed.offer.controls.filter(({ label }) => label === "Cancel" || label === "Save")).toEqual([reviewOnlyCancel, reviewOnlySave]);
+      expect(observed.reviewOffer?.controls.map(({ label }) => label)).toEqual(["Cancel", "Save"]);
+      expect(JSON.stringify(observed)).not.toMatch(/Private saved alarm|pristine-alarm|09:16/u);
+      expect(bridge.perform(id, undefined, true)).toBe("refused");
+      expect(bridge.prepare(id)).toBe("pending");
+      await expect.poll(() => bridge.reviewStatus(id)).toMatchObject({
+        status: "prepared", reviewTitle: "Save alarm changes?", reviewDetail: "Save this alarm's edited time. It will stay off.",
+      });
+      const prepared = bridge.reviewStatus(id);
+      if (typeof prepared === "string") throw new Error("The disabled alarm Save review was lost");
+      return prepared.reviewNonce;
+    };
+    const retiredSave = await prepareSave();
+    await savedIncrease.click();
+    await savedDraft.getByRole("button", { name: "Decrease minute", exact: true }).click();
+    await expect.poll(savedMinute).toBe("16");
+    expect(bridge.commit(retiredSave)).toBe("refused");
+    expect([world.clock.alarms, clockWrites.slice(writesBefore)]).toEqual([[savedAlarm, otherAlarm], []]);
+    const approvedSave = await prepareSave();
+    expect(bridge.commit(approvedSave)).toBe("pending");
+    await expect.poll(() => bridge.status(approvedSave)).toBe("applied");
+    await expect.element(savedDraft).not.toBeInTheDocument();
+    expect(bridge.commit(approvedSave)).toBe("refused");
+    const keptAlarmState: unknown = JSON.parse(localStorage.getItem("alpha/app/clock/alarms@1") ?? "null");
+    expect(keptAlarmState).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({
+      hour: 9, minute: 16, revision: 2, enabled: false, fireAt: 0, snoozeUntil: 0,
+    })]) });
+    await expect.poll(() => world.clock.alarms.find(({ id }) => id === savedAlarm.id)).toMatchObject({
+      minute: 16, revision: 2, enabled: false, fireAtMs: null, snoozeUntilMs: null,
+    });
+    expect(clockWrites.slice(writesBefore)).toEqual(["PUT /api/alpha/clock"]);
+    await actThin("Edit alarm in row 1");
+    await expect.element(savedLabel).toHaveValue(savedAlarm.label);
+    await expect.poll(savedMinute).toBe("16");
+    await actThin("Cancel");
+  }, 45_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Works the alarm draft in the packaged Clock view from one saved row (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {

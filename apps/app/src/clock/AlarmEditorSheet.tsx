@@ -17,7 +17,7 @@ import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { StandaloneView } from "../surface.ts";
-import { type AlarmDraft, createAlarm, deleteAlarmWithUndo, shownSavedAlarm, updateAlarm } from "./alarms.vibe";
+import { type AlarmDraft, createAlarm, deleteAlarmWithUndo, reviewsAlarmTime, sameSavedAlarm, sameSavedAlarmMeta, shownSavedAlarm, updateAlarm } from "./alarms.vibe";
 import { playChimePulse } from "./chime.ts";
 import { ALARM_SOUNDS, type AlarmMeta, SNOOZE_OPTIONS, alarmMetaOf, isAlarmSound } from "./records.ts";
 import { activeClockRecords } from "./shelf.vibe";
@@ -67,7 +67,11 @@ interface AlarmEditorFormProps {
   readonly onClose: AlarmEditorSheetProps["onClose"];
   readonly returnTabs?: AlarmEditorSheetProps["returnTabs"];
   readonly opening?: AlarmEditorSheetProps["opening"];
+  readonly mountedForm: RefObject<MountedAlarmForm | null>;
+  readonly savingAlarm: RefObject<boolean>;
 }
+
+type MountedAlarmForm = { readonly root: HTMLElement; readonly draft: AlarmDraft; readonly revision: string | undefined; readonly pristine: boolean };
 
 const repeatPresets = [
   { label: "Weekdays", mask: DAYS_MASK_WEEKDAYS },
@@ -86,7 +90,7 @@ function steppedTime(time: DraftTime, { part, offset }: TimeStep): DraftTime {
     : { ...time, minute: (time.minute + offset + 60) % 60 };
 }
 
-function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, returnTabs, opening }: AlarmEditorFormProps) {
+function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, returnTabs, opening, mountedForm, savingAlarm }: AlarmEditorFormProps) {
   const alarms = useTimed(runtime, useAlarms);
   const view = useClockView(runtime);
   const standalone = use(StandaloneView) === "Clock";
@@ -99,7 +103,6 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const [snoozeMinutes, setSnoozeMinutes] = useState<number>(() => existing?.snoozeMinutes ?? defaultSnooze);
   const [vibrate, setVibrate] = useState<boolean>(() => existing?.vibrate ?? true);
   const [saving, setSaving] = useState(false);
-  const editorRef = useRef<HTMLElement>(null);
   const draft = useMemo<AlarmDraft>(() => ({ hour, minute, daysMask, label, sound, snoozeMinutes, vibrate }),
     [hour, minute, daysMask, label, sound, snoozeMinutes, vibrate]);
 
@@ -127,8 +130,10 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const vibrateUnchanged = vibrate === existing?.vibrate;
   const pristine = fieldsUnchanged && timeUnchanged && vibrateUnchanged;
   const offersDiscard = savedEditor !== undefined && !pristine;
+  const offersSave = savedEditor !== undefined && canSave && existing !== undefined && existingMeta !== undefined
+    && reviewsAlarmTime(existing, existingMeta, draft);
   const bindOpening = (root: HTMLElement | null) => {
-    editorRef.current = root;
+    mountedForm.current = root === null ? null : { root, draft, revision: savedEditor, pristine };
     const receipt = opening?.current;
     if (root === null || receipt === undefined || receipt.mounted !== undefined || savedVisit === undefined
       || savedVisit !== shownSavedAlarm(receipt.alarm) || existingMeta?.remoteId !== receipt.remoteId) return;
@@ -163,7 +168,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     }, savedVisit);
   };
   const captureDiscard = (button: HTMLButtonElement) => {
-    const editor = editorRef.current;
+    const editor = mountedForm.current?.root;
     const tabs = returnTabs?.current;
     if (!offersDiscard || existing === undefined || existingMeta === undefined || !editor || !tabs) return undefined;
     const visit = layerVisit(editor);
@@ -173,11 +178,9 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     const saved = () => {
       const live = record();
       const meta = records.alarm(existing.id);
-      return live !== undefined && shownSavedAlarm(live) === savedEditor && live.phase === "Idle"
-        && meta.remoteId === existingMeta.remoteId && meta.updatedAtMs === existingMeta.updatedAtMs
-        && meta.label === existingMeta.label && meta.sound === existingMeta.sound;
+      return sameSavedAlarm(live, existing) && sameSavedAlarmMeta(meta, existingMeta);
     };
-    const current = (latest: ClockView) => editorRef.current === editor && layerVisit(editor) === visit && returnTabs?.current === tabs
+    const current = (latest: ClockView) => mountedForm.current?.root === editor && layerVisit(editor) === visit && returnTabs?.current === tabs
       && latest.tab === "Alarms" && latest.sheet.tag === "EditAlarm" && latest.sheet.alarmId === existing.id && saved()
       && editor.contains(button) && !button.disabled && screenFullyVisible(button) && screenControlVisit(button) === draft
       && seeScreen(editor.ownerDocument)?.root === editor;
@@ -201,6 +204,62 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
         perform: async (approved) => await approved() && await mounted.close() ? mounted.arrived : "refused" };
     });
     return () => { release(); cancelReview(); };
+  };
+  const captureSave = (button: HTMLButtonElement) => {
+    const editor = mountedForm.current?.root;
+    const tabs = returnTabs?.current;
+    if (!offersSave || existing === undefined || existingMeta === undefined || !editor || !tabs) return undefined;
+    const visit = layerVisit(editor);
+    if (visit === undefined) return undefined;
+    const sameEditor = (where: ClockView) => where.tab === "Alarms" && where.sheet.tag === "EditAlarm"
+      && where.sheet.alarmId === existing.id && returnTabs?.current === tabs;
+    const readClock = () => runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
+    const current = () => sameEditor(readClock()) && mountedForm.current?.root === editor
+      && layerVisit(editor) === visit && editor.contains(button) && !button.disabled && screenFullyVisible(button)
+      && screenControlVisit(button) === draft && seeScreen(button.ownerDocument)?.root === editor;
+    if (!current()) return undefined;
+    return async (approved: () => Promise<boolean>) => {
+      if (!await approved() || savingAlarm.current || !current()) return "refused" as const;
+      savingAlarm.current = true;
+      try {
+        const saved = await runtime.runPromise(updateAlarm(existing.id, draft, { original: existing, meta: existingMeta, current }));
+        if (typeof saved === "string") return saved;
+        const revision = shownSavedAlarm(saved.alarm);
+        const savedNow = () => {
+          const records = runtime.runSync(activeClockRecords());
+          const meta = records.alarm(existing.id);
+          const live = runtime.runSync(Effect.flatMap(AlarmsMachine, (machine) => machine.get())).items.find(({ id }) => id === existing.id);
+          return sameSavedAlarm(live, saved.alarm) && sameSavedAlarmMeta(meta, saved.meta);
+        };
+        const closeSaved = (where: ClockView) => {
+          const mounted = mountedForm.current;
+          return sameEditor(where) && mounted !== null && savedNow() && seeScreen(button.ownerDocument)?.root === mounted.root
+            && (mounted.root === editor && layerVisit(editor) === visit && mounted.draft === draft
+              || mounted.revision === revision && mounted.pristine);
+        };
+        if (!await onClose(closeSaved)) return "uncertain" as const;
+        return (anchor: Element) => {
+          const latest = readClock();
+          return anchor === tabs && returnTabs?.current === tabs && mountedForm.current === null
+            && latest.tab === "Alarms" && latest.sheet.tag === "NoSheet" && savedNow()
+            && Array.from(tabs.querySelectorAll("[data-alpha-alarm-revision]"))
+              .some((row) => row.getAttribute("data-alpha-alarm-revision") === revision);
+        };
+      } finally {
+        savingAlarm.current = false;
+      }
+    };
+  };
+  const bindSave = (button: HTMLButtonElement | null) => {
+    if (!button || !offersSave) return;
+    const release = bindScreenControlVisit(button, draft);
+    if (!standalone) return release;
+    const saveReview = thinScreenReview(button, draft, async () => {
+      const perform = captureSave(button);
+      return perform === undefined ? undefined
+        : { title: "Save alarm changes?", detail: "Save this alarm's edited time. It will stay off.", perform };
+    });
+    return () => { release(); saveReview(); };
   };
   const bindSavedVibrate = (element: HTMLButtonElement | null) => {
     if (!element || !offerSavedVibrate) return undefined;
@@ -244,13 +303,13 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   };
 
   const handleSave = () => {
-    if (!canSave || saving) return;
+    if (!canSave || saving || savingAlarm.current) return;
     setSaving(true);
     if (existing !== undefined) {
       void runtime.runPromise(updateAlarm(existing.id, draft)).then(
-        (ok) => {
+        (saved) => {
           setSaving(false);
-          if (ok) void onClose();
+          if (typeof saved !== "string") void onClose();
         },
         () => setSaving(false),
       );
@@ -312,7 +371,24 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
                 Delete
               </Button>
             )}
-            <Button data-consequence="outward" data-alpha-thin-control={thinDraft === undefined ? undefined : ""} disabled={!canSave || saving} onClick={handleSave}>Save</Button>
+            <Button ref={offersSave ? bindSave : undefined} data-consequence="outward"
+              data-alpha-alarm-save={offersSave ? "" : undefined} data-screen-press-receipt={offersSave ? "" : undefined}
+              data-screen-observe-only={existing !== undefined && !offersSave ? "" : undefined}
+              data-alpha-thin-control={thinDraft !== undefined || (offersSave && standalone) ? "" : undefined}
+              data-alpha-thin-row={offersSave && standalone ? "" : undefined} disabled={!canSave || saving} onClick={(event) => {
+                const button = event.currentTarget;
+                if (claimScreenPress(button, async () => {
+                  const perform = captureSave(button);
+                  const result = perform === undefined ? "refused" : await perform(async () => true);
+                  if (result === "refused") return false;
+                  return () => {
+                    const front = seeScreen(button.ownerDocument)?.root;
+                    const tabs = returnTabs?.current;
+                    return typeof result === "function" && tabs != null && front?.contains(tabs) === true && result(tabs);
+                  };
+                })) return;
+                handleSave();
+              }}>Save</Button>
           </>
         }
       >
@@ -422,6 +498,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
 export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs, opening }: AlarmEditorSheetProps) {
   const alarmsState = useAlarms(runtime).state;
   const meta = useClockMeta(runtime);
+  const mountedForm = useRef<MountedAlarmForm>(null);
+  const savingAlarm = useRef(false);
 
   if (alarmId !== undefined && alarmsState === undefined) {
     return (
@@ -461,6 +539,8 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs, openin
       onClose={onClose}
       returnTabs={returnTabs}
       opening={opening}
+      mountedForm={mountedForm}
+      savingAlarm={savingAlarm}
     />
   );
 }

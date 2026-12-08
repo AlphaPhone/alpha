@@ -47,6 +47,14 @@ retires the approval. Clock confirms the return to Alarms with the same
 saved alarm unchanged. The signed offer and the approval card keep the
 alarm's title and field values private.
 
+On an existing alarm that is off, idle, and has no missed ring, Ask Alpha
+can save a changed hour or minute after the owner approves. The approval
+is for one exact draft and saved revision. Editing again or opening another
+alarm retires it. Clock confirms after reading the changed revision back
+from its local storage and returning to Alarms. The saved alarm stays off
+and has no scheduled ring. The review shows what Save does and keeps the
+alarm's title and time private.
+
 ### Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases
 
 ```quint
