@@ -13,7 +13,9 @@ import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
+import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -359,6 +361,30 @@ public final class AlphaOverlayChatClientVoiceTest {
         turn.review("Fill Album name", "A synthetic title", null, approval::add);
         assertFalse(shown.get());
         assertEquals(List.of(false), approval);
+    }
+
+    // spec/app/clock/alarms.md, "Story: Manage my alarms"
+    @Test
+    public void preparedClockDiscardShowsOnlyTheFixedOwnerReview() {
+        var clock = new ComponentName("ai.alphacompute.clock", AlphaSuitePolicy.THIN_ACTIVITY);
+        String nonce = UUID.randomUUID().toString();
+        String title = "Discard alarm changes?";
+        String detail = "Close this editor and discard its unsaved changes. The saved alarm stays unchanged.";
+        Bundle reply = new Bundle();
+        reply.putString(ThinNotesObservation.STATUS, "prepared");
+        reply.putString(ThinNotesObservation.REVIEW_NONCE, nonce);
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, title);
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
+        String editor = "clock-alarm-edit";
+        assertEquals(new AlphaNativeScreen.ReviewPreview(nonce, title, detail), AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail + " Private alarm label");
+        assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, "A different alarm action");
+        assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, "Remove World Clock city");
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, "Remove Rome from World Clock.");
+        assertNotNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, "clock-city-options", "Remove"));
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

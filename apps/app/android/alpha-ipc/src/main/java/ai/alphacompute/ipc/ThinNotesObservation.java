@@ -1615,11 +1615,11 @@ public final class ThinNotesObservation {
                 || (textFormat && !"Turn note into checklist".equals(title))
                 || (generatedWorkflow && !"Use generated draft".equals(title))
                 || (removesClockCity ? !REMOVE_CLOCK_CITY_TITLE.equals(title) : REMOVE_CLOCK_CITY_TITLE.equalsIgnoreCase(title))
-                || (discardsAlarmDraft ? !DISCARD_ALARM_TITLE.equals(title) : DISCARD_ALARM_TITLE.equalsIgnoreCase(title))
+                || (!discardsAlarmDraft && DISCARD_ALARM_TITLE.equalsIgnoreCase(title))
                 || !(payload.opt(REVIEW_DETAIL) instanceof String detail)
                 || !plain(textFormat || generatedWorkflow ? detail.replace('\n', ' ') : detail, removesClockCity ? 100 : detailed ? 4_200 : 512)
                 || (removesClockCity && !clockCityRemovalDetail(detail))
-                || (discardsAlarmDraft && !DISCARD_ALARM_DETAIL.equals(detail))) return null;
+                || (discardsAlarmDraft && !clockAlarmDiscardCopy(title, detail))) return null;
             return new PreparedReview(nonce, title, detail);
         } catch (JSONException invalid) {
             return null;
@@ -1634,9 +1634,20 @@ public final class ThinNotesObservation {
     }
 
     private static boolean reviewsClockAlarmDiscard(Profile profile, Offer offer) {
-        return profile != null && "clock".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
-            && offer != null && CLOCK_ALARM_EDIT.equals(offer.layer()) && offer.controls().stream().anyMatch(target ->
+        return offer != null && clockAlarmEditor(profile, offer.layer()) && offer.controls().stream().anyMatch(target ->
                 discardsClockAlarm(target.role(), target.label(), target.id(), target.consequence(), target.disabled()));
+    }
+
+    public static boolean acceptsPreparedReviewCopy(Profile profile, String layer, String label, String title, String detail) {
+        return !clockAlarmEditor(profile, layer) || !"Cancel".equals(label) || clockAlarmDiscardCopy(title, detail);
+    }
+
+    private static boolean clockAlarmDiscardCopy(String title, String detail) {
+        return DISCARD_ALARM_TITLE.equals(title) && DISCARD_ALARM_DETAIL.equals(detail);
+    }
+
+    private static boolean clockAlarmEditor(Profile profile, String layer) {
+        return CLOCK_ALARM_EDIT.equals(layer) && profile != null && "clock".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
     }
 
     private static boolean discardsClockAlarm(String role, String label, String id, String consequence, boolean disabled) {

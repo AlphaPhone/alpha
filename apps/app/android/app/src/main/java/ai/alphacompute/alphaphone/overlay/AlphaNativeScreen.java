@@ -435,14 +435,15 @@ final class AlphaNativeScreen {
     }
 
     record ReviewPreview(String nonce, String title, String detail) {
-        static ReviewPreview parse(Bundle result) {
+        static ReviewPreview parse(Bundle result, ComponentName activity, String layer, String label) {
             if (result == null || !"prepared".equals(result.getString(ThinNotesObservation.STATUS))) return null;
             String nonce = result.getString(ThinNotesObservation.REVIEW_NONCE);
             String title = result.getString(ThinNotesObservation.REVIEW_TITLE);
             String detail = result.getString(ThinNotesObservation.REVIEW_DETAIL);
             if (nonce == null || nonce.length() != 36 || !UUID.fromString(nonce).toString().equals(nonce)
                 || title == null || title.isBlank() || title.length() > 160
-                || detail == null || detail.isBlank() || detail.length() > 4_200) return null;
+                || detail == null || detail.isBlank() || detail.length() > 4_200
+                || !ThinNotesObservation.acceptsPreparedReviewCopy(ThinNotesObservation.profileFor(activity), layer, label, title, detail)) return null;
             return new ReviewPreview(nonce, title, detail);
         }
 
@@ -833,7 +834,8 @@ final class AlphaNativeScreen {
         dispatch(action.action(), arguments, CALL_TIMEOUT_MS, result -> {
             restoreFocus.run();
             try {
-                ReviewPreview preview = hasLease(leaseId) && lease == offered ? ReviewPreview.parse(result) : null;
+                ReviewPreview preview = hasLease(leaseId) && lease == offered
+                    ? ReviewPreview.parse(result, offered.target().app().activity(), offered.offer().layer(), label) : null;
                 if (preview != null) prepared = new Prepared(offered, action.action(), preview.nonce());
                 reply.accept(preview);
             } catch (RuntimeException malformed) {
