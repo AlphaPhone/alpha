@@ -161,8 +161,9 @@ The resident integration walks Home and all 18 initial launcher views. It
 checks the actual context sent for 17 surfaces, including the two public
 Wallet tabs, and the two blocked sign-in surfaces. It uses a scripted
 inference response. The Wallet projection shows the two tab labels and
-their selection. The mounted journey switches tabs and confirms the live
-selection. Opening a transfer sheet withdraws the offer. With signed
+their selection, plus **Receive** when available. The mounted journey
+switches tabs and confirms the live selection. A pristine transfer sheet
+offers **Close transfer draft**. Typing into it withdraws the offer. With signed
 Wallet and Core from `f199482033`, Ask Alpha read both tabs and their
 selection on Android 35. In the same conversation, **Press Passes &
 Cards** returned **Done.** Android showed that tab selected and opened
@@ -188,6 +189,12 @@ description, or route a named press or fill back to the activity. Controls
 that require review present the exact proposed action before it can run.
 The activity returns the outcome after checking its own visible result.
 [Android Direct Actions](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#requestDirectActions(android.service.voice.VoiceInteractionSession.ActivityId,android.os.CancellationSignal,java.util.concurrent.Executor,java.util.function.Consumer))
+
+This path reads the mounted view's own controls, so a new nested view must
+publish its labels and wire each action to its ordinary handler. A custom
+canvas, system permission dialog or app without an adapter does not become
+controllable just because it is visible. Signed APK installation confirms
+package and activity identity. It does not confirm every view in that APK.
 
 With signed Core from `c8b321bf0f`, **Press Hide Ask Alpha** submitted in
 the floating sheet used its visible Hide control and returned to native
