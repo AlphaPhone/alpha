@@ -963,6 +963,12 @@ display setting. The dedicated Photos viewer decoded the new Camera
 capture, and its stream matched the original file's SHA-256. The lab
 restored its original 420 dpi display and Camera permission, then removed
 the synthetic capture; Photos library access stayed denied.
+At 420 dpi with signed Core, Camera and Photos from `49a294fb8f`, Ask Alpha
+pressed **Open last photo** and **Back to Camera** in the same open sheet.
+The separate Photos viewer decoded the exact file from Camera and returned
+to the original Camera activity. Ordinary Photos kept its original task
+and lost access to the retired capture stream. The lab removed the photo
+and restored the Camera grant. Photos library access stayed denied.
 A signed Notes options request reached the resident's
 `reply_ready` frame about 4.5 seconds after the stream opened. Its `done`
 frame arrived 42 seconds later, then the mounted Notes screen rejected the
