@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings
 
 import ai.alphacompute.nativeipc.LocalAiJsonParser
+import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.LocalAiModelItem
 import ai.alphacompute.nativeipc.LocalAiState
@@ -198,9 +199,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onSaveVoiceKey = viewModel::saveByokVoiceKey,
                     onRemoveVoiceKey = viewModel::removeByokVoiceKey,
                     onDownloadLocalModel = viewModel::downloadLocalAiModel,
-                    onDismissMeteredPrompt = {
-                        osState.localAi.meteredPrompt?.let(viewModel::dismissMeteredDownloadPrompt)
-                    },
+                    onDismissMeteredPrompt = viewModel::dismissMeteredDownloadPrompt,
                     onCancelLocalDownload = viewModel::cancelLocalAiDownload,
                     onActivateLocalModel = { modelId ->
                         viewModel.setLocalAiMode(LocalAiMode.LOCAL, modelId)
@@ -276,7 +275,7 @@ private fun AlphaWelcomeWizardScreen(
     onSaveVoiceKey: () -> Unit,
     onRemoveVoiceKey: () -> Unit,
     onDownloadLocalModel: (String, Boolean) -> Unit,
-    onDismissMeteredPrompt: () -> Unit,
+    onDismissMeteredPrompt: (LocalAiMeteredPrompt) -> Unit,
     onCancelLocalDownload: (String) -> Unit,
     onActivateLocalModel: (String) -> Unit,
     onRefreshLocalAi: () -> Unit,
@@ -734,7 +733,7 @@ private fun PowerYourAiStepContent(
     onSaveVoiceKey: () -> Unit,
     onRemoveVoiceKey: () -> Unit,
     onDownloadLocalModel: (String, Boolean) -> Unit,
-    onDismissMeteredPrompt: () -> Unit,
+    onDismissMeteredPrompt: (LocalAiMeteredPrompt) -> Unit,
     onCancelLocalDownload: (String) -> Unit,
     onActivateLocalModel: (String) -> Unit,
     onRefreshLocalAi: () -> Unit,
@@ -1043,7 +1042,7 @@ private fun LocalAiOobeSetupBody(
     localAiState: LocalAiState,
     model: LocalAiModelItem?,
     onDownload: (String, Boolean) -> Unit,
-    onDismissMeteredPrompt: () -> Unit,
+    onDismissMeteredPrompt: (LocalAiMeteredPrompt) -> Unit,
     onCancelDownload: (String) -> Unit,
     onActivate: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -1062,7 +1061,7 @@ private fun LocalAiOobeSetupBody(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedButton(
-                    onClick = onDismissMeteredPrompt,
+                    onClick = { onDismissMeteredPrompt(meteredPrompt) },
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("Cancel")
