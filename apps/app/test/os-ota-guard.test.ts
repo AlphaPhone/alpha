@@ -55,11 +55,7 @@ function makeFakeOsChannel(tag: string, seed: Record<string, Uint8Array> = {}, p
   const base = "https://github.com/AlphaPhone/alpha/releases/download/";
   const prefix = osManifestUrl(tag).slice(0, osManifestUrl(tag).lastIndexOf("/") + 1);
   const port: ChannelPort = {
-    listed: Effect.sync(() => [...files.keys()]),
-    assetDigest: (name) => Effect.sync(() => {
-      const content = files.get(name);
-      return content === undefined ? undefined : sha256Hex(content);
-    }),
+    assets: Effect.sync(() => new Map([...files].map(([name, bytes]) => [name, sha256Hex(bytes)]))),
     upload: (sourcePath, name, clobber) => Effect.suspend(() => {
       if (!clobber && files.has(name)) {
         return Effect.fail(new ReleaseRefused({ message: `asset ${name} already exists` }));
