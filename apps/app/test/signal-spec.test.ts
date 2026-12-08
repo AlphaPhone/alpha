@@ -13,7 +13,7 @@ import {
 } from "../gen/app__signal.ts";
 import { fromAreas, others } from "../src/home/cards.vibe";
 import { MessagingBridge, boundedMessagingContext, createMessagingBridge } from "../src/messaging/bridge.vibe";
-import { Agent } from "../src/platform/index.vibe";
+import { Agent, type Reached } from "../src/platform/agent.vibe";
 import { choicesDocument, fresh } from "../src/platform/preferenceDocuments.vibe";
 import { Refused } from "../src/platform/remote.vibe";
 import { viewOrder } from "../src/shell/order.ts";
@@ -86,7 +86,7 @@ describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal accou
     const bridge = createMessagingBridge();
     const fakeAgent = {
       call: () => Effect.fail(new Refused({ status: 404, reason: "NOT_FOUND" })),
-    } as unknown as Parameters<typeof Layer.succeed<typeof Agent>>[1];
+    } as unknown as Reached;
     const scope = await Effect.runPromise(Scope.make());
     try {
       const env = await Effect.runPromise(
