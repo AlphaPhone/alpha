@@ -901,6 +901,10 @@ offered **Move up** without the city name. **Move up** and **Move down**
 each returned **Done.** The same World Clock activity showed both new
 orders. The lab removed only its two fixture pins and restored the original
 list.
+With signed Core and Clock from `046f2707d3`, **Remove** opened a local
+review that named Osaka. Declining kept every pin. Approving a fresh
+review returned **Done.** after the same World Clock showed that only its
+Osaka fixture was removed. The original pin order was restored.
 With signed Core from `d3fadf1b8a` and Photos from `a697832d0b`, Ask Alpha
 pressed **Play video** on a five-minute synthetic clip. The same video
 advanced and displayed **Pause video**. Core confirmed the action after
@@ -911,6 +915,15 @@ and Photos from `7f49a77f98` confirmed **Play video** and **Pause video**
 on the same five-minute synthetic clip. The mounted player advanced, then
 kept the same playback position after pausing. The lab restored media
 permissions and removed the fixture.
+With signed Core and Photos from `c578a40663`, **Mute video** and **Unmute
+video** each returned **Done.** The same decoded player reported its
+sound state changing to muted and back while paused at the same position.
+The fixture's bytes stayed unchanged. The lab restored media permission
+grants and removed the fixture.
+In launcher Chromium at `65e9b1306e`, Ask Alpha pressed **Open last photo**
+and **Open last video** after a Camera capture. Each confirmation waited
+for Photos to decode the exact fixture. **Back to Camera** returned to
+the capture tile, and Photos never asked for library permission.
 A signed Notes options request reached the resident's
 `reply_ready` frame about 4.5 seconds after the stream opened. Its `done`
 frame arrived 42 seconds later, then the mounted Notes screen rejected the
@@ -1087,6 +1100,14 @@ and fills.
 [MediaProjection consent](https://developer.android.com/media/grow/media-projection#user-consent) ·
 [Secure windows](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE) ·
 [Custom view accessibility](https://developer.android.com/guide/topics/ui/accessibility/views/custom-views)
+
+Camera and Photos share the last capture in the launcher. Their standalone
+APKs run under separate Android identities. An exact last-capture handoff
+there needs a temporary read grant for the captured item, a signed request
+bound to the Camera visit, and a receipt from the Photos viewer after the
+item decodes. General Photos library permission is unnecessary for a
+single-item URI grant.
+[Android secure file sharing](https://developer.android.com/training/secure-file-sharing)
 
 On the optional AOSP Launcher3 Home, the foreground-action prototype uses
 Android's Assistant gesture. Open the workspace menu, ask Ask Alpha to press
