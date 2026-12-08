@@ -1,3 +1,4 @@
+import { Effect, Exit, Layer, Scope } from "effect";
 import { describe, expect, it } from "vitest";
 import * as Cards from "../gen/app__home__cards.ts";
 import {
@@ -11,10 +12,13 @@ import {
   signalShowsChats,
 } from "../gen/app__signal.ts";
 import { fromAreas, others } from "../src/home/cards.vibe";
-import { boundedMessagingContext, createMessagingBridge } from "../src/messaging/bridge.vibe";
+import { MessagingBridge, boundedMessagingContext, createMessagingBridge } from "../src/messaging/bridge.vibe";
+import { Agent } from "../src/platform/index.vibe";
 import { choicesDocument, fresh } from "../src/platform/preferenceDocuments.vibe";
+import { Refused } from "../src/platform/remote.vibe";
 import { viewOrder } from "../src/shell/order.ts";
 import { viewHasHeader, views } from "../src/shell/views.tsx";
+import { SignalProbe, signalProbeLayer } from "../src/signal/desk.vibe";
 
 describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"; spec/app/signal/index.md, "Story: Protect the local Signal bridge and agent send proposals"; spec/app/signal/index.md, "Story: Open Signal from its notice")', () => {
   it('enforces Signal shell registration, bridge context privacy, Home card ordering, loopback auth, approval gating, and notice rules (spec/app/signal/index.md, "The chats show only while the agent says the account is linked, and linking shows otherwise"; spec/app/signal/index.md, "Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link"; spec/app/signal/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"; spec/app/signal/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"; spec/app/signal/index.md, "The Android Signal bridge admits a request only from loopback with the matching per-launch bearer token"; spec/app/signal/index.md, "An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal"; spec/app/signal/index.md, "A Signal notice opens its chat while the account is linked and the list holds the chat; any other opens the chats, above which the agent\'s proposal waits")', () => {
@@ -76,5 +80,41 @@ describe('Signal (spec/app/signal/index.md, "Story: Link and use my Signal accou
     expect(signalNoticeOpens(true, true, true)).toBe("SignalOpensChat");
     expect(signalNoticeOpens(true, true, false)).toBe("SignalOpensChats");
     expect(signalNoticeOpens(false, true, true)).toBe("SignalOpensChats");
+  });
+
+  it("publishes sensitive auth context to MessagingBridge while Signal is loading or absent", async () => {
+    const bridge = createMessagingBridge();
+    const fakeAgent = {
+      call: () => Effect.fail(new Refused({ status: 404, reason: "NOT_FOUND" })),
+    } as unknown as Parameters<typeof Layer.succeed<typeof Agent>>[1];
+    const scope = await Effect.runPromise(Scope.make());
+    try {
+      const env = await Effect.runPromise(
+        Layer.buildWithScope(
+          signalProbeLayer.pipe(
+            Layer.provide(Layer.succeed(MessagingBridge, bridge)),
+            Layer.provide(Layer.succeed(Agent, fakeAgent)),
+          ),
+          scope,
+        ),
+      );
+      expect(bridge.contextOf("Signal")).toMatchObject({
+        platform: "signal",
+        authenticated: false,
+        sensitive: true,
+        pane: "auth",
+      });
+      await Effect.runPromise(Effect.sleep("10 millis"));
+      const probe = await Effect.runPromise(Effect.provide(SignalProbe, env));
+      expect(probe.shown.get()).toEqual({ kind: "absent" });
+      expect(bridge.contextOf("Signal")).toMatchObject({
+        platform: "signal",
+        authenticated: false,
+        sensitive: true,
+        pane: "auth",
+      });
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
   });
 });
