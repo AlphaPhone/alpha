@@ -1760,7 +1760,6 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     probeStatus,
     invalidateCache: () => sync(() => {
       invalidateStatus()
-      cloudKey = undefined
     }),
     forgetAccount: () => sync(() => {
       clearCloudPreview(activeSession)
