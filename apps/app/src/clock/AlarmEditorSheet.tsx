@@ -10,12 +10,13 @@ import { type Alarm, Machine as AlarmsMachine } from "../../gen/app__clock__alar
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import { defaultSnooze } from "../../gen/app__clock__alarms.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
+import { layerVisit } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { StandaloneView } from "../surface.ts";
-import { type AlarmDraft, createAlarm, deleteAlarmWithUndo, updateAlarm } from "./alarms.vibe";
+import { type AlarmDraft, createAlarm, deleteAlarmWithUndo, shownSavedAlarm, updateAlarm } from "./alarms.vibe";
 import { playChimePulse } from "./chime.ts";
 import { ALARM_SOUNDS, type AlarmMeta, SNOOZE_OPTIONS, alarmMetaOf, isAlarmSound } from "./records.ts";
 import type { ClockResident } from "./sync.vibe";
@@ -36,6 +37,13 @@ import { useClockMeta, useClockReading } from "./useClockStore.ts";
 const soundChoices = ALARM_SOUNDS.map(({ id, label }) => ({ value: id, label }));
 const snoozeChoices = SNOOZE_OPTIONS.map((minutes) => ({ value: String(minutes), label: `${minutes}m` }));
 
+export interface AlarmEditorOpening {
+  readonly alarm: Pick<Alarm, "id" | "revision">;
+  readonly remoteId: string;
+  accepted?: true;
+  mounted?: { readonly root: HTMLElement; readonly visit: number };
+}
+
 export interface AlarmEditorSheetProps {
   /** Resident Clock runtime plus Toasts for undoable delete. */
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine | ToastsMachine | Said, unknown>;
@@ -45,6 +53,8 @@ export interface AlarmEditorSheetProps {
   onClose: () => void;
   /** The retained Clock tabs beneath an existing alarm editor. */
   returnTabs?: RefObject<HTMLDivElement | null>;
+  /** The current Ask Alpha opening, if the owner named a saved alarm row. */
+  opening?: RefObject<AlarmEditorOpening | undefined>;
 }
 
 interface AlarmEditorFormProps {
@@ -54,6 +64,7 @@ interface AlarmEditorFormProps {
   readonly hour24: boolean;
   readonly onClose: () => void;
   readonly returnTabs?: AlarmEditorSheetProps["returnTabs"];
+  readonly opening?: AlarmEditorSheetProps["opening"];
 }
 
 const repeatPresets = [
@@ -73,7 +84,7 @@ function steppedTime(time: DraftTime, { part, offset }: TimeStep): DraftTime {
     : { ...time, minute: (time.minute + offset + 60) % 60 };
 }
 
-function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, returnTabs }: AlarmEditorFormProps) {
+function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, returnTabs, opening }: AlarmEditorFormProps) {
   const alarms = useTimed(runtime, useAlarms);
   const view = useClockView(runtime);
   const standalone = use(StandaloneView) === "Clock";
@@ -106,7 +117,14 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     && snoozeMinutes === existing.snoozeMinutes;
   const savedVisit = standalone && restingDraft && !saving && canClose && view.state?.tab === "Alarms"
     && view.state.sheet.tag === "EditAlarm" && view.state.sheet.alarmId === existing.id
-    ? JSON.stringify([existing.id, existing.revision]) : undefined;
+    ? shownSavedAlarm(existing) : undefined;
+  const bindOpening = (root: HTMLElement | null) => {
+    const receipt = opening?.current;
+    if (root === null || receipt === undefined || receipt.mounted !== undefined || savedVisit === undefined
+      || savedVisit !== shownSavedAlarm(receipt.alarm) || existingMeta?.remoteId !== receipt.remoteId) return;
+    const visit = layerVisit(root);
+    if (visit !== undefined) receipt.mounted = { root, visit };
+  };
   const offerSavedCancel = savedVisit !== undefined && vibrate === existing?.vibrate;
   const liveSavedSheet = (element: HTMLButtonElement) => {
     if (existing === undefined || savedVisit === undefined) return undefined;
@@ -207,6 +225,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : handleClose())}>
       <SheetContent
+        ref={bindOpening}
         data-alpha-clock-sheet=""
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
         description={countdownText}
@@ -330,7 +349,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
 }
 
 /** Bottom sheet for creating or editing an alarm. */
-export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs }: AlarmEditorSheetProps) {
+export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs, opening }: AlarmEditorSheetProps) {
   const alarmsState = useAlarms(runtime).state;
   const meta = useClockMeta(runtime);
 
@@ -371,6 +390,7 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose, returnTabs }: Alar
       hour24={meta.hour24}
       onClose={onClose}
       returnTabs={returnTabs}
+      opening={opening}
     />
   );
 }

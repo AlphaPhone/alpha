@@ -1,16 +1,23 @@
 // spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
 import { Banner, Button, Card, EmptyState, Menu, MenuContent, MenuItem, MenuTrigger, StatusDot, Switch, cn, focusRing } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { Effect, Exit, type ManagedRuntime } from "effect";
 import { AlarmClock, Ellipsis, Pencil, Plus, Trash2 } from "lucide-react";
-import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
+import { type RefObject, use } from "react";
+import { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
+import { Machine as AlarmsMachine, type Alarm } from "../../gen/app__clock__alarms.effect.vibe";
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
+import { layerVisit } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
-import { ackMissedAlarm, deleteAlarmWithUndo, dismissAlarm, nextUpcomingAlarm, snoozeAlarm, toggleAlarm } from "./alarms.vibe";
+import { StandaloneView } from "../surface.ts";
+import type { AlarmEditorOpening } from "./AlarmEditorSheet.tsx";
+import { ackMissedAlarm, deleteAlarmWithUndo, dismissAlarm, nextUpcomingAlarm, shownSavedAlarm, snoozeAlarm, soleIdleAlarm, toggleAlarm } from "./alarms.vibe";
 import { alarmMetaOf, soundLabel } from "./records.ts";
+import { activeClockRecords } from "./shelf.vibe";
 import type { ClockResident } from "./sync.vibe";
 import { describeDaysMask, formatAlarmCountdown, formatAlarmTime } from "./time.ts";
 import { useClockMeta, useClockMinute, useClockReading } from "./useClockStore.ts";
@@ -18,6 +25,48 @@ import { useClockMeta, useClockMinute, useClockReading } from "./useClockStore.t
 export interface AlarmsTabProps {
   /** Clock resident machines and toast service. */
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine | ToastsMachine | Said, unknown>;
+  /** The specific editor opening waiting to be drawn. */
+  opening?: RefObject<AlarmEditorOpening | undefined>;
+}
+
+type AlarmEditClaim = { readonly receipt: AlarmEditorOpening; readonly readSource: () => boolean };
+type OpenAlarmEditor = (alarmId: number, claim?: AlarmEditClaim) => void;
+
+function savedAlarmEdit(
+  { runtime, opening }: AlarmsTabProps, alarm: Alarm, remoteId: string, offered: boolean, openEdit: OpenAlarmEditor,
+) {
+  const witness = shownSavedAlarm(alarm);
+  const holdsAlarm = () => {
+    const [state, records] = runtime.runSync(Effect.all([Effect.flatMap(AlarmsMachine, (machine) => machine.get()), activeClockRecords()]));
+    const current = soleIdleAlarm(state.items);
+    return current?.id === alarm.id && shownSavedAlarm(current) === witness &&
+      records.snapshot().alarms.get(alarm.id)?.remoteId === remoteId;
+  };
+  let claim: AlarmEditClaim | undefined;
+  return {
+    "data-alpha-thin-control": offered ? "clock-alarm-edit" : undefined,
+    "data-screen-label": offered ? "Edit alarm" : undefined,
+    ref: (element: HTMLButtonElement | null) => {
+      if (element === null || opening === undefined || !offered) return undefined;
+      return thinScreenDestination(element, () => {
+        const tabs = element.closest("[data-alpha-thin-layer='clock-alarms']");
+        const readSource = () => tabs?.isConnected === true && tabs.contains(element) && !element.disabled && holdsAlarm();
+        if (!readSource()) return undefined;
+        const receipt: AlarmEditorOpening = { alarm, remoteId };
+        claim = { receipt, readSource };
+        return (destination) => {
+          const mounted = receipt.mounted;
+          return receipt.accepted === true && opening.current === receipt && mounted !== undefined && mounted.root === destination &&
+            layerVisit(destination) === mounted.visit && destination.getAttribute("data-alpha-thin-ready") === witness && holdsAlarm();
+        };
+      }, JSON.stringify([witness, remoteId]), "local-draft");
+    },
+    onClick: () => {
+      const held = claim;
+      claim = undefined;
+      openEdit(alarm.id, held);
+    },
+  };
 }
 
 /** How long until `at` after `prefix`, drawn again only when the minutes it says change; nothing until the clock has ticked. */
@@ -26,7 +75,8 @@ function Countdown({ runtime, at, prefix }: AlarmsTabProps & { at: number; prefi
 }
 
 /** Alarms tab with next-alarm summary, missed-alarm notices, instant toggles, and editor triggers. */
-export function AlarmsTab({ runtime }: AlarmsTabProps) {
+export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
+  const standalone = use(StandaloneView) === "Clock";
   const alarms = useTimed(runtime, useAlarms);
   const alarmsState = alarms.state;
   const view = useClockView(runtime);
@@ -34,6 +84,7 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
   const minuteNow = useClockMinute(runtime);
 
   const items = alarmsState?.items ?? [];
+  const soleIdle = standalone ? soleIdleAlarm(items) : undefined;
   const sorted = [...items].sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute) || a.id - b.id);
   const upcoming = nextUpcomingAlarm(sorted);
   const upcomingDisplay = upcoming !== undefined ? formatAlarmTime(upcoming.alarm.hour, upcoming.alarm.minute, meta.hour24) : undefined;
@@ -43,9 +94,23 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
   const openNew = () => {
     if (canOpenNew) void view.send({ type: "openSheet", sheet: { tag: "NewAlarm" } });
   };
-  const openEdit = (alarmId: number) => {
+  const openEdit: OpenAlarmEditor = (alarmId, claim) => {
     const event = { type: "openSheet", sheet: { tag: "EditAlarm", alarmId } } as const;
-    if (view.can(event)) void view.send(event);
+    if (!view.can(event)) return;
+    if (claim === undefined) {
+      if (opening !== undefined) opening.current = undefined;
+      void view.send(event);
+      return;
+    }
+    if (opening === undefined) return;
+    opening.current = claim.receipt;
+    void runtime.runPromiseExit(Effect.flatMap(ClockViewMachine, (machine) => machine.send(event, (clock) =>
+      opening.current === claim.receipt && clock.tab === "Alarms" && clock.sheet.tag === "NoSheet" && claim.readSource(),
+    ))).then((result) => {
+      if (opening.current !== claim.receipt) return;
+      if (Exit.isSuccess(result)) claim.receipt.accepted = true;
+      else opening.current = undefined;
+    });
   };
 
   return (
@@ -122,7 +187,8 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
                     type="button"
                     aria-label={`Edit alarm ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
                     disabled={!canEdit}
-                    onClick={() => openEdit(item.id)}
+                    {...savedAlarmEdit({ runtime, opening }, item, record.remoteId,
+                      canEdit && soleIdle === item && meta.alarms.has(item.id), openEdit)}
                     className={cn(
                       focusRing,
                       "flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded-md text-left focus-visible:-outline-offset-focus disabled:cursor-not-allowed disabled:opacity-50",

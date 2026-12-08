@@ -1072,7 +1072,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(clock, offered.replace("\"label\":\"Search cities\"", "\"label\":\"Search cities\",\"value\":\"private query\"")));
     }
 
-    @Test public void admitsOnlyTheFixedTimerActionAlongsideClockNavigation() {
+    @Test public void admitsOnlyTheFixedTimerActionsAlongsideClockNavigation() {
         var policy = AlphaSuitePolicy.defaults();
         var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
         var otherCarrier = new ThinNotesObservation.Profile(clock.app(), ThinNotesObservation.ACTION);
@@ -1112,6 +1112,46 @@ public final class AlphaSuitePolicyTest {
         }
         for (String extra : List.of("\"value\":\"Private title\"", "\"disabled\":true", "\"consequence\":\"outward\"")) {
             assertNull(ThinNotesObservation.offer(clock, template.formatted(pause.substring(0, pause.length() - 1) + "," + extra + "}")));
+        }
+    }
+
+    @Test public void admitsOnlyTheFixedEditActionAlongsideAlarmNavigation() {
+        var policy = AlphaSuitePolicy.defaults();
+        var clock = new ThinNotesObservation.Profile(policy.ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(clock.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String template = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-alarms","revision":3,"controls":[%s]}
+            """;
+        String navigation = """
+            {"role":"tab","label":"World","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+            {"role":"tab","label":"Alarms"},
+            {"role":"tab","label":"Timers","id":"21d7c33a-9d67-4247-9ec7-b3ec42cad453"},
+            {"role":"tab","label":"Stopwatch","id":"d1222868-ee84-4b79-8f3b-85504961a3b0"},
+            {"role":"button","label":"Add alarm","id":"d1222868-ee84-4b79-8f3b-85504961a3b1"}
+            """.strip();
+        String edit = """
+            {"role":"button","label":"Edit alarm","id":"d1222868-ee84-4b79-8f3b-85504961a3b2"}
+            """.strip();
+        String offered = template.formatted(navigation + "," + edit);
+        var observed = ThinNotesObservation.offer(clock, offered);
+        assertNotNull(observed);
+        assertEquals("Alarms", observed.publicTitle());
+        assertEquals(List.of("World", "Alarms", "Timers", "Stopwatch", "Add alarm", "Edit alarm"),
+            observed.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNotNull(ThinNotesObservation.offer(clock, template.formatted(navigation)));
+        assertNull(ThinNotesObservation.offer(otherCarrier, offered));
+        assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"clock\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(clock, offered.replace("clock-alarms", "clock-world")));
+        assertNull(ThinNotesObservation.offer(clock, offered.replace("clock-alarms", "clock-alarm-edit")));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(edit + "," + edit.replace("61a3b2", "61a3b3"))));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted(edit.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(clock, template.formatted("{\"role\":\"button\",\"label\":\"Edit alarm\"}")));
+        for (String label : List.of("Edit alarm at 09:15", "Delete alarm", "Enable alarm", "Dismiss alarm", "Save")) {
+            assertNull(ThinNotesObservation.offer(clock, template.formatted(edit.replace("Edit alarm", label))));
+        }
+        for (String extra : List.of("\"value\":\"09:15\"", "\"disabled\":true", "\"consequence\":\"outward\"")) {
+            assertNull(ThinNotesObservation.offer(clock, template.formatted(edit.substring(0, edit.length() - 1) + "," + extra + "}")));
         }
     }
 

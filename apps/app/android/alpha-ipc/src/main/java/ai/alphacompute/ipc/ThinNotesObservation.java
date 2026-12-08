@@ -478,6 +478,7 @@ public final class ThinNotesObservation {
             boolean alarmDraft = "clock-alarm-draft".equals(layer);
             boolean cityPicker = "clock-add-city".equals(layer);
             boolean clockTimers = "clock-timers".equals(layer);
+            boolean clockAlarms = "clock-alarms".equals(layer);
             boolean activity = "settings-activity".equals(layer);
             boolean appPermissions = "settings-app-permissions".equals(layer);
             boolean display = "settings-display".equals(layer);
@@ -549,11 +550,12 @@ public final class ThinNotesObservation {
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
             if (telegramList && (!telegram || controls.length() > 8)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
-            if ((alarmDraft || savedAlarm || cityPicker || clockTimers)
+            if ((alarmDraft || savedAlarm || cityPicker || clockTimers || clockAlarms)
                 && (!"clock".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (savedAlarm && controls.length() > 2) return null;
             if (cityPicker && controls.length() > 3) return null;
             if (clockTimers && controls.length() > 7) return null;
+            if (clockAlarms && controls.length() > 6) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                 || controls.length() > maxSettingsControls || (!appPermissions && controls.length() == 0))) return null;
             if (display && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
@@ -614,6 +616,7 @@ public final class ThinNotesObservation {
                 case "clock-alarm-edit" -> "Edit alarm";
                 case "clock-alarm-draft" -> "New alarm";
                 case "clock-add-city" -> "Add city";
+                case "clock-alarms" -> "Alarms";
                 case "clock-timers" -> "Timers";
                 case "phone-voicemail-playback" -> "Voicemail playback";
                 case "maps-search" -> "Map search";
@@ -700,7 +703,8 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
-                if (clockTimers && !validTimerTabControl(control, role, label, id)) return null;
+                if ((clockTimers || clockAlarms) && !validClockTabControl(control, role, label, id, clockTimers)) return null;
+                if ("Edit alarm".equals(label) && !clockAlarms) return null;
                 if ("clock".equals(profile.app().id()) && ("Pause".equals(label) || "Resume".equals(label)) && !clockTimers
                     && !"clock-stopwatch".equals(layer)) return null;
                 if (remindersSortFilter) {
@@ -1226,12 +1230,16 @@ public final class ThinNotesObservation {
             || ("photos-still-editor".equals(layer) && "toggle".equals(role) && label != null && ("Crop".equals(label) || STILL_FILTERS.contains(label)));
     }
 
-    private static boolean validTimerTabControl(JSONObject control, String role, String label, String id) {
+    private static boolean validClockTabControl(JSONObject control, String role, String label, String id, boolean timers) {
         if (control.has("consequence") || control.has("value")) return false;
+        boolean button = "button".equals(role);
+        boolean action = button && control.length() == 3 && id != null;
         return switch (label) {
             case "World", "Alarms", "Timers", "Stopwatch" -> "tab".equals(role);
-            case "New timer" -> "button".equals(role);
-            case "Pause", "Resume" -> "button".equals(role) && control.length() == 3 && id != null;
+            case "New timer" -> timers && button;
+            case "Add alarm" -> !timers && button;
+            case "Pause", "Resume" -> timers && action;
+            case "Edit alarm" -> !timers && action;
             default -> false;
         };
     }

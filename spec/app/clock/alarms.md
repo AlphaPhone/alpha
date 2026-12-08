@@ -24,6 +24,11 @@ toggle Vibrate and confirm the new setting in the same unsaved draft. This
 choice changes the draft without vibrating the phone. Ask Alpha can cancel
 the draft.
 The owner previews the sound, saves the alarm and grants permissions.
+When exactly one loaded, idle saved alarm has a visible Edit alarm control,
+Ask Alpha can open it through that row. The offer shares only the fixed
+Edit alarm label. Clock confirms the press when the editor from that
+opening shows the same saved revision. Opening the editor leaves the saved
+alarm unchanged.
 On a loaded saved alarm that is neither ringing nor snoozed, Ask Alpha can
 toggle Vibrate while the other draft fields match the saved alarm. It confirms
 the new setting in the same mounted editor for the same saved revision. The

@@ -9,7 +9,7 @@ import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import type { Machine as StopwatchMachine } from "../../gen/app__clock__stopwatch.effect.vibe";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
 import type { Said } from "../notices/index.vibe";
-import { AlarmEditorSheet } from "./AlarmEditorSheet.tsx";
+import { AlarmEditorSheet, type AlarmEditorOpening } from "./AlarmEditorSheet.tsx";
 import { AlarmsTab } from "./AlarmsTab.tsx";
 import { StopwatchTab } from "./StopwatchTab.tsx";
 import type { ClockResident } from "./sync.vibe";
@@ -43,10 +43,13 @@ export function Clock({ runtime }: ClockProps) {
   const state = view.state;
   const delivery = useClockDelivery(runtime);
   const tabsRef = useRef<HTMLDivElement>(null);
+  const alarmOpening = useRef<AlarmEditorOpening | undefined>(undefined);
   if (!state) return <div aria-busy className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 pt-2", dockClearance)}><Tabs value={initial.tab}><ClockTabs activeTab={initial.tab} /></Tabs></div>;
 
   const closeSheet = () => {
-    if (view.can({ type: "closeSheet" })) void view.send({ type: "closeSheet" });
+    if (!view.can({ type: "closeSheet" })) return;
+    alarmOpening.current = undefined;
+    void view.send({ type: "closeSheet" });
   };
 
   if (state.sheet.tag === "NewTimer") return <NewTimerPage runtime={runtime} />;
@@ -80,7 +83,7 @@ export function Clock({ runtime }: ClockProps) {
           <WorldClockTab runtime={runtime} />
         </TabsContent>
         <TabsContent value="Alarms">
-          <AlarmsTab runtime={runtime} />
+          <AlarmsTab runtime={runtime} opening={alarmOpening} />
         </TabsContent>
         <TabsContent value="Timers">
           <TimersTab runtime={runtime} />
@@ -94,7 +97,8 @@ export function Clock({ runtime }: ClockProps) {
         <AlarmEditorSheet key="new" runtime={runtime} onClose={closeSheet} />
       )}
       {state.sheet.tag === "EditAlarm" && (
-        <AlarmEditorSheet key={`edit-${state.sheet.alarmId}`} runtime={runtime} alarmId={state.sheet.alarmId} onClose={closeSheet} returnTabs={tabsRef} />
+        <AlarmEditorSheet key={`edit-${state.sheet.alarmId}`} runtime={runtime} alarmId={state.sheet.alarmId}
+          onClose={closeSheet} returnTabs={tabsRef} opening={alarmOpening} />
       )}
     </div>
   );
