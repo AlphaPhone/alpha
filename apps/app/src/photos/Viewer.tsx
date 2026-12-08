@@ -17,7 +17,7 @@ import { Device } from "../platform/index.vibe";
 import { fadeIn } from "../shell/ui.tsx";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
-import { claimScreenPress } from "../assistant/screen-dom.ts";
+import { claimScreenPress, type OwnedScreenFill } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
@@ -608,11 +608,15 @@ function useClipThinBindings({
   const ownerPress = (event: ClipPress) => canEditClip && allows(event) ? (button: HTMLButtonElement) => {
     if (!claimScreenPress(button, () => pressReceipt(button, event))) void runEdit(event);
   } : undefined;
-  const prepareTrim = (control: HTMLElement, trim: ClipTrimRequest) => {
+  const prepareTrim = (control: HTMLElement, trim: ClipTrimRequest): OwnedScreenFill | undefined => {
     const source = mountedClip(control);
     if (source === undefined || !canTrim(state, trim.start, trim.end, "Owner")) return undefined;
     const plan = prepareEdit(control, source, { type: "trim", start: trim.start, end: trim.end }, trim.drawn, trim.seek);
-    return plan === undefined ? undefined : { apply: () => { void plan.run().catch(() => undefined); }, confirmed: plan.confirmed };
+    return plan === undefined ? undefined : {
+      apply: () => { void plan.run().catch(() => undefined); },
+      confirmed: plan.confirmed,
+      waitForReadback: true,
+    };
   };
   const ownerTrim = canEditClip ? (start: number, end: number) => {
     const player = videoRef.current;

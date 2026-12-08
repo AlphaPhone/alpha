@@ -692,9 +692,10 @@ function sameWords(one: string, other: string): boolean {
   return plain(one).toLowerCase() === plain(other).toLowerCase();
 }
 
-interface OwnedScreenFill {
+export interface OwnedScreenFill {
   readonly apply: () => void;
   readonly confirmed: () => boolean;
+  readonly waitForReadback?: true;
   readonly retainedField?: true;
   readonly acceptsTab?: true;
 }

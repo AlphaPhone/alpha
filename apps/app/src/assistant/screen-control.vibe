@@ -348,22 +348,26 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       const noteRoute = noteVisit === undefined ? undefined : (try (try Shell).get()).route
       const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
       if (!dispatched) return undefined
-      try sleep(Duration.millis(settleMillis))
-      const after = try conversation.get()
-      const insideNoteEditor = Effect.try(() => noteEditor?.contains(target.element) === true) catch () => false
-      const sameNoteEditor = noteEditor !== null && noteRoute !== undefined && (try (try Shell).get()).route === noteRoute
-        && viewNamed(after.context.showing) === view && layerVisit(noteEditor) === noteVisit && insideNoteEditor
-      const sameVisit = noteRoute === undefined ? after.context.revision === visit.revision : sameNoteEditor
-      if (!sameVisit || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
       const place = visit.place
-      const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review'],[data-alpha-thin-layer='photos-scan-searchable-review']") === place.root) catch () => false
-      if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview || sameNoteEditor)) {
-        const latest = seeScreen(target.element.ownerDocument)
-        const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
-        if (!sameScreenPlace(latest, place) || !inside || isScreenTargetProtected(target.element)) return undefined
-      } else if (named(operation, visit)?.target.element !== target.element) return undefined
-      const confirmed = Effect.try(() => owned.confirmed()) catch () => false
-      return confirmed ? { kind: "applied" } as const : undefined
+      const checks = owned.waitForReadback ? 8 : 1
+      for (let check = 0; check < checks; check++) {
+        try sleep(Duration.millis(settleMillis))
+        const after = try conversation.get()
+        const insideNoteEditor = Effect.try(() => noteEditor?.contains(target.element) === true) catch () => false
+        const sameNoteEditor = noteEditor !== null && noteRoute !== undefined && (try (try Shell).get()).route === noteRoute
+          && viewNamed(after.context.showing) === view && layerVisit(noteEditor) === noteVisit && insideNoteEditor
+        const sameVisit = noteRoute === undefined ? after.context.revision === visit.revision : sameNoteEditor
+        if (!sameVisit || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
+        const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review'],[data-alpha-thin-layer='photos-scan-searchable-review']") === place.root) catch () => false
+        if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview || sameNoteEditor)) {
+          const latest = seeScreen(target.element.ownerDocument)
+          const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
+          if (!sameScreenPlace(latest, place) || !inside || isScreenTargetProtected(target.element)) return undefined
+        } else if (named(operation, visit)?.target.element !== target.element) return undefined
+        const confirmed = Effect.try(() => owned.confirmed()) catch () => false
+        if (confirmed) return { kind: "applied" } as const
+      }
+      return undefined
     }
     const choice = fillNamedChoice(target.element, operation.value)
     if (choice !== undefined) {

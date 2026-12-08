@@ -3,7 +3,7 @@ import { Crop, Pause, Play, RotateCw } from "lucide-react";
 import { useRef, type PointerEvent, type RefCallback } from "react";
 import { Button, cn, focusRing } from "@repo/ui";
 import type { Edit } from "../../gen/app__photos__viewer.ts";
-import { bindScreenFill } from "../assistant/screen-dom.ts";
+import { bindScreenFill, type OwnedScreenFill } from "../assistant/screen-dom.ts";
 
 const handles = ["start", "end"] as const;
 type Handle = typeof handles[number];
@@ -24,7 +24,7 @@ interface Props {
   readonly onPreview?: () => void;
   readonly previewControl?: RefCallback<HTMLButtonElement>;
   readonly onTrim?: (start: number, end: number) => void;
-  readonly prepareTrim?: (node: HTMLElement, request: ClipTrimRequest) => { apply: () => void; confirmed: () => boolean } | undefined;
+  readonly prepareTrim?: (node: HTMLElement, request: ClipTrimRequest) => OwnedScreenFill | undefined;
   readonly onRotate?: (node: HTMLButtonElement) => void;
   readonly rotateControl?: RefCallback<HTMLButtonElement>;
   readonly onCrop?: (node: HTMLButtonElement) => void;

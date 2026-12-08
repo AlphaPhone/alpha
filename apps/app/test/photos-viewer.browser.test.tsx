@@ -12,7 +12,7 @@ import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { Catalog } from "../src/photos/catalog.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { renderBrowserPhoto } from "../src/platform/index.vibe";
-import { button, closeAll, coverLifted, only, open, openOver, press, seen, until } from "./alpha.tsx";
+import { button, closeAll, coverLifted, later, only, open, openOver, press, seen, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -1057,16 +1057,17 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
 
   const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
   await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
-  const send = async (prompt: string, action: () => readonly unknown[]) => {
+  const send = async (prompt: string, action: () => readonly unknown[], afterSend?: () => Promise<void>) => {
     world.ask.nextReplyChunks = ["I can work on the open clip."];
     world.ask.nextActions = action;
     await dock.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
     await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await afterSend?.();
     await until(alpha, asking, Conversation, (state) => state.turn.reply === "Complete");
   };
   const propose = (id: string, operation: Parameters<typeof proposeDirect>[3]) => proposeDirect(world, review, id, operation);
-  const fills = async (label: string, value: string, id: string, applied: boolean) => {
-    await send(`Fill ${label} with ${value}`, propose(id, { type: "screen_fill", label, value }));
+  const fills = async (label: string, value: string, id: string, applied: boolean, afterSend?: () => Promise<void>) => {
+    await send(`Fill ${label} with ${value}`, propose(id, { type: "screen_fill", label, value }), afterSend);
     await deviceReceipts(alpha, review).toEqual(expect.arrayContaining([expect.objectContaining({
       operationId: id, ...(applied ? { outcome: "applied" } : { outcome: "failed", code: NOT_DISPATCHED }),
     }) as unknown]) as unknown);
@@ -1082,8 +1083,32 @@ it('Ask Alpha to trim the open video (spec/app/photos/viewer.md, "Story: Edit a 
   ]) as unknown } });
   expect(world.ask.metadata?.at(-1)).not.toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Photo actions" }) as unknown]) as unknown);
 
-  await fills("Start seconds", "1.2", "trim-clip-start", true);
+  const player = document.querySelector("video");
+  if (!player) throw new Error("The launcher trim needs its mounted player");
+  await expect.poll(() => player.seeking).toBe(false);
+  const heldSeeks: number[] = [];
+  const writeTime = vi.spyOn(player, "currentTime", "set").mockImplementation((seconds) => { heldSeeks.push(seconds); });
+  const seeking = vi.spyOn(player, "seeking", "get").mockImplementation(() => heldSeeks.length > 0);
+  try {
+    await fills("Start seconds", "1.2", "trim-clip-start", true, async () => {
+      await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
+      await expect.poll(() => heldSeeks).toEqual([1.2]);
+      await later(alpha, 300);
+      expect(review.receipts).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ operationId: "trim-clip-start" }) as unknown,
+      ]));
+      seeking.mockRestore();
+      writeTime.mockRestore();
+      player.currentTime = 1.2;
+      await expect.poll(() => player.seeking).toBe(false);
+    });
+  } finally {
+    seeking.mockRestore();
+    writeTime.mockRestore();
+  }
   await expect.element(start).toHaveAttribute("aria-valuenow", "1.2");
+  expect([document.querySelector("video"), player.paused]).toEqual([player, true]);
+  expect(player.currentTime).toBeCloseTo(1.2, 2);
   await fills("End seconds", "0.5", "refuse-crossed-trim", false);
   await expect.element(end).toHaveAttribute("aria-valuenow", "5");
   await fills("End seconds", "3.7", "trim-clip-end", true);
@@ -1248,7 +1273,7 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   const originalStyle = original.style;
   let heldTransform: string | undefined;
   const delayedStyle = vi.spyOn(original, "style", "get").mockReturnValue(new Proxy(originalStyle, {
-    get(style, name) {
+    get(style, name): unknown {
       const property: unknown = Reflect.get(style, name);
       return typeof property === "function" ? property.bind(style) : property;
     },
