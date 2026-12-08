@@ -20,6 +20,7 @@ import ai.alphacompute.os.overlay.model.HudLifecycleState
 import ai.alphacompute.os.overlay.model.HudSheetTab
 import ai.alphacompute.os.overlay.model.NotificationDigestEntry
 import ai.alphacompute.os.overlay.model.NotificationPrivacyState
+import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.PhoneUseHudReducer
 import ai.alphacompute.os.overlay.model.PhoneUseHudState
 import ai.alphacompute.os.overlay.model.StepReadbackStatus
@@ -513,6 +514,34 @@ class OverlayStateTest {
         assertTrue(failedTurn.isError)
         assertTrue(failedTurn.receipts.isEmpty())
         assertEquals("Alpha Core returned HTTP 503.", failedTurn.answer)
+    }
+
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+    @Test
+    fun assistSheet_ownsLocalDraftFillForOneForegroundEdit() {
+        val base = AssistSheetState.defaultState().copy(sharedAttachments = listOf("content://fixture/owner-share"))
+        val visit = OwnerComposerVisit()
+        val literal = "  The \"exact\" draft.  "
+        val command = "Fill Message Alpha with $literal"
+        val imported = AssistSheetReducer.updateComposer(base, command)
+        val retained = OwnerComposerVisit.Submission.KeepDraft(imported)
+        assertEquals(retained, visit.submit(imported) { true })
+        assertEquals(retained, visit.submit(visit.edit(base, command)) { false })
+        assertEquals(retained, visit.submit(imported) { true })
+
+        val edited = visit.edit(base, command)
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(edited) { true })
+        assertEquals(retained, visit.submit(edited) { true })
+
+        for (invalid in listOf("Fill Message Alpha with", "Fill Message Alpha with missing\nline", "Fill Message Alpha with\twrong separator")) {
+            val invalidEdit = visit.edit(base, invalid)
+            assertEquals(OwnerComposerVisit.Submission.KeepDraft(invalidEdit), visit.submit(invalidEdit) { true })
+        }
+        val retired = visit.edit(base, command)
+        visit.retire()
+        assertEquals(retained, visit.submit(retired) { true })
+        val ordinary = visit.edit(base, "Summarize this attachment")
+        assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(ordinary) { error("Ordinary sends use the existing path") })
     }
 
     @Test

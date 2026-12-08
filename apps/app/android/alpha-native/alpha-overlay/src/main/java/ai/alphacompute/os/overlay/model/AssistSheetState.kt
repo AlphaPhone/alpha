@@ -58,6 +58,47 @@ data class AssistSheetState(
     }
 }
 
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+internal class OwnerComposerVisit {
+    sealed interface Submission {
+        data object Send : Submission
+        data class KeepDraft(val state: AssistSheetState) : Submission
+    }
+
+    private var editedText: String? = null
+
+    fun edit(state: AssistSheetState, text: String): AssistSheetState {
+        if (text != state.composerText) editedText = text
+        return AssistSheetReducer.updateComposer(state, text)
+    }
+
+    fun retire() {
+        editedText = null
+    }
+
+    fun submit(state: AssistSheetState, foreground: () -> Boolean): Submission {
+        val request = state.composerText
+        val editedHere = editedText == request
+        retire()
+        if (!request.startsWith(FILL_PREFIX, ignoreCase = true)) return Submission.Send
+
+        val suffix = request.substring(FILL_PREFIX.length)
+        if (suffix.isNotEmpty() && !suffix.first().isWhitespace()) return Submission.Send
+        val literal = suffix.drop(1)
+        if (!editedHere || !suffix.startsWith(' ') || literal.isBlank() || literal.length > MAX_DRAFT_LENGTH ||
+            literal.any { it.isISOControl() || it == '\u2028' || it == '\u2029' } ||
+            state.isSending || state.isVoiceListening || !foreground()
+        ) return Submission.KeepDraft(state)
+
+        return Submission.KeepDraft(AssistSheetReducer.updateComposer(state, literal))
+    }
+
+    private companion object {
+        const val FILL_PREFIX = "Fill Message Alpha with"
+        const val MAX_DRAFT_LENGTH = 4_000
+    }
+}
+
 /**
  * Pure reducer for Ask Alpha System Bottom Sheet interactions backed by live `IAlphaAgentBroker`
  * `/api/chat` replies. Never fabricates tool receipts or fake success answers when offline.

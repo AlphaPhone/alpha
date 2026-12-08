@@ -866,6 +866,12 @@ An ordinary Core sheet can fill its own field even when the app behind it
 cannot supply an Assist description. A retired Assist visit cannot carry a
 fill into a newly opened sheet.
 These local sheet requests send no chat turn and read no app behind the sheet.
+The split fallback sheet also accepts **Fill Message Alpha with** followed
+by a literal from an owner edit in its current unlocked, focused composer.
+Submitting that command replaces it with the literal in the same field and
+leaves it as a draft. A retired edit or an unavailable field leaves the
+draft unchanged. The fill sends no turn and uses no attachments or screen
+capture. Launch intents and voice use their regular prompt paths.
 When the signed standalone Assistant is in front and See screen is on, an
 explicit request can name its current public navigation controls locally.
 **Press Threads** opens its actual drawer and **Press Close threads**

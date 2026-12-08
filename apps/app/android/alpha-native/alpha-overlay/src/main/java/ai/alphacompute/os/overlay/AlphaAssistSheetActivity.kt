@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.assist.AssistContent
 import android.content.Intent
 import android.graphics.Color
@@ -20,6 +21,7 @@ import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
+import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
@@ -43,6 +45,8 @@ import kotlinx.coroutines.withContext
 class AlphaAssistSheetActivity : ComponentActivity() {
 
     private var sheetState by mutableStateOf(AssistSheetState.defaultState())
+    private val ownerComposer = OwnerComposerVisit()
+    private var topResumed = false
     private lateinit var receiptStore: OverlayReceiptStore
     private lateinit var agentClient: AlphaOverlayAgentClient
     private lateinit var voiceController: OverlayVoiceController
@@ -77,6 +81,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 sheetState = AssistSheetReducer.setVoiceListening(sheetState, voiceState.isActive)
             },
             onPartialTranscript = { partial ->
+                ownerComposer.retire()
                 sheetState = AssistSheetReducer.updateComposer(sheetState, partial)
             },
             onFinalTranscript = { finalTranscript ->
@@ -95,12 +100,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             AlphaOverlayTheme {
                 AssistSheetScreen(
                     state = sheetState,
-                    onComposerChanged = { text ->
-                        sheetState = AssistSheetReducer.updateComposer(sheetState, text)
-                    },
-                    onSubmitPrompt = {
-                        submitAndPersist(sheetState.composerText)
-                    },
+                    onComposerChanged = { text -> sheetState = ownerComposer.edit(sheetState, text) },
+                    onSubmitPrompt = ::submitOwnerComposer,
                     onToggleVoice = {
                         handleVoiceToggle()
                     },
@@ -148,6 +149,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        topResumed = false
+        ownerComposer.retire()
         connectionObserverJob?.cancel()
         connectionObserverJob = null
         if (activeChatJob?.isActive == true) {
@@ -169,6 +172,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         voiceController.stop()
         agentClient.unbind()
         super.onStop()
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        topResumed = isTopResumedActivity
+        if (!topResumed) ownerComposer.retire()
     }
 
     override fun onDestroy() {
@@ -193,6 +202,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     private fun handleVoiceToggle() {
+        ownerComposer.retire()
         if (sheetState.isVoiceListening) {
             voiceController.stop()
             return
@@ -204,7 +214,23 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
     }
 
+    private fun submitOwnerComposer() {
+        when (val submission = ownerComposer.submit(sheetState, ::isLocalComposerForeground)) {
+            OwnerComposerVisit.Submission.Send -> submitAndPersist(sheetState.composerText)
+            is OwnerComposerVisit.Submission.KeepDraft -> sheetState = submission.state
+        }
+    }
+
+    private fun isLocalComposerForeground(): Boolean {
+        if (!topResumed || !hasWindowFocus() || isFinishing || isDestroyed ||
+            pendingInitialPrompt != null || screenshotDecodeJob?.isActive == true
+        ) return false
+        val keyguard = getSystemService(KeyguardManager::class.java) ?: return false
+        return !keyguard.isDeviceLocked && !keyguard.isKeyguardLocked
+    }
+
     private fun submitAndPersist(prompt: String) {
+        ownerComposer.retire()
         val images = sheetState.attachedScreenshots.map { it.toWireImage() }
         val attachments = sheetState.sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val activeContext = sheetState.activeContext
@@ -248,6 +274,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun applyIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        ownerComposer.retire()
 
         val streamUris = extractStreamUris(intent)
         val sourcePackage = intent.getStringExtra(ScreenshotAttachmentCodec.EXTRA_SCREENSHOT_SOURCE_PACKAGE)
