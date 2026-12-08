@@ -107,7 +107,7 @@ class OverlayStateTest {
 
     @Test
     fun phoneUseHud_confirmsOnlyTheOtherTabInTheSameMountedSheet() = runBlocking {
-        var state = PhoneUseHudState.idleState(brokerConnected = true)
+        var state = PhoneUseHudReducer.toggleSheetExpanded(PhoneUseHudState.idleState(brokerConnected = true))
         var supportedWindow = true
         val navigation = HudTabNavigation(
             activeTab = { state.actionableTab().takeIf { supportedWindow } },
