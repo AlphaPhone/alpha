@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Alpha Home</string>
-    <bool name="config_alpha_qsb_ask_bar">true</bool>
+    <bool name="config_alpha_qsb_ask_bar">false</bool>
     <bool name="config_alpha_hide_taskbar_handle">true</bool>
     <bool name="config_alpha_home_back_only">false</bool>
     <bool name="config_enableTaskbarPinning">false</bool>

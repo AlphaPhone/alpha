@@ -34,11 +34,12 @@ export interface SuiteAppEntry {
   readonly taskAffinity: string;
 }
 
-/** A native companion app built in `alpha-native`: no web view, only the agent routes it calls through the broker. */
+/** A native companion app built in `alpha-native`: no web view, only the agent and cloud routes it calls through the broker. */
 export interface NativeCompanionEntry {
   readonly id: string;
   readonly applicationId: string;
   readonly allowedAgentRoutePrefixes: readonly string[];
+  readonly allowedCloudRoutePrefixes?: readonly string[];
 }
 
 export interface SuiteRegistry {
@@ -141,7 +142,18 @@ function parseNativeEntry(raw: unknown, index: number): NativeCompanionEntry {
   if (!isRecord(raw)) throw new Error(`${context}: must be an object`);
   const allowedAgentRoutePrefixes = requireRoutePrefixes(raw, "allowedAgentRoutePrefixes", context);
   if (allowedAgentRoutePrefixes.includes("*")) throw new Error(`${context}: a native companion must not claim wildcard "*"`);
-  return { id: requireId(raw, context), applicationId: requireApplicationId(raw, context), allowedAgentRoutePrefixes };
+  const allowedCloudRoutePrefixes = raw.allowedCloudRoutePrefixes === undefined
+    ? undefined
+    : requireRoutePrefixes(raw, "allowedCloudRoutePrefixes", context);
+  if (allowedCloudRoutePrefixes?.includes("*") === true) {
+    throw new Error(`${context}: a native companion must not claim cloud wildcard "*"`);
+  }
+  return {
+    id: requireId(raw, context),
+    applicationId: requireApplicationId(raw, context),
+    allowedAgentRoutePrefixes,
+    ...(allowedCloudRoutePrefixes === undefined ? {} : { allowedCloudRoutePrefixes }),
+  };
 }
 
 function parseAppEntry(raw: unknown, index: number): SuiteAppEntry {
@@ -1129,7 +1141,7 @@ export function buildSuiteOutputs(registry: SuiteRegistry, registryRaw: string):
       surface: "native",
       applicationId: companion.applicationId,
       allowedAgentRoutePrefixes: companion.allowedAgentRoutePrefixes,
-      allowedCloudRoutePrefixes: [],
+      allowedCloudRoutePrefixes: companion.allowedCloudRoutePrefixes ?? [],
       allowedSecureStoreSlots: [],
       imageOnly: false,
     }))],

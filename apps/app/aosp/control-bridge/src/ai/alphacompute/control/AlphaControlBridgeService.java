@@ -184,6 +184,8 @@ public final class AlphaControlBridgeService extends Service {
         blocked.add("ai.alphacompute.wallet");
         blocked.add("ai.alphacompute.settings");
         blocked.add("ai.alphacompute.native.assistant");
+        blocked.add("ai.alphacompute.native.workflows");
+        blocked.add("ai.alphacompute.native.wallet");
         blocked.add("ai.alphacompute.os.overlay");
         blocked.add("ai.alphacompute.os.settings");
         BLOCKED_LAUNCH_PACKAGES = Collections.unmodifiableSet(blocked);

@@ -117,6 +117,8 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "ai.alphacompute.wallet",
   "ai.alphacompute.settings",
   "ai.alphacompute.native.assistant",
+  "ai.alphacompute.native.workflows",
+  "ai.alphacompute.native.wallet",
   "ai.alphacompute.os.overlay",
   "ai.alphacompute.os.settings",
 ]);

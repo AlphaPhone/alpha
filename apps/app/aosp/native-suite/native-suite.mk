@@ -8,4 +8,19 @@ PRODUCT_PACKAGES += \
     AlphaNativePhone \
     AlphaMessages \
     AlphaNotes \
+    AlphaContacts \
+    AlphaBrowser \
+    AlphaInbox \
+    AlphaTelegram \
+    AlphaSlack \
+    AlphaSignal \
+    AlphaCalendar \
+    AlphaClock \
+    AlphaReminders \
+    AlphaCamera \
+    AlphaPhotos \
+    AlphaMaps \
+    AlphaFiles \
+    AlphaWorkflows \
+    AlphaWallet \
     AlphaNativeSuitePrivappPermissions
