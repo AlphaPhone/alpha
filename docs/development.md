@@ -794,6 +794,15 @@ or multiple visible activities and confirm the source offers no controls.
 Source patch validation verifies the exact Git revision and transformed file
 digests. The Soong build and the signed-device journey are separate checks.
 
+The pinned Launcher3 revision `c612e6ece389f21c40f8cb9cd9a4b44239f00009`
+compiled with the foreground action patch under
+`alpha_stallion_phone-cp2a-userdebug` on Android 17 `CP2A.260605.016`.
+The resulting `com.android.launcher3` APK has SHA-256
+`bd7b3404737d8f278f313570adbe2d6194a683b7395eedd140ff8997e05b6151`.
+Its DEX defines `AlphaForegroundActions`, including the workspace and drawer
+targets. The lab build used a development certificate. Release qualification
+still requires the production-user build and the signed-image gesture journey.
+
 ### Pixel 10a production build and OTA
 
 Use the reviewed Alpha commit and its `eliza.lock.json` on the Linux AOSP
