@@ -43,18 +43,28 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 35)
 public final class AlphaFloatingOverlayControllerTest {
-    @Test public void readsOnlyTheCurrentTabAndAlternateButtonFromTheExactHudActivity() {
+    @Test public void readsOnlyTheCurrentSheetControlsFromTheExactHudActivity() {
         var hud = new ComponentName("ai.alphacompute.os.overlay", "ai.alphacompute.os.overlay.AlphaPhoneUseHudActivity");
         var sibling = new ComponentName(hud.getPackageName(), "ai.alphacompute.os.overlay.AlphaAssistSheetActivity");
-        var toDigest = hudAction("phone-use-hud-phone", "Digest");
-        var toPhone = hudAction("phone-use-hud-digest", "Phone Use");
-
-        assertEquals("Phone Use", AlphaNativeScreen.Offer.parse(hud, List.of(toDigest), 1).text());
-        assertEquals("Digest", AlphaNativeScreen.Offer.parse(hud, List.of(toPhone), 2).text());
-        assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(toDigest), 1));
-        assertNull(AlphaNativeScreen.Offer.parse(hud, List.of(hudAction("phone-use-hud-phone", "Phone Use")), 2));
-        for (String ownerAction : List.of("Stop", "Resume", "Take Over", "Close HUD")) {
-            assertNull(AlphaNativeScreen.Offer.parse(hud, List.of(hudAction("phone-use-hud-phone", ownerAction)), 1));
+        var collapsed = "phone-use-hud-collapsed";
+        var expand = hudAction(collapsed, "Expand HUD sheet");
+        assertEquals("Phone Use HUD", AlphaNativeScreen.Offer.parse(hud, List.of(expand), 1).text());
+        assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(expand), 1));
+        for (String label : List.of("Digest", "Phone Use", "Collapse HUD sheet", "Stop", "Resume", "Take Over", "Close HUD")) {
+            assertNull(AlphaNativeScreen.Offer.parse(hud, List.of(hudAction(collapsed, label)), 1));
+        }
+        for (boolean phone : List.of(true, false)) {
+            var layer = phone ? "phone-use-hud-phone" : "phone-use-hud-digest";
+            var selected = phone ? "Phone Use" : "Digest";
+            var alternate = phone ? "Digest" : "Phone Use";
+            var offer = AlphaNativeScreen.Offer.parse(hud, List.of(hudAction(layer, alternate),
+                hudAction(layer, "Collapse HUD sheet")), 2);
+            assertEquals(selected, offer.text());
+            assertEquals(2, offer.actions().size());
+            assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(hudAction(layer, alternate)), 2));
+            for (String label : List.of(selected, "Expand HUD sheet", "Stop", "Resume", "Take Over", "Close HUD")) {
+                assertNull(AlphaNativeScreen.Offer.parse(hud, List.of(hudAction(layer, label)), 2));
+            }
         }
     }
 
@@ -66,7 +76,7 @@ public final class AlphaFloatingOverlayControllerTest {
         extras.putLong("revision", 1);
         extras.putString("role", "button");
         extras.putString("label", label);
-        return new DirectAction.Builder("tab").setExtras(extras).build();
+        return new DirectAction.Builder(layer + ":" + label).setExtras(extras).build();
     }
 
     @Test public void keepsAnExplicitAssistantDraftLocalWhenTheAppIsUnavailable() {

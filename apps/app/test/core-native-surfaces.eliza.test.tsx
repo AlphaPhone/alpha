@@ -9,8 +9,10 @@ it('Works the native Launcher and Phone Use HUD controls (spec/app/assistant/con
   const steps = [
     { view: "launcher", layer: "launcher-home-menu", operation: { type: "screen_press", label: "Apps list" } },
     { view: "launcher", layer: "launcher-apps", operation: { type: "screen_fill", label: "Search apps", value: "Alpha Fixture" } },
+    { view: "phone-use-hud", layer: "phone-use-hud-collapsed", operation: { type: "screen_press", label: "Expand HUD sheet" } },
     { view: "phone-use-hud", layer: "phone-use-hud-phone", operation: { type: "screen_press", label: "Digest" } },
     { view: "phone-use-hud", layer: "phone-use-hud-digest", operation: { type: "screen_press", label: "Phone Use" } },
+    { view: "phone-use-hud", layer: "phone-use-hud-phone", operation: { type: "screen_press", label: "Collapse HUD sheet" } },
   ] as const;
   let index = 0;
   let lease: string = crypto.randomUUID();

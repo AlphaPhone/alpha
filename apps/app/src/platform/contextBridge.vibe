@@ -460,7 +460,7 @@ const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: Nat
 const NativeScreenActionReply = Schema.decodeUnknownOption(Schema.Struct({ applied: Schema.Boolean }))
 const nativeScreenLayers = new Map<string, ReadonlySet<string>>([
   ["launcher", new Set(["launcher-home-menu", "launcher-apps"])],
-  ["phone-use-hud", new Set(["phone-use-hud-phone", "phone-use-hud-digest"])],
+  ["phone-use-hud", new Set(["phone-use-hud-collapsed", "phone-use-hud-phone", "phone-use-hud-digest"])],
 ])
 
 export type NativeScreenOffer = typeof NativeScreen.Type
