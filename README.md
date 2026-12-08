@@ -794,6 +794,14 @@ number. In the same conversation, **Press Close contact details** returned
 **Done.** Android showed the same Contacts search and matching synthetic
 row after the sheet closed. Contacts and call permissions were denied.
 
+With signed Core from `5ce54d23f7` and standalone Phone from `630fec5b55`,
+Ask Alpha opened **Keypad** on Android 35. With Phone state denied, it
+described **Recents** and **Keypad**. With the lab's read-only Phone state
+grant and Android confirming an idle call state, **Press 2** and **Press
+Delete digit** each returned **Done.** The digit appeared and cleared on
+the same keypad. The lab revoked the grant afterward. Call and call-log
+permissions stayed denied throughout.
+
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an
 explicit offer and a handler that checks the current view. Google Play also
