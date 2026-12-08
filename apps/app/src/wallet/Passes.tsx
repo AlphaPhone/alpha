@@ -4,10 +4,10 @@ import { Effect, type ManagedRuntime } from "effect";
 import { Building2, ExternalLink, FileUp, IdCard, Nfc, Pin, Plane, Plus, QrCode, Ticket, TrainFront } from "lucide-react";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Machine as PassesMachine, type Notice, type PassKind, type PassSummary } from "../../gen/app__wallet__passes.effect.vibe";
-import { reportScreenPress, seeScreen, walletPassDraftLayer, walletSections } from "../assistant/screen-dom.ts";
+import { walletPassDraftLayer, walletSections } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { AddPassSheet } from "./AddPassSheet.tsx";
-import type { Passing } from "./machines.ts";
+import { type Passing, reportWalletScreenPress } from "./machines.ts";
 import { PassDetailSheet } from "./PassDetailSheet.tsx";
 import { type PassRecords, passRecordsShelf } from "./passes.vibe";
 import type { PassRecord } from "./pkpass.ts";
@@ -157,13 +157,7 @@ export function Passes({ passing, runtime, publicPasses }: PassesProps) {
     return thinScreenDestination(button, () => manualAddArrival(button), walletSections(button.ownerDocument) ?? undefined);
   };
   const openManual = (button: HTMLButtonElement) => {
-    const arrived = offerAdd ? manualAddArrival(button) : undefined;
-    const opened = launchAdd("manual");
-    if (opened === undefined || arrived === undefined) { void opened; return; }
-    reportScreenPress(button, opened.then(() => () => {
-      const screen = seeScreen(button.ownerDocument);
-      return screen?.root !== undefined && arrived(screen.root);
-    }));
+    reportWalletScreenPress(button, offerAdd ? manualAddArrival(button) : undefined, launchAdd("manual"));
   };
 
   const visible = state.items.filter((item) => filter === "all" || item.kind === filter);

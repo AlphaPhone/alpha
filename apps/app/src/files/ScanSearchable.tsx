@@ -11,7 +11,7 @@ import { native } from "../platform/index.vibe";
 import { From } from "../runtime/index.vibe";
 import type { Shown, Resident } from "../runtime/ui.tsx";
 import { ScanAssets, confirmSearch, searchWords, type SearchLine, type scan } from "./scan.vibe";
-import { photosSearchableReviewLayer, scanActions, scanButton, scanPageVersions, scanPanel, scanPrimary, scanText, scanTitle, searchableReviewLayer } from "./scan-dialog.ts";
+import { type photosSearchableReviewLayer, scanActions, scanButton, scanPageVersions, scanPanel, scanPrimary, scanText, scanTitle, type searchableReviewLayer } from "./scan-dialog.ts";
 
 type Runtime = Layer.Success<typeof scan> | Resident;
 const saveProblems = {

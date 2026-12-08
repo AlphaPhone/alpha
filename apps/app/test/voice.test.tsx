@@ -2266,6 +2266,19 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(shellState()).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Sheet" });
   });
 
+  async function finishInitialReply(
+    alpha: Awaited<ReturnType<typeof onComposer>>["alpha"],
+    area: Awaited<ReturnType<typeof onComposer>>["area"],
+    world: ReturnType<typeof scene>,
+    prompt: string,
+    reply: string,
+  ) {
+    world.ask.nextReplyChunks = [reply];
+    await fill("Message Alpha", prompt);
+    await press("Send");
+    await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 1 && state.turn.reply === "Complete");
+  }
+
   it('answers typed and spoken screen reads locally when the peer cannot take the current screen (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.noOptionalFields = true;
@@ -2278,10 +2291,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const answers = () => [...document.querySelectorAll("[role='log'] article")]
       .filter((message) => message.textContent?.includes(unavailable)).length;
 
-    world.ask.nextReplyChunks = [oldReply];
-    await fill("Message Alpha", earlier);
-    await press("Send");
-    await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 1 && state.turn.reply === "Complete");
+    await finishInitialReply(alpha, area, world, earlier, oldReply);
     expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
 
     await drawnUntil(alpha, area, Composer, (state) => state.slot === "Open" && state.away === "Free");
@@ -2308,10 +2318,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const draft = "Unsent private Calendar title";
     await drawnUntil(alpha, area, Conversation, (state) => state.ready && state.observing);
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.warmed);
-    world.ask.nextReplyChunks = [oldReply];
-    await fill("Message Alpha", earlier);
-    await press("Send");
-    await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 1 && state.turn.reply === "Complete");
+    await finishInitialReply(alpha, area, world, earlier, oldReply);
     await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((machine) => machine.send({ type: "openView", view: "Calendar" }))));
     await drawnUntil(alpha, area, Conversation, (state) => state.observing && state.context.showing.tag === "App" && state.context.showing.view === "Calendar");
     await drawn(() => vi.waitFor(() => expect(button("New event")).toBeDefined()));

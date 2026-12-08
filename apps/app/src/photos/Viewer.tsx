@@ -767,12 +767,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
     mediaShelf={shelves.media} current={current} preview={preview} />;
 }
 
-function MediaViewerOpen({
-  runtime, before, after, row, inTrash, stillScreenAllowed, albumNamesFor, onBack, onBorrowedBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete,
-  state, can, send, positionId, decodedClip, setDecodedClip, decodedStill, setDecodedStill, decodedCrop, setDecodedCrop,
-  dismissedRefusal, setDismissedRefusal, videoRef, viewerRef, infoRef, standalone, scrub, attachVideo, syncVideoPlaying,
-  returnCropFocusRef, infoButtonRef, cropButton, mediaShelf, current, preview,
-}: Props & {
+type MediaViewerOpenProps = Props & {
   readonly state: ViewerState;
   readonly can: ReturnType<typeof useMachine>["can"];
   readonly send: ReturnType<typeof useMachine>["send"];
@@ -798,7 +793,14 @@ function MediaViewerOpen({
   readonly mediaShelf: { snapshot(): MediaView };
   readonly current: MediaView;
   readonly preview: EditView | undefined;
-}) {
+};
+
+function MediaViewerOpen({
+  runtime, before, after, row, inTrash, stillScreenAllowed, albumNamesFor, onBack, onBorrowedBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete,
+  state, can, send, positionId, decodedClip, setDecodedClip, decodedStill, setDecodedStill, decodedCrop, setDecodedCrop,
+  dismissedRefusal, setDismissedRefusal, videoRef, viewerRef, infoRef, standalone, scrub, attachVideo, syncVideoPlaying,
+  returnCropFocusRef, infoButtonRef, cropButton, mediaShelf, current, preview,
+}: MediaViewerOpenProps) {
   const decoding = decodedClip?.readTicket === state.read.ticket && decodedClip.uri === current.uri ? decodedClip : undefined;
   const clipEditor = state.kind === "Clip" && state.editing;
   const showing = state.visible && state.read.status === "Loaded" && current.photo === state.open && !state.gone;

@@ -6,7 +6,7 @@ import { useMemo, useRef, useState } from "react";
 import type { BarcodeFormat, Machine as PassesMachine } from "../../gen/app__wallet__passes.effect.vibe";
 import { bindScreenControlVisit, bindScreenFill, reportScreenPress, screenControlVisit, seeScreen, walletManualPassKinds, walletPassDraftFields, walletPassDraftLayer, walletSections, walletSectionsLayer } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
-import type { Passing } from "./machines.ts";
+import { closeWalletSheet, type Passing, reportWalletScreenPress, walletReturnToTab } from "./machines.ts";
 import { type PassRecords, importPkpassBytes, saveBankQuickLink, saveManualPass } from "./passes.vibe";
 import { BANK_PRESETS, containsPaymentCardData, passTextLimits, type PassField } from "./pkpass.ts";
 
@@ -56,6 +56,25 @@ function bindWalletPassField(input: HTMLInputElement | null, readSheet: () => HT
   return () => { releaseFill(); releaseVisit(); };
 }
 
+function captureManualPassKind(
+  panel: HTMLElement | null,
+  button: HTMLButtonElement,
+  choosingKind: boolean,
+  kind: ManualPassKind,
+  wanted: ManualPassKind,
+) {
+  if (!choosingKind || wanted === kind || button.disabled || button.getAttribute("aria-pressed") !== "false"
+    || button.dataset.alphaWalletPassKind !== wanted || !panel?.contains(button)
+    || panel.dataset.alphaThinReady !== kind || seeScreen(button.ownerDocument)?.root !== panel) return undefined;
+  const fields = Array.from(panel.querySelectorAll<HTMLInputElement>("input[data-alpha-wallet-pass-field]"));
+  const previous = panel.querySelector(`button[data-alpha-wallet-pass-kind="${kind}"][aria-pressed="true"]`);
+  if (previous === null || fields.length !== walletPassDraftFields.length || fields.some((field) => field.value !== "")) return undefined;
+  return (anchor: Element) => anchor === panel && panel.isConnected && panel.contains(button) && panel.contains(previous)
+    && panel.dataset.alphaThinReady === wanted && panel.hasAttribute("data-alpha-wallet-empty-pass-kind-draft")
+    && button.getAttribute("aria-pressed") === "true" && previous.getAttribute("aria-pressed") === "false"
+    && fields.every((field) => panel.contains(field) && field.value === "");
+}
+
 export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: AddPassSheetProps) {
   const { can, send } = passing;
   const [mode, setMode] = useState<"import" | "manual" | "bank">(initialMode);
@@ -85,30 +104,15 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
     && !containsPaymentCardData([title, organization, subtitle]);
   const choosingKind = safeDraft && title === "" && organization === "" && subtitle === "";
   const pristine = choosingKind && kind === "LoyaltyCard";
-  const closedToPasses = (element: HTMLButtonElement) => {
-    const panel = sheetRef.current;
-    const sections = walletSections(element.ownerDocument);
-    if (!pristine || !can(close) || !panel?.contains(element) || sections === null || panel.getAttribute("data-state") !== "open") return undefined;
-    return (anchor: Element) => anchor === sections && !panel.isConnected && sections.getAttribute("data-state") === "open"
-      && sections.querySelector('[data-alpha-wallet-tab="PassesTab"][aria-selected="true"]') !== null;
-  };
+  const closedToPasses = (element: HTMLButtonElement) =>
+    walletReturnToTab("PassesTab", sheetRef.current, element, pristine && can(close) && sheetRef.current?.getAttribute("data-state") === "open");
   const bindClose = (element: HTMLButtonElement | null) => {
     closeButtonRef.current = element;
     if (element === null) return;
     const dispose = thinScreenDestination(element, () => closedToPasses(element), walletSections(element.ownerDocument) ?? undefined);
     return () => { dispose(); if (closeButtonRef.current === element) closeButtonRef.current = null; };
   };
-  const onClose = () => {
-    if (!can(close)) return;
-    const button = closeButtonRef.current;
-    const arrived = button === null ? undefined : closedToPasses(button);
-    const closed = send(close);
-    if (button === null || arrived === undefined) { void closed; return; }
-    reportScreenPress(button, closed.then(() => () => {
-      const shown = seeScreen(button.ownerDocument);
-      return shown?.root !== undefined && arrived(shown.root);
-    }));
-  };
+  const onClose = () => closeWalletSheet(can(close), closeButtonRef, closedToPasses, () => send(close));
   const passFieldAttrs = (label: typeof walletPassDraftFields[number], text: string) => ({
     "data-alpha-wallet-pass-field": label,
     "data-alpha-thin-control": safeDraft && text === "" ? "" : undefined,
@@ -118,19 +122,8 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
   const bindOrganizationField = (input: HTMLInputElement | null) => bindWalletPassField(input, () => sheetRef.current, kindVisit, passTextLimits.organizationName, setOrganization);
   const bindSubtitleField = (input: HTMLInputElement | null) => bindWalletPassField(input, () => sheetRef.current, kindVisit, passTextLimits.subtitle, setSubtitle);
 
-  const captureKind = (button: HTMLButtonElement, wanted: ManualPassKind) => {
-    const panel = sheetRef.current;
-    if (!choosingKind || wanted === kind || button.disabled || button.getAttribute("aria-pressed") !== "false"
-      || button.dataset.alphaWalletPassKind !== wanted || !panel?.contains(button)
-      || panel.dataset.alphaThinReady !== kind || seeScreen(button.ownerDocument)?.root !== panel) return undefined;
-    const fields = Array.from(panel.querySelectorAll<HTMLInputElement>("input[data-alpha-wallet-pass-field]"));
-    const previous = panel.querySelector(`button[data-alpha-wallet-pass-kind="${kind}"][aria-pressed="true"]`);
-    if (previous === null || fields.length !== walletPassDraftFields.length || fields.some((field) => field.value !== "")) return undefined;
-    return (anchor: Element) => anchor === panel && sheetRef.current === panel && panel.contains(button) && panel.contains(previous)
-      && panel.dataset.alphaThinReady === wanted && panel.hasAttribute("data-alpha-wallet-empty-pass-kind-draft")
-      && button.getAttribute("aria-pressed") === "true" && previous.getAttribute("aria-pressed") === "false"
-      && fields.every((field) => panel.contains(field) && field.value === "");
-  };
+  const captureKind = (button: HTMLButtonElement, wanted: ManualPassKind) =>
+    captureManualPassKind(sheetRef.current, button, choosingKind, kind, wanted);
   const bindKind = (button: HTMLButtonElement | null, wanted: ManualPassKind) => button === null ? undefined
     : thinScreenDestination(button, () => captureKind(button, wanted), kindVisit);
   const chooseKind = (button: HTMLButtonElement, wanted: ManualPassKind, trusted: boolean) => {
@@ -140,10 +133,7 @@ export function AddPassSheet({ passing, runtime, initialMode, publicPasses }: Ad
       return;
     }
     setKind(wanted);
-    if (arrived !== undefined) reportScreenPress(button, Promise.resolve(() => {
-      const anchor = seeScreen(button.ownerDocument)?.root;
-      return anchor !== undefined && arrived(anchor);
-    }));
+    reportWalletScreenPress(button, arrived, Promise.resolve());
   };
 
   const handleFile = async (file: File | undefined) => {

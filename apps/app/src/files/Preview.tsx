@@ -1,7 +1,7 @@
 // spec/app/files/preview.md, "Story: Look at a file"; spec/app/files/preview.md, "Story: Act on the file I am looking at"; spec/app/files/preview.md, "Story: Get a file back when access was lost"; spec/app/files/recent.md, "Story: Find what I opened lately"; spec/app/files/preview.md, "The caption and Details show facts for the exact document held"; spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 import { Alert, Button, cn, dockClearance, FilesCard, filesCardCancel, FilesRow, Input, LogoMark, Menu, MenuContent, MenuItem, MenuTrigger, Spinner } from "@repo/ui";
 import { Effect, Option, type ManagedRuntime } from "effect";
-import { memo, type SyntheticEvent, useCallback, useMemo, useRef, useState } from "react";
+import { memo, type RefObject, type SyntheticEvent, useCallback, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Ellipsis, ExternalLink, FileText, FolderInput, Info, Mail, MessageCircle, Pause, Pencil, Play, Share2, Trash2, X } from "lucide-react";
 import type { Machine as Browser } from "../../gen/app__files.effect.vibe";
 import { previewActionReady, type Files } from "../../gen/app__files.ts";
@@ -68,50 +68,25 @@ export function firstPdfPageDrawn(preview: Element, state: PreviewState): boolea
     && pdfPageDrawn(preview, pdfPageMark(state));
 }
 
-/**
- * The viewer: one file full screen, its text, picture, recording or PDF page, while it loads or why it cannot be
- * shown, and what the owner can do with it, each offered exactly when the rules take it.
- * @model spec/app/files/preview.md
- */
-export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
-  const { state, can, send } = useMachine(runtime);
-  const recent = useRecent(runtime);
-  const inbox = useInbox(runtime);
-  const drafts = useDrafts(runtime);
-  const files = useFiles(runtime, filesOver, shallow).state;
-  const contentShelf = useMemo(() => runtime.runSync(Effect.flatMap(Opened, (opened) => opened.contentShelf())), [runtime]);
-  const content = useStore(contentShelf);
-  const renameInputRef = useRef<HTMLInputElement>(null);
-  const nameButtonRef = useRef<HTMLButtonElement>(null);
-  const previewRef = useRef<HTMLElement>(null);
-  const detailsRef = useRef<HTMLDivElement>(null);
-  const [details, setDetails] = useState<DetailsVisit>();
-  const [rename, setRename] = useState<{ readonly viewer: number; readonly revision: number; readonly name: string }>();
-  const mediaRef = useRef<HTMLMediaElement | null>(null);
-  const attachMedia = useCallback((player: HTMLMediaElement | null) => { mediaRef.current = player; }, []);
-  const [loadedMedia, setLoadedMedia] = useState<{ readonly player: HTMLMediaElement; readonly source: string }>();
-  const mediaVisit = useMemo(() => ({ viewer: state?.viewer, item: state?.item, revision: state?.revision, ticket: state?.content.ticket,
-    playing: state?.playing, grant: recent.state?.shown.grant, loadedMedia }),
-  [state?.viewer, state?.item, state?.revision, state?.content.ticket, state?.playing, recent.state?.shown.grant, loadedMedia]);
-  const focusOnOpen = useCallback((node: HTMLElement | null) => {
-    previewRef.current = node;
-    node?.focus({ preventScroll: true });
-  }, []);
-  if (!state || !recent.state || !showing(state) || files?.covered) return null;
-  const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
-  const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, From.owner);
-  const mine = content.viewer === state.viewer && loaded(state);
-  const pdf = state.kind === "Pdf";
-  const privateFile = state.secret || (state.kind === "Text" && !mine);
-  const grant = recent.state.shown.key === state.item ? recent.state.shown.grant : 0;
-  const file = Option.getOrUndefined(runtime.runSync(Effect.flatMap(Opened, (opened) => opened.grant(grant))));
-  const lapsedName = !usable(state) ? runtime.runSync(Effect.flatMap(Opened, (opened) => opened.nameAt(state.item))) : undefined;
-  const name = file?.name ?? lapsedName ?? Option.getOrUndefined(runtime.runSync(Effect.flatMap(Handles, (handles) => handles.label(state.item)))) ?? "File";
-  const media = state.kind !== "Media" || file === undefined ? undefined
-    : file.mimeType.startsWith("audio/") ? "audio" : file.mimeType.startsWith("video/") ? "video" : undefined;
-  const mediaSource = mine && media !== undefined ? content.uri : undefined;
-  const mediaLayer = media === undefined || privateFile ? undefined : `files-preview-${media}`;
-  const previewLayer = privateFile ? undefined : mediaLayer ?? "files-preview";
+function createPreviewMediaPlayback(input: {
+  readonly runtime: PreviewProps["runtime"];
+  readonly state: PreviewState;
+  readonly contentShelf: { get(): { readonly uri?: string | undefined; readonly viewer: number } };
+  readonly mediaRef: RefObject<HTMLMediaElement | null>;
+  readonly previewRef: RefObject<HTMLElement | null>;
+  readonly loadedMedia: { readonly player: HTMLMediaElement; readonly source: string } | undefined;
+  readonly setLoadedMedia: (value: { readonly player: HTMLMediaElement; readonly source: string } | undefined) => void;
+  readonly mediaVisit: object;
+  readonly media: "audio" | "video" | undefined;
+  readonly mediaSource: string | undefined;
+  readonly mediaLayer: string | undefined;
+  readonly grant: number;
+  readonly file: unknown;
+  readonly name: string;
+  readonly canPlay: boolean;
+  readonly attachMedia: (player: HTMLMediaElement | null) => void;
+}) {
+  const { runtime, state, contentShelf, mediaRef, previewRef, loadedMedia, setLoadedMedia, mediaVisit, media, mediaSource, mediaLayer, grant, file, name, canPlay, attachMedia } = input;
   const playbackLabel = (playing: boolean) => `${playing ? "Pause" : "Play"} ${media ?? "media"}`;
   const sameMedia = (player: HTMLMediaElement, current: PreviewState) => player === mediaRef.current && player.isConnected
     && mediaSource !== undefined && player.getAttribute("src") === mediaSource && player.currentSrc === player.src
@@ -137,7 +112,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
     return recordPlayback(player, playing);
   };
   const offeredMedia = mediaLayer !== undefined && loadedMedia !== undefined && loadedMedia.source === mediaSource && grant > 0
-    && file !== undefined && owner(play);
+    && file !== undefined && canPlay;
   const capturePlayback = (button: HTMLButtonElement) => {
     const parent = previewRef.current;
     const player = loadedMedia?.player;
@@ -189,18 +164,20 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
     },
     ref: attachMedia,
   } as const;
-  const askAlpha = owner({ type: "askAlpha" });
-  const openElsewhere = owner({ type: "openElsewhere" });
-  const forget = owner({ type: "forget" });
-  const share = file !== undefined && owner({ type: "shareFile" });
-  const picture = { type: "useInMessages", fitsPicture: pictureFits(file) } as const;
-  const facts = file !== undefined && showsFileFacts(state, file.key, file.revision) ? file : undefined;
-  const showDetails = facts !== undefined;
-  const detailsOpen = showDetails && details?.viewer === state.viewer && details.item === state.item
-    && details.revision === state.revision && details.grant === grant;
-  const thinDetails = !privateFile && showDetails ? "files-preview-details" : undefined;
-  const previewVisit = !privateFile && (showDetails || state.kind === "Pdf") ? JSON.stringify([state.viewer, state.revision]) : undefined;
-  const closeDetails = () => setDetails((visit) => visit === details ? undefined : visit);
+  return { playbackLabel, offeredMedia, capturePlayback, bindPlayback, mediaProps, startPlayback };
+}
+
+function createDetailsCloseBinding(input: {
+  readonly runtime: PreviewProps["runtime"];
+  readonly contentShelf: { get(): { readonly uri?: string | undefined; readonly viewer: number } };
+  readonly detailsRef: RefObject<HTMLDivElement | null>;
+  readonly previewRef: RefObject<HTMLElement | null>;
+  readonly detailsOpen: boolean;
+  readonly thinDetails: string | undefined;
+  readonly details: DetailsVisit | undefined;
+  readonly facts: { readonly key: number; readonly revision: number } | undefined;
+}) {
+  const { runtime, contentShelf, detailsRef, previewRef, detailsOpen, thinDetails, details, facts } = input;
   const readDetailsClose = (button: HTMLButtonElement) => {
     const portal = detailsRef.current;
     const preview = previewRef.current;
@@ -226,6 +203,72 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
       return confirmed === undefined ? undefined : (anchor) => anchor === previewRef.current && confirmed();
     }, details, "local-draft");
   };
+  return { readDetailsClose, bindDetailsClose };
+}
+
+/**
+ * The viewer: one file full screen, its text, picture, recording or PDF page, while it loads or why it cannot be
+ * shown, and what the owner can do with it, each offered exactly when the rules take it.
+ * @model spec/app/files/preview.md
+ */
+export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
+  const { state, can, send } = useMachine(runtime);
+  const recent = useRecent(runtime);
+  const inbox = useInbox(runtime);
+  const drafts = useDrafts(runtime);
+  const files = useFiles(runtime, filesOver, shallow).state;
+  const contentShelf = useMemo(() => runtime.runSync(Effect.flatMap(Opened, (opened) => opened.contentShelf())), [runtime]);
+  const content = useStore(contentShelf);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const nameButtonRef = useRef<HTMLButtonElement>(null);
+  const previewRef = useRef<HTMLElement>(null);
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const [details, setDetails] = useState<DetailsVisit>();
+  const [rename, setRename] = useState<{ readonly viewer: number; readonly revision: number; readonly name: string }>();
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const attachMedia = useCallback((player: HTMLMediaElement | null) => { mediaRef.current = player; }, []);
+  const [loadedMedia, setLoadedMedia] = useState<{ readonly player: HTMLMediaElement; readonly source: string }>();
+  const mediaVisit = useMemo(() => ({ viewer: state?.viewer, item: state?.item, revision: state?.revision, ticket: state?.content.ticket,
+    playing: state?.playing, grant: recent.state?.shown.grant, loadedMedia }),
+  [state?.viewer, state?.item, state?.revision, state?.content.ticket, state?.playing, recent.state?.shown.grant, loadedMedia]);
+  const focusOnOpen = useCallback((node: HTMLElement | null) => {
+    previewRef.current = node;
+    node?.focus({ preventScroll: true });
+  }, []);
+  if (!state || !recent.state || !showing(state) || files?.covered) return null;
+  const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
+  const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, From.owner);
+  const mine = content.viewer === state.viewer && loaded(state);
+  const pdf = state.kind === "Pdf";
+  const privateFile = state.secret || (state.kind === "Text" && !mine);
+  const grant = recent.state.shown.key === state.item ? recent.state.shown.grant : 0;
+  const file = Option.getOrUndefined(runtime.runSync(Effect.flatMap(Opened, (opened) => opened.grant(grant))));
+  const lapsedName = !usable(state) ? runtime.runSync(Effect.flatMap(Opened, (opened) => opened.nameAt(state.item))) : undefined;
+  const name = file?.name ?? lapsedName ?? Option.getOrUndefined(runtime.runSync(Effect.flatMap(Handles, (handles) => handles.label(state.item)))) ?? "File";
+  const media = state.kind !== "Media" || file === undefined ? undefined
+    : file.mimeType.startsWith("audio/") ? "audio" : file.mimeType.startsWith("video/") ? "video" : undefined;
+  const mediaSource = mine && media !== undefined ? content.uri : undefined;
+  const mediaLayer = media === undefined || privateFile ? undefined : `files-preview-${media}`;
+  const previewLayer = privateFile ? undefined : mediaLayer ?? "files-preview";
+  const { playbackLabel, offeredMedia, capturePlayback, bindPlayback, mediaProps, startPlayback } = createPreviewMediaPlayback({
+    runtime, state, contentShelf, mediaRef, previewRef, loadedMedia, setLoadedMedia, mediaVisit, media, mediaSource, mediaLayer,
+    grant, file, name, canPlay: owner(play), attachMedia,
+  });
+  const askAlpha = owner({ type: "askAlpha" });
+  const openElsewhere = owner({ type: "openElsewhere" });
+  const forget = owner({ type: "forget" });
+  const share = file !== undefined && owner({ type: "shareFile" });
+  const picture = { type: "useInMessages", fitsPicture: pictureFits(file) } as const;
+  const facts = file !== undefined && showsFileFacts(state, file.key, file.revision) ? file : undefined;
+  const showDetails = facts !== undefined;
+  const detailsOpen = showDetails && details?.viewer === state.viewer && details.item === state.item
+    && details.revision === state.revision && details.grant === grant;
+  const thinDetails = !privateFile && showDetails ? "files-preview-details" : undefined;
+  const previewVisit = !privateFile && (showDetails || state.kind === "Pdf") ? JSON.stringify([state.viewer, state.revision]) : undefined;
+  const closeDetails = () => setDetails((visit) => visit === details ? undefined : visit);
+  const { readDetailsClose, bindDetailsClose } = createDetailsCloseBinding({
+    runtime, contentShelf, detailsRef, previewRef, detailsOpen, thinDetails, details, facts,
+  });
   const pdfDrawing = mine && pdf && state.drawing.status === "Loaded" && content.page !== undefined
     ? { image: content.page, mark: pdfPageMark(state) } : undefined;
   const offeredPdf = privateFile ? undefined : pdfDrawing;

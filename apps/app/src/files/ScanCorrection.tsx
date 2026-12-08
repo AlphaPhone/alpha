@@ -1,16 +1,15 @@
 // spec/app/files/correction.md, "Story: Correct a page's edges"
 import { Alert, Button, Dialog, DialogContent, DialogTitle, cn, focusRing } from "@repo/ui";
 import type { ScanCorner, ScanCorners } from "@elizaos/plugin-files-client";
-import { Effect, Exit, type Layer } from "effect";
+import { Effect, type Layer } from "effect";
 import { RotateCw } from "lucide-react";
 import { useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type RefObject } from "react";
 import { Machine, type Correction } from "../../gen/app__files__correction.effect.vibe";
 import { useMachine } from "../../gen/app__files__correction.react.ts";
-import { bindScreenControlVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { ScanAssets, setScanOutline, type ScanOutline, type scan } from "./scan.vibe";
-import { scanButton, scanCorrectionLayer, scanDocumentLayer, scanPanel, scanPrimary, scanTitle, type ScanCorrectionOrigin } from "./scan-dialog.ts";
+import { bindScanControl, reportScanPress, scanButton, scanCorrectionLayer, scanDocumentLayer, scanPanel, scanPrimary, scanTitle, type ScanCorrectionOrigin } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
 
 type Runtime = Layer.Success<typeof scan> | Resident;
@@ -38,8 +37,8 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
   const assetsShelf = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.version()));
   useSyncExternalStore(assetsShelf.subscribe, assetsShelf.snapshot, assetsShelf.snapshot);
   const [drag, setDrag] = useState<{ image: number; point: number; corner: ScanCorner; box: DOMRect | undefined } | undefined>();
-  const dialog = useRef<HTMLDivElement>(null);
-  const picture = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const pictureRef = useRef<HTMLDivElement>(null);
   const started = origin.current;
   const visit = useMemo(() => ({ started, revision: state?.edges.revision }), [started, state?.edges.revision]);
   if (!state?.image) return null;
@@ -57,10 +56,10 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
   const offersRetry = offersCancel && canRetry;
   const readCorrection = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
   const currentPanel = (layer: HTMLElement, latest: Correction) => started !== undefined
-    && origin.current === started && started.current() && dialog.current === layer
+    && origin.current === started && started.current() && dialogRef.current === layer
     && latest.image === image && seeScreen(layer.ownerDocument)?.root === layer;
   const captureCancel = (button: HTMLButtonElement) => {
-    const layer = dialog.current;
+    const layer = dialogRef.current;
     if (!layer || !started || !offersCancel) return undefined;
     const current = (latest: Correction) => currentPanel(layer, latest) && layer.contains(button) && latest.edges.revision === visit.revision;
     if (!current(readCorrection())) return undefined;
@@ -71,24 +70,24 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
     return { current, arrived };
   };
   const captureRotation = (button: HTMLButtonElement) => {
-    const layer = dialog.current;
-    const shownPage = picture.current;
+    const layer = dialogRef.current;
+    const shownPage = pictureRef.current;
     if (!layer || !shownPage || !offersRotate) return undefined;
     const readOutline = () => runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.outline(image)));
     const next = { ...draft, turns: (draft.turns + 1) % 4 };
     const current = (latest: Correction, held: ScanOutline) => currentPanel(layer, latest) && layer.contains(button)
-      && picture.current === shownPage && latest.edges.revision === state.edges.revision && sameOutline(held, draft);
+      && pictureRef.current === shownPage && latest.edges.revision === state.edges.revision && sameOutline(held, draft);
     if (!current(readCorrection(), readOutline())) return undefined;
     const arrived = (anchor: Element) => {
       const latest = readCorrection();
-      return anchor === layer && currentPanel(layer, latest) && layer.contains(button) && picture.current === shownPage
+      return anchor === layer && currentPanel(layer, latest) && layer.contains(button) && pictureRef.current === shownPage
         && latest.edges.revision === state.edges.revision + 1 && sameOutline(readOutline(), next)
         && shownPage.style.transform === rotationTransform(next.turns);
     };
     return { current, arrived, next };
   };
   const captureRetry = (button: HTMLButtonElement) => {
-    const layer = dialog.current;
+    const layer = dialogRef.current;
     if (!layer || !offersRetry) return undefined;
     const current = (latest: Correction) => currentPanel(layer, latest) && layer.contains(button)
       && latest.failed && latest.edges.revision === state.edges.revision;
@@ -102,12 +101,8 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
     return { current, arrived };
   };
   const bindControl = (button: HTMLButtonElement | null, offered: boolean,
-    capture: (button: HTMLButtonElement) => { arrived: (anchor: Element) => boolean } | undefined) => {
-    if (button === null || !offered) return;
-    const disposeVisit = bindScreenControlVisit(button, visit);
-    const disposeDestination = thinScreenDestination(button, () => capture(button)?.arrived, visit, "read");
-    return () => { disposeVisit(); disposeDestination(); };
-  };
+    capture: (button: HTMLButtonElement) => { arrived: (anchor: Element) => boolean } | undefined) =>
+    offered ? bindScanControl(button, visit, (target) => capture(target)?.arrived) : undefined;
   const cancel = (button?: HTMLButtonElement, trusted = true) => {
     if (!canCancel) return;
     const source = button === undefined ? undefined : captureCancel(button);
@@ -117,10 +112,7 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
     }
     setDrag(undefined);
     const result = runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(cancelCorrection, From.owner, source?.current)));
-    if (button !== undefined && source !== undefined) reportScreenPress(button, result.then((exit) => Exit.isSuccess(exit) ? () => {
-      const shown = seeScreen(button.ownerDocument);
-      return shown?.root !== undefined && source.arrived(shown.root);
-    } : false));
+    if (button !== undefined && source !== undefined) reportScanPress(button, result, source.arrived);
   };
   const rotate = (button: HTMLButtonElement, trusted: boolean) => {
     const source = captureRotation(button);
@@ -143,10 +135,7 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
       return;
     }
     const result = runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(retryCorrection, From.owner, source.current)));
-    reportScreenPress(button, result.then((exit) => Exit.isSuccess(exit) ? () => {
-      const shown = seeScreen(button.ownerDocument);
-      return shown?.root !== undefined && source.arrived(shown.root);
-    } : false));
+    reportScanPress(button, result, source.arrived);
   };
   const place = (event: PointerEvent<HTMLButtonElement>, box: DOMRect | undefined): ScanCorner | undefined => {
     if (!box?.width || !box.height) return undefined;
@@ -155,7 +144,7 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
   const widthDvh = page.width > 0 && page.height > 0 ? 55 * page.width / page.height : 55;
   return (
     <Dialog open onOpenChange={(open) => { if (!open) cancel(); }}>
-      <DialogContent ref={dialog} aria-describedby={undefined} closeLabel="Cancel correction" withAskAlpha={offersCancel}
+      <DialogContent ref={dialogRef} aria-describedby={undefined} closeLabel="Cancel correction" withAskAlpha={offersCancel}
         data-alpha-thin-layer={offersCancel ? scanCorrectionLayer : undefined} data-alpha-scan-outline={state.edges.revision}
         data-screen-withheld={offersCancel ? undefined : ""} className={cn(scanPanel, "overflow-y-auto")}
         closeButtonProps={offersCancel ? {
@@ -165,7 +154,7 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
         <DialogTitle className={scanTitle}>Correct page edges</DialogTitle>
         <div data-screen-withheld="" className="p-6">
           <div
-            ref={picture}
+            ref={pictureRef}
             className="relative mx-auto w-full max-w-md"
             style={{ width: `min(100%, ${widthDvh}dvh)`, transform: rotationTransform(draft.turns) }}
           >

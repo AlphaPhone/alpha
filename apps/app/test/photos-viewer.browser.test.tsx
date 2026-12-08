@@ -191,7 +191,7 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
   const layer = kind === "photo" ? "photos-camera-photo" : "photos-camera-video";
   expect(drawnOffer).toMatchObject({ view: "photos", layer });
   expect(JSON.stringify(drawnOffer)).not.toMatch(/camera-capture|data:image|clip\.webm|Edit|Share/u);
-  const offeredBack = { role: "button", label: "Back to Camera", id: expect.any(String) };
+  const offeredBack = { role: "button", label: "Back to Camera", id: expect.any(String) as unknown };
   if (kind === "photo") {
     expect(drawnOffer?.controls).toEqual([offeredBack]);
   } else {
@@ -200,8 +200,8 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
     expect(drawnOffer?.controls).toHaveLength(3);
     expect(drawnOffer?.controls).toEqual(expect.arrayContaining([
       offeredBack,
-      { role: "button", label: "Play video", id: expect.any(String) },
-      { role: "toggle", label: "Mute video", id: expect.any(String) },
+      { role: "button", label: "Play video", id: expect.any(String) as unknown },
+      { role: "toggle", label: "Mute video", id: expect.any(String) as unknown },
     ]));
     const pressOffered = async (label: string) => {
       const id = offer()?.controls.find((control) => control.label === label)?.id;
@@ -343,8 +343,8 @@ it.each(["empty library", "no gallery access"] as const)('Cancel a selected imag
   const cancel = async () => {
     const offer = offered();
     expect(offer).toMatchObject({ layer: "photos-scan-text", controls: expect.arrayContaining([
-      { role: "button", label: "Cancel scan", id: expect.any(String) },
-    ]) });
+      { role: "button", label: "Cancel scan", id: expect.any(String) as unknown },
+    ]) as unknown });
     expect(JSON.stringify(offer)).not.toMatch(/Private selected source|Selected image|blob:|Save/u);
     const id = await perform("Cancel scan");
     await expect.element(scan).not.toBeInTheDocument();
@@ -381,7 +381,7 @@ it.each(["empty library", "no gallery access"] as const)('Cancel a selected imag
     const offer = offered();
     expect(offer).toMatchObject({
       layer: "photos-scan-text",
-      controls: expect.not.arrayContaining([expect.objectContaining({ label: "Read text" })]),
+      controls: expect.not.arrayContaining([expect.objectContaining({ label: "Read text" })]) as unknown,
     });
     expect(JSON.stringify(offer)).not.toMatch(/ALPHA|SAMPLE|Line 1/u);
   }
@@ -397,8 +397,8 @@ it.each(["empty library", "no gallery access"] as const)('Cancel a selected imag
   const original = field.value;
   field.scrollIntoView({ block: "nearest" });
   expect(offered()).toMatchObject({ layer: "photos-scan-searchable-review", controls: [
-    { role: "button", label: "Cancel searchable PDF", id: expect.any(String) },
-    { role: "field", label, id: expect.any(String) },
+    { role: "button", label: "Cancel searchable PDF", id: expect.any(String) as unknown },
+    { role: "field", label, id: expect.any(String) as unknown },
   ] });
   expect(JSON.stringify(offered())).not.toMatch(/ALPHA|SAMPLE|Private|blob:|Save|Keep reviewed/u);
   const value = "A private\tcorrected line";

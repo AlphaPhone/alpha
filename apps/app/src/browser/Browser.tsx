@@ -384,13 +384,25 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   return <OpenTab runtime={runtime} alpha={alpha} tabs={tabs} page={page} state={state} can={can} send={send} />;
 }
 
-function OpenTab({ runtime, alpha, tabs, page, state, can, send }: BrowserProps & {
+type OpenTabProps = BrowserProps & {
   tabs: State;
   page: PageRuntime;
   state: NonNullable<ReturnType<typeof usePage>["state"]>;
   can: ReturnType<typeof usePage>["can"];
   send: ReturnType<typeof usePage>["send"];
-}) {
+};
+
+function buildTabCards(tabs: State, tab: number, tabHost: Parameters<typeof useBrowserThinBindings>[0]["tabHost"]) {
+  return tabs.open.map((one) => {
+    const known = tabHost.web === undefined ? tabHost.session.info(idOf(one)) : tabHost.web.info(idOf(one));
+    const address = known?.url;
+    const cardPrivate = tabs.privates.includes(one);
+    const blank = cardPrivate ? "New private tab" : "New tab";
+    return { id: one, title: known?.title || address || blank, where: `${cardPrivate ? "Private · " : ""}${address ?? ""}`, current: one === tab, private: cardPrivate };
+  });
+}
+
+function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps) {
   const standalone = use(StandaloneView) === "Browser";
   const browser = useMachine(runtime);
   const library = useLibrary(runtime);
@@ -492,13 +504,7 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: BrowserProps 
     void send({ type: "findNext", forward });
   };
   const findStatus = finding === "" ? "" : state.find.status === "Loading" ? "Searching…" : state.matches > 0 ? `${state.position} of ${state.matches}` : "No matches";
-  const cards = tabs.open.map((one) => {
-    const known = tabHost.web === undefined ? tabHost.session.info(idOf(one)) : tabHost.web.info(idOf(one));
-    const address = known?.url;
-    const cardPrivate = tabs.privates.includes(one);
-    const blank = cardPrivate ? "New private tab" : "New tab";
-    return { id: one, title: known?.title || address || blank, where: `${cardPrivate ? "Private · " : ""}${address ?? ""}`, current: one === tab, private: cardPrivate };
-  });
+  const cards = buildTabCards(tabs, tab, tabHost);
   const safariCopilotAvailable = runtime.runSync(SafariExtension).present;
   const privateNotice = tabHost.web === undefined ? undefined : "Not saved in history";
   const fullOverlay = tabs.layer === "Library" || tabs.layer === "Switcher";

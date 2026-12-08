@@ -86,6 +86,141 @@ function steppedTime(time: DraftTime, { part, offset }: TimeStep): DraftTime {
     : { ...time, minute: (time.minute + offset + 60) % 60 };
 }
 
+function captureSavedAlarmDiscard(
+  runtime: AlarmEditorFormProps["runtime"],
+  editorRef: RefObject<HTMLElement | null>,
+  returnTabs: RefObject<HTMLDivElement | null> | undefined,
+  existing: Alarm | undefined,
+  existingMeta: AlarmMeta | undefined,
+  savedEditor: string | undefined,
+  draft: AlarmDraft,
+  onClose: AlarmEditorFormProps["onClose"],
+  button: HTMLButtonElement,
+) {
+  const editor = editorRef.current;
+  const tabs = returnTabs?.current;
+  if (savedEditor === undefined || existing === undefined || existingMeta === undefined || !editor || !tabs) return undefined;
+  const visit = layerVisit(editor);
+  if (visit === undefined) return undefined;
+  const record = () => runtime.runSync(Effect.flatMap(AlarmsMachine, (machine) => machine.get())).items.find(({ id }) => id === existing.id);
+  const records = runtime.runSync(activeClockRecords());
+  const saved = () => {
+    const live = record();
+    const meta = records.alarm(existing.id);
+    return live !== undefined && shownSavedAlarm(live) === savedEditor && live.phase === "Idle"
+      && meta.remoteId === existingMeta.remoteId && meta.updatedAtMs === existingMeta.updatedAtMs
+      && meta.label === existingMeta.label && meta.sound === existingMeta.sound;
+  };
+  const current = (latest: ClockView) => editorRef.current === editor && layerVisit(editor) === visit && returnTabs?.current === tabs
+    && latest.tab === "Alarms" && latest.sheet.tag === "EditAlarm" && latest.sheet.alarmId === existing.id && saved()
+    && editor.contains(button) && !button.disabled && screenFullyVisible(button) && screenControlVisit(button) === draft
+    && seeScreen(editor.ownerDocument)?.root === editor;
+  const read = () => runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
+  if (!current(read())) return undefined;
+  return { close: () => onClose(current), arrived: (anchor: Element) => {
+    const latest = read();
+    return anchor === tabs && returnTabs?.current === tabs && !editor.isConnected && latest.tab === "Alarms"
+      && latest.sheet.tag === "NoSheet" && saved()
+      && tabs.querySelector("[role='tabpanel'][data-state='active'] [aria-label='Alarms']") !== null;
+  } };
+}
+
+function bindAlarmTimeStep(
+  button: HTMLButtonElement | null,
+  timeLayer: string | undefined,
+  timeVisit: string | undefined,
+  time: DraftTime,
+  hour24: boolean,
+  step: TimeStep,
+  liveSheet: (button: HTMLButtonElement) => Element | null | undefined,
+  requireVisible: boolean,
+) {
+  if (button === null || timeVisit === undefined || timeLayer === undefined) return undefined;
+  return thinScreenDestination(button, () => {
+    const sheet = liveSheet(button);
+    const clock = button.closest("[data-alpha-clock-draft-time]");
+    if (!sheet || !clock || (requireVisible && !screenFullyVisible(button)) || clock.getAttribute("data-alpha-draft-revision") !== timeVisit) return undefined;
+    const next = steppedTime(time, step);
+    const nextDisplay = formatAlarmTime(next.hour, next.minute, hour24);
+    const [shownHour, shownMinute] = nextDisplay.time.split(":");
+    const nextVisit = JSON.stringify([next.hour, next.minute, hour24]);
+    const selected = (label: string) => clock.querySelector(`[aria-label="${label}"]`)?.textContent;
+    return (anchor) => anchor === sheet && clock === button.closest("[data-alpha-clock-draft-time]")
+      && (!requireVisible || liveSheet(button) === sheet)
+      && clock.getAttribute("data-alpha-draft-revision") === nextVisit
+      && selected("Selected hour") === shownHour && selected("Selected minute") === shownMinute
+      && selected("Toggle AM or PM") === (hour24 ? undefined : nextDisplay.period);
+  }, timeVisit);
+}
+
+function createSavedAlarmBindings(input: {
+  readonly runtime: AlarmEditorFormProps["runtime"];
+  readonly editorRef: RefObject<HTMLElement | null>;
+  readonly returnTabs: RefObject<HTMLDivElement | null> | undefined;
+  readonly existing: Alarm | undefined;
+  readonly existingMeta: AlarmMeta | undefined;
+  readonly savedEditor: string | undefined;
+  readonly savedVisit: string | undefined;
+  readonly standalone: boolean;
+  readonly offersDiscard: boolean;
+  readonly offerSavedCancel: boolean;
+  readonly offerSavedVibrate: boolean;
+  readonly vibrate: boolean;
+  readonly draft: AlarmDraft;
+  readonly onClose: () => Promise<boolean>;
+}) {
+  const { runtime, editorRef, returnTabs, existing, existingMeta, savedEditor, savedVisit, standalone, offersDiscard, offerSavedCancel, offerSavedVibrate, vibrate, draft, onClose } = input;
+  const liveSavedSheet = (element: HTMLButtonElement) => {
+    if (existing === undefined || savedVisit === undefined) return undefined;
+    const sheet = element.closest("[data-alpha-thin-layer='clock-alarm-edit']");
+    if (!sheet?.isConnected || sheet.getAttribute("data-alpha-thin-ready") !== savedVisit) return undefined;
+    const [clock, stored] = runtime.runSync(Effect.all([
+      Effect.flatMap(ClockViewMachine, (machine) => machine.get()), Effect.flatMap(AlarmsMachine, (machine) => machine.get()),
+    ]));
+    return clock.tab === "Alarms" && clock.sheet.tag === "EditAlarm" && clock.sheet.alarmId === existing.id
+      && stored.items.some(({ id, phase, revision }) => id === existing.id && phase === "Idle" && revision === existing.revision)
+      ? sheet : undefined;
+  };
+  const bindSavedCancel = (element: HTMLButtonElement | null) => {
+    if (!element || !returnTabs || !offerSavedCancel) return undefined;
+    return thinScreenDestination(element, () => {
+      const sheet = liveSavedSheet(element);
+      const tabs = returnTabs.current;
+      if (!sheet || !tabs) return undefined;
+      return (anchor) => {
+        const returned = runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
+        return anchor === tabs && returnTabs.current === tabs && !sheet.isConnected && returned.tab === "Alarms" && returned.sheet.tag === "NoSheet"
+          && tabs.querySelector("[role='tabpanel'][data-state='active'] [aria-label='Alarms']") !== null;
+      };
+    }, savedVisit);
+  };
+  const captureDiscard = (button: HTMLButtonElement) =>
+    offersDiscard ? captureSavedAlarmDiscard(runtime, editorRef, returnTabs, existing, existingMeta, savedEditor, draft, onClose, button) : undefined;
+  const bindDiscard = (button: HTMLButtonElement | null) => {
+    if (!button || !offersDiscard) return;
+    const release = bindScreenControlVisit(button, draft);
+    if (!standalone) return release;
+    const cancelReview = thinScreenReview(button, draft, () => {
+      const mounted = captureDiscard(button);
+      return Promise.resolve(mounted === undefined ? undefined : {
+        title: "Discard alarm changes?", detail: "Close this editor and discard its unsaved changes. The saved alarm stays unchanged.",
+        perform: async (approved) => await approved() && await mounted.close() ? mounted.arrived : "refused",
+      });
+    });
+    return () => { release(); cancelReview(); };
+  };
+  const bindSavedVibrate = (element: HTMLButtonElement | null) => {
+    if (!element || !offerSavedVibrate) return undefined;
+    return thinScreenDestination(element, () => {
+      const sheet = liveSavedSheet(element);
+      if (!sheet || element.getAttribute("aria-checked") !== String(vibrate)) return undefined;
+      return (anchor) => anchor === sheet && liveSavedSheet(element) === sheet
+        && element.getAttribute("aria-checked") === String(!vibrate);
+    }, JSON.stringify([savedVisit, vibrate]));
+  };
+  return { liveSavedSheet, bindSavedCancel, captureDiscard, bindDiscard, bindSavedVibrate };
+}
+
 function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, returnTabs, opening }: AlarmEditorFormProps) {
   const alarms = useTimed(runtime, useAlarms);
   const view = useClockView(runtime);
@@ -138,79 +273,9 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
   const offerSavedVibrate = savedVisit !== undefined && fieldsUnchanged && timeUnchanged;
   const offerSavedTime = savedVisit !== undefined && fieldsUnchanged && vibrateUnchanged;
   const offerSavedCancel = savedVisit !== undefined && pristine;
-  const liveSavedSheet = (element: HTMLButtonElement) => {
-    if (existing === undefined || savedVisit === undefined) return undefined;
-    const sheet = element.closest("[data-alpha-thin-layer='clock-alarm-edit']");
-    if (!sheet?.isConnected || sheet.getAttribute("data-alpha-thin-ready") !== savedVisit) return undefined;
-    const [clock, stored] = runtime.runSync(Effect.all([
-      Effect.flatMap(ClockViewMachine, (machine) => machine.get()), Effect.flatMap(AlarmsMachine, (machine) => machine.get()),
-    ]));
-    return clock.tab === "Alarms" && clock.sheet.tag === "EditAlarm" && clock.sheet.alarmId === existing.id
-      && stored.items.some(({ id, phase, revision }) => id === existing.id && phase === "Idle" && revision === existing.revision)
-      ? sheet : undefined;
-  };
-  const bindSavedCancel = (element: HTMLButtonElement | null) => {
-    if (!element || !returnTabs || !offerSavedCancel) return undefined;
-    return thinScreenDestination(element, () => {
-      const sheet = liveSavedSheet(element);
-      const tabs = returnTabs.current;
-      if (!sheet || !tabs) return undefined;
-      return (anchor) => {
-        const returned = runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
-        return anchor === tabs && returnTabs.current === tabs && !sheet.isConnected && returned.tab === "Alarms" && returned.sheet.tag === "NoSheet"
-          && tabs.querySelector("[role='tabpanel'][data-state='active'] [aria-label='Alarms']") !== null;
-      };
-    }, savedVisit);
-  };
-  const captureDiscard = (button: HTMLButtonElement) => {
-    const editor = editorRef.current;
-    const tabs = returnTabs?.current;
-    if (!offersDiscard || existing === undefined || existingMeta === undefined || !editor || !tabs) return undefined;
-    const visit = layerVisit(editor);
-    if (visit === undefined) return undefined;
-    const record = () => runtime.runSync(Effect.flatMap(AlarmsMachine, (machine) => machine.get())).items.find(({ id }) => id === existing.id);
-    const records = runtime.runSync(activeClockRecords());
-    const saved = () => {
-      const live = record();
-      const meta = records.alarm(existing.id);
-      return live !== undefined && shownSavedAlarm(live) === savedEditor && live.phase === "Idle"
-        && meta.remoteId === existingMeta.remoteId && meta.updatedAtMs === existingMeta.updatedAtMs
-        && meta.label === existingMeta.label && meta.sound === existingMeta.sound;
-    };
-    const current = (latest: ClockView) => editorRef.current === editor && layerVisit(editor) === visit && returnTabs?.current === tabs
-      && latest.tab === "Alarms" && latest.sheet.tag === "EditAlarm" && latest.sheet.alarmId === existing.id && saved()
-      && editor.contains(button) && !button.disabled && screenFullyVisible(button) && screenControlVisit(button) === draft
-      && seeScreen(editor.ownerDocument)?.root === editor;
-    const read = () => runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
-    if (!current(read())) return undefined;
-    return { close: () => onClose(current), arrived: (anchor: Element) => {
-      const latest = read();
-      return anchor === tabs && returnTabs?.current === tabs && !editor.isConnected && latest.tab === "Alarms"
-        && latest.sheet.tag === "NoSheet" && saved()
-        && tabs.querySelector("[role='tabpanel'][data-state='active'] [aria-label='Alarms']") !== null;
-    } };
-  };
-  const bindDiscard = (button: HTMLButtonElement | null) => {
-    if (!button || !offersDiscard) return;
-    const release = bindScreenControlVisit(button, draft);
-    if (!standalone) return release;
-    const cancelReview = thinScreenReview(button, draft, async () => {
-      const mounted = captureDiscard(button);
-      if (mounted === undefined) return undefined;
-      return { title: "Discard alarm changes?", detail: "Close this editor and discard its unsaved changes. The saved alarm stays unchanged.",
-        perform: async (approved) => await approved() && await mounted.close() ? mounted.arrived : "refused" };
-    });
-    return () => { release(); cancelReview(); };
-  };
-  const bindSavedVibrate = (element: HTMLButtonElement | null) => {
-    if (!element || !offerSavedVibrate) return undefined;
-    return thinScreenDestination(element, () => {
-      const sheet = liveSavedSheet(element);
-      if (!sheet || element.getAttribute("aria-checked") !== String(vibrate)) return undefined;
-      return (anchor) => anchor === sheet && liveSavedSheet(element) === sheet
-        && element.getAttribute("aria-checked") === String(!vibrate);
-    }, JSON.stringify([savedVisit, vibrate]));
-  };
+  const { liveSavedSheet, bindSavedCancel, captureDiscard, bindDiscard, bindSavedVibrate } = createSavedAlarmBindings({
+    runtime, editorRef, returnTabs, existing, existingMeta, savedEditor, savedVisit, standalone, offersDiscard, offerSavedCancel, offerSavedVibrate, vibrate, draft, onClose,
+  });
 
   const inNewAlarm = standalone && thinDraft !== undefined && view.state?.sheet.tag === "NewAlarm";
   const timeLayer = offerSavedTime ? "clock-alarm-edit" : inNewAlarm ? thinDraft : undefined;
@@ -219,24 +284,11 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
     "data-alpha-thin-control": timeLayer,
     "data-alpha-thin-row": offerSavedTime ? "" : undefined,
     onClick: () => setTime((previous) => steppedTime(previous, step)),
-    ref: (button: HTMLButtonElement | null) => {
-      if (button === null || timeVisit === undefined || timeLayer === undefined) return undefined;
-      return thinScreenDestination(button, () => {
-        const sheet = offerSavedTime ? liveSavedSheet(button) : button.closest(`[data-alpha-thin-layer='${timeLayer}']`);
-        const clock = button.closest("[data-alpha-clock-draft-time]");
-        if (!sheet || !clock || (offerSavedTime && !screenFullyVisible(button)) || clock.getAttribute("data-alpha-draft-revision") !== timeVisit) return undefined;
-        const next = steppedTime(time, step);
-        const nextDisplay = formatAlarmTime(next.hour, next.minute, hour24);
-        const [shownHour, shownMinute] = nextDisplay.time.split(":");
-        const nextVisit = JSON.stringify([next.hour, next.minute, hour24]);
-        const selected = (label: string) => clock.querySelector(`[aria-label="${label}"]`)?.textContent;
-        return (anchor) => anchor === sheet && clock === button.closest("[data-alpha-clock-draft-time]")
-          && (!offerSavedTime || liveSavedSheet(button) === sheet)
-          && clock.getAttribute("data-alpha-draft-revision") === nextVisit
-          && selected("Selected hour") === shownHour && selected("Selected minute") === shownMinute
-          && selected("Toggle AM or PM") === (hour24 ? undefined : nextDisplay.period);
-      }, timeVisit);
-    },
+    ref: (button: HTMLButtonElement | null) => bindAlarmTimeStep(
+      button, timeLayer, timeVisit, time, hour24, step,
+      (el) => offerSavedTime ? liveSavedSheet(el) : el.closest(`[data-alpha-thin-layer='${timeLayer}']`),
+      offerSavedTime,
+    ),
   });
 
   const handleClose = () => {

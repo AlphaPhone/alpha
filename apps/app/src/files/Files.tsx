@@ -731,7 +731,7 @@ function captureFilesDestination({ button, libraryRef, runtime, state, destinati
   readonly libraryRef: RefObject<HTMLDivElement | null>;
   readonly runtime: FilesProps["runtime"];
   readonly state: FilesState;
-  readonly destinationLayer: string;
+  readonly destinationLayer: "files-copy-to" | "files-move-to";
   readonly returnVisit: string | undefined;
 }) {
   const selector = `[role='dialog'][data-alpha-thin-layer='${destinationLayer}']`;
@@ -941,9 +941,9 @@ export function Files({ runtime, alpha }: FilesProps) {
   const scan = useScan(runtime);
   const previewing = usePreview(runtime, previewCovers).state;
   const [filtering, setFiltering] = useState(false);
-  const scanReturn = useRef<ScanLibraryReturn | undefined>(undefined);
+  const scanReturnRef = useRef<ScanLibraryReturn | undefined>(undefined);
   const firstBack = <AppBack alpha={alpha} firstPage />;
-  const scanner = <Scan runtime={runtime} alpha={alpha} returnToFiles={scanReturn} />;
+  const scanner = <Scan runtime={runtime} alpha={alpha} returnToFiles={scanReturnRef} />;
   const frame = cn("relative flex min-h-0 flex-1 flex-col", launcherTop);
   const header = (title: string) => <AppHeader title={title} className={launcherFirstHeader} leading={firstBack} />;
   if (cause) return <div className={frame}>{header("Files")}<Alert variant="destructive" className="m-4">Couldn't open Files</Alert></div>;
@@ -966,7 +966,7 @@ export function Files({ runtime, alpha }: FilesProps) {
       bindBack={backVisit === undefined ? undefined : (ticket) => bindTrash(backVisit, { kind: "return", ticket })} />{scanner}</>;
   }
   return <FilesBrowser runtime={runtime} alpha={alpha} state={state} shown={shown} scan={scan} previewing={previewing}
-    filtering={filtering} setFiltering={setFiltering} firstBack={firstBack} scanner={scanner} scanReturn={scanReturn} frame={frame}
+    filtering={filtering} setFiltering={setFiltering} firstBack={firstBack} scanner={scanner} scanReturn={scanReturnRef} frame={frame}
     can={can} send={send} owner={owner} tell={tell} bindTrash={bindTrash} />;
 }
 
@@ -1009,7 +1009,7 @@ function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGrou
   );
 }
 
-function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filtering, setFiltering, firstBack, scanner, scanReturn, frame, can, send, owner, tell, bindTrash }: {
+type FilesBrowserProps = {
   readonly runtime: FilesProps["runtime"];
   readonly alpha: FilesProps["alpha"];
   readonly state: FilesState;
@@ -1027,13 +1027,189 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   readonly owner: <E extends Parameters<ReturnType<typeof useMachine>["can"]>[0]>(event: E) => boolean;
   readonly tell: <E extends Parameters<ReturnType<typeof useMachine>["send"]>[0]>(event: E) => void;
   readonly bindTrash: (homeVisit: string, move: TrashNavigation) => RefCallback<HTMLButtonElement>;
+};
+
+function createFilesScanEntry(input: {
+  readonly runtime: FilesProps["runtime"];
+  readonly state: FilesState;
+  readonly libraryRef: RefObject<HTMLDivElement | null>;
+  readonly toolsRef: RefObject<HTMLButtonElement | null>;
+  readonly scanReturn: RefObject<ScanLibraryReturn | undefined>;
+  readonly scanSourceVisit: string | undefined;
+  readonly scanReadTicket: number | undefined;
 }) {
+  const { runtime, state, libraryRef, toolsRef, scanReturn, scanSourceVisit, scanReadTicket } = input;
+  const readScanner = () => runtime.runSync(Effect.flatMap(ScannerMachine, (model) => model.get()));
+  const atFilesTop = (latest: FilesState) => browse(latest) === "AtTop"
+    && showing(runtime.runSync(Effect.flatMap(Shell, (shell) => shell.get())), "Files");
+  const captureScanEntry = (item: HTMLElement) => {
+    const library = libraryRef.current;
+    if (!library || scanSourceVisit === undefined || scanReadTicket === undefined) return undefined;
+    const menu = filesOptionsMenu(item, library, toolsRef.current);
+    if (!menu || library.dataset.alphaFilesNavigation !== scanSourceVisit) return undefined;
+    const storageTicket = state.storage.ticket;
+    const current = () => {
+      const latest = readFilesState(runtime);
+      return libraryRef.current === library && library.isConnected && atFilesTop(latest)
+        && settledLibrary(latest) && libraryVisit(latest) === scanSourceVisit && latest.storage.ticket === storageTicket;
+    };
+    const accepts = (latest: Scanner) => current() && canStartScanner(latest, "Owner") && latest.keeping.loading.ticket === scanReadTicket;
+    if (!accepts(readScanner())) return undefined;
+    const ticket = scanReadTicket + 1;
+    const back: ScanLibraryReturn = {
+      ticket, library, current,
+      arrived: (anchor) => anchor === library && current() && library.dataset.alphaFilesNavigation === scanSourceVisit,
+    };
+    const arrived = (anchor: Element) => {
+      const latest = readScanner();
+      return current() && !menu.isConnected && latest.open && latest.origin === "Document" && latest.keeping.loading.ticket === ticket
+        && anchor.matches(`[role="dialog"][data-alpha-thin-layer="${scanDocumentLayer}"][data-alpha-scan-ticket="${ticket}"]`);
+    };
+    return { accepts, arrived, back };
+  };
+  const bindScanEntry: RefCallback<HTMLDivElement> = (element) => element === null ? undefined
+    : thinScreenDestination(element, () => captureScanEntry(element)?.arrived, `${scanSourceVisit}:${scanReadTicket}`, "read");
+  const openScanner = (target: EventTarget | null) => {
+    const item = target instanceof HTMLElement ? target : undefined;
+    const source = item === undefined ? undefined : captureScanEntry(item);
+    if (scanSourceVisit !== undefined && source === undefined) {
+      if (item !== undefined) reportScreenPress(item, Promise.resolve(false));
+      return;
+    }
+    scanReturn.current = source?.back;
+    const answer = runtime.runPromise(startScan(source?.accepts ?? (() => atFilesTop(readFilesState(runtime)))));
+    if (item !== undefined && source !== undefined) reportScreenPress(item, answer.then((accepted) => accepted ? () => {
+      const shown = seeScreen(item.ownerDocument);
+      return shown?.root !== undefined && source.arrived(shown.root);
+    } : false));
+  };
+  return { bindScanEntry, openScanner };
+}
+
+function createFilesDestinationControls(input: {
+  readonly runtime: FilesProps["runtime"];
+  readonly state: FilesState;
+  readonly libraryRef: RefObject<HTMLDivElement | null>;
+  readonly thinParentPressRef: RefObject<{ readonly button: HTMLButtonElement; readonly accepted: () => void } | undefined>;
+  readonly owner: FilesBrowserProps["owner"];
+  readonly tell: FilesBrowserProps["tell"];
+  readonly destination: "move" | "copy";
+  readonly setDestination: (updater: (mode: "move" | "copy") => "move" | "copy") => void;
+  readonly destinationLayer: "files-copy-to" | "files-move-to";
+  readonly markedLayer: string;
+  readonly filterVisit: string;
+  readonly chooserVisit: string | undefined;
+  readonly returnVisit: string | undefined;
+  readonly afterShare: FilesState | undefined;
+}) {
+  const { runtime, state, libraryRef, thinParentPressRef, owner, tell, destination, setDestination, destinationLayer, markedLayer, filterVisit, chooserVisit, returnVisit, afterShare } = input;
+  const captureDestination = (button: HTMLButtonElement) => captureFilesDestination({ button, libraryRef, runtime, state, destinationLayer, returnVisit });
+  const captureCloseDestination = (button: HTMLButtonElement) => {
+    const source = captureDestination(button);
+    if (!source) return undefined;
+    const { dialog, library, keepsSelection } = source;
+    const arrived = (anchor: Element) => {
+      const after = readFilesState(runtime);
+      return anchor === library && !dialog.isConnected && library.dataset.alphaThinReady === filterVisit
+        && selectedFolderVisit(after) === returnVisit && keepsSelection(after);
+    };
+    return { ...source, arrived };
+  };
+  const closeDestination = (button?: HTMLButtonElement) => {
+    if (!owner(closeDestinationEvent)) return;
+    const press = button && returnVisit !== undefined ? captureCloseDestination(button) : undefined;
+    if (button && returnVisit !== undefined && press === undefined) { reportScreenPress(button, Promise.resolve(false)); return; }
+    const answer = runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(closeDestinationEvent, From.owner, press?.current)));
+    const confirmed = answer.then<false | (() => boolean)>((exit) => {
+      if (!Exit.isSuccess(exit)) return false;
+      setDestination((mode) => mode === destination && !readFilesState(runtime).sheet.open ? "move" : mode);
+      return press === undefined || button === undefined ? false
+        : () => seeScreen(button.ownerDocument)?.root?.contains(press.library) === true && press.arrived(press.library);
+    });
+    if (button && press) reportScreenPress(button, confirmed);
+  };
+  const bindCancelDestination: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || returnVisit === undefined) return;
+    return thinScreenDestination(button, () => captureCloseDestination(button)?.arrived, state.sheet);
+  };
+  const parentEvent = { type: "moveUp", depth: state.sheet.trail.length - 1 } as const;
+  const captureParentDestination = (button: HTMLButtonElement) => {
+    const source = captureDestination(button);
+    if (!source || !owner(parentEvent)) return undefined;
+    const expected = step(state, parentEvent, "Owner").state.sheet;
+    const current = (before: FilesState) => source.current(before) && enabled(before, parentEvent, "Owner");
+    const arrived = (anchor: Element) => {
+      const after = readFilesState(runtime);
+      const ready = destinationRead(after.sheet);
+      return anchor === source.dialog && anchor.getAttribute("data-alpha-thin-layer") === destinationLayer
+        && destinationReturnVisit(after) === returnVisit && source.keepsSelection(after)
+        && after.sheet.reading.ticket === expected.reading.ticket
+        && after.sheet.trail.length === expected.trail.length && after.sheet.trail.every((folder, index) => folder === expected.trail[index])
+        && ready !== undefined && anchor.querySelector("[data-alpha-files-destination-read]")?.getAttribute("data-alpha-files-destination-read") === ready;
+    };
+    return { current, arrived };
+  };
+  const parentDestination = returnVisit === undefined || !owner(parentEvent) ? undefined : {
+    ref: (button: HTMLButtonElement | null) => button === null ? undefined
+      : thinScreenDestination(button, () => {
+        const captured = captureParentDestination(button);
+        if (!captured) return undefined;
+        let accepted = false;
+        thinParentPressRef.current = { button, accepted: () => { accepted = true; } };
+        return (anchor) => accepted && captured.arrived(anchor);
+      }, state.sheet, "read"),
+    press: (button: HTMLButtonElement, trusted: boolean) => {
+      const native = !trusted && thinParentPressRef.current?.button === button ? thinParentPressRef.current : undefined;
+      thinParentPressRef.current = undefined;
+      const press = captureParentDestination(button);
+      if (!press) {
+        if (trusted) tell(parentEvent);
+        else reportScreenPress(button, Promise.resolve(false));
+        return;
+      }
+      const moved = runtime.runPromise(moveDestinationParent(parentEvent, press.current));
+      reportScreenPress(button, moved.then((accepted) => {
+        if (!accepted) return false;
+        native?.accepted();
+        return () => {
+          const anchor = seeScreen(button.ownerDocument)?.root;
+          return anchor !== undefined && press.arrived(anchor);
+        };
+      }));
+    },
+  };
+  const destinationChooser = chooserVisit === undefined ? undefined : {
+    layer: destinationLayer, parent: parentDestination,
+    cancel: returnVisit === undefined ? undefined : { destination: markedLayer, ref: bindCancelDestination, press: closeDestination },
+  };
+  const captureShareClose = (button: HTMLButtonElement) => captureFilesCloseShare({ button, libraryRef, runtime, state, filterVisit });
+  const shareClose: ComponentProps<typeof SheetContent>["closeButtonProps"] = afterShare === undefined ? undefined : {
+    ref: (button) => button === null ? undefined
+      : thinScreenDestination(button, () => captureShareClose(button)?.arrived, state.change.sharing),
+    "data-alpha-thin-control": selectedFolderVisit(afterShare) === undefined ? "files-library" : markedLayer,
+    "data-screen-press-receipt": "",
+    onClick: (event) => {
+      const button = event.currentTarget;
+      const press = captureShareClose(button);
+      if (!press && event.isTrusted) return;
+      event.preventDefault();
+      if (!press) { reportScreenPress(button, Promise.resolve(false)); return; }
+      const closed = runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(closeShareEvent, From.owner, press.current)));
+      reportScreenPress(button, closed.then((exit) => Exit.isSuccess(exit)
+        ? () => seeScreen(button.ownerDocument)?.root?.contains(press.library) === true && press.arrived(press.library)
+        : false));
+    },
+  };
+  return { closeDestination, destinationChooser, shareClose };
+}
+
+function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filtering, setFiltering, firstBack, scanner, scanReturn, frame, can, send, owner, tell, bindTrash }: FilesBrowserProps) {
   const standalone = useStandaloneAppSurface();
   const recent = useRecent(runtime);
   const [naming, setNaming] = useState<Naming | undefined>(undefined);
   const [draft, setDraft] = useState<FilterDraft>({ text: "", kind: undefined, from: 0, visit: "" });
   const libraryRef = useRef<HTMLDivElement>(null);
-  const thinParentPress = useRef<{ readonly button: HTMLButtonElement; readonly accepted: () => void }>(undefined);
+  const thinParentPressRef = useRef<{ readonly button: HTMLButtonElement; readonly accepted: () => void }>(undefined);
   const selectedDetailsRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLButtonElement>(null);
   const hold = useCallback((held: () => void) => {
@@ -1152,151 +1328,14 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const destinationLayer = destinationLayers[destination];
   const chooserVisit = ordinaryFolder ? destinationReturnVisit(state) : undefined;
   const returnVisit = destinationRead(state.sheet) === undefined ? undefined : chooserVisit;
-  const readScanner = () => runtime.runSync(Effect.flatMap(ScannerMachine, (model) => model.get()));
-  const atFilesTop = (latest: FilesState) => browse(latest) === "AtTop"
-    && showing(runtime.runSync(Effect.flatMap(Shell, (shell) => shell.get())), "Files");
-  const captureScanEntry = (item: HTMLElement) => {
-    const library = libraryRef.current;
-    if (!library || scanSourceVisit === undefined || scanReadTicket === undefined) return undefined;
-    const menu = filesOptionsMenu(item, library, toolsRef.current);
-    if (!menu || library.dataset.alphaFilesNavigation !== scanSourceVisit) return undefined;
-    const storageTicket = state.storage.ticket;
-    const current = () => {
-      const latest = readFilesState(runtime);
-      return libraryRef.current === library && library.isConnected && atFilesTop(latest)
-        && settledLibrary(latest) && libraryVisit(latest) === scanSourceVisit && latest.storage.ticket === storageTicket;
-    };
-    const accepts = (latest: Scanner) => current() && canStartScanner(latest, "Owner") && latest.keeping.loading.ticket === scanReadTicket;
-    if (!accepts(readScanner())) return undefined;
-    const ticket = scanReadTicket + 1;
-    const back: ScanLibraryReturn = {
-      ticket, library, current,
-      arrived: (anchor) => anchor === library && current() && library.dataset.alphaFilesNavigation === scanSourceVisit,
-    };
-    const arrived = (anchor: Element) => {
-      const latest = readScanner();
-      return current() && !menu.isConnected && latest.open && latest.origin === "Document" && latest.keeping.loading.ticket === ticket
-        && anchor.matches(`[role="dialog"][data-alpha-thin-layer="${scanDocumentLayer}"][data-alpha-scan-ticket="${ticket}"]`);
-    };
-    return { accepts, arrived, back };
-  };
-  const bindScanEntry: RefCallback<HTMLDivElement> = (element) => element === null ? undefined
-    : thinScreenDestination(element, () => captureScanEntry(element)?.arrived, `${scanSourceVisit}:${scanReadTicket}`, "read");
-  const openScanner = (target: EventTarget | null) => {
-    const item = target instanceof HTMLElement ? target : undefined;
-    const source = item === undefined ? undefined : captureScanEntry(item);
-    if (scanSourceVisit !== undefined && source === undefined) {
-      if (item !== undefined) reportScreenPress(item, Promise.resolve(false));
-      return;
-    }
-    scanReturn.current = source?.back;
-    const answer = runtime.runPromise(startScan(source?.accepts ?? (() => atFilesTop(readFilesState(runtime)))));
-    if (item !== undefined && source !== undefined) reportScreenPress(item, answer.then((accepted) => accepted ? () => {
-      const shown = seeScreen(item.ownerDocument);
-      return shown?.root !== undefined && source.arrived(shown.root);
-    } : false));
-  };
+  const { bindScanEntry, openScanner } = createFilesScanEntry({ runtime, state, libraryRef, toolsRef, scanReturn, scanSourceVisit, scanReadTicket });
   const bindStartSelection: RefCallback<HTMLDivElement> = (item) => bindFilesStartSelection({ item, libraryRef, toolsRef, runtime, state, navigationVisit, chooseVisit, firstListed });
   const bindCancelSelection: RefCallback<HTMLButtonElement> = (element) => bindFilesCancelSelection({ element, libraryRef, runtime, state, cancelSelectionVisit, emptySelectionVisit, selectionLayer, filterVisit });
   const bindSelectAll: RefCallback<HTMLButtonElement> = (button) => bindFilesSelectAll({ button, libraryRef, runtime, state, selectAllVisit, emptySelectionVisit, selectionLayer });
-  const captureDestination = (button: HTMLButtonElement) => captureFilesDestination({ button, libraryRef, runtime, state, destinationLayer, returnVisit });
-  const captureCloseDestination = (button: HTMLButtonElement) => {
-    const source = captureDestination(button);
-    if (!source) return undefined;
-    const { dialog, library, keepsSelection } = source;
-    const arrived = (anchor: Element) => {
-      const after = readFilesState(runtime);
-      return anchor === library && !dialog.isConnected && library.dataset.alphaThinReady === filterVisit
-        && selectedFolderVisit(after) === returnVisit && keepsSelection(after);
-    };
-    return { ...source, arrived };
-  };
-  const closeDestination = (button?: HTMLButtonElement) => {
-    if (!owner(closeDestinationEvent)) return;
-    const press = button && returnVisit !== undefined ? captureCloseDestination(button) : undefined;
-    if (button && returnVisit !== undefined && press === undefined) { reportScreenPress(button, Promise.resolve(false)); return; }
-    const answer = runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(closeDestinationEvent, From.owner, press?.current)));
-    const confirmed = answer.then<false | (() => boolean)>((exit) => {
-      if (!Exit.isSuccess(exit)) return false;
-      setDestination((mode) => mode === destination && !readFilesState(runtime).sheet.open ? "move" : mode);
-      return press === undefined || button === undefined ? false
-        : () => seeScreen(button.ownerDocument)?.root?.contains(press.library) === true && press.arrived(press.library);
-    });
-    if (button && press) reportScreenPress(button, confirmed);
-  };
-  const bindCancelDestination: RefCallback<HTMLButtonElement> = (button) => {
-    if (!button || returnVisit === undefined) return;
-    return thinScreenDestination(button, () => captureCloseDestination(button)?.arrived, state.sheet);
-  };
-  const parentEvent = { type: "moveUp", depth: state.sheet.trail.length - 1 } as const;
-  const captureParentDestination = (button: HTMLButtonElement) => {
-    const source = captureDestination(button);
-    if (!source || !owner(parentEvent)) return undefined;
-    const expected = step(state, parentEvent, "Owner").state.sheet;
-    const current = (before: FilesState) => source.current(before) && enabled(before, parentEvent, "Owner");
-    const arrived = (anchor: Element) => {
-      const after = readFilesState(runtime);
-      const ready = destinationRead(after.sheet);
-      return anchor === source.dialog && anchor.getAttribute("data-alpha-thin-layer") === destinationLayer
-        && destinationReturnVisit(after) === returnVisit && source.keepsSelection(after)
-        && after.sheet.reading.ticket === expected.reading.ticket
-        && after.sheet.trail.length === expected.trail.length && after.sheet.trail.every((folder, index) => folder === expected.trail[index])
-        && ready !== undefined && anchor.querySelector("[data-alpha-files-destination-read]")?.getAttribute("data-alpha-files-destination-read") === ready;
-    };
-    return { current, arrived };
-  };
-  const parentDestination = returnVisit === undefined || !owner(parentEvent) ? undefined : {
-    ref: (button: HTMLButtonElement | null) => button === null ? undefined
-      : thinScreenDestination(button, () => {
-        const captured = captureParentDestination(button);
-        if (!captured) return undefined;
-        let accepted = false;
-        thinParentPress.current = { button, accepted: () => { accepted = true; } };
-        return (anchor) => accepted && captured.arrived(anchor);
-      }, state.sheet, "read"),
-    press: (button: HTMLButtonElement, trusted: boolean) => {
-      const native = !trusted && thinParentPress.current?.button === button ? thinParentPress.current : undefined;
-      thinParentPress.current = undefined;
-      const press = captureParentDestination(button);
-      if (!press) {
-        if (trusted) tell(parentEvent);
-        else reportScreenPress(button, Promise.resolve(false));
-        return;
-      }
-      const moved = runtime.runPromise(moveDestinationParent(parentEvent, press.current));
-      reportScreenPress(button, moved.then((accepted) => {
-        if (!accepted) return false;
-        native?.accepted();
-        return () => {
-          const anchor = seeScreen(button.ownerDocument)?.root;
-          return anchor !== undefined && press.arrived(anchor);
-        };
-      }));
-    },
-  };
-  const destinationChooser = chooserVisit === undefined ? undefined : {
-    layer: destinationLayer, parent: parentDestination,
-    cancel: returnVisit === undefined ? undefined : { destination: markedLayer, ref: bindCancelDestination, press: closeDestination },
-  };
   const afterShare = ordinaryFolder ? shareReturn(state) : undefined;
-  const captureShareClose = (button: HTMLButtonElement) => captureFilesCloseShare({ button, libraryRef, runtime, state, filterVisit });
-  const shareClose: ComponentProps<typeof SheetContent>["closeButtonProps"] = afterShare === undefined ? undefined : {
-    ref: (button) => button === null ? undefined
-      : thinScreenDestination(button, () => captureShareClose(button)?.arrived, state.change.sharing),
-    "data-alpha-thin-control": selectedFolderVisit(afterShare) === undefined ? "files-library" : markedLayer,
-    "data-screen-press-receipt": "",
-    onClick: (event) => {
-      const button = event.currentTarget;
-      const press = captureShareClose(button);
-      if (!press && event.isTrusted) return;
-      event.preventDefault();
-      if (!press) { reportScreenPress(button, Promise.resolve(false)); return; }
-      const closed = runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(closeShareEvent, From.owner, press.current)));
-      reportScreenPress(button, closed.then((exit) => Exit.isSuccess(exit)
-        ? () => seeScreen(button.ownerDocument)?.root?.contains(press.library) === true && press.arrived(press.library)
-        : false));
-    },
-  };
+  const { closeDestination, destinationChooser, shareClose } = createFilesDestinationControls({
+    runtime, state, libraryRef, thinParentPressRef, owner, tell, destination, setDestination, destinationLayer, markedLayer, filterVisit, chooserVisit, returnVisit, afterShare,
+  });
   const selectionCancel = <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing}
     ref={cancelSelectionVisit === undefined ? undefined : bindCancelSelection}
     data-screen-label={cancelSelectionVisit === undefined ? undefined : "Cancel selection"}

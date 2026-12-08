@@ -2,7 +2,7 @@
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
-import type { CameraCaptureDescriptor } from "../platform/camera.vibe";
+import type { CameraCaptureDescriptor } from "../platform/index.vibe";
 import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, scanPageMoveOf, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
@@ -261,6 +261,70 @@ function notesNeighborsChanged(shelf: Element, button: Element, record: Mutation
         && entry.querySelector(notesScopeBoundary) === null));
 }
 
+type ThinWebScreenRead = NonNullable<ReturnType<ThinWebScreenBridge["read"]>>;
+type ReviewTarget = { readonly seen: SeenControl; readonly binding: ReviewBinding };
+type Capture = {
+  readonly displayed: Displayed;
+  readonly expires: number;
+  readonly handles: ReadonlyMap<string, Target>;
+  readonly review: ReadonlyMap<string, ReviewTarget>;
+  readonly draft?: string;
+  readonly notesOptions?: readonly [string, Target];
+};
+
+function buildThinRead(
+  host: Window,
+  wireView: string,
+  displayed: Displayed,
+  revision: number,
+): { readonly capture: Capture | undefined; readonly response: ThinWebScreenRead } {
+  const labels = wireView === "notes" ? legacyNotesLabels(displayed) : undefined;
+  const handles = new Map<string, Target>();
+  const review = new Map<string, ReviewTarget>();
+  const messageComposer = isMessageComposer(wireView, displayed.layer);
+  const controls = displayed.controls.map((seen): OfferedControl => {
+    const { role, disabled } = seen.control;
+    const draftField = messageComposer && messageField(seen);
+    const label = draftField ? "Message" : seen.control.label;
+    const reviewed = draftField ? "destructive" : ownerDraftConsequence(wireView, displayed.layer, seen.control);
+    const consequence = reviewed ?? seen.control.consequence;
+    const action = actionOf(seen, reviewed !== undefined);
+    const id = action ? host.crypto.randomUUID() : undefined;
+    if (action && id) handles.set(id, { seen, spot: screenSpot(displayed.seen, seen), action, ownerReview: reviewed !== undefined });
+    const binding = role === "button" && consequence === preparedConsequence(wireView, displayed.layer, label)
+      && screenControlRun(seen.control, true) === "ControlRunsNow"
+      ? reviews.get(seen.element) : undefined;
+    if (binding) review.set(host.crypto.randomUUID(), { seen, binding });
+    const selected = wireView === "wallet" && displayed.layer === walletSectionsLayer && seen.control.value === "selected";
+    const repeat = action?.kind === "confirmation" ? workflowRepeatValue(wireView, displayed.layer, seen.control) : undefined;
+    const value = selected ? "selected" : repeat;
+    return { role, label, ...(disabled === undefined ? {} : { disabled }), ...(consequence === undefined ? {} : { consequence }),
+      ...(value === undefined ? {} : { value }),
+      ...(id === undefined ? {} : { id }) };
+  });
+  const candidate: Offer = { protocol: "ai.alphacompute.screen.v1", view: wireView, layer: displayed.layer, revision, controls };
+  while (controls.length > 0 && new TextEncoder().encode(JSON.stringify(candidate)).byteLength > maxOfferBytes) {
+    const removed = controls.pop();
+    if (removed?.id) handles.delete(removed.id);
+  }
+  const offer = controls.length > 0 || displayed.anchor.hasAttribute(descriptionMarker) ? candidate : undefined;
+  const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
+    .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled
+      && control.consequence === preparedConsequence(wireView, displayed.layer, label)));
+  const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
+  const draft = Array.from(handles.values()).some(({ ownerReview }) => ownerReview) ? draftValues(displayed) : undefined;
+  const notesOptions = displayed.layer === "notes-list" ? Array.from(handles).find(([, { seen, action, ownerReview }]) =>
+    !ownerReview && seen.control.role === "button" && seen.control.label === "Notes options"
+    && action.kind === "navigation" && action.layer === "notes-options") : undefined;
+  const capture = offer === undefined ? undefined : {
+    displayed, expires: host.performance.now() + actionTurnLimitMillis, handles, review: reviewOffer ? review : new Map(),
+    ...(draft === undefined ? {} : { draft }),
+    ...(notesOptions === undefined ? {} : { notesOptions }),
+  };
+  const response = { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }), ...(reviewOffer === undefined ? {} : { reviewOffer }) };
+  return { capture, response };
+}
+
 /** The exact current owner-annotated scope of an installed thin Alpha view, with at most one live offer. */
 export function exposeThinWebScreen(node: HTMLElement, view: string): (() => void) | undefined {
   const host = node.ownerDocument.defaultView;
@@ -269,9 +333,6 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   const surface: Window & { alphaThinScreen?: ThinWebScreenBridge } = host;
   const current = () => node.isConnected && node.dataset.alphaView === view && node.ownerDocument.visibilityState === "visible" ? shown(node, wireView) : undefined;
   let revision = 0;
-  type ReviewTarget = { readonly seen: SeenControl; readonly binding: ReviewBinding };
-  type Capture = { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target>;
-    readonly review: ReadonlyMap<string, ReviewTarget>; readonly draft?: string; readonly notesOptions?: readonly [string, Target] };
   let offered: Capture | undefined;
   let cameraCapture: { readonly id: string; readonly descriptor: CameraCaptureDescriptor; readonly current: () => CameraCaptureDescriptor | undefined } | undefined;
   let readback: Readback | undefined;
@@ -324,47 +385,9 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const messageComposer = isMessageComposer(wireView, displayed.layer);
       if (messageComposer && (displayed.controls.length > (wireView === "telegram" ? 3 : 2)
         || displayed.controls.filter(messageField).length !== 1 || !displayed.controls.every((seen) => composerControl(wireView, seen)))) return null;
-      const labels = wireView === "notes" ? legacyNotesLabels(displayed) : undefined;
-      const handles = new Map<string, Target>();
-      const review = new Map<string, ReviewTarget>();
-      const controls = displayed.controls.map((seen): OfferedControl => {
-        const { role, disabled } = seen.control;
-        const draftField = messageComposer && messageField(seen);
-        const label = draftField ? "Message" : seen.control.label;
-        const reviewed = draftField ? "destructive" : ownerDraftConsequence(wireView, displayed.layer, seen.control);
-        const consequence = reviewed ?? seen.control.consequence;
-        const action = actionOf(seen, reviewed !== undefined);
-        const id = action ? host.crypto.randomUUID() : undefined;
-        if (action && id) handles.set(id, { seen, spot: screenSpot(displayed.seen, seen), action, ownerReview: reviewed !== undefined });
-        const binding = role === "button" && consequence === preparedConsequence(wireView, displayed.layer, label)
-          && screenControlRun(seen.control, true) === "ControlRunsNow"
-          ? reviews.get(seen.element) : undefined;
-        if (binding) review.set(host.crypto.randomUUID(), { seen, binding });
-        const selected = wireView === "wallet" && displayed.layer === walletSectionsLayer && seen.control.value === "selected";
-        const repeat = action?.kind === "confirmation" ? workflowRepeatValue(wireView, displayed.layer, seen.control) : undefined;
-        const value = selected ? "selected" : repeat;
-        return { role, label, ...(disabled === undefined ? {} : { disabled }), ...(consequence === undefined ? {} : { consequence }),
-          ...(value === undefined ? {} : { value }),
-          ...(id === undefined ? {} : { id }) };
-      });
-      const candidate: Offer = { protocol: "ai.alphacompute.screen.v1", view: wireView, layer: displayed.layer, revision: ++revision, controls };
-      while (controls.length > 0 && new TextEncoder().encode(JSON.stringify(candidate)).byteLength > maxOfferBytes) {
-        const removed = controls.pop();
-        if (removed?.id) handles.delete(removed.id);
-      }
-      const offer = controls.length > 0 || displayed.anchor.hasAttribute(descriptionMarker) ? candidate : undefined;
-      const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
-        .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled
-          && control.consequence === preparedConsequence(wireView, displayed.layer, label)));
-      const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
-      const draft = Array.from(handles.values()).some(({ ownerReview }) => ownerReview) ? draftValues(displayed) : undefined;
-      const notesOptions = displayed.layer === "notes-list" ? Array.from(handles).find(([, { seen, action, ownerReview }]) =>
-        !ownerReview && seen.control.role === "button" && seen.control.label === "Notes options"
-        && action.kind === "navigation" && action.layer === "notes-options") : undefined;
-      if (offer) offered = { displayed, expires: host.performance.now() + actionTurnLimitMillis, handles, review: reviewOffer ? review : new Map(),
-        ...(draft === undefined ? {} : { draft }),
-        ...(notesOptions === undefined ? {} : { notesOptions }) };
-      return { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }), ...(reviewOffer === undefined ? {} : { reviewOffer }) };
+      const { capture, response } = buildThinRead(host, wireView, displayed, ++revision);
+      offered = capture;
+      return response;
     },
     perform(id, value, reviewed) {
       retireChanged(observer.takeRecords());

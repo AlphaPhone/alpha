@@ -43,16 +43,16 @@ export function Clock({ runtime }: ClockProps) {
   const state = view.state;
   const delivery = useClockDelivery(runtime);
   const tabsRef = useRef<HTMLDivElement>(null);
-  const alarmOpening = useRef<AlarmEditorOpening | undefined>(undefined);
+  const alarmOpeningRef = useRef<AlarmEditorOpening | undefined>(undefined);
   if (!state) return <div aria-busy className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 pt-2", dockClearance)}><Tabs value={initial.tab}><ClockTabs activeTab={initial.tab} /></Tabs></div>;
 
   const closeSheet = async (current?: (state: ClockView) => boolean) => {
     const closing = { type: "closeSheet" } as const;
     if (!view.can(closing)) return false;
-    const opening = alarmOpening.current;
+    const opening = alarmOpeningRef.current;
     const result = await runtime.runPromiseExit(Effect.flatMap(ClockViewMachine, (machine) => machine.send(closing, current)));
     if (Exit.isFailure(result) || result.value.sheet.tag !== "NoSheet") return false;
-    if (alarmOpening.current === opening) alarmOpening.current = undefined;
+    if (alarmOpeningRef.current === opening) alarmOpeningRef.current = undefined;
     return true;
   };
 
@@ -87,7 +87,7 @@ export function Clock({ runtime }: ClockProps) {
           <WorldClockTab runtime={runtime} />
         </TabsContent>
         <TabsContent value="Alarms">
-          <AlarmsTab runtime={runtime} opening={alarmOpening} />
+          <AlarmsTab runtime={runtime} opening={alarmOpeningRef} />
         </TabsContent>
         <TabsContent value="Timers">
           <TimersTab runtime={runtime} />
@@ -102,7 +102,7 @@ export function Clock({ runtime }: ClockProps) {
       )}
       {state.sheet.tag === "EditAlarm" && (
         <AlarmEditorSheet key={`edit-${state.sheet.alarmId}`} runtime={runtime} alarmId={state.sheet.alarmId}
-          onClose={closeSheet} returnTabs={tabsRef} opening={alarmOpening} />
+          onClose={closeSheet} returnTabs={tabsRef} opening={alarmOpeningRef} />
       )}
     </div>
   );

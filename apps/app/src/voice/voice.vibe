@@ -1012,6 +1012,21 @@ effect function syncSpokenNavigation(input: {
   return { expectedRoute, navigatedByTurn }
 }
 
+function createVoiceTurnTransport(runtime: TurnTransport) {
+  const state = { streamed: false }
+  const transport: TurnTransport = {
+    request(path, body, headers) {
+      if (body !== undefined) state.streamed = false
+      return runtime.request(path, body, headers)
+    },
+    stream(path, body, signal, headers) {
+      state.streamed = true
+      return runtime.stream(path, body, signal, headers)
+    },
+  }
+  return { transport, state }
+}
+
 effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTurnOutput>): (VoiceCompletion | undefined)!!(Agent | VoiceWords | Voice.Machine | Shell.Machine) {
   const { session, turn, lease, spoken } = post
   const { runtime } = try Agent
@@ -1082,17 +1097,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const smsText = smsSession !== undefined && smsSession.capabilities.has("sms.send.v1") && (try smsCurrent)
     && room !== undefined && chatPage !== undefined && screen !== undefined
     ? { opened: smsSession, ...(selection === undefined ? {} : { selection }), room, conversation: chatPage.chosen, revision: screen.context.revision } : undefined
-  let streamed = false
-  const transport: TurnTransport = {
-    request(path, body, headers) {
-      if (body !== undefined) streamed = false
-      return runtime.request(path, body, headers)
-    },
-    stream(path, body, signal, headers) {
-      streamed = true
-      return runtime.stream(path, body, signal, headers)
-    },
-  }
+  const { transport, state: transportState } = createVoiceTurnTransport(runtime)
   const controller = new TurnController(transport)
   memory.activeController = controller
   try ignore(tryPromise(() => controller.bind(record)))
@@ -1187,6 +1192,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     memory.lastReply = ""
     return try stopForFunds(session, turn, result?.kind === "AgentFailed" ? result.reply?.messageId : undefined)
   }
+  const { streamed } = transportState
   try settleSpokenOutcome(lease, result, spoken, streamed, chat, chats, memory)
   let filesReport: string | undefined
   let filesRan = false

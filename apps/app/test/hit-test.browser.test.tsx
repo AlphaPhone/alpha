@@ -205,6 +205,48 @@ function numericZIndex(element: Element | null): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
+async function openCameraReady(world: ReturnType<typeof scene>, extraView?: "view:Photos") {
+  const { alpha } = await open(world, extraView === undefined ? only("home", "assistant", "notice", "view:Camera") : only("home", "assistant", "notice", "view:Camera", extraView));
+  const cameraRuntime = camera.runtime(alpha);
+  const asking = assistant.runtime(alpha);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Camera" })));
+  await until(alpha, cameraRuntime, Camera, (state) => state.phase === "Ready");
+  await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Camera");
+  return { alpha, cameraRuntime, asking };
+}
+
+async function reopenAddCityAfterSheet(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+  await userEvent.keyboard("{Escape}");
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  await page.getByRole("button", { name: "Add city", exact: true }).click();
+}
+
+async function openStandaloneClockWatchingWrites(world: ReturnType<typeof scene>, withPath: boolean) {
+  const clockWrites: string[] = [];
+  const { agent } = services(world);
+  await openOver(fakeWorld(world, { agent: (request) => {
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/api/alpha/clock") && request.method !== "GET") clockWrites.push(withPath ? `${request.method} ${path}` : request.method);
+    return agent(request);
+  } }), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
+  return clockWrites;
+}
+
+async function expectReturnedToCrypto(
+  sheet: ReturnType<typeof page.getByRole>,
+  crypto: ReturnType<typeof page.getByRole>,
+  section: Element | null,
+  world: ReturnType<typeof scene>,
+) {
+  await expect.element(sheet).not.toBeInTheDocument();
+  await expect.element(crypto).toHaveAttribute("aria-selected", "true");
+  expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
+  expect(world.settings.copied).toEqual([]);
+}
+
 describe("Browser hit-test", () => {
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Reviews silent recording from the microphone prompt (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
@@ -215,14 +257,7 @@ describe("Browser hit-test", () => {
     const review = textReview(world.notes.owner, "review-silent-recording", { type: "screen_press", label: "Record without sound" });
     world.telephony.textReview = review;
     world.ask.metadata = [];
-    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Camera"));
-    const cameraRuntime = camera.runtime(alpha);
-    const asking = assistant.runtime(alpha);
-    await coverLifted(alpha);
-    await setAskFirst(alpha, false);
-    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Camera" })));
-    await until(alpha, cameraRuntime, Camera, (state) => state.phase === "Ready");
-    await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Camera");
+    const { alpha, cameraRuntime } = await openCameraReady(world);
     await page.getByRole("radio", { name: "Video mode", exact: true }).click();
     const noSound = page.getByRole("alert", { name: "Mic off", exact: true }).getByRole("button", { name: "Record without sound", exact: true });
     await expect.element(noSound).toBeVisible();
@@ -262,14 +297,7 @@ describe("Browser hit-test", () => {
     const review = textReview(world.notes.owner, "open-last-camera-capture", { type: "screen_press", label });
     world.telephony.textReview = review;
     world.ask.metadata = [];
-    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Camera", "view:Photos"));
-    const cameraRuntime = camera.runtime(alpha);
-    const asking = assistant.runtime(alpha);
-    await coverLifted(alpha);
-    await setAskFirst(alpha, false);
-    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Camera" })));
-    await until(alpha, cameraRuntime, Camera, (state) => state.phase === "Ready");
-    await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Camera");
+    const { alpha, cameraRuntime } = await openCameraReady(world, "view:Photos");
 
     const image = world.photos.rows.find(({ name }) => name === "Camera.jpg")?.image;
     if (!image) throw new Error("The captured JPEG fixture is unavailable");
@@ -575,10 +603,7 @@ describe("Browser hit-test", () => {
     expect(picker.isConnected).toBe(false);
     await expect.element(worldTab).toHaveAttribute("aria-selected", "true");
     expect(world.clock.world).toEqual([]);
-    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
-    await userEvent.keyboard("{Escape}");
-    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
-    await page.getByRole("button", { name: "Add city", exact: true }).click();
+    await reopenAddCityAfterSheet(alpha);
     await expect.element(search).toHaveValue("");
     await dock.getByRole("button", { name: "Open conversation" }).click();
     await dismissAskAndSheet(alpha, sheet);
@@ -603,10 +628,7 @@ describe("Browser hit-test", () => {
     await expect.element(worldClock.getByRole("button", { name: "Osaka options", exact: true })).toBeVisible();
     await expect.element(worldClock.getByRole("button", { name: "Tokyo options", exact: true })).not.toBeInTheDocument();
     expect(worldClock.element()).toBe(pinnedPane);
-    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
-    await userEvent.keyboard("{Escape}");
-    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
-    await page.getByRole("button", { name: "Add city", exact: true }).click();
+    await reopenAddCityAfterSheet(alpha);
     await search.fill("Tokyo");
     await sheet.getByRole("button", { name: /^Tokyo\b/ }).click();
     await expect.element(sheet).not.toBeInTheDocument();
@@ -685,11 +707,8 @@ describe("Browser hit-test", () => {
     Object.assign(review.proposal, { id: "portrait-close-add", state: "pending" });
     review.proposal.payload.operation = { type: "screen_press", label: "Close Add to Home" };
     await askFor("Close Add to Home", shelf.getByRole("region", { name: "Ask Alpha", exact: true }));
-    await deviceReceipts(alpha, review).toEqual([
-      expect.objectContaining({ outcome: "applied", operationId: "portrait-open-add" }),
-      expect.objectContaining({ outcome: "applied", operationId: "portrait-reopen-add" }),
-      expect.objectContaining({ outcome: "applied", operationId: "portrait-close-add" }),
-    ]);
+    const appliedOps = (...ids: readonly string[]): unknown[] => ids.map((operationId): unknown => expect.objectContaining({ outcome: "applied", operationId }));
+    await deviceReceipts(alpha, review).toEqual(appliedOps("portrait-open-add", "portrait-reopen-add", "portrait-close-add"));
     await expect.element(shelf).not.toBeInTheDocument();
     await expect.element(add).toBeEnabled();
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
@@ -697,12 +716,7 @@ describe("Browser hit-test", () => {
     Object.assign(review.proposal, { id: "portrait-home-done", state: "pending" });
     review.proposal.payload.operation = { type: "screen_press", label: "Done" };
     await askFor("Done");
-    await deviceReceipts(alpha, review).toEqual([
-      expect.objectContaining({ outcome: "applied", operationId: "portrait-open-add" }),
-      expect.objectContaining({ outcome: "applied", operationId: "portrait-reopen-add" }),
-      expect.objectContaining({ outcome: "applied", operationId: "portrait-close-add" }),
-      expect.objectContaining({ outcome: "applied", operationId: "portrait-home-done" }),
-    ]);
+    await deviceReceipts(alpha, review).toEqual(appliedOps("portrait-open-add", "portrait-reopen-add", "portrait-close-add", "portrait-home-done"));
     await expect.element(done).not.toBeInTheDocument();
     expect(localStorage.getItem(savedKey)).toBe(kept);
   });
@@ -1010,13 +1024,7 @@ describe("Browser hit-test", () => {
       enabled: false, snoozeMinutes: 10, phase: "idle", fireAtMs: 0, snoozeUntilMs: null, missed: false, revision: 1, updatedAtMs: world.now } as const;
     const otherAlarm = { ...savedAlarm, id: "second-alarm", hour: 10, label: "Other saved alarm", revision: 2 };
     world.clock.alarms.push(savedAlarm, otherAlarm);
-    const clockWrites: string[] = [];
-    const { agent } = services(world);
-    await openOver(fakeWorld(world, { agent: (request) => {
-      const path = new URL(request.url).pathname;
-      if (path.startsWith("/api/alpha/clock") && request.method !== "GET") clockWrites.push(`${request.method} ${path}`);
-      return agent(request);
-    } }), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
+    const clockWrites = await openStandaloneClockWatchingWrites(world, true);
     const alarms = page.getByRole("tab", { name: "Alarms", exact: true });
     await expect.element(alarms).toBeEnabled();
     expect(thinOffer()).toMatchObject({ view: "clock", layer: "clock-world", controls: expect.arrayContaining([
@@ -1236,7 +1244,7 @@ describe("Browser hit-test", () => {
     await expect.poll(savedMinute).toBe("15");
     expect(savedDraft.element()).toBe(editingTime);
     expect([world.clock.alarms, clockWrites.slice(writesBefore)]).toEqual([[savedAlarm, otherAlarm], []]);
-    await cancelSaved.element().scrollIntoView({ block: "nearest" });
+    cancelSaved.element().scrollIntoView({ block: "nearest" });
     await actThin("Cancel");
     await expect.element(savedDraft).not.toBeInTheDocument();
     await firstSaved.click();
@@ -1340,13 +1348,7 @@ describe("Browser hit-test", () => {
       vibrate: true, enabled: false, snoozeMinutes: 10, phase: "idle", fireAtMs: 0, snoozeUntilMs: null, missed: false, revision: 1,
       updatedAtMs: world.now } as const;
     world.clock.alarms.push(savedAlarm);
-    const clockWrites: string[] = [];
-    const { agent } = services(world);
-    await openOver(fakeWorld(world, { agent: (request) => {
-      const path = new URL(request.url).pathname;
-      if (path.startsWith("/api/alpha/clock") && request.method !== "GET") clockWrites.push(request.method);
-      return agent(request);
-    } }), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
+    const clockWrites = await openStandaloneClockWatchingWrites(world, false);
     await actThin("Alarms");
     const row = page.getByRole("button", { name: /^Edit alarm .*Private owner label$/ });
     const edit = () => thinOffer()?.controls.find(({ label }) => label === "Edit alarm");
@@ -1377,7 +1379,7 @@ describe("Browser hit-test", () => {
     ]);
     savedDraft.getByRole("switch", { name: "Vibrate", exact: true }).element().scrollIntoView({ block: "nearest" });
     await expect.poll(() => thinOffer()?.controls.find(({ label }) => label === "Vibrate")).toMatchObject({
-      role: "toggle", label: "Vibrate", id: expect.any(String),
+      role: "toggle", label: "Vibrate", id: expect.any(String) as unknown,
     });
     await actThin("Cancel");
     await expect.element(savedDraft).not.toBeInTheDocument();
@@ -7801,7 +7803,7 @@ describe("Browser hit-test", () => {
     await actThin("Receive");
     const receiveSheet = await visibleWalletReceive();
     const offer = thinOffer();
-    expect(offer).toMatchObject({ layer: "wallet-receive", controls: [{ role: "button", label: "Close receive", id: expect.any(String) }] });
+    expect(offer).toMatchObject({ layer: "wallet-receive", controls: [{ role: "button", label: "Close receive", id: expect.any(String) as unknown }] });
     expect(JSON.stringify(offer)).not.toMatch(/Ethereum|Solana|address|QR code|Copy/u);
     const formerClose = offer?.controls[0]?.id ?? "";
     await receiveSheet.getByRole("button", { name: "Close receive", exact: true }).click();
@@ -7809,10 +7811,7 @@ describe("Browser hit-test", () => {
     await visibleWalletReceive();
     expect(thinBridge()?.perform(formerClose)).toBe("refused");
     await actThin("Close receive");
-    await expect.element(receiveSheet).not.toBeInTheDocument();
-    await expect.element(crypto).toHaveAttribute("aria-selected", "true");
-    expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
-    expect(world.settings.copied).toEqual([]);
+    await expectReturnedToCrypto(receiveSheet, crypto, section, world);
 
     const beforeSheet = thinOffer()?.controls.find(({ label }) => label === "Passes & Cards")?.id;
     expect(beforeSheet).toBeDefined();
@@ -7823,7 +7822,7 @@ describe("Browser hit-test", () => {
     await sendButton.click();
     await expect.element(recipient).toHaveValue("");
     expect(thinBridge()?.perform(beforeSheet ?? "")).toBe("refused");
-    expect(thinOffer()).toMatchObject({ layer: "wallet-transfer-draft", controls: [{ role: "button", label: "Close transfer draft", id: expect.any(String) }] });
+    expect(thinOffer()).toMatchObject({ layer: "wallet-transfer-draft", controls: [{ role: "button", label: "Close transfer draft", id: expect.any(String) as unknown }] });
     await actThin("Close transfer draft");
     await expect.element(transferDraft).not.toBeInTheDocument();
     expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
@@ -7923,10 +7922,7 @@ describe("Browser hit-test", () => {
       view: "wallet", layer: "wallet-receive", text: "Receive", controls: [{ role: "button", label: "Close receive" }],
     } });
     expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/Ethereum|Solana|address|QR code|Copy/u);
-    await expect.element(receiveSheet).not.toBeInTheDocument();
-    await expect.element(crypto).toHaveAttribute("aria-selected", "true");
-    expect(crypto.element().closest("[data-alpha-wallet-sections]")).toBe(section);
-    expect(world.settings.copied).toEqual([]);
+    await expectReturnedToCrypto(receiveSheet, crypto, section, world);
 
     // spec/app/wallet/transfer.md, "The send form opens when nothing else is under way, and closes without asking anything"
     await page.getByRole("region", { name: "Ask Alpha", exact: true }).getByRole("button", { name: "Minimize chat", exact: true }).click();
@@ -7960,7 +7956,7 @@ describe("Browser hit-test", () => {
     if (!standalone) {
       await coverLifted(alpha);
       await setAskFirst(alpha, false);
-      await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Wallet" })));
+      await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Wallet" })));
     }
     const passes = page.getByRole("tab", { name: "Passes & Cards", exact: true });
     await passes.click();
@@ -7991,7 +7987,7 @@ describe("Browser hit-test", () => {
 
     if (standalone) {
       const offer = thinOffer();
-      expect(offer).toMatchObject({ layer: "wallet-pass-detail", controls: [{ role: "button", label: "Close pass", id: expect.any(String) }] });
+      expect(offer).toMatchObject({ layer: "wallet-pass-detail", controls: [{ role: "button", label: "Close pass", id: expect.any(String) as unknown }] });
       expect(JSON.stringify(offer)).not.toMatch(/Private gallery pass|Gallery QR Payload Fixture|private issuer|Pin|Archive|Delete/u);
       const old = offer?.controls[0]?.id ?? "";
       await close.click();

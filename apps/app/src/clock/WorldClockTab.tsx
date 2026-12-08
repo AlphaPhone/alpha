@@ -95,7 +95,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
   const sheetRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const guardedResult = useRef<CityResultPress | undefined>(undefined);
+  const guardedResultRef = useRef<CityResultPress | undefined>(undefined);
   const readings = useMemo(() => readingsIn(new Set(WORLD_CITIES.map((entry) => entry.timeZone)), minuteNow, hour24, hostZone, hostRef), [minuteNow, hour24, hostZone, hostRef]);
   const closeReady = query === asked && view.state?.tab === "World" && view.state.sheet.tag === "AddCity" && view.can(closeAddCity);
   const guardedCloseRef = useRef<((current: ClockView) => boolean) | undefined>(undefined);
@@ -172,8 +172,8 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
         return tabs != null && receipt.arrived(tabs);
       }));
     })) return;
-    const receipt = guardedResult.current;
-    guardedResult.current = undefined;
+    const receipt = guardedResultRef.current;
+    guardedResultRef.current = undefined;
     if ((receipt === undefined || receipt.button === button) && world.can(add)) void send(receipt);
   }
   function bindResult(button: HTMLButtonElement | null, result: CityResult, enabled: boolean) {
@@ -182,7 +182,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
     if (!enabled) return undefined;
     return thinScreenDestination(button, () => {
       const receipt = captureResult(button, result);
-      guardedResult.current = receipt;
+      guardedResultRef.current = receipt;
       return receipt?.arrived;
     }, visit, "read");
   }
@@ -278,14 +278,14 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
 }) {
   const standalone = use(StandaloneView) === "Clock";
   const [menu, setMenu] = useState<object>();
-  const currentMenu = useRef<object | undefined>(undefined);
-  const activeMenu = useRef<HTMLDivElement>(null);
-  const pendingMove = useRef<CityMenuPress | undefined>(undefined);
+  const currentMenuRef = useRef<object | undefined>(undefined);
+  const activeMenuRef = useRef<HTMLDivElement>(null);
+  const pendingMoveRef = useRef<CityMenuPress | undefined>(undefined);
   const order = useMemo(() => ({ cities, index }), [cities, index]);
   const reviewVisit = useMemo(() => ({ menu, order }), [menu, order]);
   const onOpenChange = (open: boolean) => {
-    currentMenu.current = open ? {} : undefined;
-    setMenu(currentMenu.current);
+    currentMenuRef.current = open ? {} : undefined;
+    setMenu(currentMenuRef.current);
   };
   const cardsOf = (root: HTMLElement) => Array.from(root.querySelectorAll<HTMLElement>("[data-alpha-clock-city]"));
   const readWorld = () => runtime.runSync(Effect.flatMap(WorldMachine, (machine) => machine.get()));
@@ -297,8 +297,8 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
     const section = pane.current;
     const card = button.closest("[data-alpha-clock-city]");
     if (!section || !card || cardsOf(section)[index] !== card || !screenFullyVisible(card)
-      || currentMenu.current !== undefined || !clockVisible() || !sameCities(readWorld().cities, order.cities)) return undefined;
-    return (anchor: Element) => activeMenu.current === anchor && layerVisit(anchor) !== undefined && currentMenu.current !== undefined
+      || currentMenuRef.current !== undefined || !clockVisible() || !sameCities(readWorld().cities, order.cities)) return undefined;
+    return (anchor: Element) => activeMenuRef.current === anchor && layerVisit(anchor) !== undefined && currentMenuRef.current !== undefined
       && pane.current === section && cardsOf(section)[index] === card && clockVisible() && sameCities(readWorld().cities, order.cities);
   }
   function bindTrigger(button: HTMLButtonElement | null) {
@@ -307,9 +307,9 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
   }
   function captureChange(item: HTMLDivElement, change: CityChange): CityMenuPress | undefined {
     const section = pane.current;
-    const root = activeMenu.current;
+    const root = activeMenuRef.current;
     const placed = worldAnchor(section);
-    if (!section || !root || !placed || !menu || currentMenu.current !== menu || item.getAttribute("aria-disabled") === "true" || !screenFullyVisible(item)) return undefined;
+    if (!section || !root || !placed || !menu || currentMenuRef.current !== menu || item.getAttribute("aria-disabled") === "true" || !screenFullyVisible(item)) return undefined;
     const visit = layerVisit(root);
     const cards = cardsOf(section);
     if (order.cities[index] !== change.cityId || cards.length !== order.cities.length
@@ -317,13 +317,13 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
     const expected = change.type === "moveCity" ? placedCity([...order.cities], change.cityId, change.onto, change.behind)
       : removeCity({ cities: [...order.cities] }, change.cityId).cities;
     const expectedCards = expected.map((id) => cards[order.cities.indexOf(id)]);
-    const guard = (world: WorldClock) => visit !== undefined && currentMenu.current === menu && activeMenu.current === root && layerVisit(root) === visit
+    const guard = (world: WorldClock) => visit !== undefined && currentMenuRef.current === menu && activeMenuRef.current === root && layerVisit(root) === visit
       && root.contains(item) && screenFullyVisible(item) && pane.current === section && clockVisible() && sameCities(world.cities, order.cities);
     if (!guard(readWorld())) return undefined;
     return {
       item, visit: menu, guard,
       arrived: (anchor) => {
-        if (anchor !== placed || (change.type === "moveCity" && currentMenu.current !== undefined) || root.isConnected || pane.current !== section
+        if (anchor !== placed || (change.type === "moveCity" && currentMenuRef.current !== undefined) || root.isConnected || pane.current !== section
           || !clockVisible() || !sameCities(readWorld().cities, expected)) return false;
         const shown = cardsOf(section);
         if (expectedCards.length === 0) return shown.length === 0 && section.querySelector("[data-alpha-clock-no-cities]") !== null;
@@ -334,7 +334,7 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
   async function sendChange(change: CityChange, receipt?: CityMenuPress) {
     const result = await runtime.runPromiseExit(Effect.flatMap(WorldMachine, (machine) => machine.send(change, receipt?.guard)));
     if (!Exit.isSuccess(result)) return false;
-    if (change.type === "moveCity" && receipt !== undefined && currentMenu.current === receipt.visit) onOpenChange(false);
+    if (change.type === "moveCity" && receipt !== undefined && currentMenuRef.current === receipt.visit) onOpenChange(false);
     return true;
   }
   function selectChange(event: Event, change: CityChange | undefined) {
@@ -349,8 +349,8 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
         return anchor != null && receipt.arrived(anchor);
       }));
     })) return;
-    const receipt = pendingMove.current;
-    pendingMove.current = undefined;
+    const receipt = pendingMoveRef.current;
+    pendingMoveRef.current = undefined;
     if (receipt === undefined) void sendChange(change);
     else if (receipt.item === item) {
       event.preventDefault();
@@ -383,7 +383,7 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
           if (!item || !move) return undefined;
           return standalone ? thinScreenDestination(item, () => {
             const receipt = captureChange(item, move);
-            pendingMove.current = receipt;
+            pendingMoveRef.current = receipt;
             return receipt?.arrived;
           }, menu, "read") : bindScreenControlVisit(item, menu ?? false);
         }}
@@ -409,7 +409,7 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
                 return Promise.resolve(false);
               }
               return Promise.resolve(() => {
-                const anchor = activeMenu.current;
+                const anchor = activeMenuRef.current;
                 return anchor !== null && seeScreen(button.ownerDocument)?.root === anchor && arrived(anchor);
               });
             });
@@ -417,7 +417,7 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
           <Ellipsis aria-hidden className="size-4.5 text-muted-foreground" />
         </Button>
       </MenuTrigger>
-      <MenuContent ref={activeMenu} aria-label="City options" className="min-w-44" data-alpha-thin-layer={cityMenuLayer} data-alpha-thin-describe="">
+      <MenuContent ref={activeMenuRef} aria-label="City options" className="min-w-44" data-alpha-thin-layer={cityMenuLayer} data-alpha-thin-describe="">
         {moveItem("Move up", up)}
         {moveItem("Move down", down)}
         <MenuItem destructive disabled={remove === undefined} ref={bindRemove} data-consequence="destructive"
