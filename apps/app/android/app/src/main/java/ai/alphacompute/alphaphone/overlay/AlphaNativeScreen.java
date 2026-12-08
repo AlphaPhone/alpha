@@ -27,11 +27,13 @@ import android.service.voice.VoiceInteractionSession.ActivityId;
 import android.util.Base64;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -222,6 +224,24 @@ final class AlphaNativeScreen {
     }
 
     record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String text) {
+        String summary() {
+            String visibleText = text.strip();
+            if (actions.isEmpty()) return visibleText;
+            List<String> controls = new ArrayList<>();
+            for (var entry : actions.entrySet()) {
+                var control = entry.getKey();
+                var action = entry.getValue();
+                String value = "field".equals(control.role()) ? "" : Objects.toString(action.value(), "");
+                String state = action.disabled() ? "disabled" : switch (value) {
+                    case "on", "off", "selected" -> action.value();
+                    default -> "";
+                };
+                controls.add(state.isEmpty() ? control.label() : control.label() + " (" + state + ")");
+            }
+            String names = "Visible controls include " + String.join(", ", controls) + ".";
+            return visibleText.isEmpty() ? names : visibleText + "\n\n" + names;
+        }
+
         Map.Entry<Control, OfferedAction> measured(Operation operation) {
             var matching = actions.entrySet().stream().filter(entry -> operation.names(entry.getKey())).limit(2).toList();
             return matching.size() == 1 ? matching.getFirst() : null;
@@ -396,7 +416,7 @@ final class AlphaNativeScreen {
     private record Prepared(Lease lease, DirectAction action, String nonce) {}
 
     /** The pinned SDK's screen observation with no Android action handles or credentials. */
-    record Description(JSONObject metadata, BooleanSupplier current) {}
+    record Description(JSONObject metadata, String summary, BooleanSupplier current) {}
 
     private static JSONObject described(Offer offer) throws JSONException {
         JSONArray controls = new JSONArray();
@@ -656,7 +676,7 @@ final class AlphaNativeScreen {
                     lease = newLease(target, offer, expires);
                     prefetched = lease;
                 }
-                reply.accept(new Description(metadata(offer), () -> generation == foregroundGeneration
+                reply.accept(new Description(metadata(offer), offer.summary(), () -> generation == foregroundGeneration
                     && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
                     && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
             } catch (JSONException impossible) {

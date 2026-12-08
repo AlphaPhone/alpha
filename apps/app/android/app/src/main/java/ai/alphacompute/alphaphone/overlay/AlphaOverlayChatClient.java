@@ -453,7 +453,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             AgentChannel channel = AgentService.channel();
             long epoch = channel.policy().servingEpoch();
             AlphaNativeScreen.Description description = seeScreen && notes != null ? readNotes(channel, epoch, notes) : null;
-            if (description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
+            if (readingScreen && description != null && !description.summary().isBlank() && !closed.get()
+                && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
+                finishLocal(description.summary(), speakReply);
+                return;
+            }
+            if (!readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 JSONObject shown = description.metadata().optJSONObject("screen");
                 JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
                 if (coreScreen != null && controls != null && controls.length() > 0 && !conversationRoom.isEmpty()
@@ -469,8 +474,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 return;
             }
             JSONObject payload = null;
-            if (description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()
-                && (!readingScreen || hasScreenContent(description.metadata()))) {
+            if (!readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 payload = new JSONObject().put("text", prompt).put("metadata", description.metadata());
             } else if (!readingScreen || !ownedScreen) {
                 payload = existingTurnPayload(prompt, screen, seeScreen, readingScreen);
@@ -490,13 +494,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private void finishLocal(String reply, boolean speakReply) {
         if (speakReply) speakText(reply);
         listener.onAssistantDone(reply, speakReply);
-    }
-
-    private static boolean hasScreenContent(JSONObject metadata) {
-        JSONObject screen = metadata.optJSONObject("screen");
-        if (screen == null) return false;
-        JSONArray controls = screen.optJSONArray("controls");
-        return (controls != null && controls.length() > 0) || (screen.opt("text") instanceof String text && !text.isBlank());
     }
 
     static String unsupportedAospHomeReply(String prompt, boolean seeScreen) {

@@ -956,8 +956,12 @@ Alpha app has no live offer, Core says it cannot see the active app screen
 or asks the owner to turn on See screen. For an explicit request to describe
 the active screen, Core requires visible text or labeled controls from the
 current visit, or a permitted visual description of that screen. An app name
-alone is insufficient. With no current evidence, Core answers locally that
-the screen is unavailable or asks the owner to turn on See screen. It does
+alone is insufficient. When a signed app has a current offer, Core answers
+an explicit screen read on the phone using the offer's visible text,
+labels and public control states. It keeps the values attached to field
+controls, Android action handles and the prompt out of the answer. With no
+current evidence, Core answers locally that the screen is unavailable or
+asks the owner to turn on See screen. It does
 not use a previous screen from the conversation to answer the request.
 The launcher handles the same explicit request in its composer and in Talk.
 If the turn cannot carry visible text or labeled controls, the current

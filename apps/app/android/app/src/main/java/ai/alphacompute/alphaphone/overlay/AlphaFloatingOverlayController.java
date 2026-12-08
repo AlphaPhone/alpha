@@ -1587,8 +1587,8 @@ public final class AlphaFloatingOverlayController implements
                     return;
                 }
                 visit.describe(description -> reply.accept(description == null ? null
-                    : new AlphaNativeScreen.Description(description.metadata(),
-                        () -> seeScreenEnabled && description.current().getAsBoolean())));
+                    : new AlphaNativeScreen.Description(description.metadata(), description.summary(),
+                        () -> seeScreenEnabled && coreAssistVisit == visit && description.current().getAsBoolean())));
             });
         AlphaOverlayChatClient.CoreScreenAccess core = visit == null ? null
             : new AlphaOverlayChatClient.CoreScreenAccess(() -> seeScreenEnabled && coreAssistVisit == visit,

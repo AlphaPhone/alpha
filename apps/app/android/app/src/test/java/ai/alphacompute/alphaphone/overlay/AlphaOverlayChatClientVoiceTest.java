@@ -189,6 +189,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var confirmation = AlphaNativeScreen.Offer.parse(settings, List.of(cancel), 3);
         assertNotNull(confirmation);
         assertEquals("Cellular download confirmation", confirmation.text());
+        assertEquals("Cellular download confirmation\n\nVisible controls include Cancel.", confirmation.summary());
         assertEquals(1, confirmation.actions().size());
         assertNull(AlphaNativeScreen.Offer.parse(new ComponentName(settings.getPackageName(), "OtherActivity"), List.of(cancel), 3));
         assertNull(AlphaNativeScreen.Offer.parse(settings, List.of(back, cancel), 3));
