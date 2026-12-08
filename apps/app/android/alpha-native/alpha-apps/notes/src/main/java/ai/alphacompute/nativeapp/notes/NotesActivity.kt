@@ -36,6 +36,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private var displayedNotes: NotesUiState? = null
     private val drawnScreen = MutableStateFlow<NotesScreenFrame?>(null)
     private val placedControls = mutableMapOf<NotesScreenControl, Placement>()
+    private var placedOptions: Pair<NotesScreenCover.Options, LayoutCoordinates>? = null
     private val screenFrames = NotesScreenFrames { expected, control ->
         drawnScreen.first { drawn ->
             (drawn != null && drawn.state === expected && control in drawn.visible) || store.uiState.value !== expected
@@ -82,6 +83,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onEditorMenuChange = store::setEditorMenuOpen,
                     onControlPlaced = ::controlPlaced,
                     onCoverChanged = ::coverChanged,
+                    onOptionsPlaced = ::optionsPlaced,
                     onUpdateTitle = store::updateNoteTitle,
                     onUpdateBody = store::updateNoteBody,
                     onTogglePin = store::togglePin,
@@ -154,7 +156,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             placed.noteId == state.editingNoteId && placed.coordinates.isAttached &&
                 !placed.coordinates.boundsInRoot().isEmpty
         }.keys
-        return screenFrames.capture(state, visible).also { frame ->
+        val options = placedOptions?.takeIf { (_, coordinates) ->
+            coordinates.isAttached && !coordinates.boundsInRoot().isEmpty
+        }?.first
+        return screenFrames.capture(state, visible, options).also { frame ->
             screenRendered(frame)
             drawnScreen.value = frame
         }
@@ -170,8 +175,14 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         currentScreen()
     }
 
-    private fun coverChanged(token: Any, mounted: Boolean) {
-        screenFrames.coverChanged(token, mounted)
+    private fun optionsPlaced(cover: NotesScreenCover.Options, coordinates: LayoutCoordinates) {
+        placedOptions = cover to coordinates
+        currentScreen()
+    }
+
+    private fun coverChanged(cover: NotesScreenCover, mounted: Boolean) {
+        if (!mounted && placedOptions?.first === cover) placedOptions = null
+        screenFrames.coverChanged(cover, mounted)
         currentScreen()
     }
 

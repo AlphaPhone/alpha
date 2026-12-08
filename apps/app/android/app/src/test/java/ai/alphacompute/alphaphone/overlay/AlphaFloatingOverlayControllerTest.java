@@ -70,12 +70,34 @@ public final class AlphaFloatingOverlayControllerTest {
     }
 
     private static DirectAction hudAction(String layer, String label) {
+        return nativeAction("phone-use-hud", layer, "button", label);
+    }
+
+    @Test public void readsOnlyCloseFromTheMountedNativeNotesMenu() {
+        var notes = new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.nativeapp.notes.NotesActivity");
+        var sibling = new ComponentName(notes.getPackageName(), "ai.alphacompute.nativeapp.notes.OtherActivity");
+        var menu = "notes-editor-options";
+        var close = nativeAction("notes", menu, "button", "Close note options");
+        var offer = AlphaNativeScreen.Offer.parse(notes, List.of(close), 1);
+        assertEquals("Note options", offer.text());
+        assertEquals(1, offer.actions().size());
+        assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(close), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(close,
+            nativeAction("notes", "notes-editor", "button", "Back")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(
+            nativeAction("notes", menu, "field", "Close note options")), 1));
+        for (String label : List.of("Ask Alpha", "Share", "Clear completed", "Delete", "Back", "More options")) {
+            assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", menu, "button", label)), 1));
+        }
+    }
+
+    private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");
-        extras.putString("view", "phone-use-hud");
+        extras.putString("view", view);
         extras.putString("layer", layer);
         extras.putLong("revision", 1);
-        extras.putString("role", "button");
+        extras.putString("role", role);
         extras.putString("label", label);
         return new DirectAction.Builder(layer + ":" + label).setExtras(extras).build();
     }

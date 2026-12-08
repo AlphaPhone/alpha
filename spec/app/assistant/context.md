@@ -560,10 +560,13 @@ editor labels each visible tint swatch. Ask Alpha can press an unselected
 swatch, and the receipt waits for that tint in the same drawn editor.
 New note, pinning, checklist and tint changes, and the autosaving fields require review.
 Back also requires review because closing a blank note can remove it.
-More options opens the owner menu. While that menu or the Ask Alpha
-analysis covers the editor, the offer is withdrawn. The offer shares no
-stored note text or field values. Leaving the screen, changing the shown
-view or acting once retires the offer. The native Phone app uses the same
+More options confirms the owner's menu only after Close note options is
+drawn. While the menu covers the editor, it offers Close note options.
+Closing confirms that the menu is gone and the same note editor is drawn.
+Sharing, Ask Alpha analysis, clearing completed items and deleting stay
+with the owner. The analysis sheet withdraws the offer while it covers the
+editor. The offer shares no stored note text or field values. Leaving the
+screen, changing the shown view or acting once retires the offer. The native Phone app uses the same
 signed foreground offer for its Recents, Contacts, and Keypad navigation
 buttons, and its labeled search field where drawn.
 Contacts can open New contact. While that draft is in front, it offers

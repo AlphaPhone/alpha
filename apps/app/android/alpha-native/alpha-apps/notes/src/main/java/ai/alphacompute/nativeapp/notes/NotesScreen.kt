@@ -117,7 +117,8 @@ internal fun NotesScreen(
     onCloseEditor: () -> Unit,
     onEditorMenuChange: (Boolean) -> Unit,
     onControlPlaced: (NotesScreenControl, String?, LayoutCoordinates) -> Unit,
-    onCoverChanged: (Any, Boolean) -> Unit,
+    onCoverChanged: (NotesScreenCover, Boolean) -> Unit,
+    onOptionsPlaced: (NotesScreenCover.Options, LayoutCoordinates) -> Unit,
     onUpdateTitle: (String, String) -> Unit,
     onUpdateBody: (String, String) -> Unit,
     onTogglePin: (String) -> Unit,
@@ -158,6 +159,7 @@ internal fun NotesScreen(
                 onOverflowChange = onEditorMenuChange,
                 onControlPlaced = { control, coordinates -> onControlPlaced(control, editingNote.id, coordinates) },
                 onCoverChanged = onCoverChanged,
+                onOptionsPlaced = onOptionsPlaced,
                 onBack = onCloseEditor,
                 onUpdateTitle = { onUpdateTitle(editingNote.id, it) },
                 onUpdateBody = { onUpdateBody(editingNote.id, it) },
@@ -440,7 +442,8 @@ private fun NoteEditorScreen(
     overflowExpanded: Boolean,
     onOverflowChange: (Boolean) -> Unit,
     onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
-    onCoverChanged: (Any, Boolean) -> Unit,
+    onCoverChanged: (NotesScreenCover, Boolean) -> Unit,
+    onOptionsPlaced: (NotesScreenCover.Options, LayoutCoordinates) -> Unit,
     onBack: () -> Unit,
     onUpdateTitle: (String) -> Unit,
     onUpdateBody: (String) -> Unit,
@@ -517,7 +520,14 @@ private fun NoteEditorScreen(
                                 expanded = overflowExpanded,
                                 onDismissRequest = { onOverflowChange(false) },
                             ) {
-                                NotesCover(onCoverChanged)
+                                val cover = remember(note.id) { NotesScreenCover.Options(note.id) }
+                                NotesCover(cover, onCoverChanged)
+                                DropdownMenuItem(
+                                    modifier = Modifier.onGloballyPositioned { onOptionsPlaced(cover, it) },
+                                    leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null) },
+                                    text = { Text(NotesScreenControl.CLOSE_OPTIONS.label) },
+                                    onClick = { onOverflowChange(false) },
+                                )
                                 DropdownMenuItem(
                                     leadingIcon = {
                                         Icon(Icons.Outlined.Memory, contentDescription = null)
@@ -758,7 +768,8 @@ private fun NoteEditorScreen(
             onDismissRequest = onDismissAlphaAnalysis,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
-            NotesCover(onCoverChanged)
+            val cover = remember { NotesScreenCover.Analysis() }
+            NotesCover(cover, onCoverChanged)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -811,11 +822,10 @@ private fun NoteEditorScreen(
 }
 
 @Composable
-private fun NotesCover(onCoverChanged: (Any, Boolean) -> Unit) {
-    DisposableEffect(onCoverChanged) {
-        val token = Any()
-        onCoverChanged(token, true)
-        onDispose { onCoverChanged(token, false) }
+private fun NotesCover(cover: NotesScreenCover, onCoverChanged: (NotesScreenCover, Boolean) -> Unit) {
+    DisposableEffect(cover, onCoverChanged) {
+        onCoverChanged(cover, true)
+        onDispose { onCoverChanged(cover, false) }
     }
 }
 

@@ -64,6 +64,7 @@ final class AlphaNativeScreen {
     private static final String HUD_PHONE = "phone-use-hud-phone";
     private static final String HUD_DIGEST = "phone-use-hud-digest";
     private static final String NATIVE_NOTES = "ai.alphacompute.native.notes";
+    private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
     private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
     private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
     private static final String NATIVE_NEW_CONVERSATION = "messages-new-conversation";
@@ -146,6 +147,7 @@ final class AlphaNativeScreen {
             "Notes", Map.of(
                 "notes-list", Set.of(new Control("field", "Search your notes"), new Control("button", "New note"),
                     new Control("button", "Single column view"), new Control("button", "Grid view")),
+                NATIVE_NOTE_OPTIONS, Set.of(new Control("button", "Close note options")),
                 "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
                     new Control("button", "Back"), new Control("button", "More options"),
                     new Control("button", "Pin note"), new Control("button", "Unpin note"),
@@ -273,6 +275,7 @@ final class AlphaNativeScreen {
                 case NativeSettingsScreen.HUB_LAYER -> NativeSettingsScreen.HUB_TITLE;
                 case NativeSettingsScreen.LOCAL_AI_LAYER -> NativeSettingsScreen.LOCAL_AI_TITLE;
                 case NativeSettingsScreen.LINUX_TERMINAL_LAYER -> NativeSettingsScreen.LINUX_TERMINAL_TITLE;
+                case NATIVE_NOTE_OPTIONS -> "Note options";
                 case "messages-attachments" -> "Attachments";
                 case NATIVE_NEW_CONVERSATION -> "New conversation";
                 case "phone-contact-details" -> "Contact details";
