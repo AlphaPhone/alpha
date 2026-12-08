@@ -7620,7 +7620,8 @@ describe("Browser hit-test", () => {
   }
 
   it('Keeps a Calendar reminder draft when Alpha cancels discard (spec/app/calendar/editor.md, "Story: Keep my draft through a restart")', async () => {
-    const { world } = await setupCalendarScene();
+    const { world: scene } = await setupCalendarScene();
+    const world = { ...scene, signedIn: false };
     const { agent } = services(world);
     const writes: string[] = [];
     await openOver(fakeWorld(world, { agent: (request) => {
