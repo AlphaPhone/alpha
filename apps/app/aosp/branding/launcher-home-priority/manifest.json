@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "project": "packages/apps/Launcher3",
+  "revision": "c612e6ece389f21c40f8cb9cd9a4b44239f00009",
+  "baselineLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
+  "patch": "alpha-launcher3-home-priority.patch",
+  "patchSha256": "9290ded5c694a82c79bfa0ca5810cd4e15057372f3bb75c13e53155e6457c8cd",
+  "purpose": "Lower stock Quickstep's Home intent-filter priority below Alpha's so that, once Provision has finished setup and disabled itself, Android's Home role falls to Alpha alone instead of leaving a tie that shows the Home chooser; Quickstep stays installed for recents and as a launcher the owner can pick.",
+  "files": [
+    {
+      "path": "quickstep/AndroidManifest-launcher.xml",
+      "beforeSha256": "8e8e019489fecb9f6f221e55e2a11e0d594edb873eb7698fb4e9b4dd95477ea5",
+      "afterSha256": "e3e07df93fa9184b16dc1d08111660cb78b99b785bbe48ad45c26205a79c71e7"
+    }
+  ]
+}
