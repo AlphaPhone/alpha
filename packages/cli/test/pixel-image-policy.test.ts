@@ -25,10 +25,15 @@ function pack(root: string, archive: string, names: string[]) {
   execFileSync("zip", ["-q", archive, ...names], { cwd: root });
 }
 
-function ext4(root: string, file: string, files: Record<string, string>) {
+function ext4(root: string, file: string, files: Record<string, string>, links: Record<string, string> = {}) {
   rmSync(root, { force: true, recursive: true });
   mkdirSync(root, { recursive: true });
   for (const [name, value] of Object.entries(files)) put(root, name, value);
+  for (const [name, target] of Object.entries(links)) {
+    const link = path.join(root, name);
+    mkdirSync(path.dirname(link), { recursive: true });
+    symlinkSync(target, link);
+  }
   rmSync(file, { force: true });
   execFileSync(e2fsTool("mke2fs"), ["-q", "-t", "ext4", "-b", "1024", "-d", root, file, "4096"]);
 }
@@ -65,13 +70,13 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
       for (const [name, xml] of [[platformPath, platformPolicy], [odmPath, odmPolicy]] as const) put(work, name, xml);
       pack(work, targetFiles, [platformPath, odmPath]);
       ext4(path.join(work, "vendor-root"), vendor, { "odm/etc/selinux/odm_mac_permissions.xml": odmPolicy });
-      function deliver(xml: Record<string, string>, otaPartitions = ["system.img", "vendor.img"]) {
-        ext4(systemRoot, system, xml);
+      function deliver(xml: Record<string, string>, otaPartitions = ["system.img", "vendor.img"], links: Record<string, string> = {}) {
+        ext4(systemRoot, system, xml, links);
         pack(work, factory, ["system.img", "vendor.img"]);
         pack(work, binary, otaPartitions);
         pack(work, ota, ["payload.bin"]);
       }
-      deliver({ [platform]: platformPolicy });
+      deliver({ [platform]: platformPolicy }, undefined, { etc: "/system/etc", "odm/etc": "/vendor/odm/etc", "system/vendor": "/vendor" });
       const releaseRecord = path.join(work, "release-record.json");
       const receipt = path.join(work, "verified.json");
       writeFileSync(releaseRecord, JSON.stringify({ macPermissions }));
@@ -99,6 +104,16 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
       pack(work, binary, ["system.img", "vendor.img"]);
       pack(work, ota, ["payload.bin"]);
       await expect(verifyPixelImagePolicy(input)).rejects.toThrow("factory and OTA partition differ: vendor.img");
+      pack(work, targetFiles, [platformPath]);
+      const platformOnly = { ...input, macPermissions: { [platformPath]: digest(platformPolicy) } };
+      ext4(path.join(work, "vendor-root"), vendor, { "odm/other-policy/odm_mac_permissions.xml": odmPolicy }, { "odm/etc/selinux": "../other-policy" });
+      deliver({ [platform]: platformPolicy });
+      await expect(verifyPixelImagePolicy(platformOnly)).rejects.toThrow("Unverified Pixel policy directory entry vendor:/odm/etc/selinux");
+      ext4(path.join(work, "vendor-root"), vendor, {});
+      deliver({ [platform]: platformPolicy }, undefined, { "odm/etc": "/vendor/odm/etc" });
+      await expect(verifyPixelImagePolicy(platformOnly)).rejects.toThrow("Missing Pixel policy directory alias destination vendor:/odm/etc");
+      deliver({ [platform]: platformPolicy }, undefined, { etc: "/vendor/etc" });
+      await expect(verifyPixelImagePolicy(platformOnly)).rejects.toThrow("Unverified Pixel policy directory entry system:/etc");
       expect(readdirSync(work).filter((name) => name.startsWith("image-policy-"))).toEqual([]);
     } finally {
       rmSync(work, { recursive: true, force: true });
