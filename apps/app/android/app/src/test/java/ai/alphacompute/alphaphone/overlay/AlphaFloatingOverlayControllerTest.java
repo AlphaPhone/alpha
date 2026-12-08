@@ -160,7 +160,7 @@ public final class AlphaFloatingOverlayControllerTest {
         return new DirectAction.Builder(layer + ":" + label).setExtras(extras).build();
     }
 
-    @Test public void keepsOnlyTheExactAssistantVoiceFallbackCloseLocal() {
+    @Test public void keepsOnlyTheExactAssistantVoiceFallbackControlsLocal() {
         var assistant = new ComponentName("ai.alphacompute.native.assistant", "ai.alphacompute.nativeapp.assistant.AssistantActivity");
         var wrong = new ComponentName(assistant.getPackageName(), "ai.alphacompute.nativeapp.assistant.OtherActivity");
         var fallback = "assistant-voice-fallback";
@@ -173,10 +173,29 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Press Stop listening"));
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Press Send message"));
         var close = nativeAction("assistant", fallback, "button", "Close voice input");
-        var offer = AlphaNativeScreen.Offer.parse(assistant, List.of(close), 1);
-        assertEquals(1, offer.actions().size());
+        var prompt = nativeAction("assistant", fallback, "field", "Voice prompt");
+        String privateDraft = "  private voice prompt fixture\n";
+        prompt.getExtras().putString("value", privateDraft);
+        prompt.getExtras().putString("text", privateDraft);
+        var fill = (AlphaNativeScreen.AssistantFill) AlphaNativeScreen.AssistantCommand.parse(
+            "Fill Voice prompt in the Assistant app with " + privateDraft);
+        assertEquals(fallback, fill.layer());
+        assertEquals(privateDraft, fill.value());
+        assertTrue(fill.valid());
+        assertFalse(((AlphaNativeScreen.AssistantFill) AlphaNativeScreen.AssistantCommand.parse(
+            "Fill Voice prompt in the Assistant app with")).valid());
+        assertEquals("assistant-chat", AlphaNativeScreen.AssistantCommand.parse("Fill Message Alpha in the Assistant app with draft").layer());
+        assertNull(AlphaNativeScreen.AssistantCommand.parse("Fill Voice prompt with draft"));
+        assertNull(AlphaNativeScreen.AssistantCommand.parse("Press Voice prompt"));
+        var offer = AlphaNativeScreen.Offer.parse(assistant, List.of(close, prompt), 1);
+        assertEquals(2, offer.actions().size());
         assertTrue(offer.actions().containsKey(command.control()));
-        assertNull(AlphaNativeScreen.Offer.parse(wrong, List.of(close), 1));
+        assertTrue(offer.actions().containsKey(fill.control()));
+        assertEquals("Visible controls include Close voice input, Voice prompt.", offer.summary());
+        assertEquals("Visible controls include Voice prompt.", AlphaNativeScreen.Offer.parse(assistant, List.of(prompt), 1).summary());
+        assertNull(AlphaNativeScreen.Offer.parse(wrong, List.of(close, prompt), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", "assistant-chat", "field", "Voice prompt")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", fallback, "button", "Voice prompt")), 1));
         for (String label : List.of("Stop listening", "Send message", "Send voice turn", "Runtime status")) {
             assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", fallback, "button", label)), 1));
         }
@@ -196,13 +215,16 @@ public final class AlphaFloatingOverlayControllerTest {
             EditText composer = root.findViewById(R.id.alpha_overlay_input);
             View send = root.findViewById(R.id.alpha_overlay_send);
             LinearLayout messages = getField(overlay, "messagesList");
-            composer.setText("  Fill Message Alpha in the Assistant app with private fixture ");
-            assertTrue(send.performClick());
-            assertEquals("", composer.getText().toString());
-            assertEquals(1, messages.getChildCount());
-            assertEquals("Open the Assistant app and ask from there to fill its draft.",
-                ((TextView) messages.getChildAt(0)).getText());
-            assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            for (String label : List.of("Message Alpha", "Voice prompt")) {
+                int before = messages.getChildCount();
+                composer.setText("  Fill " + label + " in the Assistant app with private fixture ");
+                assertTrue(send.performClick());
+                assertEquals("", composer.getText().toString());
+                assertEquals(before + 1, messages.getChildCount());
+                assertEquals("Open the Assistant app and ask from there to fill its draft.",
+                    ((TextView) messages.getChildAt(before)).getText());
+                assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
+            }
         }
     }
 

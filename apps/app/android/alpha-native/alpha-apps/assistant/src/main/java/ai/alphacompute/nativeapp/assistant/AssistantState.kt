@@ -54,8 +54,11 @@ data class AssistantUiState(
     val isVoiceSheetOpen: Boolean
         get() = voiceInput != null
 
+    internal val canFillVoicePrompt: Boolean
+        get() = !isSending && voiceInput?.mode == VoiceCaptureMode.MANUAL_INPUT_ONLY
+
     internal val canCloseEmptyVoiceInput: Boolean
-        get() = !isSending && voiceInput?.mode == VoiceCaptureMode.MANUAL_INPUT_ONLY && voiceInput.transcript.isEmpty()
+        get() = canFillVoicePrompt && voiceInput?.transcript == ""
 
     val activeThread: AssistantThread?
         get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
@@ -336,10 +339,13 @@ class AssistantStore(
         return true
     }
 
-    fun updateVoiceTranscript(visit: Long, transcript: String) {
-        _uiState.update { state ->
-            if (state.voiceVisit == visit) state.copy(voiceInput = state.voiceInput?.copy(transcript = transcript)) else state
+    fun updateVoiceTranscript(visit: Long, transcript: String, expectedManualVoice: AssistantUiState? = null): Boolean {
+        fun AssistantUiState.acceptsTranscript() = voiceVisit == visit && voiceInput != null &&
+            (expectedManualVoice == null || this === expectedManualVoice && canFillVoicePrompt)
+        val before = _uiState.getAndUpdate { state ->
+            if (state.acceptsTranscript()) state.copy(voiceInput = state.voiceInput?.copy(transcript = transcript)) else state
         }
+        return before.acceptsTranscript()
     }
 
     suspend fun submitVoiceTranscript(visit: Long, transcript: String) {

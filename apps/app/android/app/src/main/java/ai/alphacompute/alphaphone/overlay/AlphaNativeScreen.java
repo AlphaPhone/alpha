@@ -82,17 +82,33 @@ final class AlphaNativeScreen {
     }
 
     private static final String ASSISTANT_CHAT = "assistant-chat";
-    private static final Control ASSISTANT_DRAFT = new Control("field", "Message Alpha");
-    private static final Pattern ASSISTANT_FILL_REQUEST = Pattern.compile(
-        "\\s*Fill Message Alpha in the Assistant app with(?: (.*))?", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final String ASSISTANT_VOICE_FALLBACK = "assistant-voice-fallback";
+
+    private enum AssistantDraftField {
+        COMPOSER(ASSISTANT_CHAT, "Message Alpha"),
+        VOICE_PROMPT(ASSISTANT_VOICE_FALLBACK, "Voice prompt");
+
+        final String layer;
+        final Control control;
+        final Pattern request;
+
+        AssistantDraftField(String layer, String label) {
+            this.layer = layer;
+            control = new Control("field", label);
+            request = Pattern.compile("\\s*Fill " + Pattern.quote(label) + " in the Assistant app with(?: (.*))?",
+                Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+        }
+    }
 
     sealed interface AssistantCommand {
         String layer();
         Control control();
 
         static AssistantCommand parse(String request) {
-            var fill = ASSISTANT_FILL_REQUEST.matcher(request);
-            if (fill.matches()) return new AssistantFill(fill.group(1) == null ? "" : fill.group(1));
+            for (AssistantDraftField field : AssistantDraftField.values()) {
+                var fill = field.request.matcher(request);
+                if (fill.matches()) return new AssistantFill(field, fill.group(1) == null ? "" : fill.group(1));
+            }
             String command = request.trim();
             if (AlphaIpcContract.isExplicitScreenRead(command)
                 || "What controls are on the Assistant app?".equalsIgnoreCase(command)) return AssistantNavigation.READ;
@@ -103,9 +119,9 @@ final class AlphaNativeScreen {
         }
     }
 
-    record AssistantFill(String value) implements AssistantCommand {
-        @Override public String layer() { return ASSISTANT_CHAT; }
-        @Override public Control control() { return ASSISTANT_DRAFT; }
+    record AssistantFill(AssistantDraftField field, String value) implements AssistantCommand {
+        @Override public String layer() { return field.layer; }
+        @Override public Control control() { return field.control; }
 
         boolean valid() { return !value.isBlank() && value.length() <= MAX_FIELD_LENGTH; }
     }
@@ -116,7 +132,7 @@ final class AlphaNativeScreen {
         CLOSE_THREADS("assistant-threads", "Close threads"),
         RUNTIME(ASSISTANT_CHAT, "Runtime status"),
         CLOSE_RUNTIME("assistant-runtime", "Close runtime status"),
-        CLOSE_VOICE_INPUT("assistant-voice-fallback", "Close voice input");
+        CLOSE_VOICE_INPUT(ASSISTANT_VOICE_FALLBACK, "Close voice input");
 
         private final String layer;
         private final Control control;
@@ -141,10 +157,10 @@ final class AlphaNativeScreen {
             "launcher-home-menu", Set.of(new Control("button", "Apps list")),
             "launcher-apps", Set.of(new Control("field", "Search apps")))),
         new App(NATIVE_ASSISTANT, "Assistant", Map.of(
-            ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(), ASSISTANT_DRAFT),
+            ASSISTANT_CHAT, Set.of(AssistantNavigation.THREADS.control(), AssistantNavigation.RUNTIME.control(), AssistantDraftField.COMPOSER.control),
             AssistantNavigation.CLOSE_THREADS.layer(), Set.of(AssistantNavigation.CLOSE_THREADS.control()),
             AssistantNavigation.CLOSE_RUNTIME.layer(), Set.of(AssistantNavigation.CLOSE_RUNTIME.control()),
-            AssistantNavigation.CLOSE_VOICE_INPUT.layer(), Set.of(AssistantNavigation.CLOSE_VOICE_INPUT.control()))),
+            ASSISTANT_VOICE_FALLBACK, Set.of(AssistantNavigation.CLOSE_VOICE_INPUT.control(), AssistantDraftField.VOICE_PROMPT.control))),
         new App(PHONE_USE_HUD, "Phone Use HUD", Map.of(
             HUD_COLLAPSED, Set.of(new Control("button", "Expand HUD sheet")),
             HUD_PHONE, Set.of(new Control("button", "Digest"), HUD_COLLAPSE),
@@ -732,7 +748,7 @@ final class AlphaNativeScreen {
                     return;
                 }
                 completeAction(result, applied -> reply.accept(fill
-                    ? (applied ? "Filled Message Alpha in the Assistant app." : "Alpha couldn’t fill the Assistant draft.")
+                    ? (applied ? "Filled " + command.control().label() + " in the Assistant app." : "Alpha couldn’t fill the Assistant draft.")
                     : (applied ? "Done." : "Alpha couldn’t start that Assistant navigation.")), unknown);
             }, unknown);
         });

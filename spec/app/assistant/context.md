@@ -933,12 +933,15 @@ conversation. Each receipt waits for the destination to be drawn.
 Only the voice input visit that started recognition can receive its
 callbacks or submit a final result.
 If Android refuses recognition before the Assistant process has made a
-capture attempt and the manual input is empty, Ask Alpha can describe and
-press **Close voice input**. Asking Android to destroy a recognizer supplies
-no retirement receipt for a previous capture.
-The receipt waits for that sheet to leave and the same conversation,
-composer and attachments to be drawn. Recognition and voice input with
-draft text stay with the owner.
+capture attempt, Ask Alpha can describe the **Voice prompt** field.
+**Fill Voice prompt in the Assistant app with** and a literal updates that
+manual draft. The receipt waits for the same voice visit and conversation
+to show the exact value, and the composer and attachments stay in place.
+Only the owner sends the draft. While it is empty, Ask Alpha can also
+press **Close voice input**. Its receipt waits for the sheet to leave and
+the same conversation, composer and attachments to be drawn. Asking Android
+to destroy a recognizer supplies no retirement receipt for a previous capture.
+The field stays private during and after an actual recognition attempt.
 **Fill Message Alpha in the Assistant app with** and a literal fills the
 standalone Assistant's visible composer in the same conversation. The phone
 confirms after the mounted composer shows that value. The text remains an

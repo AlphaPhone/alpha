@@ -22,6 +22,11 @@ internal data object AssistantComposerControl : AssistantScreenControl {
     override val from = AssistantPanel.CHAT
 }
 
+internal data object AssistantVoicePromptControl : AssistantScreenControl {
+    override val label = "Voice prompt"
+    override val from = AssistantPanel.VOICE_FALLBACK
+}
+
 internal enum class AssistantNavigationControl(
     override val label: String,
     override val from: AssistantPanel,
@@ -43,6 +48,7 @@ class AssistantNavigationFrame internal constructor(
 internal class AssistantScreenNavigation(
     private val currentState: () -> AssistantUiState,
     private val changeComposer: (String) -> Unit,
+    private val changeVoicePrompt: (AssistantUiState, String) -> Boolean,
     private val onRendered: (AssistantNavigationFrame?) -> Unit,
 ) {
     private val placements = mutableMapOf<AssistantScreenControl, () -> Boolean>()
@@ -83,11 +89,13 @@ internal class AssistantScreenNavigation(
         val state = drawnState?.takeIf { it === currentState() }
         val panel = if (state == null) null else shownPanel()?.takeUnless {
             (state.isVoiceSheetOpen != (it == AssistantPanel.VOICE_FALLBACK)) ||
-                (it == AssistantPanel.VOICE_FALLBACK && !state.canCloseEmptyVoiceInput) ||
-                (it != AssistantPanel.VOICE_FALLBACK && placements.containsKey(AssistantNavigationControl.CLOSE_VOICE_INPUT)) ||
+                (it == AssistantPanel.VOICE_FALLBACK && !state.canFillVoicePrompt) ||
+                (it != AssistantPanel.VOICE_FALLBACK && placements.keys.any { control -> control.from == AssistantPanel.VOICE_FALLBACK }) ||
                 (it != AssistantPanel.RUNTIME && placements.containsKey(AssistantNavigationControl.CLOSE_RUNTIME))
         }
-        val controls = placements.filter { (control, drawn) -> control.from == panel && drawn() }.keys
+        val controls = placements.filter { (control, drawn) ->
+            control.from == panel && (control != AssistantNavigationControl.CLOSE_VOICE_INPUT || state?.canCloseEmptyVoiceInput == true) && drawn()
+        }.keys
         val before = rendered.value
         val frame = when {
             state == null || panel == null || controls.isEmpty() -> null
@@ -114,11 +122,20 @@ internal class AssistantScreenNavigation(
                     rendered.first { destination -> destination.showsDraft(frame, value) }
                     if (current().showsDraft(frame, value)) true else null
                 }
+                AssistantVoicePromptControl -> ScreenControl.Field(control.label, multiline = true) { value ->
+                    if (current() !== frame || value.isBlank() || !changeVoicePrompt(frame.state, value)) return@Field false
+                    val written = currentState().voiceInput?.takeIf { it.transcript == value } ?: return@Field null
+                    rendered.first { destination -> destination.showsVoicePrompt(frame, written) }
+                    if (current().showsVoicePrompt(frame, written)) true else null
+                }
             }
         })
 
     private fun AssistantNavigationFrame?.showsDraft(source: AssistantNavigationFrame, value: String): Boolean =
         this != null && AssistantComposerControl in controls && matches(source, AssistantPanel.CHAT, value)
+
+    private fun AssistantNavigationFrame?.showsVoicePrompt(source: AssistantNavigationFrame, written: AssistantVoiceInput): Boolean =
+        this != null && state.voiceInput === written && AssistantVoicePromptControl in controls && matches(source, AssistantPanel.VOICE_FALLBACK)
 
     private fun AssistantNavigationFrame?.matches(
         source: AssistantNavigationFrame,

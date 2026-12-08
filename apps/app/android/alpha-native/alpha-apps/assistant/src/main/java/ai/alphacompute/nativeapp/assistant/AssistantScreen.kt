@@ -174,7 +174,7 @@ internal fun AssistantScreen(
             when {
                 !drawerSettled -> null
                 voiceSheetState != null -> AssistantPanel.VOICE_FALLBACK.takeIf {
-                    voiceExpanded && chatDrawn && runtimeSheetState == null && uiState.canCloseEmptyVoiceInput
+                    voiceExpanded && chatDrawn && runtimeSheetState == null && uiState.canFillVoicePrompt
                 }
                 runtimeSheetState != null -> AssistantPanel.RUNTIME.takeIf { runtimeExpanded }
                 drawerState.isOpen && drawerPosition == 0f -> AssistantPanel.THREADS
@@ -495,6 +495,7 @@ internal fun AssistantScreen(
                 voiceMode = voice.mode,
                 sheetState = voiceSheetState,
                 navigation = navigation,
+                canFillPrompt = uiState.canFillVoicePrompt,
                 canCloseEmptyInput = uiState.canCloseEmptyVoiceInput,
                 modelLabel = effectiveModelLabel,
                 onTranscriptChange = { onVoiceTranscriptChange(uiState.voiceVisit, it) },
@@ -833,6 +834,7 @@ private fun VoiceCaptureBottomSheet(
     voiceMode: VoiceCaptureMode,
     sheetState: SheetState,
     navigation: AssistantScreenNavigation,
+    canFillPrompt: Boolean,
     canCloseEmptyInput: Boolean,
     modelLabel: String,
     onTranscriptChange: (String) -> Unit,
@@ -840,8 +842,12 @@ private fun VoiceCaptureBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val close = AssistantNavigationControl.CLOSE_VOICE_INPUT
+    val prompt = AssistantVoicePromptControl
     DisposableEffect(navigation) {
-        onDispose { navigation.removed(close) }
+        onDispose {
+            navigation.removed(close)
+            navigation.removed(prompt)
+        }
     }
     val isListening = voiceMode == VoiceCaptureMode.LISTENING_SPEECH_API
     val transition = rememberInfiniteTransition(label = "voiceBars")
@@ -926,7 +932,11 @@ private fun VoiceCaptureBottomSheet(
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     if (transcript.isEmpty()) {
                         Text(
-                            text = if (isListening) "Speak naturally..." else "Type your message...",
+                            text = when {
+                                isListening -> "Speak naturally..."
+                                voiceMode == VoiceCaptureMode.MANUAL_INPUT_ONLY -> prompt.label
+                                else -> "Type your message..."
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -938,7 +948,10 @@ private fun VoiceCaptureBottomSheet(
                             color = MaterialTheme.colorScheme.onSurface,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().then(
+                            if (canFillPrompt) Modifier.assistantControl(navigation, prompt)
+                                .semantics { contentDescription = prompt.label } else Modifier,
+                        ),
                     )
                 }
             }

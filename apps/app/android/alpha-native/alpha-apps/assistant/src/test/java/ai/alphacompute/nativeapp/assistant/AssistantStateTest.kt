@@ -77,7 +77,8 @@ class AssistantStateTest {
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun localNavigationWaitsForTheActualDestinationAndKeepsTheSameDraft() = runTest {
-        val store = createStore()
+        val voice = FakeVoiceBridge().apply { recognitionAvailable = false }
+        val store = createStore(voiceBridge = voice)
         store.startNewThread()
         store.updateComposer("Private unsent fixture")
         val threadId = store.uiState.value.activeThreadId
@@ -85,7 +86,11 @@ class AssistantStateTest {
         lateinit var actions: ScreenActions<Any, AssistantNavigationFrame>
         lateinit var navigation: AssistantScreenNavigation
         var rendered: AssistantNavigationFrame? = null
-        navigation = AssistantScreenNavigation({ store.uiState.value }, store::updateComposer) { frame ->
+        navigation = AssistantScreenNavigation(
+            { store.uiState.value },
+            store::updateComposer,
+            { state, value -> store.updateVoiceTranscript(state.voiceVisit, value, state) },
+        ) { frame ->
             if (rendered !== frame) actions.invalidate()
             rendered = frame
         }
@@ -163,21 +168,34 @@ class AssistantStateTest {
         commit()
         assertNull(offer())
         navigation.placed(closeInput) { true }
+        assertEquals("Close voice input", requireNotNull(offer()).targets.single().label)
+        navigation.placed(AssistantVoicePromptControl) { true }
         val fallback = requireNotNull(offer())
         assertEquals("assistant-voice-fallback", fallback.layer)
-        assertEquals("Close voice input", fallback.targets.single().label)
-        val emptyInput = fallback.targets.single().id
-        store.updateVoiceTranscript(store.uiState.value.voiceVisit, "Retain unsent voice input")
-        commit()
+        assertEquals(listOf("Close voice input" to "button", "Voice prompt" to "field"), fallback.targets.map { it.label to it.role })
+        val emptyInput = fallback.targets.first().id
+        val prompt = fallback.targets.last().id
+        val voiceLiteral = "  Retain unsent voice input\n"
+        assertFalse(actions.perform(Any(), navigation.current(), prompt, ScreenInput.Fill("other caller")) == true)
+        assertFalse(press(prompt) == true)
+        val voiceReceipt = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(owner, navigation.current(), prompt, ScreenInput.Fill(voiceLiteral))
+        }
+        assertFalse(voiceReceipt.isCompleted)
         assertNull(offer())
+        assertEquals(voiceLiteral, store.uiState.value.voiceInput?.transcript)
+        commit()
+        assertTrue(voiceReceipt.await() == true)
+        assertEquals("Voice prompt" to "field", requireNotNull(offer()).targets.single().let { it.label to it.role })
         assertFalse(press(emptyInput) == true)
         val typed = store.uiState.value
         assertFalse(store.closeVoiceSheet(typed.voiceVisit, typed))
-        assertEquals("Retain unsent voice input", store.uiState.value.voiceInput?.transcript)
+        assertEquals(voiceLiteral, store.uiState.value.voiceInput?.transcript)
         store.closeVoiceSheet()
         panel = AssistantPanel.CHAT
         commit()
         navigation.removed(closeInput)
+        navigation.removed(AssistantVoicePromptControl)
 
         store.openVoiceSheet()
         panel = AssistantPanel.VOICE_FALLBACK
@@ -191,6 +209,7 @@ class AssistantStateTest {
         commit()
         val currentClose = requireNotNull(offer()).targets.single().id
         assertFalse(press(emptyInput) == true)
+        assertFalse(actions.perform(owner, navigation.current(), prompt, ScreenInput.Fill("stale prompt")) == true)
         val fallbackReceipt = async(start = CoroutineStart.UNDISPATCHED) { press(currentClose) }
         commit()
         assertFalse(fallbackReceipt.isCompleted)
@@ -198,6 +217,20 @@ class AssistantStateTest {
         navigation.removed(closeInput)
         assertTrue(fallbackReceipt.await() == true)
         assertEquals(threadId to literal, store.uiState.value.let { it.activeThreadId to it.composerText })
+
+        voice.recognitionAvailable = true
+        store.openVoiceSheet()
+        panel = AssistantPanel.VOICE_FALLBACK
+        navigation.placed(AssistantVoicePromptControl) { true }
+        commit()
+        assertNull(offer())
+        voice.partialCallback?.invoke("Retain actual recognition")
+        voice.endedCallback?.invoke()
+        commit()
+        assertNull(offer())
+        val recognized = store.uiState.value
+        assertFalse(store.updateVoiceTranscript(recognized.voiceVisit, "unavailable edit", recognized))
+        assertEquals("Retain actual recognition", store.uiState.value.voiceInput?.transcript)
         assertTrue(store.uiState.value.activeThread?.turns.orEmpty().isEmpty())
     }
 

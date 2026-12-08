@@ -33,7 +33,12 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private lateinit var database: AlphaAssistantDatabase
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var store: AssistantStore
-    private val navigation = AssistantScreenNavigation({ store.uiState.value }, { store.updateComposer(it) }, ::screenRendered)
+    private val navigation = AssistantScreenNavigation(
+        { store.uiState.value },
+        { store.updateComposer(it) },
+        { state, value -> store.updateVoiceTranscript(state.voiceVisit, value, state) },
+        ::screenRendered,
+    )
     private var screenshotDecodeJob: Job? = null
     private var isActivityResumed by mutableStateOf(false)
 
@@ -86,7 +91,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     onSendPrompt = { lifecycleScope.launch { store.submitPrompt() } },
                     onOpenVoice = { handleVoiceFabTap() },
                     onCloseVoice = store::closeVoiceSheet,
-                    onVoiceTranscriptChange = store::updateVoiceTranscript,
+                    onVoiceTranscriptChange = { visit, text -> store.updateVoiceTranscript(visit, text) },
                     onSubmitVoiceTranscript = { visit, text ->
                         lifecycleScope.launch { store.submitVoiceTranscript(visit, text) }
                     },
