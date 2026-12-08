@@ -1,32 +1,15 @@
 // @vitest-environment happy-dom
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import type { ScreenOperation } from "../src/assistant/screen-control.vibe";
 import { elizaOwner, mountCoreScreen, onScreen } from "./eliza/conversation.ts";
 
-const nativeOwner = elizaOwner("core-native-surfaces");
+type NativeControlStep = { readonly view: string; readonly layer: string; readonly operation: ScreenOperation };
 
-it('Works the native Launcher, Phone Use HUD, Camera, Notes, Phone and Messages controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
-  const mine = nativeOwner();
-  const steps = [
-    { view: "launcher", layer: "launcher-home-menu", operation: { type: "screen_press", label: "Apps list" } },
-    { view: "launcher", layer: "launcher-apps", operation: { type: "screen_fill", label: "Search apps", value: "Alpha Fixture" } },
-    { view: "phone-use-hud", layer: "phone-use-hud-collapsed", operation: { type: "screen_press", label: "Expand HUD sheet" } },
-    { view: "phone-use-hud", layer: "phone-use-hud-phone", operation: { type: "screen_press", label: "Digest" } },
-    { view: "phone-use-hud", layer: "phone-use-hud-digest", operation: { type: "screen_press", label: "Phone Use" } },
-    { view: "phone-use-hud", layer: "phone-use-hud-phone", operation: { type: "screen_press", label: "Collapse HUD sheet" } },
-    { view: "camera", layer: "camera-mode", operation: { type: "screen_press", label: "Switch to front camera" } },
-    { view: "notes", layer: "notes-list", operation: { type: "screen_press", label: "Clear search" } },
-    { view: "notes", layer: "notes-list", operation: { type: "screen_press", label: "Open note in position 2" } },
-    { view: "notes", layer: "notes-editor", operation: { type: "screen_press", label: "More options" } },
-    { view: "notes", layer: "notes-editor-options", operation: { type: "screen_press", label: "Close note options" } },
-    { view: "notes", layer: "notes-editor-analysis", operation: { type: "screen_press", label: "Close note analysis" } },
-    { view: "phone", layer: "phone-recents", operation: { type: "screen_press", label: "Clear search" } },
-    { view: "phone", layer: "phone-contacts", operation: { type: "screen_press", label: "Clear search" } },
-    { view: "messages", layer: "messages-list", operation: { type: "screen_press", label: "Clear search" } },
-  ] as const;
+async function exerciseNativeControls(mine: Parameters<typeof mountCoreScreen>[0], steps: readonly NativeControlStep[], checkUnavailable = false) {
   let index = 0;
   let lease: string = crypto.randomUUID();
-  let unknownLayer = true;
-  let singleLens = true;
+  let unknownLayer = checkUnavailable;
+  let singleLens = checkUnavailable;
   let drawerSearch = "Current installed-app search";
   const host = await mountCoreScreen(mine, {
     askFirst: false,
@@ -55,17 +38,19 @@ it('Works the native Launcher, Phone Use HUD, Camera, Notes, Phone and Messages 
     },
   });
   try {
-    host.turn("camera-without-alternate", "Press Switch to front camera");
-    await onScreen(() => expect(host.replies.find(({ id }) => id === "camera-without-alternate")).toMatchObject({
-      kind: "finished", text: "That control isn’t available to Ask Alpha on this screen.",
-    }));
-    expect(index).toBe(0);
-    expect(host.exchanges.some(({ path }) => path.endsWith("/messages/stream"))).toBe(false);
-    singleLens = false;
-    host.turn("unknown-launcher-layer", "Press Apps list");
-    await onScreen(() => expect(host.replies.find(({ id }) => id === "unknown-launcher-layer")).toMatchObject({ kind: "unavailable" }));
-    expect(host.exchanges.some(({ path }) => path.endsWith("/messages/stream"))).toBe(false);
-    unknownLayer = false;
+    if (checkUnavailable) {
+      host.turn("camera-without-alternate", "Press Switch to front camera");
+      await onScreen(() => expect(host.replies.find(({ id }) => id === "camera-without-alternate")).toMatchObject({
+        kind: "finished", text: "That control isn’t available to Ask Alpha on this screen.",
+      }));
+      expect(index).toBe(0);
+      expect(host.exchanges.some(({ path }) => path.endsWith("/messages/stream"))).toBe(false);
+      singleLens = false;
+      host.turn("unknown-launcher-layer", "Press Apps list");
+      await onScreen(() => expect(host.replies.find(({ id }) => id === "unknown-launcher-layer")).toMatchObject({ kind: "unavailable" }));
+      expect(host.exchanges.some(({ path }) => path.endsWith("/messages/stream"))).toBe(false);
+      unknownLayer = false;
+    }
 
     for (const [position, { view, layer, operation }] of steps.entries()) {
       const id = `native-${position}`;
@@ -86,8 +71,42 @@ it('Works the native Launcher, Phone Use HUD, Camera, Notes, Phone and Messages 
       expect(index).toBe(position + 1);
       expect(host.exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200)).toHaveLength(position + 1);
     }
-    expect(drawerSearch).toBe("Alpha Fixture");
+    return drawerSearch;
   } finally {
     host.unplug();
   }
-}, 120_000);
+}
+
+describe("Native screen controls", () => {
+  const nativeOwner = elizaOwner("core-native-surfaces");
+
+  it('Works the native Launcher, Phone Use HUD, Camera and Notes controls (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const search = await exerciseNativeControls(nativeOwner(), [
+      { view: "launcher", layer: "launcher-home-menu", operation: { type: "screen_press", label: "Apps list" } },
+      { view: "launcher", layer: "launcher-apps", operation: { type: "screen_fill", label: "Search apps", value: "Alpha Fixture" } },
+      { view: "phone-use-hud", layer: "phone-use-hud-collapsed", operation: { type: "screen_press", label: "Expand HUD sheet" } },
+      { view: "phone-use-hud", layer: "phone-use-hud-phone", operation: { type: "screen_press", label: "Digest" } },
+      { view: "phone-use-hud", layer: "phone-use-hud-digest", operation: { type: "screen_press", label: "Phone Use" } },
+      { view: "phone-use-hud", layer: "phone-use-hud-phone", operation: { type: "screen_press", label: "Collapse HUD sheet" } },
+      { view: "camera", layer: "camera-mode", operation: { type: "screen_press", label: "Switch to front camera" } },
+      { view: "notes", layer: "notes-list", operation: { type: "screen_press", label: "Open note in position 2" } },
+      { view: "notes", layer: "notes-editor", operation: { type: "screen_press", label: "More options" } },
+      { view: "notes", layer: "notes-editor-options", operation: { type: "screen_press", label: "Close note options" } },
+      { view: "notes", layer: "notes-editor-analysis", operation: { type: "screen_press", label: "Close note analysis" } },
+    ], true);
+    expect(search).toBe("Alpha Fixture");
+  }, 120_000);
+});
+
+describe("Native Clear search", () => {
+  const searchOwner = elizaOwner("core-native-clear-search");
+
+  it('Clears native Notes, Phone Recents and Contacts, and Messages search (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    await exerciseNativeControls(searchOwner(), [
+      { view: "notes", layer: "notes-list", operation: { type: "screen_press", label: "Clear search" } },
+      { view: "phone", layer: "phone-recents", operation: { type: "screen_press", label: "Clear search" } },
+      { view: "phone", layer: "phone-contacts", operation: { type: "screen_press", label: "Clear search" } },
+      { view: "messages", layer: "messages-list", operation: { type: "screen_press", label: "Clear search" } },
+    ]);
+  }, 120_000);
+});
