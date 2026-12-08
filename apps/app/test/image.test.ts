@@ -2494,8 +2494,12 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.gestural" mutable="true" enabled="true"');
     expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.threebutton" mutable="true" enabled="false"');
     expect(partnerLayout).not.toContain("xmlns:launcher");
-    expect(partnerLayout).not.toContain('container="-101"');
+    expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(3);
     expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(18);
+    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(5);
+    expect(partnerLayout).toContain('className="ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"');
+    expect(partnerLayout).not.toContain("AlphaSearchWidgetProvider");
+    expect(existsSync(join(output, "branding/overlay/frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png"))).toBe(true);
     expect(partnerGridConfig).toContain('<integer name="grid_num_rows">5</integer>');
     expect(partnerGridConfig).toContain('<integer name="grid_num_columns">4</integer>');
     expect(partnerGridConfig).toContain('<dimen name="grid_icon_size_dp">48dp</dimen>');
@@ -2649,6 +2653,9 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(manifestJson.apps).toHaveLength(15);
 
     expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(19);
+    expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(4);
+    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(5);
+    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.assistant"[\s\S]*?container="-101"[\s\S]*?screen="2"[\s\S]*?x="2"[\s\S]*?y="0"/);
     for (const nativePkg of [
       'packageName="ai.alphacompute.native.phone"',
       'packageName="ai.alphacompute.native.messages"',

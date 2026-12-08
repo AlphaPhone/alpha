@@ -8,6 +8,7 @@
     <integer name="config_keyChordPowerVolumeUp">2</integer>
     <color name="config_defaultNotificationColor">#FF0000FF</color>
     <integer name="config_defaultNightMode">2</integer>
+    <string name="default_wallpaper_component" translatable="false">@null</string>
     <!-- Recovery fallback when the mutable gestural overlay (boot default via
          ro.boot.vendor.overlay.theme) is unavailable. -->
     <integer name="config_navBarInteractionMode">0</integer>
