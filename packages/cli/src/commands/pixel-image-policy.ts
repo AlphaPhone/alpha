@@ -96,12 +96,27 @@ function directory(image: string, name: string, debugfs: string) {
   return entries;
 }
 
-function imagePolicies(image: string, partition: string, debugfs: string, observed: Map<string, string>) {
+const policyDirectoryAliases = new Map<string, readonly [string, string]>([
+  ["system:/etc", ["/system/etc", "system:/system/etc"]],
+  ["system:/odm/etc", ["/vendor/odm/etc", "vendor:/odm/etc"]],
+  ["system:/system/product", ["/product", "product:/"]],
+  ["system:/system/system_ext", ["/system_ext", "system_ext:/"]],
+  ["system:/system/vendor", ["/vendor", "vendor:/"]],
+]);
+
+type FactoryPolicyRead = {
+  readonly policies: Map<string, string>;
+  readonly directories: Set<string>;
+  readonly aliasDestinations: Set<string>;
+};
+
+function imagePolicies(image: string, partition: string, debugfs: string, observed: FactoryPolicyRead) {
   const cached = new Map<string, Map<string, number>>();
   function entries(dir: string) {
     const existing = cached.get(dir);
     if (existing) return existing;
     const result = directory(image, dir, debugfs);
+    observed.directories.add(`${partition}:${dir}`);
     cached.set(dir, result);
     return result;
   }
@@ -112,18 +127,29 @@ function imagePolicies(image: string, partition: string, debugfs: string, observ
     let dir = "";
     const relative = `${prefix}etc/selinux`;
     const present = `${root}/${relative}`.split("/").filter(Boolean).every((part) => {
-      if (entries(dir || "/").get(part) !== 4) return false;
+      const kind = entries(dir || "/").get(part);
+      if (kind === undefined) return false;
       dir += `/${part}`;
-      return true;
+      if (kind === 4) return true;
+      const location = `${partition}:${dir}`;
+      const alias = policyDirectoryAliases.get(location);
+      if (kind === 10 && alias) {
+        const target = /^Fast link dest: "([^"\r\n]+)"$/m.exec(output(debugfs, ["-R", `stat ${dir}`, image]).toString())?.[1];
+        if (target === alias[0]) {
+          observed.aliasDestinations.add(alias[1]);
+          return false;
+        }
+      }
+      throw new Error(`Unverified Pixel policy directory entry ${location}`);
     });
     if (!present) continue;
     for (const [name, type] of entries(dir)) {
       if (!policyName.test(name)) continue;
       const key = `${partition.toUpperCase()}/${relative}/${name}`;
-      if (type !== 8 || observed.has(key)) throw new Error(`Ambiguous or non-regular Pixel SELinux policy ${key}`);
+      if (type !== 8 || observed.policies.has(key)) throw new Error(`Ambiguous or non-regular Pixel SELinux policy ${key}`);
       const bytes = output(debugfs, ["-R", `cat ${dir}/${name}`, image]);
       if (bytes.length === 0) throw new Error(`Empty Pixel SELinux policy ${key}`);
-      observed.set(key, hash(bytes));
+      observed.policies.set(key, hash(bytes));
     }
   }
 }
@@ -165,7 +191,7 @@ export async function verifyPixelImagePolicy({ targetFiles, factory, ota, macPer
     if (verified.join() !== [...selected].sort().join()) throw new Error("Pixel OTA contains missing, extra or duplicate verified policy partitions");
     const reconstructed = (await readdir(scratch)).filter((name) => name.endsWith(".img")).sort();
     if (reconstructed.join() !== selected.map((p) => `${p}.img`).sort().join()) throw new Error("Pixel factory and OTA policy partition inventories differ");
-    const observed = new Map<string, string>();
+    const observed: FactoryPolicyRead = { policies: new Map(), directories: new Set(), aliasDestinations: new Set() };
     for (const partition of selected) {
       const name = `${partition}.img`;
       const otaImage = path.join(scratch, name);
@@ -187,7 +213,10 @@ export async function verifyPixelImagePolicy({ targetFiles, factory, ota, macPer
       await rm(packed);
       if (raw !== packed) await rm(raw);
     }
-    samePolicies(expected, observed, "factory");
+    for (const destination of observed.aliasDestinations) {
+      if (!observed.directories.has(destination)) throw new Error(`Missing Pixel policy directory alias destination ${destination}`);
+    }
+    samePolicies(expected, observed.policies, "factory");
     const sorted = Object.fromEntries([...expected.keys()].sort().map((key) => [key, expected.get(key)]));
     return {
       schema: 1 as const, policyCount: expected.size, macPermissionsSha256: hash(Buffer.from(JSON.stringify(sorted))),
