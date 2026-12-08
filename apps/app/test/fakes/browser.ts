@@ -251,11 +251,9 @@ function statusView(tab: Held): HTMLElement {
  * over the place the Browser marks, as Android lays the web view there; here it draws develop's reference pages.
  */
 export function alphaBrowser(world: BrowserScene): Faked {
-  return plugin<BrowserTabHostPlugin & {
+  return plugin<Omit<BrowserTabHostPlugin, "stepFind"> & {
     openFailedPage(options: BrowserPageGuard): Promise<void>;
     pageContext(options: BrowserPageGuard): Promise<Record<string, unknown>>;
-    stepFind?(options: { readonly session: string; readonly id: string; readonly navigation: string;
-      readonly ticket: number; readonly index: number; readonly count: number; readonly forward: boolean }): Promise<{ readonly applied: boolean }>;
     searchSite(options: BrowserPageGuard & { readonly query: string }): Promise<{ readonly submitted: boolean; readonly ready: boolean }>;
     setDesktopSite(options: { readonly session: string; readonly id: string; readonly enabled: boolean }): Promise<BrowserTabState>;
     respondReading(options: { readonly session: string; readonly requestId: string; readonly approved: boolean }): Promise<void>;
@@ -465,7 +463,8 @@ export function alphaBrowser(world: BrowserScene): Faked {
         return Promise.resolve(stateOf(tab));
       },
       ...(world.findStepSupport ? {
-        stepFind: (options) => {
+        stepFind: (options: { readonly session: string; readonly id: string; readonly navigation: string;
+          readonly ticket: number; readonly index: number; readonly count: number; readonly forward: boolean }) => {
           const tab = held(options);
           const current = world.shown?.id === tab.id && !tab.private && tab.committed && !tab.loading
             && tab.findNavigation === options.navigation && tab.findTicket === options.ticket
