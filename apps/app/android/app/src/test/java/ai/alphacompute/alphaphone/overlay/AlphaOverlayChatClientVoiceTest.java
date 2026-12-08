@@ -91,9 +91,16 @@ public final class AlphaOverlayChatClientVoiceTest {
         final List<String> assistantUpdates = new ArrayList<>();
         final List<String> assistantReplies = new ArrayList<>();
         final List<String> assistantErrors = new ArrayList<>();
+        final CountDownLatch assistantSettled = new CountDownLatch(1);
         @Override public void onAssistantDelta(String accumulatedText) { assistantUpdates.add(accumulatedText); }
-        @Override public void onAssistantDone(String finalText, boolean spoken) { assistantReplies.add(finalText); }
-        @Override public void onAssistantError(String message) { assistantErrors.add(message); }
+        @Override public void onAssistantDone(String finalText, boolean spoken) {
+            assistantReplies.add(finalText);
+            assistantSettled.countDown();
+        }
+        @Override public void onAssistantError(String message) {
+            assistantErrors.add(message);
+            assistantSettled.countDown();
+        }
         @Override public void onVoiceState(boolean listening, String statusText) {
             listeningStates.add(listening);
             statusTexts.add(statusText);
@@ -409,6 +416,40 @@ public final class AlphaOverlayChatClientVoiceTest {
         for (String prompt : List.of("Press Save", "Fill Search apps with", "Can you press Apps list?",
             "Press Apps list then call someone", "Fill Search apps with first\nsecond")) {
             assertNull(AlphaOverlayChatClient.unsupportedAospHomeReply(prompt, true));
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void describingAnUnavailableScreenSettlesLocallyEvenWithoutAnAgent() throws Exception {
+        var hidden = new AlphaOverlayChatClient.ScreenSnapshot(
+            "ai.alphacompute.inbox", "Inbox", null, false, true, "", 0);
+        var visible = new AlphaOverlayChatClient.ScreenSnapshot(
+            "com.example.calendar", "Calendar", null, false, false, "Visible on screen: Today", 1);
+        assertScreenReadReply("Describe the screen", hidden, true,
+            "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+        assertScreenReadReply("What controls are on this screen?", visible, false,
+            "Turn on See screen to describe the active app screen.");
+
+        try (var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+            var unobserved = new AlphaOverlayChatClient.ScreenSnapshot(
+                "com.example.calendar", "Calendar", null, false, false, "App: Calendar", 0);
+            assertNull(client.existingTurnPayload("What controls are on this screen?", unobserved, true, true));
+            JSONObject grounded = client.existingTurnPayload("What controls are on this screen?", visible, true, true);
+            assertTrue(grounded.getString("text").contains("Visible on screen: Today"));
+            String ordinaryChat = "Describe the screen door in the story";
+            assertEquals(ordinaryChat, client.existingTurnPayload(ordinaryChat, hidden, true, false).getString("text"));
+        }
+    }
+
+    private void assertScreenReadReply(String prompt, AlphaOverlayChatClient.ScreenSnapshot screen, boolean seeScreen,
+        String expected) throws Exception {
+        RecordingListener listener = new RecordingListener();
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.sendPrompt(prompt, screen, seeScreen, false, null, null);
+            assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of(expected), listener.assistantReplies);
+            assertTrue(listener.assistantErrors.isEmpty());
         }
     }
 
@@ -914,7 +955,7 @@ public final class AlphaOverlayChatClientVoiceTest {
                 AlphaOverlayChatClient.ScreenSnapshot snap = new AlphaOverlayChatClient.ScreenSnapshot(
                     "ai.alphacompute.camera", "Camera", null, false, false, "Camera view", 1
                 );
-                JSONObject payload = client.existingTurnPayload("Take a photo", snap, true);
+                JSONObject payload = client.existingTurnPayload("Take a photo", snap, true, false);
                 assertEquals("camera", payload.getJSONObject("metadata").getJSONObject("overlayContext").getString("appMode"));
             }
 

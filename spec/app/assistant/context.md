@@ -943,7 +943,13 @@ the live offer when the owner chooses Approve. The same journal keeps the
 settled outcome before the phone sends a receipt. Core reports that
 outcome in its answer. If an explicit named press or fill for a signed
 Alpha app has no live offer, Core says it cannot see the active app screen
-or asks the owner to turn on See screen. If the resident grounds a direct
+or asks the owner to turn on See screen. For an explicit request to describe
+the active screen, Core requires visible text or labeled controls from the
+current visit, or a permitted visual description of that screen. An app name
+alone is insufficient. With no current evidence, Core answers locally that
+the screen is unavailable or asks the owner to turn on See screen. It does
+not use a previous screen from the conversation to answer the request.
+If the resident grounds a direct
 request in the description and the current offer has no action for that
 control, Core says that control is unavailable. When the live screen is
 available and the resident cannot report whether it can take the screen

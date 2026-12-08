@@ -65,6 +65,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
         "(?i:press|tap|click) \\S.{0,119}|(?i:fill) \\S.{0,119}? (?i:with) \\S.*"
     );
+    private static final Pattern EXPLICIT_SCREEN_READ = Pattern.compile(
+        "(?i)(?:(?:Please |Can you )?Describe (?:the|this|my|the current) screen"
+            + "|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on)"
+            + " (?:the|this|my|the current) screen)[?.!]?"
+    );
+    private static final String SCREEN_UNAVAILABLE = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
     private static final Pattern AOSP_HOME_REQUEST = Pattern.compile("(?i:(?:press|tap|click) Apps list|fill Search apps with \\S.*)");
     private static final Pattern SCREEN_REQUEST_BREAK = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
     private static final Pattern CHAT_PHRASE_PREFIX = Pattern.compile("^(?i:press release|tap into|fill me in)\\b");
@@ -428,11 +434,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private void runTurn(String prompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
         CoreScreenAccess coreScreen) {
         try {
+            boolean readingScreen = EXPLICIT_SCREEN_READ.matcher(prompt).matches();
+            if (readingScreen && !seeScreen) {
+                finishLocal("Turn on See screen to describe the active app screen.", speakReply);
+                return;
+            }
+            if (readingScreen && notes == null && (screen == null || !screen.canShare())) {
+                finishLocal(SCREEN_UNAVAILABLE, speakReply);
+                return;
+            }
             String unsupported = coreScreen != null && coreScreen.current().getAsBoolean()
                 && coreScreen.unsupportedAospHome().getAsBoolean() ? unsupportedAospHomeReply(prompt, seeScreen) : null;
             if (unsupported != null) {
-                if (speakReply) speakText(unsupported);
-                listener.onAssistantDone(unsupported, speakReply);
+                finishLocal(unsupported, speakReply);
                 return;
             }
             AlphaVoiceInteractionService.ensureResidentAgentStarted(appContext);
@@ -456,19 +470,35 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             String unavailable = missingOwnedScreenReply(prompt, ownedScreen, seeScreen);
             if (unavailable != null) {
-                if (speakReply) speakText(unavailable);
-                listener.onAssistantDone(unavailable, speakReply);
+                finishLocal(unavailable, speakReply);
                 return;
             }
             JSONObject payload = description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()
+                && (!readingScreen || hasScreenContent(description.metadata()))
                 ? new JSONObject().put("text", prompt).put("metadata", description.metadata())
-                : existingTurnPayload(prompt, screen, seeScreen);
+                : existingTurnPayload(prompt, screen, seeScreen, readingScreen);
+            if (payload == null) {
+                finishLocal(SCREEN_UNAVAILABLE, speakReply);
+                return;
+            }
             streamTurn(channel, convId, payload.toString().getBytes(StandardCharsets.UTF_8), screen, speakReply,
                 new StreamedReply(prompt), CHAT_TIMEOUT_MS);
         } catch (Exception failed) {
             Log.w(TAG, "Overlay turn failed: " + failed.getMessage());
             listener.onAssistantError("Could not reach Alpha right now.");
         }
+    }
+
+    private void finishLocal(String reply, boolean speakReply) {
+        if (speakReply) speakText(reply);
+        listener.onAssistantDone(reply, speakReply);
+    }
+
+    private static boolean hasScreenContent(JSONObject metadata) {
+        JSONObject screen = metadata.optJSONObject("screen");
+        if (screen == null) return false;
+        JSONArray controls = screen.optJSONArray("controls");
+        return (controls != null && controls.length() > 0) || !screen.optString("text", "").isBlank();
     }
 
     static String unsupportedAospHomeReply(String prompt, boolean seeScreen) {
@@ -480,8 +510,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (!ownedScreen || prompt.length() > MAX_SCREEN_REQUEST_UNITS
             || SCREEN_REQUEST_BREAK.matcher(prompt).find() || CHAT_PHRASE_PREFIX.matcher(prompt).find()
             || !NAMED_SCREEN_REQUEST.matcher(prompt).matches()) return null;
-        return seeScreen ? "I couldn’t see the active app screen. Reopen Ask Alpha and try again."
-            : "Turn on See screen to use the app’s controls.";
+        return seeScreen ? SCREEN_UNAVAILABLE : "Turn on See screen to use the app’s controls.";
     }
 
     private boolean runCoreScreen(String conversation, String prompt, boolean speakReply, long epoch, AgentChannel channel,
@@ -508,17 +537,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return true;
     }
 
-    JSONObject existingTurnPayload(String prompt, ScreenSnapshot screen, boolean seeScreen) throws JSONException {
-        JSONObject payload = new JSONObject().put("text", buildEnrichedPrompt(prompt, screen, seeScreen));
-        if (seeScreen && screen != null && screen.canShare()) {
-            JSONObject meta = new JSONObject()
-                .put("packageName", screen.packageName)
-                .put("appLabel", screen.appLabel)
-                .put("appMode", foregroundAppMode);
-            if (screen.webUri != null) meta.put("webUri", screen.webUri);
-            payload.put("metadata", new JSONObject().put("overlayContext", meta));
+    JSONObject existingTurnPayload(String prompt, ScreenSnapshot screen, boolean seeScreen, boolean readingScreen) throws JSONException {
+        if (!seeScreen || screen == null || !screen.canShare()) {
+            return readingScreen ? null : new JSONObject().put("text", prompt);
         }
-        return payload;
+        String vision = shouldAttachVisionDescription(prompt) ? describeCurrentScreen(screen) : "";
+        if (readingScreen && screen.readableNodes == 0 && vision.isEmpty()) return null;
+        String context = screen.summary;
+        if (!vision.isEmpty()) context += (context.isEmpty() ? "" : "\n") + "Visual description: " + vision;
+        String text = context.isEmpty() ? prompt : "[Screen context]\n" + context + "\n[/Screen context]\n\n" + prompt;
+        JSONObject meta = new JSONObject()
+            .put("packageName", screen.packageName)
+            .put("appLabel", screen.appLabel)
+            .put("appMode", foregroundAppMode);
+        if (screen.webUri != null) meta.put("webUri", screen.webUri);
+        return new JSONObject().put("text", text).put("metadata", new JSONObject().put("overlayContext", meta));
     }
 
     private AlphaNativeScreen.Description readNotes(AgentChannel channel, long epoch, NotesReader notes) throws InterruptedException {
@@ -558,29 +591,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return id;
     }
 
-    private String buildEnrichedPrompt(String prompt, ScreenSnapshot screen, boolean seeScreen) {
-        if (!seeScreen || screen == null || !screen.canShare()) {
-            return prompt;
-        }
-        StringBuilder contextBlock = new StringBuilder();
-        if (!screen.summary.isEmpty()) {
-            contextBlock.append(screen.summary);
-        }
-        if (shouldAttachVisionDescription(prompt, screen)) {
-            String visionSummary = describeCurrentScreen(screen);
-            if (!visionSummary.isEmpty()) {
-                if (contextBlock.length() > 0) contextBlock.append('\n');
-                contextBlock.append("Visual description: ").append(visionSummary);
-            }
-        }
-        if (contextBlock.length() == 0) {
-            return prompt;
-        }
-        return "[Screen context]\n" + contextBlock + "\n[/Screen context]\n\n" + prompt;
-    }
-
-    private boolean shouldAttachVisionDescription(String prompt, ScreenSnapshot screen) {
-        if (screen == null || !screen.canShare() || prompt == null) return false;
+    private static boolean shouldAttachVisionDescription(String prompt) {
         String lower = prompt.toLowerCase(Locale.ROOT);
         return lower.contains("on my screen")
             || lower.contains("describe this")
