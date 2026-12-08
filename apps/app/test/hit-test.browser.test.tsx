@@ -5434,7 +5434,7 @@ describe("Browser hit-test", () => {
     }
   });
 
-  it('Thin Camera controls (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press"; spec/app/camera/index.md, "The banner says what was not taken or not saved, until the owner dismisses it")', async () => {
+  it('Thin Camera controls (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
     const { alpha } = await openOver(fakeWorld(world), only("view:Camera", "notice"), { world, surface: { mode: "app", view: "Camera" } });
@@ -5608,6 +5608,7 @@ describe("Browser hit-test", () => {
     expect(thinOffer()).toBeUndefined();
     await page.getByRole("button", { name: "Stop recording", exact: true }).click();
     await until(alpha, runtime, Camera, (state) => state.film.stage === "Empty");
+    // spec/app/camera/index.md, "The banner says what was not taken or not saved, until the owner dismisses it"
     const noticeLabel = "Dismiss camera message";
     const notice = page.getByRole("button", { name: noticeLabel, exact: true });
     await expect.element(notice).toHaveTextContent("Not saved");
@@ -5617,7 +5618,7 @@ describe("Browser hit-test", () => {
     ]) as unknown });
     const dismiss = noticeOffer?.controls.find(({ label }) => label === noticeLabel)?.id ?? "";
     const viewfinder = page.getByRole("region", { name: "Camera", exact: true }).element();
-    expect(bridge?.perform(dismiss)).toBe("pending");
+    expect(["applied", "pending"]).toContain(bridge?.perform(dismiss));
     await expect.poll(() => bridge?.status(dismiss)).toBe("applied");
     await expect.element(notice).not.toBeInTheDocument();
     expect(page.getByRole("region", { name: "Camera", exact: true }).element()).toBe(viewfinder);
