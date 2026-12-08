@@ -160,7 +160,9 @@ kept their bottom controls with Accessibility off. A direct tap reached
 Phone's center **Contacts** tab. The elected Android Assistant opened Ask
 Alpha over the same activities and described the native Phone and Messages
 controls. Closing Ask Alpha returned to the same standalone Contacts activity.
-Switching to Notes brought the resting Ask Alpha pill back.
+Switching to Notes brought the resting Ask Alpha pill back. On the same
+build, the pill also returned after the foreground Phone process exited.
+Phone kept its bar through a quiet 132-second visit.
 
 With signed Core from `6559db8f02`, the same tile opened the live elected
 Assistant over the Photos scan without replacing the foreground Photos
@@ -854,6 +856,13 @@ confirmed after Files showed the destination. The description withheld
 folder names and paths. The lab verified the fixture file hashes, removed
 the fixtures and restored Files' prior storage access.
 
+With signed Core from `fa93ed9131` and Files from `485c47addb`, **Open PDF
+in position 3** opened the two-page synthetic document in the Files
+listing. **Next page** and **Previous page** returned **Done.** The lab
+verified the visible page text and counters in order, 1, 2, 1. Screen
+descriptions kept names, paths and contents on the phone. The lab
+verified file hashes and restored Files' prior storage access.
+
 With signed Core and Maps from `48d039997d`, **Press Search** opened the
 signed-out Maps search view. **Fill Search Maps with Alpha synthetic
 query** put the literal query in the real mounted field. **Press Back**
@@ -912,6 +921,9 @@ pressed **Add phone** and filled the newly visible **Phone 2** field with
 a synthetic number. **Cancel** returned to the original five-entry list
 without saving the draft. This Cancel succeeded from a fresh Assistant
 visit after an earlier request reached the turn deadline before dispatch.
+With signed Core and Contacts from `fa93ed9131`, Ask Alpha described the
+visible **Contacts access** screen with Accessibility off. Android still
+showed both contact permissions denied after Ask Alpha closed.
 
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core. With signed Core
