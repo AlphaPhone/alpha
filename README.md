@@ -658,6 +658,15 @@ chooser opened with its own mounted Ask Alpha composer. **Press Close
 Add to Home** from that composer dismissed the chooser and returned to
 the same edit mode with all 14 tiles in their original order.
 
+In the signed monolithic Launcher from `fddc213e23`, the owner opened a
+Calendar event draft and denied Android’s Calendar permission. Ask Alpha
+answered **What do you see on screen?** and **What controls are visible
+right now?** from that editor, listing **Title** and **Start time** while
+keeping the unsent title private. It then filled **Title** with the exact
+synthetic replacement and pressed **Back to calendar**. Both actions used
+the same Launcher activity. The event stayed unsaved and Calendar
+permission stayed denied.
+
 With signed Core from `8795b94c9c` and Reminders from `9bda640037`, **Press
 Close list editor** dismissed a New list dialog with a synthetic unsaved
 name and returned to My Lists. Core confirmed the press. The draft name
