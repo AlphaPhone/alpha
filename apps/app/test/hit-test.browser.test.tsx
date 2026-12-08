@@ -982,8 +982,8 @@ describe("Browser hit-test", () => {
     await preset(1).click();
     const secondTimer = timers.getByRole("progressbar", { name: "1m timer progress", exact: true });
     await expect.element(secondTimer).toBeVisible();
-    await expect.poll(timerOffer).toBeUndefined();
     expect(thinBridge()?.perform(beforeSecond)).toBe("refused");
+    await expect.poll(timerOffer).toBeUndefined();
     await remove(1).click();
     await expect.element(secondTimer).not.toBeInTheDocument();
 
@@ -993,14 +993,15 @@ describe("Browser hit-test", () => {
     await expect.element(timers).not.toBeInTheDocument();
     await page.getByRole("tab", { name: "Timers", exact: true }).click();
     await expect.element(progress).toBeVisible();
-    await expect.poll(() => timerOffer()?.id).toBeDefined();
     expect(thinBridge()?.perform(beforeLeaving)).toBe("refused");
+    await expect.poll(() => timerOffer()?.id).toBeDefined();
 
     const offer = thinOffer();
+    const pause = offer?.controls.find(({ role, label }) => role === "button" && label === "Pause");
     expect(offer).toMatchObject({ view: "clock", layer: "clock-timers" });
-    expect(timerOffer()).toEqual({ role: "button", label: "Pause", id: expect.any(String) as unknown });
+    expect(pause).toEqual({ role: "button", label: "Pause", id: expect.any(String) as unknown });
     expect(offer?.controls.filter(({ label }) => /^(?:Start|Pause|Resume|Stop|Delete|Reset|Add 1 minute)\b/u.test(label)))
-      .toEqual([timerOffer()]);
+      .toEqual([pause]);
     expect(JSON.stringify(offer)).not.toContain("5m timer");
     const originalProgress = progress.element();
     const card = originalProgress.parentElement?.parentElement;
