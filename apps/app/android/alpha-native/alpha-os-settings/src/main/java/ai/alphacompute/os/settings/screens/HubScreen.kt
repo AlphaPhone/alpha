@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.AlphaOsUiState
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
@@ -81,7 +82,7 @@ internal fun HubScreen(
         else -> "Standby"
     }
 
-    AndroidSettingsScaffold(title = "Alpha OS") {
+    AndroidSettingsScaffold(title = NativeSettingsScreen.HUB_TITLE) {
         item(key = "agent_card") {
             SettingsCardGroup {
                 item {

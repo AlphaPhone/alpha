@@ -6,6 +6,10 @@ import java.util.List;
 import java.util.Set;
 
 public final class NativeSettingsScreen {
+    public static final String HUB_LAYER = "settings-os-hub";
+    public static final String HUB_TITLE = "Alpha OS";
+    public static final String LOCAL_AI_LAYER = "settings-os-local-ai";
+    public static final String LOCAL_AI_TITLE = "Local AI";
     public static final String CHOICES = "ai.alphacompute.settings.visible-theme-choices";
     public static final String SMART_BUNDLES = "Smart bundles";
     public static final String NOTIFICATION_SUMMARIES = "Notification summaries";

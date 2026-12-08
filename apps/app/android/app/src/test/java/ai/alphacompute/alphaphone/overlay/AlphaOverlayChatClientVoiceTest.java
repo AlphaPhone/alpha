@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -15,8 +16,11 @@ import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
 import android.app.Application;
+import android.app.DirectAction;
 import android.app.KeyguardManager;
+import android.content.ComponentName;
 import android.graphics.Rect;
+import android.os.Bundle;
 import android.view.WindowManager;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -131,6 +135,41 @@ public final class AlphaOverlayChatClientVoiceTest {
                 "I’ve finished that step. Next I’ll work in Notes.", "Ready.", ""), listener.assistantUpdates);
             assertEquals("", reply.words.toString());
         }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void osSettingsCanDescribeTheWholeHubAndBackFromLocalAi() {
+        var settings = new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity");
+        var hub = AlphaNativeScreen.Offer.parse(settings, List.of(
+            settingsAction("settings-os-hub", "Local AI"),
+            settingsAction("settings-os-hub", "Phone Use & APK Control"),
+            settingsAction("settings-os-hub", "Notification summaries"),
+            settingsAction("settings-os-hub", "Sandboxed Google Play"),
+            settingsAction("settings-os-hub", "Themes & navigation")
+        ), 1);
+        assertNotNull(hub);
+        assertEquals("Alpha OS", hub.text());
+        assertEquals(5, hub.actions().size());
+
+        var back = settingsAction("settings-os-local-ai", "Back");
+        var localAi = AlphaNativeScreen.Offer.parse(settings, List.of(back), 2);
+        assertNotNull(localAi);
+        assertEquals("Local AI", localAi.text());
+        assertEquals(1, localAi.actions().size());
+        assertNull(AlphaNativeScreen.Offer.parse(settings,
+            List.of(back, settingsAction("settings-os-local-ai", "Delete model")), 2));
+    }
+
+    private static DirectAction settingsAction(String layer, String label) {
+        var extras = new Bundle();
+        extras.putString("protocol", "ai.alphacompute.screen.v1");
+        extras.putString("view", "settings");
+        extras.putString("layer", layer);
+        extras.putLong("revision", 1);
+        extras.putString("role", "button");
+        extras.putString("label", label);
+        return new DirectAction.Builder(label).setExtras(extras).build();
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

@@ -151,8 +151,10 @@ final class AlphaNativeScreen {
                 "messages-attachments", Set.of(new Control("button", "Close attachments")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
-                "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", NativeSettingsScreen.NOTIFICATION_SUMMARIES),
+                NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.LOCAL_AI_TITLE),
+                    new Control("button", "Phone Use & APK Control"), new Control("button", NativeSettingsScreen.NOTIFICATION_SUMMARIES),
                     new Control("button", "Sandboxed Google Play"), new Control("button", NativeSettingsScreen.Panel.THEMES.title)),
+                NativeSettingsScreen.LOCAL_AI_LAYER, Set.of(new Control("button", "Back")),
                 "settings-os-phone-use", Set.of(new Control("button", "Back")),
                 NativeSettingsScreen.ProfilePreview.FOCUS.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
                 NativeSettingsScreen.ProfilePreview.RECORDING.layer, Set.of(new Control("button", NativeSettingsScreen.CANCEL_PREVIEW)),
@@ -185,15 +187,16 @@ final class AlphaNativeScreen {
         }
     }
 
-    private record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String text) {
+    record Offer(String view, String layer, long revision, Map<Control, OfferedAction> actions, String text) {
         Map.Entry<Control, OfferedAction> measured(Operation operation) {
             var matching = actions.entrySet().stream().filter(entry -> operation.names(entry.getKey())).limit(2).toList();
             return matching.size() == 1 ? matching.getFirst() : null;
         }
 
         @SuppressWarnings("deprecation")
-        static Offer parse(Target target, List<DirectAction> actions, long generation) {
-            App app = target.app();
+        static Offer parse(ComponentName activity, List<DirectAction> actions, long generation) {
+            App app = appAt(activity);
+            if (app == null) return null;
             int controlLimit = NATIVE_NOTES.equals(app.activity().getPackageName()) ? NATIVE_NOTES_CONTROL_LIMIT : 16;
             if (actions == null || actions.isEmpty() || actions.size() > controlLimit) return null;
             ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(app.activity());
@@ -239,6 +242,8 @@ final class AlphaNativeScreen {
             }
             var preview = NativeSettingsScreen.ProfilePreview.at(layer);
             String title = panel != null ? panel.title : preview != null ? preview.title : switch (layer) {
+                case NativeSettingsScreen.HUB_LAYER -> NativeSettingsScreen.HUB_TITLE;
+                case NativeSettingsScreen.LOCAL_AI_LAYER -> NativeSettingsScreen.LOCAL_AI_TITLE;
                 case "messages-attachments" -> "Attachments";
                 case NATIVE_NEW_CONVERSATION -> "New conversation";
                 case "phone-contact-details" -> "Contact details";
@@ -646,7 +651,7 @@ final class AlphaNativeScreen {
                 Offer offer = null;
                 if (current(target)) {
                     try {
-                        offer = Offer.parse(target, actions, foregroundGeneration);
+                        offer = Offer.parse(target.app().activity(), actions, foregroundGeneration);
                     } catch (RuntimeException malformed) {
                         reply.accept(null);
                         return;

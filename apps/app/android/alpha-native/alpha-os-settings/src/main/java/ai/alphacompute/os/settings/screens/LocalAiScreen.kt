@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.LocalAiJsonParser
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.LocalAiModelItem
@@ -76,7 +77,7 @@ fun LocalAiScreen(
     onAdoptPreStaged: () -> Unit,
 ) {
     AndroidSettingsScaffold(
-        title = "Local AI",
+        title = NativeSettingsScreen.LOCAL_AI_TITLE,
         onNavigateBack = onBack,
         actions = {
             IconButton(onClick = onRefresh, enabled = !state.busy) {

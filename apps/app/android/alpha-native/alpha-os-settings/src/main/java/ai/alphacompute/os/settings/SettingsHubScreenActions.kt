@@ -9,8 +9,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-internal enum class SettingsHubSection(val route: String, val label: String, val panel: NativeSettingsScreen.Panel? = null) {
-    LOCAL_AI(AlphaSettingsRoute.LOCAL_AI, "Local AI"),
+internal enum class SettingsHubSection(
+    val route: String,
+    val label: String,
+    val panel: NativeSettingsScreen.Panel? = null,
+    val layer: String = panel?.layer ?: "settings-os-$route",
+) {
+    LOCAL_AI(AlphaSettingsRoute.LOCAL_AI, NativeSettingsScreen.LOCAL_AI_TITLE, layer = NativeSettingsScreen.LOCAL_AI_LAYER),
     PHONE_USE(AlphaSettingsRoute.PHONE_USE, "Phone Use & APK Control", NativeSettingsScreen.Panel.PHONE_USE),
     NOTIFICATIONS(AlphaSettingsRoute.NOTIFICATIONS, NativeSettingsScreen.NOTIFICATION_SUMMARIES, NativeSettingsScreen.Panel.NOTIFICATIONS),
     SANDBOXED_PLAY(AlphaSettingsRoute.SANDBOXED_PLAY, "Sandboxed Google Play", NativeSettingsScreen.Panel.SANDBOXED_PLAY),
@@ -28,7 +33,7 @@ class SettingsHubFrame internal constructor(
     internal val visibleSections: List<SettingsHubSection>,
     private val navigate: (SettingsHubSection) -> Boolean,
 ) : SettingsScreenFrame {
-    override fun describe() = ScreenSurface("settings", "settings-os-hub", visibleSections.map { section ->
+    override fun describe() = ScreenSurface("settings", NativeSettingsScreen.HUB_LAYER, visibleSections.map { section ->
         ScreenControl.Button(section.label) { navigate(section) }
     })
 }
@@ -108,7 +113,7 @@ private class SettingsDetailFrame(
 ) : SettingsScreenFrame {
     override val settingsChoices get() = drawnChoices?.map { it.choice }
 
-    override fun describe() = ScreenSurface("settings", "settings-os-${section.route}", buildList {
+    override fun describe() = ScreenSurface("settings", section.layer, buildList {
         add(ScreenControl.Button("Back") { back() })
         drawnChoices.orEmpty().mapNotNull { it.button }.forEach { button ->
             add(ScreenControl.Button(button.label) {
