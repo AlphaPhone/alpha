@@ -16,4 +16,31 @@
     <string name="alpha_search_widget_description">Quick Ask Alpha text and voice bar</string>
     <string name="alpha_search_widget_prompt">Ask Alpha</string>
     <string name="alpha_search_widget_voice_desc">Talk to Alpha</string>
+
+    <string name="alpha_comms_widget_label">Alpha Comms</string>
+    <string name="alpha_comms_widget_description">Messages, Calls, Telegram, Slack, and Signal summary</string>
+    <string name="alpha_comms_widget_eyebrow">Comms</string>
+    <string name="alpha_comms_widget_default_status">Live</string>
+    <string name="alpha_comms_widget_default_headline">All caught up</string>
+    <string name="alpha_comms_widget_default_detail">Messages, Calls, Telegram, Slack, Signal</string>
+
+    <string name="alpha_mail_widget_label">Alpha Inbox</string>
+    <string name="alpha_mail_widget_description">Latest unread email summary from Alpha Inbox</string>
+    <string name="alpha_mail_widget_eyebrow">Inbox</string>
+    <string name="alpha_mail_widget_default_status">Synced</string>
+    <string name="alpha_mail_widget_default_subject">Inbox clear</string>
+    <string name="alpha_mail_widget_default_sender">Tap to open Inbox</string>
+
+    <string name="alpha_clock_widget_label">Alpha Clock</string>
+    <string name="alpha_clock_widget_description">Live clock, next alarm, and active timer card</string>
+    <string name="alpha_clock_widget_eyebrow">Clock</string>
+    <string name="alpha_clock_widget_default_status">No alarms set</string>
+    <string name="alpha_clock_widget_next_alarm">Next alarm: %1$s</string>
+
+    <string name="alpha_brief_widget_label">Alpha Brief</string>
+    <string name="alpha_brief_widget_description">Daily brief, notes, and reminders card</string>
+    <string name="alpha_brief_widget_eyebrow">Daily Brief</string>
+    <string name="alpha_brief_widget_default_status">Notes &amp; Reminders</string>
+    <string name="alpha_brief_widget_default_summary">Your daily brief</string>
+    <string name="alpha_brief_widget_default_detail">Tap to open Notes and reminders</string>
 </resources>
