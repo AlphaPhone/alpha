@@ -320,7 +320,7 @@ async function linkOrCopy(source: string, destination: string) {
 
 async function finalize(dir: string, root: string, publication: PixelPublication, operation: "check" | "publish" | "readback", localOta?: string) {
   const { pins } = publication;
-  const { input, launcher, tag, green, marker, verified, attempt, targetTag, needsOsRelease, source } = await readGreenRelease(dir, root, publication);
+  const { input, launcher, green, marker, verified, attempt, targetTag, needsOsRelease, source } = await readGreenRelease(dir, root, publication);
   const { apk, avb, image, ota, version } = input;
   if (ota.hostedOnVersioned && ota.tag !== targetTag) {
     throw new Error("Signed OTA URL tag does not match its versioned Pixel release");
@@ -421,7 +421,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
     const body = "Signed Alpha launcher v" + version + " and signed Pixel 10a fastboot image " + input.buildNumber + ".\n\n" +
       "Launcher source \x60" + launcher + "\x60. Pixel source \x60" + source + "\x60.\n\n[Signed preserving OTA](" + ota.url + "). " +
       "File sizes, SHA-256 digests and source verification are in \x60" + bundleName + "\x60.\n" + how;
-    api("releases/" + release.id, { draft: false, body, make_latest: release.tag === tag ? "legacy" : "false" }, "PATCH");
+    api("releases/" + release.id, { draft: false, body, make_latest: "false" }, "PATCH");
   }
   const published = releaseFor(root, release.tag, release.target);
   if (!published || published.id !== release.id || published.draft) throw new Error("Expected a published release at the exact target");
@@ -432,6 +432,34 @@ async function finalize(dir: string, root: string, publication: PixelPublication
 
 const pointerName = "alpha-os-update.json";
 const formatManifest = (value: Json) => Buffer.from(JSON.stringify(value, null, 2) + "\n");
+
+function markLatestDownload(root: string) {
+  const query = `query($endCursor: String) {
+    repository(owner: "AlphaPhone", name: "alpha") {
+      releases(first: 100, after: $endCursor) {
+        nodes { databaseId tagName tagCommit { oid } isDraft isPrerelease isLatest }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }`;
+  const selection = `[.[].data.repository.releases.nodes[] | select(.isDraft == false and .isPrerelease == false)
+    | select(.tagName | test("^alpha-v[1-9][0-9]*$"))] | max_by(.tagName[7:] | tonumber)`;
+  const pages = github(["api", "graphql", "--paginate", "--slurp", "-f", "query=" + query]);
+  const item = record(JSON.parse(execFileSync("jq", ["-ec", selection], { input: pages, encoding: "utf8" })));
+  const tag = string(item.tagName, /^alpha-v[1-9][0-9]*$/, "numbered release");
+  const source = string(record(item.tagCommit).oid, commit, "launcher source");
+  const release = releaseFor(root, tag, source);
+  if (!release || release.draft || release.id !== item.databaseId) throw new Error("Latest numbered release identity changed");
+  const files = assets(release);
+  const index = smallAsset(files, bundleName).data;
+  const marker = smallAsset(files, sourceName).data;
+  if (index.schema !== "alpha-release-bundle/v1" || marker.schema !== "alpha-release-source/v1" ||
+      tag !== "alpha-v" + number(index.version, "bundle version") || index.version !== marker.version ||
+      index.launcherSource !== source || marker.sourceSha !== source) throw new Error("Latest numbered release has no matching signed bundle index");
+  if (item.isLatest !== true) api("releases/" + release.id, { make_latest: "true" }, "PATCH");
+  const latest = api("releases/latest");
+  if (latest.id !== release.id || latest.tag_name !== tag) throw new Error("GitHub Latest does not identify the newest numbered bundle");
+}
 
 function findChannel(root: string, tag: string): Release | undefined {
   const found: unknown = JSON.parse(execFileSync("python3", [path.join(root, "scripts/ci/app_update_producer.py"), "launcher-versioned-release", tag], { encoding: "utf8" }));
@@ -588,6 +616,7 @@ export async function stableRollout(
     publish: (current, prior) => downloads(current, "publish", prior),
     readback: current => downloads(current, "readback"),
   });
+  markLatestDownload(root);
   if (options.manifestOut !== undefined) {
     await writeFile(options.manifestOut, formatManifest(resolvedIncoming.manifest));
   }

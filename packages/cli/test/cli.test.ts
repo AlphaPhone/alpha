@@ -749,7 +749,7 @@ sys.exit(2)
     });
     const githubFile = path.join(dir, "github.json");
     type FakeRelease = { id: number; draft: boolean; target_commitish: string; tag_name: string; assets: { id: number; name: string; state: string; size: number; digest: string | null }[] };
-    const readGithub = () => JSON.parse(fs.readFileSync(githubFile, "utf8")) as { last: number; writes: string[]; releases: FakeRelease[]; runs: Record<string, unknown>[] };
+    const readGithub = () => JSON.parse(fs.readFileSync(githubFile, "utf8")) as { last: number; latest?: number; writes: string[]; releases: FakeRelease[]; runs: Record<string, unknown>[] };
     const writeGithub = (state: ReturnType<typeof readGithub>) => fs.writeFileSync(githubFile, JSON.stringify(state));
     const gcs = new Map<string, Buffer>();
     const apk = Buffer.from("signed-launcher-apk"), avb = Buffer.from("enrolled-avb-key");
@@ -938,7 +938,7 @@ sys.exit(2)
   };
 
   test('Publishes consecutive stable whole OTAs on versioned releases while keeping os-stable at one manifest asset (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
-    const harness = createStableOtaHarness([1009, 1010]);
+    const harness = createStableOtaHarness([1009, 1010, 1008, 11000]);
     const { dir, digest, readGithub, buildCandidate, runAppTool } = harness;
     try {
       const first = buildCandidate(1009, "77", 1796400001);
@@ -946,6 +946,11 @@ sys.exit(2)
       await stableRollout(dir, templateRoot, first.publication, first.localOta, { otaAssetName: first.assetName, manifestOut: manifest1Out, runAppTool });
       const written1 = JSON.parse(fs.readFileSync(manifest1Out, "utf8")) as { url: string; sha256: string };
       expect(written1.url).toBe("https://github.com/AlphaPhone/alpha/releases/download/alpha-v1009/alpha-os-77-1.zip");
+      const latestTag = () => {
+        const state = readGithub();
+        return state.releases.find(release => release.id === state.latest)?.tag_name;
+      };
+      expect(latestTag()).toBe("alpha-v1009");
       expect(readGithub().releases.find(r => r.tag_name === "os-stable")?.assets.map(a => a.name)).toEqual(["alpha-os-update.json"]);
 
       const second = buildCandidate(1010, "78", 1796400002);
@@ -955,6 +960,7 @@ sys.exit(2)
       expect(pointerAfterInterrupt).toBeDefined();
       const pointerDoc = JSON.parse(fs.readFileSync(path.join(dir, String(pointerAfterInterrupt?.id)), "utf8")) as { url: string };
       expect(pointerDoc.url).toBe(written1.url);
+      expect(latestTag()).toBe("alpha-v1009");
 
       const third = buildCandidate(1010, "79", 1796400003);
       const manifest3Out = path.join(dir, "published-3.json");
@@ -963,6 +969,7 @@ sys.exit(2)
       expect(written3.url).toBe("https://github.com/AlphaPhone/alpha/releases/download/alpha-os-alpha.79.1/alpha-os-79-1.zip");
 
       const afterThree = readGithub();
+      expect(latestTag()).toBe("alpha-v1010");
       expect(afterThree.releases.find(r => r.tag_name === "os-stable")?.assets.map(a => a.name)).toEqual(["alpha-os-update.json"]);
       for (const [url, expectedBytes, expectedSha] of [
         ["https://github.com/AlphaPhone/alpha/releases/download/alpha-v1009/alpha-os-77-1.zip", first.otaBytes.length, first.otaSha],
@@ -975,6 +982,14 @@ sys.exit(2)
         expect(body.length, url).toBe(expectedBytes);
         expect(digest(body), url).toBe(expectedSha);
       }
+      const late = buildCandidate(1008, "84", 1796400004);
+      await stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool });
+      expect(latestTag()).toBe("alpha-v1010");
+      const drift = readGithub();
+      fs.writeFileSync(path.join(dir, "github.json"), JSON.stringify({ ...drift, latest: drift.releases.find(r => r.tag_name === "os-stable")?.id }));
+      await stableRollout(dir, templateRoot, late.publication, late.localOta, { otaAssetName: late.assetName, runAppTool });
+      expect(latestTag()).toBe("alpha-v1010");
+      expect(readGithub().writes.slice(drift.writes.length)).toEqual(["latest:alpha-v1010"]);
     } finally {
       harness.cleanup();
     }
