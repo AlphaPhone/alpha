@@ -8,7 +8,9 @@ import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.AlphaThemeSync
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlphaThemeProviderTest {
@@ -25,20 +27,131 @@ class AlphaThemeProviderTest {
     }
 
     @Test
-    fun providerProjectionDefaultsToActiveThemeModeAndBuildsExpectedRowValues() {
+    fun providerResolvesSeeScreenEnabledDefaultTrueAndPersistsTogglesWithNotification() {
+        val prefs = InMemorySettingsPreferenceStore()
+        var notificationCount = 0
+
+        assertTrue(AlphaThemeProvider.resolvePersistedSeeScreenEnabled(prefs))
+        assertEquals(1, AlphaThemeProvider.seeScreenColumnValue(true))
+        assertEquals(0, AlphaThemeProvider.seeScreenColumnValue(false))
+
+        val disabled = AlphaThemeProvider.persistSeeScreenEnabled(
+            prefs = prefs,
+            enabled = false,
+            onChanged = { notificationCount += 1 },
+        )
+        assertFalse(disabled)
+        assertFalse(AlphaThemeProvider.resolvePersistedSeeScreenEnabled(prefs))
+        assertFalse(prefs.getBoolean(AlphaThemeProvider.PREF_KEY_SEE_SCREEN_ENABLED, true))
+        assertEquals(1, notificationCount)
+
+        val reenabled = AlphaThemeProvider.persistSeeScreenEnabled(
+            prefs = prefs,
+            enabled = true,
+            onChanged = { notificationCount += 1 },
+        )
+        assertTrue(reenabled)
+        assertTrue(AlphaThemeProvider.resolvePersistedSeeScreenEnabled(prefs))
+        assertTrue(prefs.getBoolean(AlphaThemeProvider.PREF_KEY_SEE_SCREEN_ENABLED, false))
+        assertEquals(2, notificationCount)
+    }
+
+    @Test
+    fun providerMatchesActiveAndCurrentPathsAndRejectsUnknownPaths() {
+        assertEquals(
+            "content://ai.alphacompute.os.settings.theme/current",
+            AlphaThemeProvider.CURRENT_URI_STRING,
+        )
+        assertTrue(AlphaThemeProvider.matchesSupportedPath("/active"))
+        assertTrue(AlphaThemeProvider.matchesSupportedPath("active"))
+        assertTrue(AlphaThemeProvider.matchesSupportedPath(" /active/ "))
+        assertTrue(AlphaThemeProvider.matchesSupportedPath("/current"))
+        assertTrue(AlphaThemeProvider.matchesSupportedPath("current"))
+        assertTrue(AlphaThemeProvider.matchesSupportedPath(" /current/ "))
+
+        assertFalse(AlphaThemeProvider.matchesSupportedPath(null))
+        assertFalse(AlphaThemeProvider.matchesSupportedPath(""))
+        assertFalse(AlphaThemeProvider.matchesSupportedPath("/other"))
+        assertFalse(AlphaThemeProvider.matchesSupportedPath("/active/extra"))
+        assertFalse(AlphaThemeProvider.matchesSupportedPath("/current/extra"))
+    }
+
+    @Test
+    fun providerProjectionDefaultsToThemeAndSeeScreenAndBuildsExpectedRowValues() {
         val defaultColumns = AlphaThemeProvider.resolveProjection(null)
-        assertArrayEquals(arrayOf(AlphaThemeContract.COLUMN_THEME_MODE), defaultColumns)
+        assertArrayEquals(
+            arrayOf(AlphaThemeContract.COLUMN_THEME_MODE, AlphaThemeProvider.COLUMN_SEE_SCREEN_ENABLED),
+            defaultColumns,
+        )
+        assertArrayEquals(defaultColumns, AlphaThemeProvider.resolveProjection(emptyArray()))
 
         val defaultRow = AlphaThemeProvider.buildRowValues(defaultColumns, AlphaThemeMode.Gruvbox)
-        assertEquals(1, defaultRow.size)
+        assertEquals(2, defaultRow.size)
         assertEquals("gruvbox", defaultRow[0])
+        assertEquals(1, defaultRow[1])
+
+        val disabledRow = AlphaThemeProvider.buildRowValues(
+            columns = defaultColumns,
+            mode = AlphaThemeMode.InkDark,
+            seeScreenEnabled = false,
+        )
+        assertEquals(2, disabledRow.size)
+        assertEquals("ink-dark", disabledRow[0])
+        assertEquals(0, disabledRow[1])
+
+        val themeOnlyColumns = AlphaThemeProvider.resolveProjection(
+            arrayOf(AlphaThemeContract.COLUMN_THEME_MODE),
+        )
+        val themeOnlyRow = AlphaThemeProvider.buildRowValues(
+            columns = themeOnlyColumns,
+            mode = AlphaThemeMode.TokyoNight,
+            seeScreenEnabled = false,
+        )
+        assertEquals(1, themeOnlyRow.size)
+        assertEquals("tokyo-night", themeOnlyRow[0])
+
+        val seeScreenOnlyColumns = AlphaThemeProvider.resolveProjection(
+            arrayOf(AlphaThemeProvider.COLUMN_SEE_SCREEN_ENABLED),
+        )
+        assertArrayEquals(
+            arrayOf<Any?>(1),
+            AlphaThemeProvider.buildRowValues(seeScreenOnlyColumns, AlphaThemeMode.MaterialYou, true),
+        )
+        assertArrayEquals(
+            arrayOf<Any?>(0),
+            AlphaThemeProvider.buildRowValues(seeScreenOnlyColumns, AlphaThemeMode.MaterialYou, false),
+        )
 
         val customColumns = AlphaThemeProvider.resolveProjection(
-            arrayOf("unused_col", AlphaThemeContract.COLUMN_THEME_MODE),
+            arrayOf(
+                "unused_col",
+                AlphaThemeContract.COLUMN_THEME_MODE,
+                AlphaThemeProvider.COLUMN_SEE_SCREEN_ENABLED,
+            ),
         )
-        val customRow = AlphaThemeProvider.buildRowValues(customColumns, AlphaThemeMode.Everforest)
+        val customRow = AlphaThemeProvider.buildRowValues(
+            columns = customColumns,
+            mode = AlphaThemeMode.Everforest,
+            seeScreenEnabled = false,
+        )
         assertNull(customRow[0])
         assertEquals("everforest", customRow[1])
+        assertEquals(0, customRow[2])
+    }
+
+    @Test
+    fun persistedThemeAndSeeScreenSyncTogetherInProviderRows() {
+        val prefs = InMemorySettingsPreferenceStore()
+        prefs.putString(SettingsPreferenceStore.KEY_THEME_MODE, AlphaThemeMode.InkDark.id)
+        AlphaThemeProvider.persistSeeScreenEnabled(prefs, enabled = false)
+
+        val columns = AlphaThemeProvider.resolveProjection(null)
+        val row = AlphaThemeProvider.buildRowValues(
+            columns = columns,
+            mode = AlphaThemeProvider.resolvePersistedThemeMode(prefs),
+            seeScreenEnabled = AlphaThemeProvider.resolvePersistedSeeScreenEnabled(prefs),
+        )
+        assertArrayEquals(arrayOf<Any?>("ink-dark", 0), row)
     }
 
     @Test
