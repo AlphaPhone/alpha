@@ -26,6 +26,14 @@ export const walletReceiveLayer = "wallet-receive";
 export const walletTransferDraftLayer = "wallet-transfer-draft";
 export const walletPassDraftFields = ["Pass title", "Issuer", "Subtitle"] as const;
 export const mapsCreditsLayer = "maps-credits";
+export const workflowsClockLayer = "workflows-clock-alarms";
+const workflowRepeatDay = /^Repeat on (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/u;
+
+export function workflowRepeatValue(view: string, layer: string, { role, label, value, disabled, consequence }: ScreenControl): "on" | "off" | undefined {
+  return view === "workflows" && layer === workflowsClockLayer && role === "toggle" && workflowRepeatDay.test(label)
+    && !disabled && consequence === undefined && (value === "on" || value === "off") ? value : undefined;
+}
+
 const contactsCardLayer = "contacts-detail";
 const walletTabLabels = ["Crypto", "Passes & Cards"] as const;
 const walletCloseSheets = new Map([

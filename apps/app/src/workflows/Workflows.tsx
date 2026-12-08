@@ -32,7 +32,8 @@ import type { Machine as RecapMachine } from "../../gen/app__workflows__recap.ef
 import { useMachine as useClock } from "../../gen/app__workflows__clock.react.ts";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
 import { AlarmLabel, clockAvailable } from "./clock.vibe";
-import { ClockPage, workflowsClockLayer } from "./Clock.tsx";
+import { workflowsClockLayer } from "../assistant/screen-dom.ts";
+import { ClockPage } from "./Clock.tsx";
 import { newPhoneReminder } from "./handoffs.vibe";
 import { Machine as DigestMachine } from "../../gen/app__digests__schedules.effect.vibe";
 import { useMachine as useDigestSchedules } from "../../gen/app__digests__schedules.react.ts";

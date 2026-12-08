@@ -566,14 +566,18 @@ public final class AlphaSuitePolicyTest {
         var repeatControls = new ArrayList<String>();
         for (int index = 0; index < repeatDays.size(); index++) {
             repeatControls.add("""
-                {"role":"toggle","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63d%d"}
-                """.formatted(repeatDays.get(index), index));
+                {"role":"toggle","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63d%d","value":"%s"}
+                """.formatted(repeatDays.get(index), index, index == 0 ? "on" : "off"));
         }
         String repeatDraft = draft.replace("}]}", "}," + String.join(",", repeatControls) + "]}");
-        assertEquals(repeatDays, ThinNotesObservation.offer(workflows, repeatDraft).controls().stream()
-            .skip(3).map(ThinNotesObservation.Control::label).toList());
+        var repeatOffer = ThinNotesObservation.offer(workflows, repeatDraft);
+        assertNotNull(repeatOffer);
+        var mountedDays = repeatOffer.controls().subList(3, 10);
+        assertEquals(repeatDays, mountedDays.stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals(List.of("on", "off", "off", "off", "off", "off", "off"),
+            mountedDays.stream().map(ThinNotesObservation.Control::value).toList());
         String dayOnly = offered.replace("Close Clock", "Repeat on Mon").replace("\"button\"", "\"toggle\"");
-        assertNotNull(ThinNotesObservation.offer(workflows, dayOnly));
+        assertNull(ThinNotesObservation.offer(workflows, dayOnly).controls().get(0).value());
         String scrolledDraft = repeatDraft.replace(
             "{\"role\":\"button\",\"label\":\"Close Clock\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"},", "");
         assertEquals(9, ThinNotesObservation.offer(workflows, scrolledDraft).controls().size());
@@ -582,8 +586,10 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, repeatDraft.replace("Repeat on Sun", "Repeat on Mon")));
         assertNull(ThinNotesObservation.offer(workflows, repeatDraft.replace("Repeat on Sun", "Repeat on Someday")));
         assertNull(ThinNotesObservation.offer(workflows, dayOnly.replace("\"toggle\"", "\"button\"")));
-        assertNull(ThinNotesObservation.offer(workflows, dayOnly.replace("\"role\":\"toggle\"", "\"role\":\"toggle\",\"value\":\"on\"")));
-        assertNull(ThinNotesObservation.offer(workflows, dayOnly.replace("\"role\":\"toggle\"", "\"role\":\"toggle\",\"consequence\":\"outward\"")));
+        assertNull(ThinNotesObservation.offer(workflows, repeatDraft.replace("\"value\":\"on\"", "\"value\":\"Private draft\"")));
+        assertNull(ThinNotesObservation.offer(workflows, repeatDraft.replace("\"value\":\"on\"", "\"value\":true")));
+        assertNull(ThinNotesObservation.offer(workflows, repeatDraft.replace("\"value\":\"on\"", "\"value\":\"on\",\"consequence\":\"outward\"")));
+        assertNull(ThinNotesObservation.offer(workflows, offered.replace("\"role\":\"button\"", "\"role\":\"button\",\"value\":\"on\"")));
         assertFalse(ThinNotesObservation.acceptsInput(workflows, offer.layer(), "toggle", "Repeat on Mon", "true"));
     }
 

@@ -2,7 +2,7 @@
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
-import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenControlVisit, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenControlVisit, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -299,8 +299,11 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
           && screenControlRun(seen.control, true) === "ControlRunsNow"
           ? reviews.get(seen.element) : undefined;
         if (binding) review.set(host.crypto.randomUUID(), { seen, binding });
+        const selected = wireView === "wallet" && displayed.layer === walletSectionsLayer && seen.control.value === "selected";
+        const repeat = action?.kind === "confirmation" ? workflowRepeatValue(wireView, displayed.layer, seen.control) : undefined;
+        const value = selected ? "selected" : repeat;
         return { role, label, ...(disabled === undefined ? {} : { disabled }), ...(consequence === undefined ? {} : { consequence }),
-          ...(wireView === "wallet" && displayed.layer === walletSectionsLayer && seen.control.value === "selected" ? { value: "selected" } : {}),
+          ...(value === undefined ? {} : { value }),
           ...(id === undefined ? {} : { id }) };
       });
       const candidate: Offer = { protocol: "ai.alphacompute.screen.v1", view: wireView, layer: displayed.layer, revision: ++revision, controls };

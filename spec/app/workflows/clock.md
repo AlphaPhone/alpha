@@ -152,6 +152,9 @@ same draft must display the changed choice and keep every other day,
 time and label. This edits the unsent alarm. A new visit, another draft
 edit or a review retires the offered press.
 
+Ask Alpha can describe whether each visible repeat day is on or off.
+The screen description keeps the time and label values private.
+
 ```quint
 pure def canToggleDay(c: Clock, day: int): bool =
   editable(c) and c.kind == SetAlarm and c.repeats and 1 <= day and day <= 7

@@ -7,7 +7,7 @@ import { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__clock.react.ts";
 import { type Clock, type Event, type Handoff, type Receipt, busy, canSetLabel, canSetTime, canToggleDay, maxLabel, maxSnooze, toggleDay } from "../../gen/app__workflows__clock.ts";
 import { Machine } from "../../gen/app__workflows__clock.effect.vibe";
-import { bindScreenControlVisit, bindScreenFill, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, seeScreen, workflowsClockLayer } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { StandaloneView } from "../surface.ts";
@@ -20,7 +20,6 @@ type ClockProps = Pick<Shown<Resident | Machine | AlarmLabel>, "runtime"> & {
   thinClose?: { readonly destination: string; readonly bind: RefCallback<HTMLButtonElement>; readonly current: () => boolean } | undefined;
 };
 
-export const workflowsClockLayer = "workflows-clock-alarms";
 type DraftField = "Alarm label" | "Alarm time";
 
 const actions = [

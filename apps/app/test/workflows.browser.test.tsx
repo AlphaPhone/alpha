@@ -313,8 +313,8 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   repeat("Mon").element().scrollIntoView({ block: "center" });
   await expect.element(repeat("Mon")).toBeVisible();
   const choices = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  expect(fields()?.controls.filter(({ role }) => role === "toggle").map(({ label }) => label))
-    .toEqual(choices.map((day) => `Repeat on ${day}`));
+  const drawnDays = () => fields()?.controls.filter(({ role }) => role === "toggle").map(({ label, value }) => ({ label, value }));
+  expect(drawnDays()).toEqual(choices.map((day) => ({ label: `Repeat on ${day}`, value: "off" })));
   const selectedDays = () => choices.filter((day) => repeat(day).element().getAttribute("aria-pressed") === "true");
   expect(selectedDays()).toEqual([]);
   const staleMonday = handle("Repeat on Mon");
@@ -325,6 +325,7 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   expect(selectedDays()).toEqual(["Mon", "Tue"]);
   await perform("Repeat on Tue");
   expect(selectedDays()).toEqual(["Mon"]);
+  expect(drawnDays()).toEqual(choices.map((day) => ({ label: `Repeat on ${day}`, value: day === "Mon" ? "on" : "off" })));
   expect(clock.element()).toBe(draft);
   await expect.element(time).toHaveValue("06:35");
   await expect.element(label).toHaveValue("Private new words");
@@ -346,6 +347,7 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   await expect.element(label).toHaveValue("Private new words");
   expect(bridge?.perform(staleVisit)).toBe("refused");
   expect(selectedDays()).toEqual(["Mon"]);
+  expect(drawnDays()).toEqual(choices.map((day) => ({ label: `Repeat on ${day}`, value: day === "Mon" ? "on" : "off" })));
   expect(world.clock.alarms).toEqual([]);
   expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
 });
