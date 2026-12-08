@@ -30,6 +30,8 @@ public final class ThinNotesObservation {
     private static final String PHOTO_SCAN_RETURN = "photos-scan-return";
     private static final String PHOTO_SEARCHABLE_PDF = "photos-scan-searchable-review";
     private static final String WORKFLOWS_CLOCK = "workflows-clock-alarms";
+    private static final Set<String> WORKFLOWS_REPEAT_DAYS = Set.of("Repeat on Mon", "Repeat on Tue",
+        "Repeat on Wed", "Repeat on Thu", "Repeat on Fri", "Repeat on Sat", "Repeat on Sun");
     private static final Pattern CLOCK_DRAFT_TIME = Pattern.compile("(?:[01][0-9]|2[0-3]):[0-5][0-9]");
     private static final Pattern SCAN_LINE_LABEL = Pattern.compile("Page (?:[1-9]|1[0-9]|20) line (?:[1-9][0-9]{0,2}|1[0-9]{3}|2000)");
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
@@ -497,7 +499,7 @@ public final class ThinNotesObservation {
             if (directions && (!maps(profile) || controls.length() > 6)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (telegram ? 3 : 2))) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
-            if (workflowsClock && (!workflows || controls.length() < 1 || controls.length() > 3)) return null;
+            if (workflowsClock && (!workflows || controls.length() < 1 || controls.length() > 3 + WORKFLOWS_REPEAT_DAYS.size())) return null;
             if ((workflowsInput || workflowsOperation) && !workflows) return null;
             if (workflowsReview && (!workflows || controls.length() < 1 || controls.length() > 2)) return null;
             if (workflowsGenerated && (!workflows || controls.length() > 2)) return null;
@@ -708,6 +710,9 @@ public final class ThinNotesObservation {
                     && "button".equals(role) && "Close Clock".equals(label);
                 boolean fillsWorkflowClock = id != null && !disabled && consequence == null && !control.has("value")
                     && workflowClockField(profile, layer, role, label);
+                boolean repeatsWorkflowDay = workflows && workflowsClock && "toggle".equals(role)
+                    && WORKFLOWS_REPEAT_DAYS.contains(label) && id != null && !disabled && consequence == null
+                    && !control.has("value");
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
@@ -864,11 +869,12 @@ public final class ThinNotesObservation {
                     || (telegramApp && "Close profile".equals(label) && !closesTelegramProfile)
                     || (telegramFile && !closesTelegramFile)
                     || (telegramApp && "Close file".equals(label) && !closesTelegramFile)
-                    || (workflowsClock && !(index == 0 ? closesWorkflowClock : fillsWorkflowClock))
+                    || (workflowsClock && !(repeatsWorkflowDay || fillsWorkflowClock || (index == 0 && closesWorkflowClock)))
                     || ("Clock alarms".equals(label) && (!workflows || !("workflows-add".equals(layer) || "workflows-add-more".equals(layer))
                         || !"button".equals(role) || id == null || disabled || consequence != null || control.has("value")))
                     || ("workflows".equals(profile.app().id()) && "Close Clock".equals(label) && !closesWorkflowClock)
                     || ("workflows".equals(profile.app().id()) && workflowClockLabel(label) && !fillsWorkflowClock)
+                    || ("workflows".equals(profile.app().id()) && WORKFLOWS_REPEAT_DAYS.contains(label) && !repeatsWorkflowDay)
                     || (telegramApp && (("New chat".equals(label) && !opensTelegramChat)
                         || (("Username or phone number".equals(label) || "Close new chat".equals(label)) && !telegramChatDraft)))
                     || (telegramApp && ("Search Telegram".equals(label) || "Clear search".equals(label) || "Load more".equals(label)) && !telegramListRead)

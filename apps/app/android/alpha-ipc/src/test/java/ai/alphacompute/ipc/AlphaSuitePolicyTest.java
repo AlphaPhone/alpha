@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.Test;
@@ -560,6 +561,30 @@ public final class AlphaSuitePolicyTest {
         assertFalse(ThinNotesObservation.acceptsInput(workflows, offer.layer(), "field", "Alarm label", "two\nlines"));
         assertFalse(ThinNotesObservation.acceptsInput(workflows, offer.layer(), "field", "Alarm label", "x".repeat(201)));
         assertFalse(ThinNotesObservation.acceptsInput(wrongCarrier, offer.layer(), "field", "Alarm label", "Morning focus"));
+        var repeatDays = List.of("Repeat on Mon", "Repeat on Tue", "Repeat on Wed", "Repeat on Thu",
+            "Repeat on Fri", "Repeat on Sat", "Repeat on Sun");
+        var repeatControls = new ArrayList<String>();
+        for (int index = 0; index < repeatDays.size(); index++) {
+            repeatControls.add("""
+                {"role":"toggle","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63d%d"}
+                """.formatted(repeatDays.get(index), index));
+        }
+        String repeatDraft = draft.replace("}]}", "}," + String.join(",", repeatControls) + "]}");
+        assertEquals(repeatDays, ThinNotesObservation.offer(workflows, repeatDraft).controls().stream()
+            .skip(3).map(ThinNotesObservation.Control::label).toList());
+        String dayOnly = offered.replace("Close Clock", "Repeat on Mon").replace("\"button\"", "\"toggle\"");
+        assertNotNull(ThinNotesObservation.offer(workflows, dayOnly));
+        String scrolledDraft = repeatDraft.replace(
+            "{\"role\":\"button\",\"label\":\"Close Clock\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"},", "");
+        assertEquals(9, ThinNotesObservation.offer(workflows, scrolledDraft).controls().size());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, repeatDraft));
+        assertNull(ThinNotesObservation.offer(workflows, dayOnly.replace("workflows-clock-alarms", "workflows-add")));
+        assertNull(ThinNotesObservation.offer(workflows, repeatDraft.replace("Repeat on Sun", "Repeat on Mon")));
+        assertNull(ThinNotesObservation.offer(workflows, repeatDraft.replace("Repeat on Sun", "Repeat on Someday")));
+        assertNull(ThinNotesObservation.offer(workflows, dayOnly.replace("\"toggle\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(workflows, dayOnly.replace("\"role\":\"toggle\"", "\"role\":\"toggle\",\"value\":\"on\"")));
+        assertNull(ThinNotesObservation.offer(workflows, dayOnly.replace("\"role\":\"toggle\"", "\"role\":\"toggle\",\"consequence\":\"outward\"")));
+        assertFalse(ThinNotesObservation.acceptsInput(workflows, offer.layer(), "toggle", "Repeat on Mon", "true"));
     }
 
     @Test public void admitsOnlyTheSignedWorkflowStepSourceField() {
