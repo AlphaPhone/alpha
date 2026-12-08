@@ -226,6 +226,10 @@ it.each(["Launcher", "standalone Files"] as const)('Plays and pauses local audio
     expect(player.paused).toBe(true);
     expect(preview.element().querySelector("audio")).toBe(player);
     await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
+    if (launcher !== undefined) {
+      await userEvent.keyboard("{Escape}");
+      await until(launcher.alpha, launcher.alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    }
     await preview.getByRole("button", { name: "Close", exact: true }).click();
     await row.click();
     await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
