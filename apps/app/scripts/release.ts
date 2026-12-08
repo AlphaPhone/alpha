@@ -615,8 +615,12 @@ export const reconcilePublication = (publication: LauncherPublication) => Effect
   return run.state;
 });
 
+const manifestReadbackDelays = [5_000, 10_000, 15_000, ...Array<number>(19).fill(30_000)];
+const transientManifestRead = (error: ReleaseRefused | UsageError) =>
+  error._tag === "ReleaseRefused" && (error.httpStatus === 404 || error.httpStatus === 429 || (error.httpStatus ?? 0) >= 500);
+
 /** Uploads the delivered APK and moves the pointer once, then waits for the ordinary anonymous URL to serve the exact manifest. */
-export const publishRelease = (publication: LauncherPublication, delays: readonly number[] = [5_000, 10_000, 15_000, ...Array<number>(19).fill(30_000)]) => Effect.gen(function* () {
+export const publishRelease = (publication: LauncherPublication, delays: readonly number[] = manifestReadbackDelays) => Effect.gen(function* () {
   const { run, port, apk, manifestFile, read } = publication;
   const number = run.state.number;
   const name = `alpha-phone-${number}.apk`;
@@ -652,7 +656,7 @@ export const publishRelease = (publication: LauncherPublication, delays: readonl
   for (const delay of [0, ...delays]) {
     if (delay > 0) yield* Effect.sleep(delay);
     const after = yield* Effect.catch(launcherPointer(port), (error) =>
-      error._tag === "ReleaseRefused" && (error.httpStatus === 404 || error.httpStatus === 429 || (error.httpStatus ?? 0) >= 500)
+      transientManifestRead(error)
         ? Effect.succeed(undefined) : Effect.fail(error));
     if (after === undefined) continue;
     if (after.version > number) {
@@ -755,7 +759,7 @@ const readOsPointer = (port: ChannelPort, tag: string = osChannelTag): Effect.Ef
     failure.httpStatus === 404 ? Effect.succeed(undefined) : Effect.fail(failure));
   if (read === undefined) {
     if ((yield* port.listed).includes(osChannelManifest)) {
-      return yield* new ReleaseRefused({ message: "the listed OS manifest could not be read anonymously" });
+      return yield* new ReleaseRefused({ message: "the listed OS manifest could not be read anonymously", httpStatus: 404 });
     }
     return { kind: "Absent" };
   }
@@ -773,6 +777,16 @@ const readOsPointer = (port: ChannelPort, tag: string = osChannelTag): Effect.Ef
   }
   const buildFingerprint = typeof rawFingerprint === "string" && rawFingerprint !== "" ? rawFingerprint : undefined;
   return { kind: "Named", timestamp, sha256: read.sha256, ...(buildFingerprint === undefined ? {} : { buildFingerprint }) };
+});
+
+const waitForPublishedOsPointer = (port: ChannelPort, tag: string, before: OsPointer, timestamp: number, delays: readonly number[]) => Effect.gen(function* () {
+  for (const delay of delays) {
+    const observed = yield* Effect.catch(readOsPointer(port, tag), (error) =>
+      transientManifestRead(error) ? Effect.succeed(undefined) : Effect.fail(error));
+    if (observed?.kind === "Named" && (observed.timestamp === timestamp || before.kind === "Absent" || observed.sha256 !== before.sha256)) return observed;
+    if (delay > 0) yield* Effect.sleep(delay);
+  }
+  return yield* readOsPointer(port, tag);
 });
 
 /** Translates a candidate or live OS manifest into the domain facts `spec/release/os.md` checks. */
@@ -867,7 +881,7 @@ export const publishOsRelease = ({ run, port, archivePort, ota, manifestFile, as
   readonly modelManifest: OsManifest;
   readonly tag?: string;
   readonly expectedPointer?: string | undefined;
-}) => Effect.gen(function* () {
+}, delays: readonly number[] = manifestReadbackDelays) => Effect.gen(function* () {
   if (!osChannelTagValid(tag)) {
     return yield* new ReleaseRefused({ message: `OS channel tag must match os-*, not ${JSON.stringify(tag)}` });
   }
@@ -936,7 +950,7 @@ export const publishOsRelease = ({ run, port, archivePort, ota, manifestFile, as
     yield* attempt(() => run.take(move));
   }
 
-  const after = yield* readOsPointer(port, tag);
+  const after = yield* waitForPublishedOsPointer(port, tag, before, manifest.buildTimestamp, delays);
   const exactPointer = after.kind === "Named" && after.timestamp === manifest.buildTimestamp && after.sha256 === expectedSha256;
   if (after.kind === "Named" && after.timestamp === manifest.buildTimestamp && !exactPointer) {
     return yield* new ReleaseRefused({ message: "the live OS manifest has the candidate timestamp but different bytes" });
