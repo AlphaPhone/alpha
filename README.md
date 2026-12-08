@@ -224,6 +224,12 @@ Asked what controls were visible, it reported Monday off, Tuesday on and
 the other five days off. It named the alarm fields without repeating the
 draft values. **Close Clock** returned to Add without a Clock handoff.
 
+With signed Core from `db95bcbcad` and Workflows from `a26f1fad7f`,
+Ask Alpha pressed **Snooze** and filled **Snooze minutes** with **17**.
+The same Clock dialog showed 17. **Set alarm** restored the previous
+unsaved alarm label, and **Close Clock** returned to Add. Each action
+returned **Done.** The app stayed in Workflows throughout.
+
 On Android 13 and later, standalone activities publish their current
 controls through the elected Assistant's Direct Actions session. The apps
 verify each other's signer and bind each offer to the foreground activity,
