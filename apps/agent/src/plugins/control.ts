@@ -1323,6 +1323,10 @@ export class AlphaControlCoordinator {
     const completedOp = this.pending.op;
     const completedPkg = this.pending.expectedPackage;
     const textFill = completedOp.type === "ui_set_text";
+    const textFillUnconfirmed = refusalCode === "TEXT_FILL_UNCONFIRMED";
+    if (textFillUnconfirmed && (!textFill || outcomeRaw !== "refused")) {
+      return { ok: false, code: "INVALID_RECEIPT", status: 400 };
+    }
     const textVerified = textFill && outcomeRaw === "done" && input.textVerified === true;
     const missingReadback = opRequiresSnapshot(completedOp) && (postSnapshotId === undefined || postSnapshotId <= this.pending.boundSnapId);
     const unconfirmedFill = textFill && (!textVerified || postSnapshotId !== this.foreground.snapId
@@ -1370,7 +1374,7 @@ export class AlphaControlCoordinator {
           this.registerDiscoveredFunctions(pkg, discovered);
         }
       }
-    } else if (textFill && refusalCode === "TEXT_FILL_UNCONFIRMED") {
+    } else if (textFillUnconfirmed) {
       this.needsReconcile = true;
     }
     this.pushReceipt(record);
