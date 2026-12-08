@@ -1075,6 +1075,14 @@ On Android, a text-only manual Workflows run finished with its expected
 output. Ask Alpha described Run details and pressed Done to return to the
 same Run history. The standalone app's first-page Back left the task.
 Reopening it showed the same finished run and output.
+With signed Core and Workflows from `d00aae1fff`, Ask Alpha described
+**Open finished run in position 1**, opened the existing synthetic run,
+and confirmed after the exact output appeared. **Done** returned to the
+same history in the same activity. The screen descriptions omitted the
+routine title and output. The Launcher journey also confirmed the exact
+mounted result after a delayed read and kept run dates, identities and
+output out of its screen context.
+
 Linked Inbox, Slack and Telegram composers have mounted integration
 journeys. Their installed signed-in journeys require linked test accounts.
 Signed Core from `ca3984e02a` on Android 35 first described and changed the
