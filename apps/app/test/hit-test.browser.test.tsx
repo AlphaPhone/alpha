@@ -1025,12 +1025,20 @@ describe("Browser hit-test", () => {
     await expect.element(alarmLabel).toHaveValue("Private unsent Clock label");
     await expect.element(closeClock).toBeEnabled();
     const clockOffer = thinOffer();
-    expect(clockOffer).toMatchObject({ layer: "workflows-clock-alarms", controls: [
+    const clockControls = [
       { role: "button", label: "Close Clock", id: expect.any(String) as unknown },
-    ] });
+      { role: "field", label: "Alarm time", id: expect.any(String) as unknown },
+      { role: "field", label: "Alarm label", id: expect.any(String) as unknown },
+      ...["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => ({
+        role: "toggle", label: `Repeat on ${day}`, id: expect.any(String) as unknown,
+      })),
+    ];
+    expect(clockOffer?.layer).toBe("workflows-clock-alarms");
+    expect(clockOffer?.controls).toEqual(clockControls);
     const clockDescription = seeScreen(document);
-    expect([clockDescription?.layer, clockDescription?.controls.map(({ control }) => control.label)]).toEqual(["Clock alarms", ["Close Clock"]]);
-    expect([JSON.stringify(clockOffer), clockDescription?.text].join(" ")).not.toMatch(/Private unsent Clock label|Alarm label|Review Clock request/u);
+    expect([clockDescription?.layer, clockDescription?.controls.map(({ control }) => control.label)])
+      .toEqual(["Clock alarms", clockControls.map(({ label }) => label)]);
+    expect([JSON.stringify(clockOffer), clockDescription?.text].join(" ")).not.toMatch(/Private unsent Clock label|Review Clock request|Confirm Clock request/u);
     const beforeReview = clockOffer?.controls[0]?.id ?? "";
     const handoff = currentClock().handoff;
     await clockAlarms.getByRole("button", { name: "Review Clock request", exact: true }).click();
