@@ -2,13 +2,13 @@
 import { Effect, Exit } from "effect";
 import { Button, Dialog, DialogContent, DialogTitle, EmptyState, Input, Spinner, cn } from "@repo/ui";
 import { ChevronLeft, Clock as ClockIcon, Share2 } from "lucide-react";
-import { type RefCallback, type RefObject, use, useMemo, useState, useSyncExternalStore } from "react";
+import { type Dispatch, type RefCallback, type RefObject, type SetStateAction, use, useMemo, useState, useSyncExternalStore } from "react";
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__clock.react.ts";
-import { type Clock, type Event, type Handoff, type Receipt, busy, canSetLabel, canSetTime, canToggleDay, maxLabel, maxSnooze, toggleDay } from "../../gen/app__workflows__clock.ts";
+import { type Clock, type Event, type Handoff, type Receipt, busy, canPick, canSetLabel, canSetSnooze, canSetTime, canToggleDay, maxLabel, maxSnooze, toggleDay } from "../../gen/app__workflows__clock.ts";
 import { Machine } from "../../gen/app__workflows__clock.effect.vibe";
 import { bindScreenControlVisit, bindScreenFill, seeScreen, workflowsClockLayer } from "../assistant/screen-dom.ts";
-import { thinScreenConfirmation } from "../assistant/thin-web-screen.ts";
+import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { AlarmLabel, reviewAlarm, setAlarmLabel } from "./clock.vibe";
@@ -20,7 +20,12 @@ type ClockProps = Pick<Shown<Resident | Machine | AlarmLabel>, "runtime"> & {
   thinClose?: { readonly destination: string; readonly bind: RefCallback<HTMLButtonElement>; readonly current: () => boolean } | undefined;
 };
 
-type DraftField = "Alarm label" | "Alarm time";
+type DraftField = "Alarm label" | "Alarm time" | "Snooze minutes";
+
+function snoozeEdit(raw: string) {
+  const minutes = Number(raw);
+  return Number.isInteger(minutes) && minutes >= 1 && minutes <= maxSnooze ? { type: "setSnooze", minutes } as const : undefined;
+}
 
 const actions = [
   ["SetAlarm", "Set alarm"], ["ShowAlarms", "Show alarms"], ["Snooze", "Snooze"], ["Dismiss", "Dismiss"],
@@ -56,29 +61,65 @@ function reviewText(kind: Handoff, time: string, label: string, snooze: number, 
   return "";
 }
 
-function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thinClose">, state: Clock | undefined, label: string) {
+function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thinClose">, state: Clock | undefined, label: string,
+  snoozeInput: string | null, setSnoozeInput: Dispatch<SetStateAction<string | null>>) {
   const ticket = state?.history.ticket;
   const handoff = state?.handoff.id;
   const outcome = state?.handoff.outcome;
   const revision = state?.review.revision;
   const hour = state?.hour;
   const minute = state?.minute;
-  const visit = useMemo(() => ({ ticket, handoff, outcome, revision, hour, minute, label }),
-    [ticket, handoff, outcome, revision, hour, minute, label]);
-  const canFill = thinClose !== undefined && state?.kind === "SetAlarm";
+  const kind = state?.kind;
+  const canDraft = thinClose !== undefined && (kind === "SetAlarm" || kind === "Snooze");
+  const canFill = canDraft && kind === "SetAlarm";
+  const canSnooze = canDraft && kind === "Snooze";
   const canRepeat = canFill && state?.repeats === true;
+  const visit = useMemo(() => ({ ticket, handoff, outcome, revision, hour, minute, label, kind, snoozeInput }),
+    [ticket, handoff, outcome, revision, hour, minute, label, kind, snoozeInput]);
   const read = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+  const send = (event: Event, current?: (state: Clock) => boolean) =>
+    runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(event, current)));
   const currentPanel = (control: HTMLElement) => {
     const panel = control.closest(`[data-alpha-thin-layer='${workflowsClockLayer}'][data-state='open']`);
     return panel && seeScreen(control.ownerDocument)?.root === panel
       && control.ownerDocument.visibilityState === "visible" ? panel : undefined;
   };
-  const sameDraft = (latest: Clock) => thinClose?.current() === true
-    && latest.open && latest.clock && latest.kind === "SetAlarm" && !latest.review.showing && !busy(latest)
+  const sameDraft = (latest: Clock, expectedKind = kind) => thinClose?.current() === true
+    && latest.open && latest.clock && latest.kind === expectedKind && !latest.review.showing && !busy(latest)
     && latest.history.status === "Loaded" && latest.history.ticket === ticket
     && latest.handoff.id === handoff && latest.handoff.outcome === outcome;
   const pressRepeat = (day: RepeatDay, current?: (latest: Clock) => boolean) =>
-    runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send({ type: "toggleDay", day }, current)));
+    send({ type: "toggleDay", day }, current);
+  const offersKind = (wanted: Handoff) => canDraft && ((kind === "SetAlarm" && wanted === "Snooze") || (kind === "Snooze" && wanted === "SetAlarm"));
+  const captureKind = (button: HTMLButtonElement, wanted: Handoff) => {
+    const panel = currentPanel(button);
+    const before = read();
+    const localLabel = runtime.runSync(AlarmLabel);
+    const current = (latest: Clock) => panel !== undefined && currentPanel(button) === panel && latest === before
+      && sameDraft(latest) && canPick(latest, wanted) && button.getAttribute("aria-pressed") === "false"
+      && !button.disabled && latest.review.revision === revision && localLabel.snapshot() === label;
+    if (!current(before)) return undefined;
+    const field = wanted === "Snooze" ? "Snooze minutes" : "Alarm time";
+    return { current, arrived: (anchor: Element) => {
+      const after = read();
+      const input = anchor.querySelector(`input[aria-label="${field}"]:enabled`);
+      return anchor === panel && currentPanel(button) === panel && button.getAttribute("aria-pressed") === "true"
+        && input instanceof HTMLInputElement && input.getClientRects().length > 0
+        && (wanted !== "Snooze" || input.value === String(before.snooze)) && sameDraft(after, wanted)
+        && after.review.revision === before.review.revision + 1 && after.hour === before.hour && after.minute === before.minute
+        && after.days === before.days && after.label === before.label && after.snooze === before.snooze && localLabel.snapshot() === label;
+    } };
+  };
+  const bindKind = (button: HTMLButtonElement | null, wanted: Handoff) => button === null ? undefined
+    : thinScreenDestination(button, () => captureKind(button, wanted)?.arrived, visit, "local-draft");
+  const pressKind = (button: HTMLButtonElement, wanted: Handoff, trusted: boolean) => {
+    const offered = offersKind(wanted);
+    const capture = offered ? captureKind(button, wanted) : undefined;
+    if (offered && !capture && !trusted) return;
+    void send({ type: "pick", wanted }, capture?.current).then((result) => {
+      if (Exit.isSuccess(result)) setSnoozeInput((raw) => raw === snoozeInput ? null : raw);
+    });
+  };
   const bindRepeat = (button: HTMLButtonElement | null, day: RepeatDay) => {
     if (button === null || !canRepeat || revision === undefined) return;
     return thinScreenConfirmation(button, `${ticket}/${revision}/${day}`, async (press, live) => {
@@ -108,35 +149,40 @@ function useClockDraft({ runtime, thinClose }: Pick<ClockProps, "runtime" | "thi
     });
   };
   const bind = (input: HTMLInputElement | null, field: DraftField) => {
-    if (input === null || !canFill || revision === undefined) return;
+    if (input === null || !(field === "Snooze minutes" ? canSnooze : canFill) || revision === undefined) return;
     const localLabel = runtime.runSync(AlarmLabel);
     const releaseVisit = bindScreenControlVisit(input, visit);
     const releaseFill = bindScreenFill(input, (value) => {
-      const edit = field === "Alarm time" ? workflowTimeEdit(value) : undefined;
+      const edit = field === "Alarm time" ? workflowTimeEdit(value) : field === "Snooze minutes" && /^(?:[1-9]|[1-5][0-9]|60)$/u.test(value)
+        ? snoozeEdit(value) : undefined;
       const rendered = input.value;
       const panel = currentPanel(input);
       const sameVisit = (latest: Clock) => panel !== undefined && currentPanel(input) === panel && sameDraft(latest);
       const current = (latest: Clock) => sameVisit(latest) && latest.review.revision === revision
-        && !input.disabled && input.value === rendered && localLabel.snapshot() === label
-        && (edit ? canSetTime(latest, edit.hour, edit.minute) : field === "Alarm label"
-          && value.isWellFormed() && !/[\p{Cc}\u2028\u2029]/u.test(value) && canSetLabel(latest, value.length));
+        && !input.disabled && input.value === rendered && localLabel.snapshot() === label && (
+          edit?.type === "setTime" ? canSetTime(latest, edit.hour, edit.minute)
+            : edit?.type === "setSnooze" ? canSetSnooze(latest, edit.minutes)
+              : field === "Alarm label" && value.isWellFormed() && !/[\p{Cc}\u2028\u2029]/u.test(value) && canSetLabel(latest, value.length));
       if (!current(read())) return undefined;
       return {
         apply: () => {
-          if (edit) void runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(edit, current)));
-          else void runtime.runPromiseExit(setAlarmLabel(value, current));
+          if (!edit) { void runtime.runPromiseExit(setAlarmLabel(value, current)); return; }
+          void send(edit, current).then((result) => {
+            if (edit.type === "setSnooze" && Exit.isSuccess(result)) setSnoozeInput((raw) => raw === snoozeInput ? null : raw);
+          });
         },
         confirmed: () => {
           const after = read();
           return sameVisit(after) && after.review.revision === revision + 1 && input.value === value
-            && (edit ? after.hour === edit.hour && after.minute === edit.minute && localLabel.snapshot() === label
-              : after.hour === hour && after.minute === minute && after.label === value.length && localLabel.snapshot() === value);
+            && (edit?.type === "setTime" ? after.hour === edit.hour && after.minute === edit.minute && localLabel.snapshot() === label
+              : edit?.type === "setSnooze" ? after.snooze === edit.minutes && after.hour === hour && after.minute === minute && localLabel.snapshot() === label
+                : after.hour === hour && after.minute === minute && after.label === value.length && localLabel.snapshot() === value);
         },
       };
     });
     return () => { releaseVisit(); releaseFill(); };
   };
-  return { canFill, bind, canRepeat, bindRepeat, pressRepeat };
+  return { canDraft, canFill, canSnooze, bind, canRepeat, bindRepeat, pressRepeat, offersKind, bindKind, pressKind };
 }
 
 /** Review a Clock handoff inside Workflows. Clock reports only whether it opened. */
@@ -147,7 +193,8 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
   const label = useSyncExternalStore(labelService.subscribe, labelService.snapshot, labelService.snapshot);
   const [snoozeInput, setSnoozeInput] = useState<string | null>(null);
   const state = machine.state;
-  const { canFill, bind, canRepeat, bindRepeat, pressRepeat } = useClockDraft({ runtime, thinClose }, state, label);
+  const { canDraft, canFill, canSnooze, bind, canRepeat, bindRepeat, pressRepeat, offersKind, bindKind, pressKind } =
+    useClockDraft({ runtime, thinClose }, state, label, snoozeInput, setSnoozeInput);
   if (!state?.open) return null;
   const tell = (event: Event) => { if (machine.can(event)) void machine.send(event); };
   const time = `${String(state.hour).padStart(2, "0")}:${String(state.minute).padStart(2, "0")}`;
@@ -179,13 +226,19 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
           </Button>
           <DialogTitle className="font-display text-home-display leading-normal font-light">Alarms</DialogTitle>
         </header>
-        <div className="contents" data-screen-withheld={canFill ? undefined : ownerOnly}>{!state.clock ? <EmptyState icon={<ClockIcon />} title="Clock unavailable" /> : <>
-          <div className="mb-6 grid grid-cols-2 gap-2" data-screen-withheld={ownerOnly}>
+        <div className="contents" data-screen-withheld={canDraft ? undefined : ownerOnly}>{!state.clock ? <EmptyState icon={<ClockIcon />} title="Clock unavailable" /> : <>
+          <div className="mb-6 grid grid-cols-2 gap-2">
             {actions.map(([kind, title]) => {
               const pick = { type: "pick", wanted: kind } as const;
+              const offered = offersKind(kind) && machine.can(pick);
               return <Button key={kind} variant="secondary" aria-pressed={kind === state.kind}
+                ref={offered ? (button) => bindKind(button, kind) : undefined}
+                data-alpha-thin-control={offered ? workflowsClockLayer : undefined}
+                data-screen-withheld={offered ? undefined : ownerOnly}
                 className={cn("h-auto justify-start rounded-action p-3.5 leading-normal", picked)}
-                disabled={kind !== state.kind && !machine.can(pick)} onClick={() => tell(pick)}>{title}</Button>;
+                disabled={kind !== state.kind && !machine.can(pick)} onClick={(event) => {
+                  if (machine.can(pick)) pressKind(event.currentTarget, kind, event.isTrusted);
+                }}>{title}</Button>;
             })}
           </div>
           {state.kind === "SetAlarm" && <>
@@ -221,21 +274,20 @@ export function ClockPage({ runtime, panelRef, restoreFocus, thinClose }: ClockP
               <p className="mt-2 text-sm leading-normal text-muted-foreground">{repeating ? `Repeats ${repeating}` : "One time"}</p>
             </fieldset>}
           </>}
-          <div className="contents" data-screen-withheld={ownerOnly}>
-          {state.kind === "Snooze" && <label className="mb-4.5 grid gap-2 text-sm leading-normal">Snooze
+          {state.kind === "Snooze" && <label className="mb-4.5 grid gap-2 text-sm leading-normal" data-screen-withheld={canSnooze ? undefined : ownerOnly}>Snooze
             <Input aria-label="Snooze minutes" type="number" className={field} min={1} max={maxSnooze}
               value={snoozeInput ?? String(state.snooze)} disabled={!canSetSnooze}
+              ref={canSnooze ? (input) => bind(input, "Snooze minutes") : undefined}
+              data-alpha-thin-control={canSnooze ? "" : undefined} data-screen-value-withheld={ownerOnly}
               onChange={(event) => {
                 const raw = event.currentTarget.value;
                 setSnoozeInput(raw);
-                if (raw.trim() === "") return;
-                const parsed = Number(raw);
-                if (Number.isInteger(parsed) && parsed >= 1 && parsed <= maxSnooze) {
-                  tell({ type: "setSnooze", minutes: parsed });
-                }
+                const edit = snoozeEdit(raw);
+                if (edit) tell(edit);
               }}
               onBlur={() => setSnoozeInput(null)} />
           </label>}
+          <div className="contents" data-screen-withheld={ownerOnly}>
           {state.history.status === "Loading" && <Spinner aria-label="Reading the last Clock request" />}
           {state.history.status === "Failed" && machine.can({ type: "retryHistory" }) && (
             <Button variant="secondary" onClick={() => tell({ type: "retryHistory" })}>Retry Clock history</Button>
