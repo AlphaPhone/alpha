@@ -856,12 +856,18 @@ confirmed after Files showed the destination. The description withheld
 folder names and paths. The lab verified the fixture file hashes, removed
 the fixtures and restored Files' prior storage access.
 
-With signed Core from `fa93ed9131` and Files from `485c47addb`, **Open PDF
+With signed Core and Files from `e7d574d4f7`, **Open PDF
 in position 3** opened the two-page synthetic document in the Files
 listing. **Next page** and **Previous page** returned **Done.** The lab
 verified the visible page text and counters in order, 1, 2, 1. Screen
 descriptions kept names, paths and contents on the phone. The lab
 verified file hashes and restored Files' prior storage access.
+
+With the same APKs, **Go to folder in path position 2** jumped two levels
+directly to the ancestor and confirmed after its Files listing appeared.
+The screen description used breadcrumb positions and kept the folder
+names on the phone. The lab verified the fixture hash and restored the
+prior storage access.
 
 With signed Core and Maps from `48d039997d`, **Press Search** opened the
 signed-out Maps search view. **Fill Search Maps with Alpha synthetic
@@ -921,9 +927,10 @@ pressed **Add phone** and filled the newly visible **Phone 2** field with
 a synthetic number. **Cancel** returned to the original five-entry list
 without saving the draft. This Cancel succeeded from a fresh Assistant
 visit after an earlier request reached the turn deadline before dispatch.
-With signed Core and Contacts from `fa93ed9131`, Ask Alpha described the
-visible **Contacts access** screen with Accessibility off. Android still
-showed both contact permissions denied after Ask Alpha closed.
+With signed Core from `e7d574d4f7` and Contacts from `fa93ed9131`, Ask
+Alpha described the visible **Contacts access** screen with Accessibility
+off. Android still showed both contact permissions denied after Ask Alpha
+closed.
 
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core. With signed Core
