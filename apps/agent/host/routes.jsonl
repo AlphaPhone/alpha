@@ -182,3 +182,14 @@
 { "method": "GET", "path": "/api/telegram/account/proposals" }
 { "method": "POST", "path": "/api/telegram/account/proposals/approve", "maxBodyBytes": 256 }
 { "method": "POST", "path": "/api/telegram/account/proposals/decline", "maxBodyBytes": 256 }
+{ "method": "GET", "path": "/api/signal/account/status" }
+{ "method": "POST", "path": "/api/signal/account/sign-in/qr", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/signal/account/sign-out", "maxBodyBytes": 256 }
+{ "method": "GET", "path": "/api/signal/account/chats", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "unreadOnly", "accepts": { "kind": "pattern", "pattern": "true|false|1|0" } }, { "key": "limit", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,2}" } }] }
+{ "method": "GET", "path": "/api/signal/account/history", "query": [{ "key": "chat", "accepts": { "kind": "any" } }, { "key": "before", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,15}" } }, { "key": "limit", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,2}" } }] }
+{ "method": "GET", "path": "/api/signal/account/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "chat", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,2}" } }] }
+{ "method": "POST", "path": "/api/signal/account/send", "maxBodyBytes": 16384 }
+{ "method": "POST", "path": "/api/signal/account/front", "maxBodyBytes": 256 }
+{ "method": "GET", "path": "/api/signal/account/proposals" }
+{ "method": "POST", "path": "/api/signal/account/proposals/approve", "maxBodyBytes": 256 }
+{ "method": "POST", "path": "/api/signal/account/proposals/decline", "maxBodyBytes": 256 }
