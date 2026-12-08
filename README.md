@@ -932,6 +932,11 @@ draft and **Press Cancel** returned to the same Phone activity. The lab
 removed the synthetic call-log row and restored the original read permission. Contact
 write and call placement permissions stayed denied.
 
+With signed Core from `2b04404577` and the same native Phone APK, **What do
+you see on screen?** and **What controls are visible right now?** both named
+the fields and **Cancel** in the same mounted contact editor. The prefilled
+number stayed out of both replies. **Press Cancel** returned to Phone.
+
 Native Phone's **Add to contacts** on Keypad and **Save** on an expanded,
 unmatched recent call open the same prefilled **New contact** draft. Ask
 Alpha confirms the mounted draft while keeping the number on the phone.
