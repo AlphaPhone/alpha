@@ -369,6 +369,13 @@ It opened the visible **Linux Terminal (AVF)** row and returned with
 **Back**. All five presses returned **Done.** on Android 35 in the same
 OS Settings activity, without changing a model or terminal setting.
 
+With signed Core and OS Settings from `226d13ae34` on Android 35, Ask Alpha
+opened **Linux Terminal (AVF)** and described the visible **Back** and
+**Refresh status** controls. **Press Refresh status** returned **Done.**
+after the same Settings page displayed both results. **Back** returned to
+**Alpha OS** in the same activity. The reply kept bridge settings and
+setup credentials private.
+
 With signed Core and native Settings from `c174bb45c9` on Android 35, Ask
 Alpha described the visible choices after the owner scrolled **Themes &
 navigation**. It named the four visible theme cards and both navigation
