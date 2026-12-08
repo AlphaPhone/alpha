@@ -737,6 +737,12 @@ With Core from `81289d1a81` and Calendar from `a63be0e143`, **Press
 Calendars** and **Press Close calendars** both returned **Done.** in the
 same conversation. The Calendar activity returned to the same Week and
 selected date in the Android 35 lab.
+With signed Core from `79ffbd889e` and Calendar from `76f8c5e3b4`, Ask
+Alpha described **Discard calendar draft?** and pressed **Cancel**.
+Calendar retained the same unsaved reminder. **What do you see?** then
+reported **Calendar reminder draft**, keeping the private draft title
+out of both answers. Android calendar read and write permissions stayed
+denied. The owner discarded the synthetic draft after the check.
 With Core and Photos from `fba2c26ee6`, **Crop** opened the decoded test
 image and **Cancel crop** returned to the same original preview. Core
 confirmed both actions. With the same Core and Clock from `1faa737179`,
