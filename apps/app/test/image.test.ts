@@ -532,8 +532,9 @@ describe("Ship what Alpha is built from, with its licences (spec/app/image/licen
     expect(found.notices.some((notice) => notice.name.startsWith("@elizaos/") || notice.name.startsWith("@repo/"))).toBe(false);
     // spec/app/image/licences.md, "A licence identifier belongs to one family, and each family has its flags": what the Android classpath cannot name is flagged unknown, never dropped.
     expect(entry("com.google.android.gms:play-services-auth")).toMatchObject({ license: "UNKNOWN", flags: ["unknown-licence"] });
-    const sbom = join(scratch(), "sbom.json");
-    licences(["--sbom", sbom]);
+    const directory = scratch();
+    const sbom = join(directory, "sbom.json");
+    licences(["--into", directory, "--sbom", sbom]);
     const bill = JSON.parse(readFileSync(sbom, "utf8")) as { bomFormat: string; components: { name: string; properties: unknown[] }[] };
     expect([bill.bomFormat, bill.components.length]).toEqual(["CycloneDX", found.notices.length]);
     expect(bill.components.find((component) => component.name === "Denton typeface")?.properties).toEqual([{ name: "alpha:licence-flag", value: "proprietary-licence-held-outside-repo" }]);
@@ -971,13 +972,18 @@ describe("Build a candidate and sign it (spec/release/index.md, \"Story: Build a
     const save = (state: Record<string, unknown>) => write(directory, "github.json", state);
     writeFileSync(join(directory, "gh"), `#!/usr/bin/env -S python3 -S
 import json,os,sys
-from pathlib import Path
-from urllib.parse import urlsplit
-file=Path(os.environ["GH_FIXTURE"])
-state=json.loads(file.read_text())
+file=os.environ["GH_FIXTURE"]
+with open(file) as source:
+    state=json.load(source)
 a=sys.argv[1:]
 def emit(x):
     print(json.dumps(x))
+def save():
+    with open(file,"w") as output:
+        json.dump(state,output)
+def emit_archive(path):
+    with open(path,"rb") as archive:
+        sys.stdout.buffer.write(archive.read())
 if a[:2]==["api","graphql"]:
     assert "orderBy: {field: CREATED_AT, direction: DESC}" in a[-1]
     tag=next(field.removeprefix("tag=") for field in a if field.startswith("tag="))
@@ -996,6 +1002,7 @@ elif a[:4]==["api","--method","POST","https://uploads.github.com/repos/AlphaPhon
     assert any(r["id"]==77 and r["draft"] for r in state["releases"])
     state["marker"]=data.decode()
     state["assets"].append(dict(id=99,name="alpha-release-source.json",state="uploaded",size=len(data),digest="sha256:"+hashlib.sha256(data).hexdigest()))
+    save()
 elif a[:3]==["api","--method","POST"]:
     endpoint=next(arg.split("AlphaPhone/alpha/")[1] for arg in a[3:] if "AlphaPhone/alpha/" in arg)
     body=json.load(sys.stdin)
@@ -1010,6 +1017,7 @@ elif a[:3]==["api","--method","POST"]:
     else:
         assert endpoint=="actions/workflows/release.yml/dispatches" and body["ref"]=="main"
         state["dispatched"].append(body["inputs"])
+    save()
 elif a[:3]==["api","-H","Accept: application/vnd.github.raw+json"]:
     emit(dict(releaseConfig="bd3a"))
 elif a[:3]==["api","-H","Accept: application/octet-stream"]:
@@ -1020,7 +1028,7 @@ elif a[:3]==["api","-H","X-GitHub-Api-Version: 2026-03-10"]:
     assert a[3].endswith("/steps/13/logs")
     print(state["uploadLogs"][job])
 else:
-    endpoint=urlsplit(a[1].split("AlphaPhone/alpha/")[1]).path
+    endpoint,_,query=a[1].split("AlphaPhone/alpha/",1)[1].partition("#")[0].partition("?")
     if endpoint.startswith("actions/runs/20/attempts/"): emit(dict(state["ci"],run_attempt=int(endpoint.split("/")[-1])))
     elif endpoint=="actions/runs/22/attempts/1": emit(dict(state["ci"],id=22))
     elif endpoint=="actions/runs/21/attempts/1": emit(state["osCI"])
@@ -1047,9 +1055,11 @@ else:
     elif endpoint=="actions/workflows/release-pixel.yml/runs": emit(dict(total_count=len(state["pixelRuns"]), workflow_runs=state["pixelRuns"]))
     elif endpoint in ("actions/runs/60","actions/runs/61"):
         assert endpoint==f"actions/runs/{state['pixel']['id']}"
-        record=state["pixelReadbacks"].pop(0) if state.get("pixelReadbacks") else state["pixel"]
+        record=state["pixel"]
+        if state.get("pixelReadbacks"):
+            record=state["pixelReadbacks"].pop(0)
+            save()
         if record is None:
-            file.write_text(json.dumps(state))
             sys.stderr.write("gh: Not Found (HTTP 404)")
             sys.exit(1)
         emit(record)
@@ -1063,15 +1073,15 @@ else:
     elif endpoint=="actions/runs/40/artifacts": emit(dict(total_count=1,artifacts=[state["artifact"]]))
     elif endpoint=="actions/artifacts/88": emit(state["artifact"])
     elif endpoint=="actions/artifacts/88/zip":
-        sys.stdout.buffer.write(Path(os.environ["GH_ARCHIVE"]).read_bytes())
+        emit_archive(os.environ["GH_ARCHIVE"])
     elif endpoint in ("actions/artifacts/89","actions/artifacts/90"):
         assert endpoint==f"actions/artifacts/{state['publishedArtifact']['id']}"
         emit(state["publishedArtifact"])
-    elif endpoint in ("actions/artifacts/89/zip","actions/artifacts/90/zip"): sys.stdout.buffer.write((file.parent/"publication.zip").read_bytes())
+    elif endpoint in ("actions/artifacts/89/zip","actions/artifacts/90/zip"): emit_archive(os.path.join(os.path.dirname(file),"publication.zip"))
     elif endpoint=="actions/runs/50/attempts/1": emit(state["runs"][0])
     elif endpoint=="actions/workflows/ci.yml/runs": emit(dict(total_count=len(state["ciRuns"]),workflow_runs=state["ciRuns"]))
     elif endpoint.startswith("contents/"):
-        ref=urlsplit(a[1]).query.removeprefix("ref=")
+        ref=query.removeprefix("ref=")
         value=state.get("pixelInputs",{}).get(ref,{}).get(endpoint.removeprefix("contents/"),dict(sha=endpoint))
         if value is None:
             sys.stderr.write("gh: Not Found (HTTP 404)")
@@ -1079,7 +1089,6 @@ else:
         emit(value)
     elif endpoint=="actions/runs/50/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="deliver",conclusion="success")]))
     else: raise AssertionError(endpoint)
-file.write_text(json.dumps(state))
 `, { mode: 0o700 });
     const archive = join(directory, "candidate.zip");
     let buildAttempt = "1";
@@ -2207,19 +2216,26 @@ describe("Publish a signed OS update", () => {
 
     const priorManifest = json({ ...manifest1, buildTimestamp: 1796000000 });
     const freshRun = (name: string) => ledger<Os.Os, Os.Event>(Os, join(directory, `${name}.json`));
-    const publish = (port: ChannelPort, candidate: ReturnType<typeof freshRun>) => Effect.runPromiseExit(publishOsRelease({
+    const publish = (port: ChannelPort, candidate: ReturnType<typeof freshRun>, delays: readonly number[] = []) => Effect.runPromiseExit(publishOsRelease({
       run: candidate, port, ota: ota1, manifestFile: manifest1File, assetName: firstAsset, manifest: manifest1,
       modelManifest: osManifestFacts(manifest1, 0, true),
-    }));
+    }, delays));
 
     const empty = osChannelAt();
+    const unavailable = [404, 503];
     const first = await publish({
       ...empty.port,
+      read: (url, bound) => Effect.suspend(() => {
+        const httpStatus = url === osManifestUrl() && empty.uploads.includes("alpha-os-update.json") ? unavailable.shift() : undefined;
+        return httpStatus === undefined ? empty.port.read(url, bound)
+          : Effect.fail(new ReleaseRefused({ message: "the public manifest has not propagated", httpStatus }));
+      }),
       upload: (file, name, clobber) => name === "alpha-os-update.json" && clobber
         ? Effect.fail(new ReleaseRefused({ message: "the first manifest upload must be create-only" }))
         : empty.port.upload(file, name, clobber),
-    }, freshRun("first-publish"));
+    }, freshRun("first-publish"), [0, 0]);
     expect(Exit.isSuccess(first)).toBe(true);
+    expect(empty.uploads).toEqual([firstAsset, "alpha-os-update.json"]);
     expect(digestOf(empty.assets["alpha-os-update.json"])).toBe(digestOf(readFileSync(manifest1File)));
 
     const unobservable = osChannelAt({ "alpha-os-update.json": priorManifest });
@@ -2286,6 +2302,22 @@ describe("Publish a signed OS update", () => {
     expect(Exit.isSuccess(await publish(delayed.port, freshRun("delayed-read-back")))).toBe(true);
     expect(freshRun("delayed-read-back").state.channel).toMatchObject({ stage: "OsPublished", pointerRead: true });
     expect(delayed.uploads).toEqual([firstAsset, "alpha-os-update.json"]);
+
+    const advancing = osChannelAt({ "alpha-os-update.json": priorManifest });
+    const cached = osChannelAt({ "alpha-os-update.json": priorManifest });
+    let servePrevious = true;
+    const advanced = await publish({
+      ...advancing.port,
+      read: (url, bound) => Effect.suspend(() => {
+        if (servePrevious && url === osManifestUrl() && advancing.uploads.includes("alpha-os-update.json")) {
+          servePrevious = false;
+          return cached.port.read(url, bound);
+        }
+        return advancing.port.read(url, bound);
+      }),
+    }, freshRun("cached-predecessor"), [0]);
+    expect(Exit.isSuccess(advanced) && advanced.value.channel.pointerRead).toBe(true);
+    expect(advancing.uploads).toEqual([firstAsset, "alpha-os-update.json"]);
 
     const tooManyRedirects = osChannelAt(channel.assets, () => 4);
     const redirectFail = await Effect.runPromiseExit(checkOsChannelStatus({ port: tooManyRedirects.port, minTimestamp: 1796000001, expectedCert: enrolledCertSha }));

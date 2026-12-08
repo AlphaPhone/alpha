@@ -378,17 +378,15 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   effect function followAccount(open: boolean): void!! {
     if (!open || !canWriteSharedAccountPreferences()) return
     provide KeyValueStore.KeyValueStore = store, Agent = agent {
-      const [llmChosen, voiceChosen, rawLlm, rawLegacy, voiceMode] = try Effect.all([
-        readModeChosen(LLM_MODE_CHOSEN_KEY),
-        readModeChosen(VOICE_MODE_CHOSEN_KEY),
+      const [rawLlm, rawLegacy, voiceMode] = try Effect.all([
         Effect.orElseSucceed(store.get(LLM_MODE_KEY), () => undefined),
         Effect.orElseSucceed(store.get(AI_MODE_KEY), () => undefined),
         readStoredVoiceMode(),
       ], { concurrency: "unbounded" })
       const llm = placeOf(parseAiMode(rawLlm) ?? parseAiMode(rawLegacy))
       const voice = placeOf(voiceMode)
-      const llmMoves = Session.followsAccount(llm, llmChosen, open) !== llm
-      const voiceMoves = Session.followsAccount(voice, voiceChosen, open) !== voice
+      const llmMoves = Session.followsAccount(llm, false, open) !== llm && !(try readModeChosen(LLM_MODE_CHOSEN_KEY))
+      const voiceMoves = Session.followsAccount(voice, false, open) !== voice && !(try readModeChosen(VOICE_MODE_CHOSEN_KEY))
       if (llmMoves && (try setLocalLlmMode("cloud", current.localModel))) mutate((now) => ({ ...now, aiMode: "cloud" }))
       if (voiceMoves && (try setVoiceMode("cloud"))) mutate((now) => ({ ...now, voiceMode: "cloud" }))
     }
