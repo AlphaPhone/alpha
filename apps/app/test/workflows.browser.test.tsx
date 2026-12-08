@@ -290,11 +290,13 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   await perform("Clock alarms");
   await until(alpha, workflow, Clock, (state) => state.history.status === "Loaded");
   await expect.element(label).toBeVisible();
-  expect(fields()).toMatchObject({ layer: "workflows-clock-alarms", controls: expect.arrayContaining([
-    { role: "button", label: "Close Clock", id: expect.any(String) },
-    { role: "field", label: "Alarm time", id: expect.any(String) },
-    { role: "field", label: "Alarm label", id: expect.any(String) },
-  ]) });
+  const initialDraft = fields();
+  expect(initialDraft?.layer).toBe("workflows-clock-alarms");
+  expect(initialDraft?.controls.filter(({ role }) => role !== "toggle").map(({ role, label }) => ({ role, label }))).toEqual([
+    { role: "button", label: "Close Clock" },
+    { role: "field", label: "Alarm time" },
+    { role: "field", label: "Alarm label" },
+  ]);
   expect(bridge?.perform(handle("Alarm time"), "24:00")).toBe("refused");
   const oldLabel = handle("Alarm label");
   await label.fill("Private owner words");
