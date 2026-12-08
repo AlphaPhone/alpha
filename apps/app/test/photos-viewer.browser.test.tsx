@@ -132,7 +132,7 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
   const intent = (claimId: string, nonce = claimId) => ({
     action: "ai.alphacompute.action.AGENT_OPEN", appId: "photos", view: "Photos", uri, claimId, nonce, ticket: 0, payload: null,
   });
-  const host: Window & { __alphaPendingAppIntent?: unknown } = window;
+  const host: Window & { __alphaPendingAppIntent?: unknown; alphaThinScreen?: ThinWebScreenBridge } = window;
   host.__alphaPendingAppIntent = intent(wrong, claim);
   onTestFinished(() => { delete host.__alphaPendingAppIntent; });
   const handoff = (claimId: string) => window.dispatchEvent(new CustomEvent("alpha-intent", { detail: intent(claimId) }));
@@ -173,6 +173,48 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
   expect(sourceAtReceipt).toBe(source);
   await expect.element(access).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: /^(Edit (photo|video)|Share|Photo actions|Video info|Photo info)$/u })).not.toBeInTheDocument();
+  const bridge = host.alphaThinScreen;
+  if (!bridge) throw new Error("The borrowed Photos screen bridge did not mount");
+  const offer = () => bridge.read()?.offer;
+  const drawnOffer = offer();
+  const layer = kind === "photo" ? "photos-camera-photo" : "photos-camera-video";
+  expect(drawnOffer).toMatchObject({ view: "photos", layer });
+  expect(JSON.stringify(drawnOffer)).not.toMatch(/camera-capture|data:image|clip\.webm|Back to Camera|Edit|Share/u);
+  if (kind === "photo") {
+    expect(drawnOffer?.controls).toEqual([]);
+  } else {
+    const player = viewer()?.querySelector("video");
+    if (!(player instanceof HTMLVideoElement)) throw new Error("The borrowed Camera video did not draw");
+    expect(drawnOffer?.controls).toHaveLength(2);
+    expect(drawnOffer?.controls).toEqual(expect.arrayContaining([
+      { role: "button", label: "Play video", id: expect.any(String) },
+      { role: "toggle", label: "Mute video", id: expect.any(String) },
+    ]));
+    const pressOffered = async (label: string) => {
+      const id = offer()?.controls.find((control) => control.label === label)?.id;
+      if (!id) throw new Error(`No borrowed video action for ${label}`);
+      expect(bridge.perform(id)).toBe("pending");
+      await expect.poll(() => bridge.status(id)).toBe("applied");
+      expect(viewer()?.querySelector("video")).toBe(player);
+      expect(player.currentSrc).toBe(source);
+      return id;
+    };
+    const staleMute = drawnOffer?.controls.find((control) => control.label === "Mute video")?.id;
+    if (!staleMute) throw new Error("No borrowed video Mute handle");
+    await page.getByRole("button", { name: "Mute video", exact: true }).click();
+    await expect.poll(() => player.muted).toBe(true);
+    expect(bridge.perform(staleMute)).toBe("refused");
+    await pressOffered("Unmute video");
+    expect(player.muted).toBe(false);
+    await pressOffered("Mute video");
+    expect(player.muted).toBe(true);
+    const played = await pressOffered("Play video");
+    expect(player.paused).toBe(false);
+    await expect.poll(() => player.currentTime).toBeGreaterThan(0);
+    await pressOffered("Pause video");
+    expect(player.paused).toBe(true);
+    expect(bridge.perform(played)).toBe("refused");
+  }
   const back = page.getByRole("button", { name: "Back to Camera", exact: true });
   await expect.element(back).toBeVisible();
   await back.click();

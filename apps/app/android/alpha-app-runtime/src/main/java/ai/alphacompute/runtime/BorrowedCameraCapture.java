@@ -98,6 +98,10 @@ final class BorrowedCameraCapture implements AutoCloseable {
         return this.claim.equals(claim);
     }
 
+    String screenLayer() {
+        return AlphaCameraCaptureHandoff.VIDEO.equals(kind) ? AlphaCameraCaptureHandoff.VIDEO_LAYER : AlphaCameraCaptureHandoff.PHOTO_LAYER;
+    }
+
     JSObject read() {
         return new JSObject().put("kind", kind).put("source", source)
             .put("width", dimensions.width()).put("height", dimensions.height()).put("duration", dimensions.duration());

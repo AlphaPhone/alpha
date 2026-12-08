@@ -173,6 +173,9 @@ being edited. When asked for the newest item, Photos opens the highest numbered
 item in the current grid that matches the requested media kind, if given.
 Standalone Photos may also show the single capture released by the verified
 Camera activity. That temporary identity stays outside the library grid.
+The signed capture activity describes a borrowed still as **Camera photo**
+and a borrowed clip as **Camera video** while it is showing the decoded capture. Its
+screen description omits storage identities and the owner's file details.
 
 ```quint
 pure def reading(photo: int, v: Viewer): Done =
@@ -336,6 +339,12 @@ decoded original clip in the owner's library. Confirmation waits for the
 same mounted player's sound state and visible toggle to agree. The action
 leaves playback and its position alone. The standalone offer names the
 current toggle without including the clip's details.
+
+The signed standalone Photos activity for a borrowed Camera clip offers
+the same visible Play, Pause, Mute and Unmute controls after the clip has
+decoded. A press belongs to that temporary capture and is confirmed by its
+mounted player. Closing that capture retires every pending offer. The
+temporary viewer keeps the capture outside library and editing controls.
 
 In standalone Photos, Ask Alpha can press Preview trim or Pause preview
 on the current loaded video edit. The press is confirmed only when the

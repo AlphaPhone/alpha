@@ -7,6 +7,9 @@ import java.util.UUID;
 public final class AlphaCameraCaptureHandoff {
     public static final String CAMERA_PACKAGE = "ai.alphacompute.camera";
     public static final String PHOTOS_PACKAGE = "ai.alphacompute.photos";
+    public static final String PHOTOS_CAPTURE_ACTIVITY = "ai.alphacompute.thinapp.ThinCameraCaptureActivity";
+    public static final String PHOTO_LAYER = "photos-camera-photo";
+    public static final String VIDEO_LAYER = "photos-camera-video";
     public static final String URI = "alpha://photos/camera-capture";
     public static final String CLAIM = "cameraCaptureClaim";
     public static final String SOURCE = "cameraCaptureSource";

@@ -97,7 +97,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private volatile boolean captureSourceRead;
 
     private record ThinScreenOffer(ThinNotesObservation.Profile profile, VoiceInteractor assistant, WebView page, long visit,
-        long expiry, ThinNotesObservation.Offer offer, Map<String, String> reviews) {}
+        long expiry, ThinNotesObservation.Offer offer, Map<String, String> reviews, BorrowedCameraCapture capture) {}
 
     private record ThinScreenReview(ThinScreenOffer offer, String nonce) {}
 
@@ -190,6 +190,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         topResumed = top;
         if (foregroundAppBar != null) foregroundAppBar.setTopResumed(top);
         leaveScreenVisit();
+        deliverPendingCaptureIntent();
     }
 
     @Override public void onMultiWindowModeChanged(boolean multiWindow, Configuration config) {
@@ -209,16 +210,17 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         var bridge = getBridge();
         VoiceInteractor assistant = getVoiceInteractor();
         WebView page = bridge == null ? null : bridge.getWebView();
+        BorrowedCameraCapture capture = borrowedCapture;
         long visit = documentVisit;
         long request = ++thinScreenRequest;
         thinScreenOffer = null;
         thinScreenReview = null;
-        if (!observationCurrent(profile, assistant, page, visit, signal)) {
+        if (!observationCurrent(profile, assistant, page, visit, capture, signal)) {
             complete.accept(List.of());
             return;
         }
         page.evaluateJavascript("window.alphaThinScreen?.read() ?? null", result -> {
-            if (request != thinScreenRequest || !observationCurrent(profile, assistant, page, visit, signal)
+            if (request != thinScreenRequest || !observationCurrent(profile, assistant, page, visit, capture, signal)
                 || result == null || result.length() > ThinNotesObservation.MAX_OFFER_BYTES + 768) {
                 complete.accept(List.of());
                 return;
@@ -238,13 +240,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 extras.putString(ThinNotesObservation.LABELS, labels.toString());
             }
             var offered = payload == null ? null : ThinNotesObservation.offer(profile, payload.toString());
-            if (offered != null && thinLayerCurrent(offered)) {
+            if (offered != null && thinLayerCurrent(offered) && (capture == null || capture.screenLayer().equals(offered.layer()))) {
                 extras.putString(ThinNotesObservation.OFFER, payload.toString());
                 var review = description.optJSONObject(ThinNotesObservation.REVIEW_OFFER);
                 var reviews = ThinNotesObservation.reviewOffer(profile, offered, review == null ? null : review.toString());
                 if (!reviews.isEmpty()) extras.putString(ThinNotesObservation.REVIEW_OFFER, review.toString());
                 thinScreenOffer = new ThinScreenOffer(profile, assistant, page, visit,
-                    SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS, offered, reviews);
+                    SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS, offered, reviews, capture);
             }
             if (extras.isEmpty()) {
                 complete.accept(List.of());
@@ -438,8 +440,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     private boolean thinOfferCurrent(ThinScreenOffer offered, CancellationSignal signal) {
         return SystemClock.elapsedRealtime() < offered.expiry()
-            && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)
+            && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), offered.capture(), signal)
             && thinLayerCurrent(offered.offer());
+    }
+
+    private boolean borrowedOfferCurrent(ThinNotesObservation.Profile profile, BorrowedCameraCapture capture) {
+        return profile.cameraCapture() == isCameraCaptureTask()
+            && (!profile.cameraCapture() || captureSourceRead && cameraCaptureCurrent(capture));
     }
 
     private boolean thinLayerCurrent(ThinNotesObservation.Offer offer) {
@@ -523,7 +530,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         CancellationSignal signal, boolean needsFocus, Consumer<Bundle> complete) {
         long request = thinScreenRequest;
         BooleanSupplier current = () -> request == thinScreenRequest
-            && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), signal)
+            && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), offered.capture(), signal)
             && (!needsFocus || windowFocused && hasWindowFocus());
         ThinScreenResult.waitFor(script, readback, expires, new ThinScreenResult.Schedule(
             SystemClock::uptimeMillis, mainHandler::postAtTime, mainHandler::removeCallbacks), current,
@@ -538,13 +545,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     }
 
     private boolean observationCurrent(ThinNotesObservation.Profile profile, VoiceInteractor assistant, WebView page, long visit,
-        CancellationSignal signal) {
+        BorrowedCameraCapture capture, CancellationSignal signal) {
         if (profile == null || !profile.app().id().equals(alphaAppId()) || !profile.app().view().equals(alphaViewName())
             || !profile.app().surface().equals(alphaSurfaceMode()) || Build.VERSION.SDK_INT < 33 || signal.isCanceled()
             || assistant == null || assistant != getVoiceInteractor() || assistant.isDestroyed()
             || !AlphaIpcContract.CORE_PACKAGE.equals(assistant.getPackageName())
             || !AlphaIpcContract.hasCoreSignature(this, assistant.getPackageName())) return false;
-        return screenPageCurrent(page, visit);
+        return screenPageCurrent(page, visit) && borrowedOfferCurrent(profile, capture);
     }
 
     private boolean screenPageCurrent(WebView page, long visit) {
@@ -598,6 +605,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         registerPreferencesObserver();
         registerThemeObserver();
         syncSharedAppearanceAndTextScale();
+        deliverPendingCaptureIntent();
     }
 
     @Override public void onConfigurationChanged(Configuration newConfig) {
@@ -636,6 +644,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (isCameraCaptureTask()) {
+            if (borrowedCapture != null && intent != null) {
+                var other = AlphaAgentOpenActivity.consumeHandoff(intent.getStringExtra(AlphaAgentOpenActivity.EXTRA_INTERNAL_HANDOFF));
+                if (other != null) AlphaAgentOpenActivity.reject(other, AlphaIpcContract.FAIL_NOT_READY);
+            }
+            return;
+        }
         setIntent(intent);
         leaveScreenVisit();
         captureAgentIntent(intent);
@@ -648,6 +663,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         windowFocused = hasFocus;
         if (hasFocus) finishScreenFocus(true);
         if (!hasFocus || !pageLoaded) return;
+        deliverPendingCaptureIntent();
         var bridge = getBridge();
         WebView page = bridge == null ? null : bridge.getWebView();
         if (page != null) {
@@ -832,8 +848,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 pageLoaded = true;
                 if (insets != null) insets.publish(page);
                 syncSharedAppearanceAndTextScale();
-                JSONObject pending = bufferedIntent;
-                if (pending != null) {
+                if (isCameraCaptureTask()) {
+                    deliverPendingCaptureIntent();
+                } else if (bufferedIntent != null) {
+                    JSONObject pending = bufferedIntent;
                     bufferedIntent = null;
                     dispatchIntentToPage(page, pending);
                 }
@@ -1041,7 +1059,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }
         var bridge = getBridge();
         WebView page = bridge == null ? null : bridge.getWebView();
-        if (page != null && pageLoaded) {
+        if (captureTask) {
+            bufferedIntent = detail;
+            deliverPendingCaptureIntent();
+        } else if (page != null && pageLoaded) {
             dispatchIntentToPage(page, detail);
         } else {
             JSONObject superseded = bufferedIntent;
@@ -1077,6 +1098,16 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             callback.onResult(claimId == null ? "" : claimId, false, null, errorCode);
         } catch (RemoteException ignored) {
         }
+    }
+
+    private void deliverPendingCaptureIntent() {
+        if (!isCameraCaptureTask() || bufferedIntent == null || !cameraCaptureCurrent(borrowedCapture)) return;
+        var bridge = getBridge();
+        WebView page = bridge == null ? null : bridge.getWebView();
+        if (!screenPageCurrent(page, documentVisit)) return;
+        JSONObject pending = bufferedIntent;
+        bufferedIntent = null;
+        dispatchIntentToPage(page, pending);
     }
 
     private void dispatchIntentToPage(WebView page, JSONObject detail) {

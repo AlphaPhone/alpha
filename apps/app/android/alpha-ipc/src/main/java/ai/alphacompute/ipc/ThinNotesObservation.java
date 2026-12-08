@@ -117,15 +117,25 @@ public final class ThinNotesObservation {
     }
     public record Offer(long revision, String layer, List<Control> controls, String publicTitle) {}
     public record PreparedReview(String nonce, String title, String detail) {}
-    public record Profile(AlphaSuitePolicy.AppRule app, String carrier) {}
+    public record Profile(AlphaSuitePolicy.AppRule app, String carrier, boolean cameraCapture) {
+        public Profile(AlphaSuitePolicy.AppRule app, String carrier) {
+            this(app, carrier, false);
+        }
+    }
 
     private ThinNotesObservation() {}
 
     public static Profile profileFor(ComponentName component) {
-        if (component == null) return null;
-        var app = AlphaSuitePolicy.defaults().ruleForThinActivity(component.getPackageName(), component.getClassName());
+        return component == null ? null : profileFor(component.getPackageName(), component.getClassName());
+    }
+
+    static Profile profileFor(String packageName, String className) {
+        var policy = AlphaSuitePolicy.defaults();
+        boolean capture = AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(packageName)
+            && AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_ACTIVITY.equals(className);
+        var app = policy.ruleForThinActivity(packageName, capture ? AlphaSuitePolicy.THIN_ACTIVITY : className);
         if (app == null) return null;
-        return new Profile(app, VIEW.equals(app.id()) ? ACTION : APP_ACTION);
+        return new Profile(app, VIEW.equals(app.id()) ? ACTION : APP_ACTION, capture);
     }
 
     public static List<String> labels(String value) {
@@ -166,9 +176,53 @@ public final class ThinNotesObservation {
     }
 
     public static boolean startsMediaPlayback(Profile profile, String layer, String role, String label) {
+        if (profile != null && (profile.cameraCapture() || cameraCaptureLayer(layer))) {
+            return cameraCaptureVideo(profile, layer) && "button".equals(role) && "Play video".equals(label);
+        }
         return profile != null && "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
             && "button".equals(role) && ("Play video".equals(label) || "Preview trim".equals(label))
             && playbackLayer(label).equals(layer);
+    }
+
+    private static boolean cameraCaptureLayer(String layer) {
+        return AlphaCameraCaptureHandoff.PHOTO_LAYER.equals(layer) || AlphaCameraCaptureHandoff.VIDEO_LAYER.equals(layer);
+    }
+
+    private static boolean cameraCaptureVideo(Profile profile, String layer) {
+        return profile.cameraCapture() && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
+            && APP_ACTION.equals(profile.carrier()) && AlphaCameraCaptureHandoff.VIDEO_LAYER.equals(layer);
+    }
+
+    private static boolean cameraCapturePlayback(String role, String label) {
+        return "button".equals(role) && ("Play video".equals(label) || "Pause video".equals(label));
+    }
+
+    private static Offer cameraCaptureOffer(Profile profile, long revision, String layer, JSONArray controls) {
+        if (!profile.cameraCapture() || !AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
+            || !APP_ACTION.equals(profile.carrier())) return null;
+        if (AlphaCameraCaptureHandoff.PHOTO_LAYER.equals(layer)) {
+            return controls.length() == 0 ? new Offer(revision, layer, List.of(), "Camera photo") : null;
+        }
+        if (!AlphaCameraCaptureHandoff.VIDEO_LAYER.equals(layer) || controls.length() > 2) return null;
+        List<Control> allowed = new ArrayList<>(controls.length());
+        boolean playback = false;
+        boolean sound = false;
+        Set<String> ids = new HashSet<>();
+        for (int index = 0; index < controls.length(); index++) {
+            JSONObject control = controls.optJSONObject(index);
+            if (control == null || control.length() != 3 || !(control.opt("role") instanceof String role)
+                || !(control.opt("label") instanceof String label) || !(control.opt(ID) instanceof String id)
+                || !validHandle(id) || !ids.add(id)) return null;
+            if (cameraCapturePlayback(role, label)) {
+                if (playback) return null;
+                playback = true;
+            } else if ("toggle".equals(role) && (MUTE_VIDEO.equals(label) || UNMUTE_VIDEO.equals(label))) {
+                if (sound) return null;
+                sound = true;
+            } else return null;
+            allowed.add(new Control(id, role, label, null, false));
+        }
+        return new Offer(revision, layer, List.copyOf(allowed), "Camera video");
     }
 
     public static boolean opensLocalMessageDraft(Profile profile, String layer, String role, String label) {
@@ -365,6 +419,7 @@ public final class ThinNotesObservation {
                 || revision.doubleValue() != revision.longValue()) return null;
             JSONArray controls = json.optJSONArray("controls");
             if (controls == null || controls.length() > 60) return null;
+            if (profile.cameraCapture() || cameraCaptureLayer(layer)) return cameraCaptureOffer(profile, revision.longValue(), layer, controls);
             if ("calendar-reminder-draft".equals(layer)) {
                 return "calendar".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), "Calendar reminder draft") : null;
@@ -1288,6 +1343,9 @@ public final class ThinNotesObservation {
 
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
         if (profile == null) return false;
+        if (profile.cameraCapture() || cameraCaptureLayer(layer)) {
+            return cameraCaptureVideo(profile, layer) && cameraCapturePlayback(role, label);
+        }
         if ("messages-conversation".equals(layer) && messageDraftField(profile, layer, role, label)) return true;
         if (startsNotesRecording(profile, layer, role, label)) return true;
         if (phoneVoicemailPlayback(profile, layer)) return "button".equals(role) && "Play".equals(label);

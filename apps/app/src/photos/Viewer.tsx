@@ -465,7 +465,7 @@ function bindViewerInfo(
 }
 
 function useClipThinBindings({
-  runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera,
+  runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera, borrowed,
   canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded, allows, replay, toggle, scrub,
 }: {
   readonly runtime: Props["runtime"];
@@ -478,6 +478,7 @@ function useClipThinBindings({
   readonly clipEditor: boolean;
   readonly inTrash: boolean;
   readonly backToCamera: boolean;
+  readonly borrowed: boolean;
   readonly canEditClip: boolean;
   readonly preview: EditView | undefined;
   readonly edited: EditView | undefined;
@@ -490,7 +491,11 @@ function useClipThinBindings({
   readonly toggle: () => Promise<boolean> | undefined;
   readonly scrub: ReturnType<typeof useScrub>;
 }) {
-  const thinClip = showing && state.kind === "Clip" && !inTrash && !backToCamera ? (clipEditor ? "photos-clip-editor" : "photos-clip-viewer") : undefined;
+  const showingClip = showing && state.kind === "Clip" && !inTrash;
+  const borrowedClip = showingClip && borrowed && decodingLoaded;
+  const libraryClipLayer = showingClip && !backToCamera && state.origin !== "BorrowedCameraCapture"
+    ? (clipEditor ? "photos-clip-editor" : "photos-clip-viewer") : undefined;
+  const thinClip = borrowedClip ? "photos-camera-video" : libraryClipLayer;
   const currentEditPreview = clipEditor && showing && canEditClip && preview?.image === current.uri;
   const publishedEditPreview = currentEditPreview && edited?.image === current.uri
     && state.preview.showing && state.preview.shown === state.preview.revision;
@@ -511,8 +516,11 @@ function useClipThinBindings({
       const media = mediaShelf.snapshot();
       return videoRef.current === player && viewerRef.current === viewer && player.isConnected && player.getAttribute("src") === current.uri
         && media.photo === state.open && media.uri === current.uri && live.visible && !live.gone && !live.secure
+        && live.origin === state.origin && live.openedBy === state.openedBy
         && live.kind === "Clip" && live.open === state.open && live.read.status === "Loaded" && live.read.ticket === state.read.ticket
-        && live.revision === state.revision;
+        && live.revision === state.revision
+        && (!borrowedClip || (screenFullyVisible(control) && screenFullyVisible(player)
+          && player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && player.currentSrc === player.src));
     };
     const read = () => {
       const live = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
@@ -522,9 +530,10 @@ function useClipThinBindings({
   };
   const canPlayOrPause = allows({ type: "play" }) || allows({ type: "pause" });
   const canPreview = canEditClip && (canPlayOrPause || replay);
-  const originalPlayback = thinClip === "photos-clip-viewer" && chrome && !state.info && decodingLoaded && canPlayOrPause;
+  const originalClip = libraryClipLayer === "photos-clip-viewer" || borrowedClip;
+  const originalPlayback = originalClip && chrome && !state.info && decodingLoaded && canPlayOrPause;
   const playbackRange = originalPlayback ? { start: 0, end: state.duration } : thinOpeningReady && canPreview ? state.edit : undefined;
-  const playbackWitness = ordinaryOwnerClip && playbackRange !== undefined ? JSON.stringify([
+  const playbackWitness = (ordinaryOwnerClip || borrowedClip) && playbackRange !== undefined ? JSON.stringify([
     clipEditVisit, state.editing, playbackRange.start, playbackRange.end, state.playing, state.playing ? null : state.position,
   ]) : undefined;
   const bindPlayback = (button: HTMLButtonElement | null) => {
@@ -550,14 +559,14 @@ function useClipThinBindings({
       return (await finished) === true ? () => exact(!state.playing) : false;
     });
   };
-  const soundReady = ownerLibraryClip && thinClip === "photos-clip-viewer" && chrome && !state.info && decodingLoaded && allows(toggleMute);
+  const soundReady = (ownerLibraryClip || borrowedClip) && originalClip && chrome && !state.info && decodingLoaded && allows(toggleMute);
   const soundVisit = useMemo(() => ({ clipEditVisit, muted: state.muted }), [clipEditVisit, state.muted]);
   const sendMute = (current?: (live: ViewerState) => boolean) =>
     runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(toggleMute, From.owner, current)));
   const prepareSound = (button: HTMLButtonElement) => {
     const source = soundReady ? mountedClip(button) : undefined;
     if (!source) return undefined;
-    const drawn = (live: ViewerState, muted: boolean) => source.currentClip(live) && live.openedBy === "Owner" && live.origin === "LibraryItem"
+    const drawn = (live: ViewerState, muted: boolean) => source.currentClip(live) && live.openedBy === "Owner"
       && !live.editing && !live.info && live.chrome && !live.unavailable && live.muted === muted && source.viewer.contains(button)
       && screenFullyVisible(button) && source.player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && source.player.muted === muted
       && button.getAttribute("aria-pressed") === String(muted) && button.getAttribute("aria-label") === muteLabel(muted);
@@ -791,6 +800,8 @@ function MediaViewerOpen({
   const decoding = decodedClip?.readTicket === state.read.ticket && decodedClip.uri === current.uri ? decodedClip : undefined;
   const clipEditor = state.kind === "Clip" && state.editing;
   const showing = state.visible && state.read.status === "Loaded" && current.photo === state.open && !state.gone;
+  const borrowed = standalone && showing && stillScreenAllowed && current.uri !== "" && state.origin === "BorrowedCameraCapture"
+    && state.openedBy === "Owner" && !state.secure && !inTrash && !state.info && !state.editing && !state.cropping;
   const loadedRow: Row | undefined = showing && current.item !== undefined ? { kind: "phone", item: current.item }
     : showing && current.browser !== undefined ? { kind: "browser", item: current.browser.item } : undefined;
   const showingRow = loadedRow ?? row;
@@ -886,7 +897,7 @@ function MediaViewerOpen({
     originalPlayback, playbackWitness, bindPlayback, clipCancel, bindClipCancel, videoSound,
     ownerCrop, cropControl, ownerRotate, rotateControl, ownerTrim, prepareTrim, pressReceipt,
   } = useClipThinBindings({
-    runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera,
+    runtime, state, current, mediaShelf, videoRef, viewerRef, showing, clipEditor, inTrash, backToCamera, borrowed,
     canEditClip, preview, edited, standalone, stillScreenAllowed, chrome, decodingLoaded: decoding?.loaded === true, allows, replay, toggle, scrub,
   });
   const clipOpening = `${state.open}:${state.read.ticket}:${state.preview.revision + (clipEditor ? 0 : 1)}`;
@@ -899,6 +910,7 @@ function MediaViewerOpen({
   const stillPreview = (revision: number, look: Look, turns: number) => `${itemVisit}:${revision}:${look}:${turns}`;
   const stillSource = state.editing ? edited?.image : current.uri;
   const decodedSource = decodedStill?.readTicket === state.read.ticket && decodedStill.uri === stillSource && decodedStill.loaded;
+  const borrowedStill = borrowed && state.kind === "Still" && decodedSource ? "photos-camera-photo" : undefined;
   const stillEditReady = thinStill === "photos-still-editor" && decodedSource && edited !== undefined && edited.width > 0 && edited.height > 0
     && state.preview.showing && state.preview.shown === state.preview.revision;
   const offersStillRotate = stillEditReady && allows(rotate);
@@ -954,7 +966,8 @@ function MediaViewerOpen({
   const canSeekClip = state.duration > 0 && allows({ type: "seek", position: 0 });
   return (
     <div ref={syncVideoPlaying} role={clipEditor ? "group" : undefined} aria-label={clipEditor ? "Edit video" : name} data-alpha-subview={clipEditor ? "photos-clip-editor" : state.editing ? "photos-editor" : "photos-viewer"}
-      data-alpha-thin-layer={thinClip ?? thinStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady}
+      data-alpha-thin-layer={thinClip ?? thinStill ?? borrowedStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady}
+      data-alpha-thin-describe={borrowedStill !== undefined || thinClip === "photos-camera-video" ? "" : undefined}
       data-alpha-photo-editor-decoded={editorDecoded} data-alpha-photo-item={infoScope?.item}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the photo viewer and its controls keep their dark tokens in either app theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
