@@ -50,6 +50,7 @@ function bindWalletPassField(input: HTMLInputElement | null, readSheet: () => HT
       confirmed: () => panel.isConnected && readSheet() === panel && panel.hasAttribute("data-alpha-wallet-safe-pass-draft")
         && panel.contains(input) && screenControlVisit(input) === visit && input.value === value
         && peers.every((entry) => panel.contains(entry.peer) && entry.peer.value === entry.value),
+      waitForReadback: true,
       retainedField: true,
     };
   });
