@@ -12,6 +12,7 @@ import android.view.animation.PathInterpolator;
 final class AlphaOverlayMotion {
     static final long DURATION_FAST_MS = 120L;
     static final long DURATION_BASE_MS = 250L;
+    static final long DURATION_SHEET_SETTLE_MS = 420L;
     static final long DURATION_RISE_MS = 460L;
     static final long SWEEP_DURATION_MS = 1_000L;
     static final long BLINK_DURATION_MS = 1_200L;
@@ -28,6 +29,10 @@ final class AlphaOverlayMotion {
 
     static Interpolator standardInterpolator() {
         return new PathInterpolator(0.19f, 1f, 0.22f, 1f);
+    }
+
+    static Interpolator sheetSettleInterpolator() {
+        return new PathInterpolator(0.22f, 1f, 0.36f, 1f);
     }
 
     static Interpolator emphasizedInterpolator() {

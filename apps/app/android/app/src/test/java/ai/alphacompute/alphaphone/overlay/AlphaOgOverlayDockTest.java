@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.overlay;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.BuildConfig;
@@ -362,9 +363,10 @@ public final class AlphaOgOverlayDockTest {
             assertFalse(controller.isTurnInFlight());
             assertFalse(controller.isActiveAssistantShimmerActive());
             assertFalse(controller.isPillShimmerActive());
-            assertEquals("Send", send.getContentDescription());
+            assertEquals("Talk", send.getContentDescription());
 
             input.setText("Summarize my inbox");
+            assertEquals("Send", send.getContentDescription());
             send.performClick();
             assertTrue(controller.isTurnInFlight());
             assertTrue(controller.isActiveAssistantShimmerActive());
@@ -577,8 +579,10 @@ public final class AlphaOgOverlayDockTest {
             View root = controller.debugRootView();
             View screenChip = root.findViewById(R.id.alpha_overlay_screen_chip);
             View seeScreenHeader = root.findViewById(R.id.alpha_overlay_see_screen);
+            View privacyBadge = root.findViewById(R.id.alpha_overlay_privacy_badge);
             assertEquals(View.GONE, screenChip.getVisibility());
-            assertEquals(View.VISIBLE, seeScreenHeader.getVisibility());
+            assertNull(seeScreenHeader);
+            assertEquals(View.GONE, privacyBadge.getVisibility());
         } finally {
             controller.collapseToPill();
             controller.resetCustomPosition();
