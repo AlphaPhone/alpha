@@ -75,6 +75,7 @@ const initialObservation = {
   Inbox: { role: "button", label: "Search email" },
   Telegram: "sensitive",
   Slack: "sensitive",
+  Signal: "sensitive",
   Calendar: { role: "button", label: "New event" },
   Clock: { role: "tab", label: "Alarms" },
   Reminders: { role: "button", label: "New list" },

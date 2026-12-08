@@ -733,7 +733,9 @@ jobs:
             if [[ $INCLUDE_VIBESTACK == true ]]; then
               check_tasks+=(vibestack-studio#check)
             fi
-            node vibestack/spec.ts tasks "${check_tasks[@]}" --only --continue=dependencies-successful --summarize --log-order=stream --concurrency=4
+            # Run //#check and vibestack-studio#check sequentially so root Dafny/Quint
+            # proofs do not starve Studio's nested spec-check tests on 4-core runners.
+            node vibestack/spec.ts tasks "${check_tasks[@]}" --only --continue=dependencies-successful --summarize --log-order=stream --concurrency=1
           else
             read -ra tasks <<< "$TASKS"
             options=()

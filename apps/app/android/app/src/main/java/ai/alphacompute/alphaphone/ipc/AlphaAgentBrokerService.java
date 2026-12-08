@@ -27,11 +27,15 @@ import java.io.IOException;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -40,6 +44,12 @@ public final class AlphaAgentBrokerService extends Service {
     private static final String TAG = "AlphaAgentBroker";
     private static final String ARCHIVE_RECOVERY_PREFIX = "archiveRecovery:";
     private static final String OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
+    private static final String CLIENT_ID_HEADER = "x-elizaos-client-id";
+    private static final String ENROLLMENT_KEY_HEADER = "x-eliza-device-key";
+    private static final Pattern DEVICE_HEADER_PATTERN = Pattern.compile("^x-eliza-device-(?:[a-z0-9]+-)*([a-z0-9]+)$");
+    private static final Pattern PRINTABLE_HEADER_VALUE = Pattern.compile("^[\\x20-\\x7e]*$");
+    private static final Pattern ENROLLMENT_KEY_VALUE = Pattern.compile("^[a-f0-9]{64}$");
+    private static final Set<String> DEVICE_CREDENTIAL_WORDS = Set.of("key", "token", "secret", "password", "signature");
 
     static boolean isLocalLlmEvictAllowed(AlphaSuitePolicy suitePolicy, String callingPkg) {
         return suitePolicy != null
@@ -443,7 +453,7 @@ public final class AlphaAgentBrokerService extends Service {
     ) {
         byte[] body;
         try {
-            body = PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES);
+            body = normalizeRequestBody(PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES));
         } catch (IOException failed) {
             String code = failed instanceof PfdStreams.PayloadTooLargeException
                 ? AlphaIpcContract.FAIL_TOO_LARGE
@@ -503,7 +513,7 @@ public final class AlphaAgentBrokerService extends Service {
     ) {
         byte[] body;
         try {
-            body = PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES);
+            body = normalizeRequestBody(PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES));
         } catch (IOException failed) {
             String code = failed instanceof PfdStreams.PayloadTooLargeException
                 ? AlphaIpcContract.FAIL_TOO_LARGE
@@ -664,18 +674,41 @@ public final class AlphaAgentBrokerService extends Service {
         return owner + ":" + (id == null ? "" : id);
     }
 
-    private static Map<String, Object> parseHeaders(String headersJson) {
+    static byte[] normalizeRequestBody(byte[] body) {
+        return body == null || body.length == 0 ? null : body;
+    }
+
+    static Map<String, Object> parseHeaders(String headersJson) {
         Map<String, Object> headers = new LinkedHashMap<>();
         if (headersJson == null || headersJson.isBlank()) return headers;
         try {
             JSONObject obj = new JSONObject(headersJson);
             for (Iterator<String> keys = obj.keys(); keys.hasNext(); ) {
-                String key = keys.next();
-                headers.put(key, obj.opt(key));
+                String rawKey = keys.next();
+                if (rawKey == null || rawKey.isBlank()) continue;
+                Object rawValue = obj.opt(rawKey);
+                if (!(rawValue instanceof String value) || !PRINTABLE_HEADER_VALUE.matcher(value).matches()) {
+                    continue;
+                }
+                String normalizedKey = rawKey.trim().toLowerCase(Locale.ROOT);
+                if (isChannelPermittedHeader(normalizedKey, value)) {
+                    headers.put(normalizedKey, value);
+                }
             }
         } catch (JSONException ignored) {
         }
         return headers;
+    }
+
+    private static boolean isChannelPermittedHeader(String normalizedKey, String value) {
+        if (CLIENT_ID_HEADER.equals(normalizedKey)) {
+            return true;
+        }
+        if (ENROLLMENT_KEY_HEADER.equals(normalizedKey)) {
+            return ENROLLMENT_KEY_VALUE.matcher(value).matches();
+        }
+        Matcher matcher = DEVICE_HEADER_PATTERN.matcher(normalizedKey);
+        return matcher.matches() && !DEVICE_CREDENTIAL_WORDS.contains(matcher.group(1));
     }
 
     private static String encodeHeaders(Map<String, String> headers) {

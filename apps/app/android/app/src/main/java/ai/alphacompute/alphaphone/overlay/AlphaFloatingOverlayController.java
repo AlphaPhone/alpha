@@ -509,6 +509,7 @@ public final class AlphaFloatingOverlayController implements
     private Mode mode = Mode.HIDDEN;
     private AppMode foregroundAppMode = AppMode.STANDARD;
     private String foregroundPackage = "";
+    private String foregroundActivity = "";
     private AlphaDockLayoutPolicy.PersistedPosition customPosition = AlphaDockLayoutPolicy.PersistedPosition.DEFAULT;
     private AlphaDockLayoutPolicy.ResolvedPlacement activePlacement = AlphaDockLayoutPolicy.resolvePlacement(
         AppMode.STANDARD,
@@ -915,9 +916,15 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void onAccessibilityConnected(AlphaAccessibilityService service) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || service == null) return;
+        String currentPkg = service.currentForegroundPackage();
+        String currentAct = service.currentForegroundActivity();
         mainHandler.post(() -> {
             accessibilityHost = service;
-            if (rootView == null) {
+            if (isOnboardingOrSetupSurface(currentPkg, currentAct)
+                || isOnboardingOrSetupSurface(foregroundPackage, foregroundActivity)) {
+                sensitiveHidden = true;
+            }
+            if (rootView == null && !sensitiveHidden) {
                 ensureWindowAttached(pendingExpand != null);
             } else {
                 applyVisibilityState();
@@ -946,16 +953,22 @@ public final class AlphaFloatingOverlayController implements
         boolean blockedTarget
     ) {
         boolean hasPackage = packageName != null && !packageName.isBlank();
-        boolean shouldHide = protectedScreen
+        boolean baseShouldHide = protectedScreen
             || isPermissionController(packageName)
             || isOnboardingOrSetupSurface(packageName, activityName)
             || (hasPackage && ALWAYS_HIDE_PACKAGES.contains(packageName));
-        AppMode nextAppMode = resolveAppMode(packageName, activityName);
         String cleanPkg = hasPackage ? packageName.trim() : "";
+        String cleanAct = activityName == null ? "" : activityName.trim();
         mainHandler.post(() -> {
+            String effectiveAct = !cleanAct.isEmpty()
+                ? cleanAct
+                : (cleanPkg.equals(foregroundPackage) ? foregroundActivity : "");
+            boolean shouldHide = baseShouldHide || isOnboardingOrSetupSurface(cleanPkg, effectiveAct);
+            AppMode nextAppMode = resolveAppMode(cleanPkg, effectiveAct);
             keyguardHidden = isDeviceLocked();
             foregroundConfirmed = hasPackage;
             foregroundPackage = cleanPkg;
+            foregroundActivity = effectiveAct;
             foregroundAppMode = nextAppMode;
             chatClient.setForegroundAppMode(nextAppMode.wireName());
             sensitiveHidden = shouldHide;

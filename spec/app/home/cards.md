@@ -67,16 +67,17 @@ pure val reminder: Item = { id: 5, origin: Reminder, calendar: 0, begin: 0, end:
 pure val quiet: Mail = { connected: false, unread: 0, rows: List(), current: false }
 pure val quietMessaging: Messaging = { connected: false, unread: 0, mentions: 0, rows: List(), current: false }
 pure val othersValues = Set(
-  { image: false, reminders: List(), hidden: Set(), mail: quiet, telegram: quietMessaging, slack: quietMessaging,
+  { image: false, reminders: List(), hidden: Set(), mail: quiet, telegram: quietMessaging, slack: quietMessaging, signal: quietMessaging,
     messages: List(), phone: List(),
     flows: { rows: List(), freshness: UpToDate }, brief: NoBrief, clock: NoClockNote },
-  { image: false, reminders: List(), hidden: Set(), mail: quiet, telegram: quietMessaging, slack: quietMessaging,
+  { image: false, reminders: List(), hidden: Set(), mail: quiet, telegram: quietMessaging, slack: quietMessaging, signal: quietMessaging,
     messages: List(), phone: List(),
     flows: { rows: List(), freshness: UpToDate }, brief: NoBrief, clock: NextAlarm },
   { image: true, reminders: List(reminder, { ...reminder, id: 6, done: true }), hidden: Set(2),
     mail: { connected: true, unread: 3, rows: List({ title: "Lunch", detail: "Ana" }), current: true },
     telegram: { connected: true, unread: 2, mentions: 1, rows: List({ title: "Alex", detail: "See you at 5" }), current: true },
     slack: { connected: true, unread: 4, mentions: 2, rows: List({ title: "#design", detail: "@you review?" }), current: false },
+    signal: { connected: true, unread: 1, mentions: 0, rows: List({ title: "Sam", detail: "On my way" }), current: true },
     messages: List({ title: "Ana", detail: "On my way" }), phone: List({ title: "Ben", detail: "Missed call" }),
     flows: { rows: List({ title: "a", detail: "" }, { title: "b", detail: "" }, { title: "c", detail: "" }), freshness: Stale },
     brief: RunFailed, clock: ActiveTimer })
@@ -301,7 +302,7 @@ type Freshness = UpToDate | NotCurrent | Stale | SomeUnavailable
 type Flows = { rows: List[Row], freshness: Freshness }
 type Outcome = NoBrief | Finished | RunFailed
 type Others = {
-  image: bool, reminders: List[Item], hidden: Set[int], mail: Mail, telegram: Messaging, slack: Messaging,
+  image: bool, reminders: List[Item], hidden: Set[int], mail: Mail, telegram: Messaging, slack: Messaging, signal: Messaging,
   messages: List[Row], phone: List[Row], flows: Flows, brief: Outcome, clock: ClockNote,
 }
 
@@ -520,10 +521,10 @@ pure def briefCard(brief: Outcome): BriefCard =
 ### The row leads with a running or ringing timer, then holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack, brief and next alarm cards in that order, each only when drawn, and is not drawn when none is
 
 ```quint
-type Kind = TimerCard | AgendaCard | MessagesCard | PhoneCard | MailCard | TelegramCard | SlackCard | BriefOfToday | WorkflowsCard | AlarmCard
+type Kind = TimerCard | AgendaCard | MessagesCard | PhoneCard | MailCard | TelegramCard | SlackCard | SignalCard | BriefOfToday | WorkflowsCard | AlarmCard
 
 pure val cardOrder: List[Kind] = List(
-  TimerCard, AgendaCard, MessagesCard, PhoneCard, WorkflowsCard, MailCard, TelegramCard, SlackCard, BriefOfToday, AlarmCard)
+  TimerCard, AgendaCard, MessagesCard, PhoneCard, WorkflowsCard, MailCard, TelegramCard, SlackCard, SignalCard, BriefOfToday, AlarmCard)
 
 pure def shownBeside(kind: Kind, flows: Flows, brief: Outcome): bool =
   if (kind == BriefOfToday) briefCard(brief) != NoBriefCard
@@ -538,6 +539,7 @@ pure def drawn(c: Cards, now: int, o: Others, kind: Kind): bool =
   else if (kind == MailCard) mailCard(o.mail) != Hidden
   else if (kind == TelegramCard) messagingCard(o.telegram) != Hidden
   else if (kind == SlackCard) messagingCard(o.slack) != Hidden
+  else if (kind == SignalCard) messagingCard(o.signal) != Hidden
   else shownBeside(kind, o.flows, o.brief)
 
 pure def row(c: Cards, now: int, o: Others): List[Kind] = cardOrder.select(k => drawn(c, now, o, k))
@@ -594,6 +596,7 @@ pure def opens(kind: Kind): S::View =
   else if (kind == MailCard) S::Inbox
   else if (kind == TelegramCard) S::Telegram
   else if (kind == SlackCard) S::Slack
+  else if (kind == SignalCard) S::Signal
   else S::Workflows
 
 pure def failed(f: Feed): bool = not(loading(f)) and (f.source == Broken or f.source == Unavailable or f.source == TimedOut)

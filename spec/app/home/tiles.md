@@ -64,16 +64,16 @@ its own tile beside Clock.
 
 ```quint
 pure val defaultOrder: List[S::View] = List(
-  S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Calendar, S::Clock, S::Reminders,
+  S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Signal, S::Calendar, S::Clock, S::Reminders,
   S::Browser, S::Camera, S::Photos, S::Maps, S::Notes, S::Files, S::Workflows, S::Settings)
 
 pure val homeOrder: List[S::View] = List(
-  S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Calendar, S::Clock, S::Reminders,
+  S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Signal, S::Calendar, S::Clock, S::Reminders,
   S::Browser, S::Camera, S::Photos, S::Maps, S::Notes, S::Files, S::Workflows, S::Wallet, S::Settings)
 
 pure val defaults: List[Tile] = List(
   Own({ view: S::Phone }), Own({ view: S::Messages }), Own({ view: S::Inbox }), Own({ view: S::Telegram }),
-  Own({ view: S::Slack }), Own({ view: S::Calendar }), Own({ view: S::Clock }), Own({ view: S::Reminders }),
+  Own({ view: S::Slack }), Own({ view: S::Signal }), Own({ view: S::Calendar }), Own({ view: S::Clock }), Own({ view: S::Reminders }),
   Own({ view: S::Browser }), Own({ view: S::Camera }), Own({ view: S::Photos }), Own({ view: S::Maps }),
   Own({ view: S::Notes }), Own({ view: S::Files }), Own({ view: S::Workflows }), Own({ view: S::Settings }))
 
@@ -353,7 +353,7 @@ calls wait on the Phone card), Messages' an unread conversation and Inbox's
 an unread message.
 
 ```quint
-pure val badgeViews: Set[S::View] = Set(S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack)
+pure val badgeViews: Set[S::View] = Set(S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Signal)
 
 pure def badged(tile: Tile, something: bool, editing: bool): bool =
   something and not(editing) and (match tile { | Own(o) => badgeViews.contains(o.view) | _ => false })
@@ -361,6 +361,6 @@ pure def badged(tile: Tile, something: bool, editing: bool): bool =
 pure def lawOnlyBadgedAppsCarryABadge(view: S::View, app: str, something: bool, editing: bool): bool =
   (badged(Own({ view: view }), something, editing)
     iff (something and not(editing)
-      and (view == S::Phone or view == S::Messages or view == S::Inbox or view == S::Telegram or view == S::Slack)))
+      and (view == S::Phone or view == S::Messages or view == S::Inbox or view == S::Telegram or view == S::Slack or view == S::Signal)))
     and not(badged(Installed({ app: app }), something, editing))
 ```

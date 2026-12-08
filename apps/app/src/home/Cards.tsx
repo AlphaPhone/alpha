@@ -110,7 +110,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
   return useMemo(() => {
     if (!state || !shell || now === undefined) return { cards: [], settled: false };
     const answered = state.calendar.source !== "Unanswered" && state.agent.source !== "Unanswered";
-    const told = others(given, shell.image, messaging.cards.Telegram, messaging.cards.Slack);
+    const told = others(given, shell.image, messaging.cards.Telegram, messaging.cards.Slack, messaging.cards.Signal);
     const latest = now;
     const open = (kind: Cards.Kind) => {
       if (kind === "MailCard" || beside) {
@@ -176,6 +176,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
       },
       TelegramCard: () => renderMessagingCard("Telegram", "TelegramCard", messaging.cards.Telegram, open("TelegramCard")),
       SlackCard: () => renderMessagingCard("Slack", "SlackCard", messaging.cards.Slack, open("SlackCard")),
+      SignalCard: () => renderMessagingCard("Signal", "SignalCard", messaging.cards.Signal, open("SignalCard")),
       BriefOfToday: () => given.brief && (
         <HomeBriefCard key="brief" outcome={given.brief.outcome} summary={given.brief.summary}
           status={`${given.brief.outcome === "Finished" ? "Ran" : "Failed"} ${whenLabel(given.brief.at, latest)}`} {...open("BriefOfToday")} />

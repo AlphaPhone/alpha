@@ -3,7 +3,7 @@ import { messagingContextChars, messagingContextMessages } from "../../gen/app__
 import { type Messaging, quietMessaging } from "../../gen/app__home__cards.effect.vibe"
 
 /** Messaging platform supported by Alpha's user-account clients. */
-export type MessagingPlatform = "Telegram" | "Slack"
+export type MessagingPlatform = "Telegram" | "Slack" | "Signal"
 
 /** Active pane inside a messaging app; `"auth"` is always sensitive. */
 export type MessagingPane = "auth" | "list" | "conversation" | "thread"
@@ -18,9 +18,9 @@ export interface MessagingContextMessage {
   readonly replyToId?: string
 }
 
-/** Bounded, secret-free ambient screen context handed by Telegram or Slack to Ask Alpha. */
+/** Bounded, secret-free ambient screen context handed by Telegram, Slack, or Signal to Ask Alpha. */
 export interface MessagingContextSnapshot {
-  readonly platform: "telegram" | "slack"
+  readonly platform: "telegram" | "slack" | "signal"
   readonly authenticated: boolean
   readonly sensitive: boolean
   readonly pane: MessagingPane
@@ -122,8 +122,8 @@ export service MessagingBridge {
 export function createMessagingBridge() {
   const listeners = new Set<() => void>()
   let state: MessagingBridgeSnapshot = {
-    cards: { Telegram: quietMessaging, Slack: quietMessaging },
-    contexts: { Telegram: undefined, Slack: undefined },
+    cards: { Telegram: quietMessaging, Slack: quietMessaging, Signal: quietMessaging },
+    contexts: { Telegram: undefined, Slack: undefined, Signal: undefined },
   }
   const emit = (next: MessagingBridgeSnapshot) => {
     state = next

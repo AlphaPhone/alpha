@@ -645,6 +645,7 @@ Files' Trash trash, Ask Alpha chats previous chats, chat history and past
 chats, Alpha updates the
 software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
+The launch names 44 views, within the 48 eliza's launch allows.
 The model chooses which view a request means, by one of
 these names; nothing matches the owner's words. Whether a prepared view
 opens is the phone's: an app the phone does not admit, or any app over a
@@ -660,6 +661,7 @@ pure val launchViews: List[LaunchView] = List(
   { id: "inbox", label: "Inbox", path: "/inbox", aliases: List() },
   { id: "telegram", label: "Telegram", path: "/telegram", aliases: List() },
   { id: "slack", label: "Slack", path: "/slack", aliases: List() },
+  { id: "signal", label: "Signal", path: "/signal", aliases: List() },
   { id: "calendar", label: "Calendar", path: "/calendar", aliases: List() },
   { id: "clock", label: "Clock", path: "/clock", aliases: List() },
   { id: "world", label: "World Clock", path: "/clock/world", aliases: List() },
@@ -1020,6 +1022,45 @@ pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRo
 pure def admitted(listed: List[Route], r: Route): bool = listed.includes(r)
 pure def routeListAdmitted(listed: List[Route]): bool =
   listed.length() == pageRoutes.length() and listed.every(r => pageRoutes.includes(r)) and pageRoutes.every(r => listed.includes(r))
+```
+
+### Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin
+
+Alpha's resident Signal plugin exposes `/api/signal/account/*` for linking,
+reading, searching, sending and reviewing agent proposals, and registers
+`SIGNAL_LIST_CHATS`, `SIGNAL_READ_MESSAGES`, `SIGNAL_SEARCH_MESSAGES` and
+`SIGNAL_SEND_MESSAGE` (with sends waiting for owner approval). None of those
+account routes streams or overlaps Android's native-only routes.
+
+```quint
+pure val signalActions: List[str] = List(
+  "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE",
+)
+pure val signalAccountRoutes: List[Route] = List(
+  { method: Get, path: "/api/signal/account/status", stream: false },
+  { method: Post, path: "/api/signal/account/sign-in/qr", stream: false },
+  { method: Post, path: "/api/signal/account/sign-out", stream: false },
+  { method: Get, path: "/api/signal/account/chats", stream: false },
+  { method: Get, path: "/api/signal/account/history", stream: false },
+  { method: Get, path: "/api/signal/account/search", stream: false },
+  { method: Post, path: "/api/signal/account/send", stream: false },
+  { method: Post, path: "/api/signal/account/front", stream: false },
+  { method: Get, path: "/api/signal/account/proposals", stream: false },
+  { method: Post, path: "/api/signal/account/proposals/approve", stream: false },
+  { method: Post, path: "/api/signal/account/proposals/decline", stream: false },
+)
+pure val signalBodyLimits: List[RequestBodyLimit] = List(
+  { path: "/api/signal/account/sign-in/qr", bytes: 1024 },
+  { path: "/api/signal/account/sign-out", bytes: 256 },
+  { path: "/api/signal/account/send", bytes: 16384 },
+  { path: "/api/signal/account/front", bytes: 256 },
+  { path: "/api/signal/account/proposals/approve", bytes: 256 },
+  { path: "/api/signal/account/proposals/decline", bytes: 256 },
+)
+pure def lawSignalSendIsReserved(name: str): bool =
+  name == "SIGNAL_SEND_MESSAGE" implies signalActions.includes(name)
+pure def lawSignalRoutesAreNonStreaming(route: Route): bool =
+  signalAccountRoutes.includes(route) implies not(route.stream)
 ```
 
 ### The local browser can request a private transcription of a reviewed note

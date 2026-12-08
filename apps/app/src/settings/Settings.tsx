@@ -197,6 +197,7 @@ const shareNames: Record<PrefsGen.Share, SettingsShare> = {
   CalendarEdits: "calendar-edits",
   TelegramContext: "telegram-context",
   SlackContext: "slack-context",
+  SignalContext: "signal-context",
 };
 const sharesNamed = Object.fromEntries(Object.entries(shareNames).map(([share, name]) => [name, share])) as Record<SettingsShare, PrefsGen.Share>;
 
