@@ -286,6 +286,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             return admittedOwnedApp;
         }
 
+        boolean hasUnsupportedAospHome() {
+            return open() && nativeScreen.unsupportedAospHomeVisible();
+        }
+
         boolean localAssistant() {
             return localAssistant;
         }
