@@ -235,6 +235,13 @@ they replace the prior view.
 [Android suite catalog](apps/app/android/suite/apps.json) ·
 [Compose module list](apps/app/android/alpha-native/settings.gradle.kts)
 
+With signed Core from `da409f3a2a` and OS Settings from `25c3a9c5b2`,
+Ask Alpha opened **Local AI**, pressed **Refresh local AI status**, and
+confirmed the refreshed page before returning to **Alpha OS** with **Back**.
+It opened the visible **Linux Terminal (AVF)** row and returned with
+**Back**. All five presses returned **Done.** on Android 35 in the same
+OS Settings activity, without changing a model or terminal setting.
+
 With signed Core and native Settings from `c174bb45c9` on Android 35, Ask
 Alpha described the visible choices after the owner scrolled **Themes &
 navigation**. It named the four visible theme cards and both navigation
