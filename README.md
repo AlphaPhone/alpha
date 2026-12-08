@@ -193,6 +193,13 @@ and **Describe the screen** omitted the typed text. The owner closed the
 fallback and Android showed the same standalone conversation with its
 separate unsent composer draft. The lab restored the microphone flags.
 
+With signed Core and standalone Assistant from `fddc213e23`, Ask Alpha
+pressed **New** in the open **Threads** drawer. The same activity showed
+the empty conversation, and reopening the drawer showed one new thread.
+After filling **Message Alpha** with a synthetic unsent draft, Ask Alpha
+described **Close threads** alone and refused another **New** request.
+The same drawer and unsent draft remained in place.
+
 The shared launcher composer can stay inside an ordinary menu, sheet,
 dialog or choice list that offers it. The browser journeys exercise Notes,
 Calendar, Workflows, World Clock, Reminders and an alarm's Snooze duration.
@@ -375,6 +382,13 @@ opened **Linux Terminal (AVF)** and described the visible **Back** and
 after the same Settings page displayed both results. **Back** returned to
 **Alpha OS** in the same activity. The reply kept bridge settings and
 setup credentials private.
+
+With signed Core and native Settings from `fddc213e23`, **Press Resident
+Agent** opened **Local AI** and **Back** returned to the same Settings hub.
+Ask Alpha also opened the **Recording Mode** preview in **Phone Use**.
+After the owner scrolled the panel into view, Ask Alpha named **Cancel**
+and pressed it. Do Not Disturb, screen timeout, and the local profile
+preferences stayed at baseline.
 
 With signed Core and native Settings from `c174bb45c9` on Android 35, Ask
 Alpha described the visible choices after the owner scrolled **Themes &
