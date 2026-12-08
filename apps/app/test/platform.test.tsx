@@ -64,30 +64,35 @@ it("Move between Home and the apps on an Alpha image, where a screen that throws
 });
 
 it.each([
-  { view: "Notes", waiting: "Notes unavailable", row: "Open Design sync" },
-  { view: "Workflows", waiting: "Agent disconnected", row: "Monthly statement" },
-] as const)('Loads $view when the resident begins serving on the same view (spec/app/notes/index.md, "Story: See my notes"; spec/app/workflows/list.md, "Story: Find a workflow")', async ({ view, waiting, row }) => {
-  const world = { ...scene(), phone: true };
+  { view: "Notes", surface: 'section[aria-label="Notes"]', waiting: "Notes unavailable", row: "Open Design sync" },
+  { view: "Workflows", surface: 'main[aria-label="Workflows"]', waiting: "Agent disconnected", row: "Monthly statement" },
+] as const)('Loads $view when the resident begins serving on the same view (spec/app/notes/index.md, "Story: See my notes"; spec/app/workflows/list.md, "Story: Find a workflow")', async ({ view, surface, waiting, row }) => {
+  const world = { ...scene(), phone: true, residentAvailable: false };
   const { alpha } = await open(world, only("home", "view:Notes", "view:Workflows"));
   const resident = <A,>(use: (agent: Reached) => Effect.Effect<A, unknown>) => alpha.runtime.runPromise(Effect.flatMap(Agent, use));
   await vi.waitFor(() => expect(button(view)).toBeDefined());
-  await resident((agent) => agent.life.stop());
-  world.residentAvailable = false;
   await press(view);
-  await vi.waitFor(() => {
-    expect(document.body.textContent).toContain(waiting);
+  await until(alpha, alpha.runtime, Shell, (screen) => screen.trail.at(-1) === view);
+  const mounted = await vi.waitFor(async () => {
+    await drawn(() => undefined);
+    const current = document.querySelector(surface);
+    expect(current?.textContent).toContain(waiting);
     expect(button(row)).toBeUndefined();
+    return current;
   });
-  const mounted = document.querySelector("[data-alpha-shell-page]");
-  expect(mounted).not.toBeNull();
-  expect((await resident((agent) => agent.life.status())).state).toBe("stopped");
-  await drawn(() => {
+  const before = await resident((agent) => agent.life.status());
+  await drawn(async () => {
+    await resident((agent) => agent.life.stop());
     world.residentAvailable = true;
-    return resident((agent) => agent.life.start());
+    await resident((agent) => agent.life.start());
   });
-  await vi.waitFor(() => {
-    expect(button(row)?.closest("[data-alpha-shell-page]")).toBe(mounted);
-    expect(document.body.textContent).not.toContain(waiting);
+  await vi.waitFor(async () => {
+    await drawn(() => undefined);
+    const serving = await resident((agent) => agent.life.status());
+    expect(serving).toMatchObject({ state: "running" });
+    expect(serving.epoch).toBeGreaterThan(before.epoch);
+    expect(button(row)?.closest(surface)).toBe(mounted);
+    expect(mounted?.textContent).not.toContain(waiting);
   });
   await until(alpha, alpha.runtime, Shell, (screen) => screen.trail.at(-1) === view);
 });
