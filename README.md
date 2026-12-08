@@ -147,6 +147,13 @@ and one **Talk** button over the same Photos view on Android 35.
 in the mounted composer and left it unsent. Dismissing the sheet returned
 to Photos with microphone permission still denied.
 
+With the signed standalone sheet from `65ec6c0023`, the surface and the
+three-button navigation inset matched over the same Photos activity in
+**Ink Dark** and **Crisp Light**. The lab held Android in light mode,
+verified the navigation icons against each palette, and restored the
+original **Tokyo Night** setting. Dismissing Ask Alpha returned to the same
+Photos activity with media and microphone permissions still denied.
+
 With signed Core from `6559db8f02`, the same tile opened the live elected
 Assistant over the Photos scan without replacing the foreground Photos
 activity. The scan came from a synthetic JPEG chosen in Android's picker.
@@ -276,6 +283,9 @@ With signed Core from `7d3c1056dc` over the Android 35 lab's stock
 Launcher3, **Press Apps list** returned “Ask Alpha can’t use controls on
 this Launcher build.” The same Home activity and controls stayed visible.
 The stock Launcher3 signer differs from Alpha's AOSP image signer.
+With signed Core from `79ffbd889e`, both **Press Apps list** and
+**Fill Search apps with Calendar** returned that same answer and left the
+stock Home activity in front.
 
 With signed Core from `c8b321bf0f`, **Press Hide Ask Alpha** submitted in
 the floating sheet used its visible Hide control and returned to native
