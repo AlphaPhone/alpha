@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineCommand } from "../runner.ts";
+import { pixelPolicyImageLimit } from "./pixel-image-policy.ts";
 import { stableOsHosts, stableOsManifest as releaseManifestUrl } from "./pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources, type PixelReleaseMapping, type PixelSigningSources } from "./pixel-release-mapping.ts";
 import { stagePixelNativeSuite } from "./pixel-native-suite.ts";
@@ -689,15 +690,12 @@ function qualificationManifest(approval: UpdaterEnrollment, release: JsonRecord,
   ota: { readonly sha256: string; readonly bytes: number }) {
   const build = objectFrom(release.build, "qualification signed build");
   const metadata = objectFrom(objectFrom(release.payload, "qualification signed payload").metadata, "qualification signed OTA metadata");
-  const artifact = objectFrom(objectFrom(release.artifacts, "qualification signed artifacts").ota, "qualification signed OTA record");
   const certificates = objectFrom(release.certificates, "qualification release certificates");
   const timestamp = stringFrom(metadata["post-timestamp"], /^[1-9][0-9]{0,14}$/, "qualification OTA timestamp");
   if (release.product !== productName || release.device !== deviceName || certificates.releasekey !== approval.certificateSha256 ||
       metadata["pre-device"] !== deviceName || metadata["ota-type"] !== "AB" || metadata["post-build"] !== fingerprint ||
       metadata["post-build-incremental"] !== number || !fingerprint.endsWith(`/${number}:user/release-keys`) || build.dateUtc !== timestamp ||
-      ["pre-build", "ota-wipe", "ota-downgrade"].some((field) => Object.hasOwn(metadata, field)) ||
-      artifact.type !== "full" || artifact.sha256 !== ota.sha256 || artifact.sizeBytes !== ota.bytes ||
-      ota.bytes <= 0 || ota.bytes > 12 * 1024 ** 3) {
+      ["pre-build", "ota-wipe", "ota-downgrade"].some((field) => Object.hasOwn(metadata, field))) {
     throw new Error("Signed qualification OTA and release record disagree with the reviewed build or trust");
   }
   return {
@@ -756,12 +754,20 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   runPixelArchiveTool(path.join(tools, "bin/img_from_target_files"), [signedFiles, signedImage], work);
   const attemptKey = pixelOtaAttemptKey(run.run, run.attempt, run.jobAttempt);
   const ota = path.join(output, "ota.zip");
+  const otaBytes = (await stat(ota)).size;
+  const otaRecord = objectFrom(objectFrom(release.artifacts, "signed artifacts").ota, "signed OTA record");
+  if (otaBytes <= 0 || otaBytes > pixelPolicyImageLimit || otaRecord.type !== "full" || otaRecord.sizeBytes !== otaBytes) {
+    throw new Error("The signed full OTA size differs from its release record");
+  }
   const otaSha256 = await digest(ota);
+  if (otaSha256 !== otaRecord.sha256) throw new Error("The signed full OTA hash differs from its release record");
+  runPixelArchiveTool("prlimit", [`--fsize=${pixelPolicyImageLimit}:${pixelPolicyImageLimit}`, "--", process.execPath,
+    path.join(import.meta.dirname, "pixel-image-policy.ts"), signedFiles, signedImage, ota, signedRecordFile, path.join(tools, "bin"), work], work);
   let qualificationManifestFile: string | undefined;
   if (guest.purpose === "qualification") {
     qualificationManifestFile = path.join(output, "qualification-manifest.json");
     const manifest = qualificationManifest(guest.enrollment, release, fingerprint, built.buildNumber, {
-      sha256: otaSha256, bytes: (await stat(ota)).size,
+      sha256: otaSha256, bytes: otaBytes,
     });
     await writeFile(qualificationManifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   }
