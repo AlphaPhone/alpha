@@ -186,9 +186,21 @@ Ask Alpha described **Close voice input** as the available control. The
 press returned **Done.** Android showed the same conversation and the same
 unsent composer text. The lab restored the original permission flags.
 
+With signed Core and native Assistant from `d68380d52d`, **Fill Voice
+prompt in the Assistant app with** put the exact synthetic text in the
+mounted manual fallback while microphone access was denied. The confirmation
+and **Describe the screen** omitted the typed text. The owner closed the
+fallback and Android showed the same standalone conversation with its
+separate unsent composer draft. The lab restored the microphone flags.
+
 The shared launcher composer can stay inside an ordinary menu, sheet,
 dialog or choice list that offers it. The browser journeys exercise Notes,
 Calendar, Workflows, World Clock, Reminders and an alarm's Snooze duration.
+The launcher journeys describe the open Calendar editor through both typing
+and Talk and leave out its unsent field value. They also exercise a Notes
+checklist with 60 items. An exact typed fill and a spoken button press each
+keep their requested control in the bounded turn, show the normal review,
+and apply to the correct mounted row after approval.
 The resident integration walks Home and all 18 initial launcher views. It
 checks the actual context sent for 17 surfaces, including the two public
 Wallet tabs, and the two blocked sign-in surfaces. It uses a scripted
@@ -917,7 +929,7 @@ Keypad number prefilled. Ask Alpha filled **Name**, **Phone** and **Label
 draft values and the contact **Save** button. After cancellation, **Press
 Save** on an expanded synthetic Recents row opened a separate prefilled
 draft and **Press Cancel** returned to the same Phone activity. The lab
-removed the synthetic call-log row and restored its read grant. Contact
+removed the synthetic call-log row and restored the original read permission. Contact
 write and call placement permissions stayed denied.
 
 Native Phone's **Add to contacts** on Keypad and **Save** on an expanded,
