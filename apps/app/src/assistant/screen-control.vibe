@@ -69,6 +69,15 @@ export interface ScreenVisit {
   readonly homeLabel?: string
 }
 
+const explicitScreenRead = /^(?:(?:Please |Can you )?Describe (?:the|this|my|the current) screen|(?:What controls (?:are (?:(?:visible|available) )?on|can you see on)|What (?:is|(?:do|can) you see) on|What['’]s on) (?:the|this|my|the current) screen|Look at my screen|What do you see)[?.!]?$/iu
+
+/** The local answer to a whole request for the active screen with no visible text or labeled controls admitted into the turn. */
+export function unavailableScreenRead(words: string, captured: CapturedScreen | undefined): string | undefined {
+  const description = captured?.description
+  if (description !== undefined && (description.controls.length > 0 || description.text.trim() !== "")) return undefined
+  return explicitScreenRead.test(words.trim()) ? "I couldn’t see the active app screen. Reopen Ask Alpha and try again." : undefined
+}
+
 /** The described view on this turn and the Home control the owner's whole request explicitly named. */
 export function screenVisit(captured: CapturedScreen | undefined, words: string): ScreenVisit | undefined {
   if (captured?.place === undefined) return undefined

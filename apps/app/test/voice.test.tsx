@@ -2260,6 +2260,39 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(shellState()).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Sheet" });
   });
 
+  it('answers typed and spoken screen reads locally when the peer cannot take the current screen (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    world.ask.noOptionalFields = true;
+    const { alpha, area } = await onComposer(world);
+    await drawnUntil(alpha, area, Conversation, (state) => state.ready && state.support.status === "Loaded" && !state.observing);
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.warmed);
+    const earlier = "Summarize the reminder list we discussed";
+    const oldReply = "The Reminders sort menu has Sort by Title.";
+    const unavailable = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
+    const answers = () => [...document.querySelectorAll("[role='log'] article")]
+      .filter((message) => message.textContent?.includes(unavailable)).length;
+
+    world.ask.nextReplyChunks = [oldReply];
+    await fill("Message Alpha", earlier);
+    await press("Send");
+    await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 1 && state.turn.reply === "Complete");
+    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
+
+    await drawnUntil(alpha, area, Composer, (state) => state.slot === "Open" && state.away === "Free");
+    await fill("Message Alpha", "Describe the screen");
+    await press("Send");
+    await drawnUntil(alpha, area, Conversation, (state) => state.turn.send.id === 2 && state.turn.reply === "Complete");
+    await drawn(() => vi.waitFor(() => expect(answers()).toBe(1)));
+
+    await press("Talk");
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    speakUtterance(world, "What do you see?");
+    await drawn(() => vi.waitFor(() => expect(answers()).toBe(2)));
+    await drawnUntil(alpha, area, Voice.Machine, listening);
+    expect(world.ask.said).toEqual([earlier]);
+    expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
+  });
+
   async function openMessagesTalk(world: ReturnType<typeof scene>, extraMounts: readonly Mount[] = []) {
     world.ask.metadata = [];
     const { alpha, area } = await onComposer(world, { at: "view:Messages", load: () => import("../src/messages/index.tsx") }, ...extraMounts);

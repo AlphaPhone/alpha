@@ -64,7 +64,7 @@ import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, f
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { inboxDraftOnScreen, nativeScreenShown, screenSensitive, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
+import { inboxDraftOnScreen, nativeScreenShown, screenSensitive, screenShown, screenVisit, unavailableScreenRead, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
 import { type MediaCard, MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import {
@@ -1088,17 +1088,21 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     try addFinalizer(() => Effect.map(history.get(), (selected) =>
       releasePage(selected.chosen === chats.chosen && selected.page.ticket === pageTicket)))
     // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
-    const mode = request === undefined && !current.context.sensitive && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
-      && Conversation.canFinishCommand(current, ticket) ? voiceModeCommand(text) : undefined
+    const plainCommand = request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
+      && Conversation.canFinishCommand(current, ticket)
+    const mode = plainCommand && !current.context.sensitive ? voiceModeCommand(text) : undefined
+    const unavailable = plainCommand && attachedPage === undefined ? unavailableScreenRead(text, captured) : undefined
+    const command = mode !== undefined ? { kind: "mode", mode } as const
+      : unavailable === undefined ? undefined : { kind: "screen", unavailable } as const
     const mine: Line = {
       id: `sent ${ticket}`, mine: true, text,
       ...(quoted === undefined ? {} : { quote: quoted.text }),
       ...(files.length === 0 ? {} : { attachments: files }),
-      ...(mode === undefined ? {} : { phoneCommand: true }),
+      ...(command === undefined ? {} : { phoneCommand: true }),
     }
     board.append(pageTicket, chats.chosen, mine)
     board.lastSent = text
-    if (mode !== undefined) {
+    if (command !== undefined) {
       board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
       board.lastPost = undefined
       const live = effect {
@@ -1106,7 +1110,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
         return Conversation.canFinishCommand(state, ticket) && state.context.revision === context.revision
           && (try ownsSeat(board, seat)) && (try history.get()).chosen === chats.chosen
       }
-      const { text: answer } = try executeVoiceModeCommand(mode, live)
+      const answer = command.kind === "mode" ? (try executeVoiceModeCommand(command.mode, live)).text : command.unavailable
       if (!(try live)) {
         board.drop(pageTicket, mine)
         Queue.offerUnsafe(queue, { type: "lose", ticket })

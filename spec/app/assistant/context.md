@@ -953,6 +953,11 @@ current visit, or a permitted visual description of that screen. An app name
 alone is insufficient. With no current evidence, Core answers locally that
 the screen is unavailable or asks the owner to turn on See screen. It does
 not use a previous screen from the conversation to answer the request.
+The launcher handles the same explicit request in its composer and in Talk.
+If the turn cannot carry visible text or labeled controls, the current
+conversation shows the phone's unavailable answer and Talk can read it aloud.
+A request accompanied by the owner's own explicit attachment or quote keeps
+its ordinary chat meaning.
 If the resident grounds a direct
 request in the description and the current offer has no action for that
 control, Core says that control is unavailable. When the live screen is

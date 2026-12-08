@@ -16,7 +16,7 @@ import { Device } from "../platform/index.vibe"
 import { mapsDirectionsIn } from "../assistant/maps-context.vibe"
 import { Views, delivery, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, viewOfPlace } from "../assistant/views.vibe"
 export { placeOf, viewOfPlace }
-import { screenVisit, type CapturedScreen } from "../assistant/screen-control.vibe"
+import { screenVisit, unavailableScreenRead, type CapturedScreen } from "../assistant/screen-control.vibe"
 import { MediaReview, proposedReview, ranDirect, sameFiles } from "../assistant/media-review.vibe"
 import {
   applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasPendingEmailDraftForReply,
@@ -738,12 +738,20 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput) {
   }
 }
 
-// spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
-effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost, mode: VoiceMode, sourceRoute: number) {
+type SpokenLocalCommand =
+  | { readonly kind: "mode"; readonly mode: VoiceMode }
+  | { readonly kind: "screen"; readonly unavailable: string; readonly revision: number | undefined }
+
+// spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
+effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost, command: SpokenLocalCommand, sourceRoute: number) {
   const { memory } = try VoiceWords
   const voice = try Voice.Machine
   const shell = try Shell.Machine
-  const sourceCurrent = effect { return (try shell.get()).route === sourceRoute }
+  const conversation = command.kind === "screen" ? Option.getOrUndefined(try Effect.serviceOption(Conversation)) : undefined
+  const sourceCurrent = effect {
+    return (try shell.get()).route === sourceRoute && (command.kind === "mode"
+      || (conversation === undefined ? undefined : (try conversation.get()).context.revision) === command.revision)
+  }
   const current = effect {
     return (try lease.verified) && (try sourceCurrent) && Voice.canSentence(try voice.get(), session, turn)
   }
@@ -752,7 +760,9 @@ effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost
   const speaker = (try voice.get()).speaker
   const canReadAfterSwitch = nativeReadingAvailable() && speaker !== "SpeakerOff" && speaker !== "SpeakerMuting"
   const { text, reading } = try Effect.uninterruptible(effect {
-    const { text, changed } = try executeVoiceModeCommand(mode, current)
+    const { text, changed } = command.kind === "mode"
+      ? try executeVoiceModeCommand(command.mode, current)
+      : { text: command.unavailable, changed: false }
     const reading = try lease.settleCommand(spoken, text, sourceCurrent, changed && canReadAfterSwitch)
     if (reading) try contained(voice.send({ type: "stop", keyboard: false }, (state) => Voice.canSentence(state, session, turn)), "ending Talk for the voice change")
     return { text, reading }
@@ -964,8 +974,10 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const told = views !== undefined && screen !== undefined && screen.observing && !screen.context.sensitive
     && (showingAtSource?.tag === "App" ? showingAtSource.view === sourceView : showingAtSource?.tag === "Home" && sourceView === undefined)
   const mode = screen?.context.sensitive === false ? voiceModeCommand(spoken) : undefined
-  if (mode !== undefined) return try spokenCommand(post, mode, sourceRoute)
+  if (mode !== undefined) return try spokenCommand(post, { kind: "mode", mode }, sourceRoute)
   const observed = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context) : undefined
+  const unavailable = unavailableScreenRead(spoken, observed?.captured)
+  if (unavailable !== undefined) return try spokenCommand(post, { kind: "screen", unavailable, revision: screen?.context.revision }, sourceRoute)
   const pendingBeforeTurn = !told || chat === undefined || screen === undefined || shownChat === undefined
     ? emptyPendingReviews
     : try capturePendingReviews({
