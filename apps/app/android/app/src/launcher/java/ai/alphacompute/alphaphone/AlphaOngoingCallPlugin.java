@@ -32,8 +32,13 @@ public final class AlphaOngoingCallPlugin extends Plugin {
     }
 
     void refreshImageAdmission(boolean admitted) {
-        if (admitted) AlphaInCallService.observe(changed);
-        else AlphaInCallService.unobserve(changed);
+        if (admitted) {
+            AlphaInCallService.observe(changed);
+            changed.run();
+        } else {
+            AlphaInCallService.unobserve(changed);
+            notifyListeners("ongoingCall", new JSObject().put("calls", new JSArray()));
+        }
     }
 
     @Override protected void handleOnDestroy() {

@@ -289,11 +289,11 @@ effect function scaleOf(): Option.Option<number>!! {
   return Number.isFinite(answer.timeoutMs) && answer.timeoutMs > 0 ? Option.some(Math.round(answer.timeoutMs / 50)) : Option.none()
 }
 
-/** The plugins whose presence in this build is what the phone admits: eliza's telephony plugin, which a host registers only on an Alpha image, and its contacts plugin where that image grants contacts. */
+/** Native transports for the phone's image-provisioned apps. */
 const telephony = "ElizaTelephony"
 const contacts = "ElizaContacts"
 
-/** The phone: what it admits is which plugins its host registered, and an image's plugins only on an image. */
+/** On Android the image owner decides admission independently of the page's native transport registrations. */
 export const phoneDevice = Layer.effect(Device, effect {
   return {
     ...(try paged()),

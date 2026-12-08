@@ -464,7 +464,8 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       expect(result.ok).toBe(false);
       expect(result.ok ? [] : result.problems).toContainEqual(expect.stringContaining(problem));
     };
-    expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    const initial = await built();
+    expect(initial, initial.ok ? undefined : JSON.stringify(initial)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
     const features = join(held.root, "brand/image-features");
     mkdirSync(features, { recursive: true });
     writeFileSync(join(features, "product.mk"), "");

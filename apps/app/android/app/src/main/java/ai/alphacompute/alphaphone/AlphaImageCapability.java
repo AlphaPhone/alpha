@@ -11,9 +11,8 @@ import android.content.Context;
  * (scripts/stage-aosp.ts refuses one), installed from a system partition (FLAG_SYSTEM; a sideloaded
  * or Play-style install never has it), with the product's provisioning (its overlay on earlier images) and the
  * image system feature {@code <package>.aosp_image} that scripts/stage-aosp.ts writes into the image
- * product. MainActivity registers {@link AlphaTelephonyPlugin} only when this holds, and every
- * telephony method checks it again. Nothing the renderer, a URL, saved state or an agent sends can
- * turn it on.
+ * product. A qualifying host can reserve its native transports before the overlay is ready.
+ * Telephony operations read the current image admission before accessing phone data.
  */
 final class AlphaImageCapability {
  static final String UNAVAILABLE = "Phone, Contacts and Messages are available only on the Alpha Phone system image.";
