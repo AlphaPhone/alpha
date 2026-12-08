@@ -111,6 +111,11 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         applyLaunchIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        viewModel.onSettingsResumed()
+    }
+
     override fun currentScreen() = screenVisit?.invoke().also(::screenRendered)
 
     override fun screenDescription(state: SettingsScreenFrame) = state.settingsChoices?.let { choices ->
@@ -238,6 +243,8 @@ private fun AlphaSettingsNavApp(
                     onConnectGoogle = viewModel::connectGoogleAccount,
                     onDisconnectGoogle = viewModel::disconnectGoogleAccount,
                     onUpdateGoogleConsent = viewModel::updateAgentGoogleConsent,
+                    onReconnectResidentAgent = viewModel::reconnectResidentAgent,
+                    onUpgradeGoogleMailLease = viewModel::upgradeGoogleMailLease,
                 )
             }
         }

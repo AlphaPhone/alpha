@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings.bridge
 
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.IAlphaAgentBroker
 import ai.alphacompute.ipc.IAlphaCloudCallback
 import ai.alphacompute.ipc.IAlphaEventCallback
 import ai.alphacompute.ipc.IAlphaPlatformBroker
@@ -65,6 +66,17 @@ interface SettingsPlatformBridge {
         timeoutMs: Long = 8_000L,
     ): SettingsBrokerReply
 
+    suspend fun agentLifecycle(command: String): SettingsBrokerReply =
+        SettingsBrokerReply(
+            status = 0,
+            errorCode = "unsupported",
+            errorMessage = "Agent lifecycle command is not configured.",
+        )
+
+    suspend fun agentStatusJson(): String? = null
+
+    fun reconnectAgent() = Unit
+
     suspend fun cloudRequest(
         method: String,
         path: String,
@@ -103,18 +115,25 @@ class AndroidSettingsPlatformBridge(
     private var platformBound: Boolean = false
 
     @Volatile
+    private var agentLifecycleBroker: IAlphaAgentBroker? = null
+
+    @Volatile
+    private var agentLifecycleBound: Boolean = false
+
+    @Volatile
     private var agentStarted: Boolean = false
 
     @Volatile
     private var closed: Boolean = false
 
     private var connectSignal: CompletableDeferred<IAlphaPlatformBroker?> = CompletableDeferred()
+    private var agentConnectSignal: CompletableDeferred<IAlphaAgentBroker?> = CompletableDeferred()
 
     override val isPlatformConnected: Boolean
         get() = platformBroker != null
 
     override val isAgentConnected: Boolean
-        get() = agentProbe.isConnected
+        get() = agentProbe.isConnected || agentLifecycleBroker != null
 
     private val platformEventCallback = object : IAlphaEventCallback.Stub() {
         override fun onEvent(subId: String?, index: Long, eventJson: String?) {
@@ -163,9 +182,41 @@ class AndroidSettingsPlatformBridge(
         }
     }
 
+    private val agentLifecycleConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val proxy = IAlphaAgentBroker.Stub.asInterface(service)
+            agentLifecycleBroker = proxy
+            synchronized(bindLock) {
+                if (!agentConnectSignal.isCompleted) {
+                    agentConnectSignal.complete(proxy)
+                }
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            agentLifecycleBroker = null
+            resetAgentConnectSignal()
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            unbindAgentLifecycleBroker()
+            resetAgentConnectSignal()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            unbindAgentLifecycleBroker()
+            synchronized(bindLock) {
+                if (!agentConnectSignal.isCompleted) {
+                    agentConnectSignal.complete(null)
+                }
+            }
+        }
+    }
+
     override fun start() {
         if (closed) return
         ensureAgentBound()
+        ensureAgentLifecycleBound()
         ensurePlatformBound()
     }
 
@@ -173,10 +224,53 @@ class AndroidSettingsPlatformBridge(
         closed = true
         eventListeners.clear()
         unbindPlatformBroker()
+        unbindAgentLifecycleBroker()
         if (agentStarted) {
             runCatching { agentProbe.unbind() }
             agentStarted = false
         }
+    }
+
+    override fun reconnectAgent() {
+        if (closed) return
+        unbindAgentLifecycleBroker()
+        resetAgentConnectSignal()
+        if (agentStarted) {
+            runCatching { agentProbe.unbind() }
+            agentStarted = false
+        }
+        ensureAgentBound()
+        ensureAgentLifecycleBound()
+    }
+
+    override suspend fun agentLifecycle(command: String): SettingsBrokerReply = withContext(Dispatchers.IO) {
+        val broker = awaitAgentLifecycleBroker(2_000L)
+            ?: return@withContext SettingsBrokerReply(
+                status = 0,
+                errorCode = "disconnected",
+                errorMessage = "Resident agent broker is not connected.",
+            )
+        try {
+            val raw = broker.lifecycleCommand(command).orEmpty()
+            SettingsBrokerReply(status = 200, body = raw)
+        } catch (denied: SecurityException) {
+            SettingsBrokerReply(
+                status = 403,
+                errorCode = AlphaIpcContract.FAIL_UNAUTHORIZED,
+                errorMessage = denied.message ?: "Agent lifecycle command not permitted.",
+            )
+        } catch (failed: Exception) {
+            SettingsBrokerReply(
+                status = 0,
+                errorCode = "broker-error",
+                errorMessage = failed.message ?: "Agent lifecycle command failed.",
+            )
+        }
+    }
+
+    override suspend fun agentStatusJson(): String? = withContext(Dispatchers.IO) {
+        val broker = awaitAgentLifecycleBroker(1_500L) ?: return@withContext null
+        runCatching { broker.getStatusJson() }.getOrNull()
     }
 
     override suspend fun agentRequest(
@@ -378,6 +472,49 @@ class AndroidSettingsPlatformBridge(
                 onConnected = {},
                 onDisconnected = {},
             )
+        }
+    }
+
+    private fun ensureAgentLifecycleBound(): Boolean {
+        if (closed) return false
+        if (agentLifecycleBroker != null) return true
+        if (agentLifecycleBound) return true
+        val intent = Intent(AlphaIpcContract.ACTION_AGENT_BROKER)
+            .setPackage(AlphaIpcContract.CORE_PACKAGE)
+        val bound = runCatching {
+            appContext.bindService(intent, agentLifecycleConnection, Context.BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        agentLifecycleBound = bound
+        if (!bound) {
+            synchronized(bindLock) {
+                if (!agentConnectSignal.isCompleted) {
+                    agentConnectSignal.complete(null)
+                }
+            }
+        }
+        return bound
+    }
+
+    private suspend fun awaitAgentLifecycleBroker(timeoutMs: Long): IAlphaAgentBroker? {
+        agentLifecycleBroker?.let { return it }
+        if (!ensureAgentLifecycleBound()) return null
+        val signal = synchronized(bindLock) { agentConnectSignal }
+        return withTimeoutOrNull(timeoutMs) { signal.await() } ?: agentLifecycleBroker
+    }
+
+    private fun resetAgentConnectSignal() {
+        synchronized(bindLock) {
+            if (agentConnectSignal.isCompleted) {
+                agentConnectSignal = CompletableDeferred()
+            }
+        }
+    }
+
+    private fun unbindAgentLifecycleBroker() {
+        agentLifecycleBroker = null
+        if (agentLifecycleBound) {
+            runCatching { appContext.unbindService(agentLifecycleConnection) }
+            agentLifecycleBound = false
         }
     }
 

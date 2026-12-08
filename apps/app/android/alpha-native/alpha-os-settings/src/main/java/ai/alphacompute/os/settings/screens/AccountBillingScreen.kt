@@ -9,6 +9,7 @@ import ai.alphacompute.nativeui.components.SettingsSwitchRow
 import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
 import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.account.AgentRecoveryStatus
 import ai.alphacompute.os.settings.account.GoogleAccountLink
 import ai.alphacompute.os.settings.account.formatShortDate
 import androidx.compose.foundation.background
@@ -55,6 +56,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +92,8 @@ fun AccountBillingScreen(
     onConnectGoogle: () -> Unit,
     onDisconnectGoogle: (String) -> Unit,
     onUpdateGoogleConsent: (gmailChanges: Boolean, calendarEdits: Boolean) -> Unit,
+    onReconnectResidentAgent: () -> Unit = {},
+    onUpgradeGoogleMailLease: () -> Unit = {},
 ) {
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showCancelSubConfirm by remember { mutableStateOf(false) }
@@ -98,6 +102,15 @@ fun AccountBillingScreen(
     var referralInput by remember { mutableStateOf("") }
     var emailInput by remember { mutableStateOf(state.emailSignIn.email) }
     var otpInput by remember { mutableStateOf("") }
+
+    LaunchedEffect(state.emailSignIn.active, state.emailSignIn.awaitingCode) {
+        if (!state.emailSignIn.awaitingCode) {
+            otpInput = ""
+        }
+        if (!state.emailSignIn.active && state.emailSignIn.email.isBlank()) {
+            emailInput = ""
+        }
+    }
 
     val anyBusy = state.loading || state.busyAction != null
 
@@ -413,30 +426,52 @@ fun AccountBillingScreen(
                     }
                 }
                 item {
-                    val ownerSummary = if (state.residentOwner != null) {
-                        "Owner ${state.residentOwner.id} (${state.residentOwner.role}, ${state.residentOwner.mode})"
-                    } else if (state.agentConnected) {
-                        "Connected to Resident Agent (/api/auth/me pending policy)"
-                    } else {
-                        "Resident Agent offline"
+                    val isReconnecting = state.agentRecoveryStatus == AgentRecoveryStatus.RECONNECTING
+                    val ownerSummary = when {
+                        isReconnecting -> "Reconnecting Resident Agent with new session..."
+                        state.residentOwner != null ->
+                            "Owner ${state.residentOwner.id} (${state.residentOwner.role}, ${state.residentOwner.mode})"
+                        !state.isSignedIn -> "Signed out - Resident Agent cloud session paused"
+                        state.agentConnected -> "Connected to Resident Agent (/api/auth/me pending policy)"
+                        else -> "Resident Agent offline - tap Reconnect after signing in"
                     }
                     SettingsActionRow(
                         title = "Resident Agent identity",
                         summary = ownerSummary,
                         leadingIcon = Icons.Rounded.VerifiedUser,
+                        onClick = if (state.isSignedIn && !isReconnecting && state.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY) {
+                            onReconnectResidentAgent
+                        } else {
+                            null
+                        },
                         trailingContent = {
-                            StatusPill(
-                                label = when {
-                                    state.residentOwner != null -> "Verified"
-                                    state.agentConnected -> "Connected"
-                                    else -> "Standby"
-                                },
-                                tone = when {
-                                    state.residentOwner != null -> StatusTone.Ok
-                                    state.agentConnected -> StatusTone.Active
-                                    else -> StatusTone.Neutral
-                                },
-                            )
+                            if (isReconnecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else if (state.isSignedIn && state.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY) {
+                                OutlinedButton(
+                                    onClick = onReconnectResidentAgent,
+                                    enabled = !anyBusy,
+                                ) {
+                                    Text("Reconnect")
+                                }
+                            } else {
+                                StatusPill(
+                                    label = when {
+                                        state.residentOwner != null -> "Verified"
+                                        !state.isSignedIn -> "Signed out"
+                                        state.agentConnected -> "Connected"
+                                        else -> "Standby"
+                                    },
+                                    tone = when {
+                                        state.residentOwner != null -> StatusTone.Ok
+                                        state.agentConnected -> StatusTone.Active
+                                        else -> StatusTone.Neutral
+                                    },
+                                )
+                            }
                         },
                     )
                 }
@@ -795,7 +830,58 @@ fun AccountBillingScreen(
             }
 
             item(key = "google_header") {
-                SettingsSectionHeader(title = "Google accounts & agent access")
+                val googleHeading = if (state.googleAccounts.isEmpty()) {
+                    "Google accounts & agent access"
+                } else {
+                    "Google accounts (${state.googleAccounts.size} connected)"
+                }
+                SettingsSectionHeader(title = googleHeading)
+            }
+
+            if (state.awaitingGoogleReturn) {
+                item(key = "google_awaiting_banner") {
+                    SettingsCardGroup {
+                        item {
+                            SettingsActionRow(
+                                title = "Finish connecting Google in your browser",
+                                summary = "Tap Check accounts after approving access.",
+                                leadingIcon = Icons.Rounded.Refresh,
+                                onClick = onRefresh,
+                                trailingContent = {
+                                    OutlinedButton(
+                                        onClick = onRefresh,
+                                        enabled = !anyBusy,
+                                    ) {
+                                        Text("Check accounts")
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.googleLeaseUpgradeNeeded) {
+                item(key = "google_lease_banner") {
+                    SettingsCardGroup {
+                        item {
+                            SettingsActionRow(
+                                title = "Verify sign-in for Google mail",
+                                summary = "Confirm your Alpha sign-in once to list connected Google accounts.",
+                                leadingIcon = Icons.Rounded.VerifiedUser,
+                                onClick = onUpgradeGoogleMailLease,
+                                trailingContent = {
+                                    Button(
+                                        onClick = onUpgradeGoogleMailLease,
+                                        enabled = !anyBusy,
+                                    ) {
+                                        Text("Verify")
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
             }
 
             item(key = "google_group") {
@@ -893,7 +979,13 @@ fun AccountBillingScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Connect Google account")
+                                Text(
+                                    if (state.googleAccounts.isEmpty()) {
+                                        "Connect Google account"
+                                    } else {
+                                        "Add another Google account"
+                                    },
+                                )
                             }
                         }
                     }
