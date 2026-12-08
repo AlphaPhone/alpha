@@ -570,7 +570,9 @@ public final class AlphaSuitePolicyTest {
                 """.formatted(repeatDays.get(index), index, index == 0 ? "on" : "off"));
         }
         String repeatDraft = draft.replace("}]}", "}," + String.join(",", repeatControls) + "]}");
-        var mountedDays = ThinNotesObservation.offer(workflows, repeatDraft).controls().subList(3, 10);
+        var repeatOffer = ThinNotesObservation.offer(workflows, repeatDraft);
+        assertNotNull(repeatOffer);
+        var mountedDays = repeatOffer.controls().subList(3, 10);
         assertEquals(repeatDays, mountedDays.stream().map(ThinNotesObservation.Control::label).toList());
         assertEquals(List.of("on", "off", "off", "off", "off", "off", "off"),
             mountedDays.stream().map(ThinNotesObservation.Control::value).toList());

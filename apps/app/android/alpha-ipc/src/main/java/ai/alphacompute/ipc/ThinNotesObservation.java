@@ -713,8 +713,9 @@ public final class ThinNotesObservation {
                 String repeatValue = workflows && workflowsClock && control.opt("value") instanceof String choice
                     && ("on".equals(choice) || "off".equals(choice)) ? choice : null;
                 boolean repeatsWorkflowDay = workflows && workflowsClock && "toggle".equals(role)
-                    && WORKFLOWS_REPEAT_DAYS.contains(label) && id != null
-                    && control.length() == (repeatValue == null ? 3 : 4);
+                    && WORKFLOWS_REPEAT_DAYS.contains(label) && id != null && !disabled && consequence == null
+                    && (!control.has("value") || repeatValue != null);
+                String visibleValue = repeatsWorkflowDay ? repeatValue : null;
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = telegram && id != null && "button".equals(role) && telegramChatTools(layer, label);
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
@@ -737,6 +738,7 @@ public final class ThinNotesObservation {
                     && id != null && !disabled && consequence == null;
                 String clipControlLayer = "Close video editor".equals(label) ? "photos-clip-editor" : playbackLayer(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
+                    + (visibleValue == null ? 0 : 1)
                     || (notesOptions && (id == null || disabled || consequence != null || !("button".equals(role)
                         && ("New folder".equals(label) || "Rename folder".equals(label) || "Recently deleted".equals(label)
                             || "Previous notes".equals(label) || "Select".equals(label)))))
@@ -914,7 +916,7 @@ public final class ThinNotesObservation {
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
                     || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
-                allowed.add(new Control(id, role, label, consequence, disabled, repeatsWorkflowDay ? repeatValue : null));
+                allowed.add(new Control(id, role, label, consequence, disabled, visibleValue));
             }
             if (fileSelection && (allowed.stream().noneMatch(control -> "Cancel selection".equals(control.label()))
                 || allowed.stream().map(Control::label).distinct().count() != allowed.size())) return null;
