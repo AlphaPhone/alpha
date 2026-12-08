@@ -1,29 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <favorites>
-    <!-- Hotseat dock (4 columns matching grid_num_columns; slot 2 reserved for AlphaAssistant on native-UI builds). -->
+    <!-- Hotseat dock (4 columns matching grid_num_columns: Phone, Messages, Ask Alpha, Camera). -->
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.phone"
+        className="ai.alphacompute.nativeapp.phone.PhoneActivity"
+        packageName="ai.alphacompute.native.phone"
         container="-101"
         screen="0"
         x="0"
         y="0" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.messages"
+        className="ai.alphacompute.nativeapp.messages.MessagesActivity"
+        packageName="ai.alphacompute.native.messages"
         container="-101"
         screen="1"
         x="1"
         y="0" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.camera"
+        className="ai.alphacompute.nativeapp.assistant.AssistantActivity"
+        packageName="ai.alphacompute.native.assistant"
+        container="-101"
+        screen="2"
+        x="2"
+        y="0" />
+    <favorite
+        className="ai.alphacompute.nativeapp.camera.CameraActivity"
+        packageName="ai.alphacompute.native.camera"
         container="-101"
         screen="3"
         x="3"
         y="0" />
 
-    <!-- Page 0: y=0 reserved for Launcher3 persistent Ask Alpha QSB bar; Alpha Day widget + 8 daily drivers. -->
+    <!-- Page 0: y=0 left clear for top breathing room; Alpha Day widget + 8 daily drivers. -->
     <appwidget
         className="ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"
         packageName="ai.alphacompute.alphaphone"
@@ -34,56 +41,56 @@
         spanY="2" />
 
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.notes"
+        className="ai.alphacompute.nativeapp.notes.NotesActivity"
+        packageName="ai.alphacompute.native.notes"
         screen="0"
         x="0"
         y="3" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.calendar"
+        className="ai.alphacompute.nativeapp.calendar.CalendarActivity"
+        packageName="ai.alphacompute.native.calendar"
         screen="0"
         x="1"
         y="3" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.inbox"
+        className="ai.alphacompute.nativeapp.inbox.InboxActivity"
+        packageName="ai.alphacompute.native.inbox"
         screen="0"
         x="2"
         y="3" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.maps"
+        className="ai.alphacompute.nativeapp.maps.MapsActivity"
+        packageName="ai.alphacompute.native.maps"
         screen="0"
         x="3"
         y="3" />
 
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.telegram"
+        className="ai.alphacompute.nativeapp.telegram.TelegramActivity"
+        packageName="ai.alphacompute.native.telegram"
         screen="0"
         x="0"
         y="4" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.slack"
+        className="ai.alphacompute.nativeapp.slack.SlackActivity"
+        packageName="ai.alphacompute.native.slack"
         screen="0"
         x="1"
         y="4" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.wallet"
+        className="ai.alphacompute.nativeapp.signal.SignalActivity"
+        packageName="ai.alphacompute.native.signal"
         screen="0"
         x="2"
         y="4" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.settings"
+        className="ai.alphacompute.os.settings.AlphaSettingsHubActivity"
+        packageName="ai.alphacompute.os.settings"
         screen="0"
         x="3"
         y="4" />
 
-    <!-- Page 1: Native Comms and Mail widgets + everyday utilities. -->
+    <!-- Page 1: Native Comms and Mail widgets + everyday utilities (Contacts stays in App Drawer). -->
     <appwidget
         className="ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"
         packageName="ai.alphacompute.alphaphone"
@@ -102,31 +109,25 @@
         spanY="2" />
 
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.browser"
+        className="ai.alphacompute.nativeapp.browser.BrowserActivity"
+        packageName="ai.alphacompute.native.browser"
         screen="1"
         x="0"
         y="4" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.contacts"
+        className="ai.alphacompute.nativeapp.clock.ClockActivity"
+        packageName="ai.alphacompute.native.clock"
         screen="1"
         x="1"
         y="4" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.clock"
+        className="ai.alphacompute.nativeapp.reminders.RemindersActivity"
+        packageName="ai.alphacompute.native.reminders"
         screen="1"
         x="2"
         y="4" />
-    <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.reminders"
-        screen="1"
-        x="3"
-        y="4" />
 
-    <!-- Page 2: Native Clock and Brief widgets + remaining suite apps. -->
+    <!-- Page 2: Native Clock and Brief widgets + remaining suite apps (Wallet stays in App Drawer). -->
     <appwidget
         className="ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider"
         packageName="ai.alphacompute.alphaphone"
@@ -145,20 +146,20 @@
         spanY="2" />
 
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.files"
+        className="ai.alphacompute.nativeapp.files.FilesActivity"
+        packageName="ai.alphacompute.native.files"
         screen="2"
         x="0"
         y="4" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.photos"
+        className="ai.alphacompute.nativeapp.photos.PhotosActivity"
+        packageName="ai.alphacompute.native.photos"
         screen="2"
         x="1"
         y="4" />
     <favorite
-        className="ai.alphacompute.thinapp.ThinAppActivity"
-        packageName="ai.alphacompute.workflows"
+        className="ai.alphacompute.nativeapp.workflows.WorkflowsActivity"
+        packageName="ai.alphacompute.native.workflows"
         screen="2"
         x="2"
         y="4" />

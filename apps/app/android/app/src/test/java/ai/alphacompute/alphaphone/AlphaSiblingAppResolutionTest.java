@@ -28,9 +28,23 @@ public final class AlphaSiblingAppResolutionTest {
         assertEquals("ai.alphacompute.native.phone", phone.get(0).applicationId());
         assertEquals("ai.alphacompute.phone", phone.get(1).applicationId());
 
+        List<AlphaSuitePolicy.AppRule> calendar = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "calendar");
+        assertEquals(2, calendar.size());
+        assertEquals("ai.alphacompute.native.calendar", calendar.get(0).applicationId());
+        assertEquals("ai.alphacompute.calendar", calendar.get(1).applicationId());
+
+        List<AlphaSuitePolicy.AppRule> browser = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "Browser");
+        assertEquals(2, browser.size());
+        assertEquals("ai.alphacompute.native.browser", browser.get(0).applicationId());
+        assertEquals("ai.alphacompute.browser", browser.get(1).applicationId());
+
         List<AlphaSuitePolicy.AppRule> assistant = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "assistant");
         assertEquals(1, assistant.size());
         assertEquals("ai.alphacompute.native.assistant", assistant.get(0).applicationId());
+
+        List<AlphaSuitePolicy.AppRule> signal = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "signal");
+        assertEquals(1, signal.size());
+        assertEquals("ai.alphacompute.native.signal", signal.get(0).applicationId());
     }
 
     @Test public void preservesExactPackageIdsThinOnlyViewsAndRejectsUnknown() {
@@ -50,9 +64,18 @@ public final class AlphaSiblingAppResolutionTest {
         assertEquals(1, explicitNative.size());
         assertEquals("ai.alphacompute.native.notes", explicitNative.get(0).applicationId());
 
-        List<AlphaSuitePolicy.AppRule> calendar = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "calendar");
-        assertEquals(1, calendar.size());
-        assertEquals("ai.alphacompute.calendar", calendar.get(0).applicationId());
+        AlphaSuitePolicy thinOnlyPolicy = AlphaSuitePolicy.fromJson(
+            "{\"schemaVersion\":1,\"apps\":["
+                + "{\"id\":\"core\",\"view\":null,\"surface\":\"overlay\",\"applicationId\":\"ai.alphacompute.alphaphone\"},"
+                + "{\"id\":\"calendar\",\"view\":\"Calendar\",\"surface\":\"app\",\"applicationId\":\"ai.alphacompute.calendar\"}"
+                + "]}"
+        );
+        List<AlphaSuitePolicy.AppRule> thinOnlyCalendar = AlphaCorePluginDispatch.resolveLaunchCandidates(
+            thinOnlyPolicy,
+            "calendar"
+        );
+        assertEquals(1, thinOnlyCalendar.size());
+        assertEquals("ai.alphacompute.calendar", thinOnlyCalendar.get(0).applicationId());
 
         assertTrue(AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "unknown-view").isEmpty());
         assertTrue(AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "   ").isEmpty());

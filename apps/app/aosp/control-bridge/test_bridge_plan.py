@@ -380,6 +380,10 @@ public final class BridgePolicyTest {{
                 "blocks launching native Ask Alpha and Phone Use review surfaces");
         check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.os.settings", null),
                 "blocks launching privileged Alpha OS Settings");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.native.workflows", null),
+                "blocks launching native Workflows approval surface");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.native.wallet", null),
+                "blocks launching native Wallet approval surface");
         check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.vending", "BillingActivity"),
                 "blocks Play billing activity");
         check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.vending", "billingactivity"),
@@ -442,7 +446,7 @@ public final class BridgePolicyTest {{
         ).read_text()
         bridge_blocked = set(re.findall(r'blocked\.add\("([^"]+)"\);', bridge_src))
         policy_blocked = set(re.findall(r'blocked\.add\("([^"]+)"\);', policy_src))
-        self.assertEqual(len(policy_blocked), 36)
+        self.assertEqual(len(policy_blocked), 38)
         self.assertEqual(bridge_blocked, policy_blocked)
 
 
