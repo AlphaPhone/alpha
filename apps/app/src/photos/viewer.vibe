@@ -612,6 +612,7 @@ const browserUpdates = started(effect {
 }, "refreshing an open browser photo")
 
 // spec/app/photos/viewer.md, "A restart forgets the viewer but keeps the save; a save still on its way is no longer trusted, and is looked up"
+/** Origin-aware records already fit the widened viewer shape. The legacy encoding predates origin and resumes only the save. */
 effect function viewerRecord(raw: string | undefined): (string | undefined)!! {
   if (raw === undefined) return undefined
   const previous = Effect.try({ try: () => JSON.parse(raw) as unknown, catch: () => undefined }) catch () => undefined

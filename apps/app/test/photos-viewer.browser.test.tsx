@@ -4,7 +4,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
-import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
+import { Machine as Viewer, parseState as parseViewerState } from "../gen/app__photos__viewer.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { photoAction as agentAsks } from "../src/photos/agent.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
@@ -182,6 +182,12 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
     claimId: claim, switched: true, errorCode: "", result: '{"cameraCapture":"drawn"}',
   });
   expect(sourceAtReceipt).toBe(source);
+  const heldViewer = localStorage.getItem("alpha/app/photos/viewer@1");
+  expect(parseViewerState(JSON.parse(heldViewer ?? "null"))).toMatchObject({
+    origin: "BorrowedCameraCapture", read: { status: "Loaded" },
+  });
+  expect(heldViewer).not.toContain(claim);
+  expect(heldViewer).not.toContain(source);
   await expect.element(access).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: /^(Edit (photo|video)|Share|Photo actions|Video info|Photo info)$/u })).not.toBeInTheDocument();
   const bridge = host.alphaThinScreen;

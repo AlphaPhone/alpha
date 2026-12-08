@@ -2,7 +2,7 @@
 import { Effect } from "effect";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
-import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
+import { initial as initialViewer, Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import { Machine as Trash } from "../gen/app__photos__trash.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as Adding } from "../gen/app__inbox__adding.effect.vibe";
@@ -320,17 +320,21 @@ it('Offer the original photo for Inbox to review (spec/app/photos/viewer.md, "St
   expect([world.inbox.changes, world.inbox.attached, world.inbox.drafts.size]).toEqual([[], [], 0]);
 });
 
-it('Resume an already-sent photo edit from an older viewer record (spec/app/photos/viewer.md, "A restart forgets the viewer but keeps the save; a save still on its way is no longer trusted, and is looked up")', async () => {
+it.each(["legacy", "CameraCapture"] as const)('Resume an already-sent photo edit from the %s viewer record (spec/app/photos/viewer.md, "A restart forgets the viewer but keeps the save; a save still on its way is no longer trusted, and is looked up")', async (prior) => {
   const kept = "alpha/app/photos/viewer@1";
   const operationId = "alpha-test-photo-edit";
-  localStorage.setItem(kept, JSON.stringify({
+  const earlier = {
     visible: true, secure: false, scope: [], open: 1, openedBy: "Owner", listed: true,
     read: { status: "Loaded", ticket: 1 }, kind: "Still", duration: 0, revision: 1, favourite: false, gone: false,
     zoom: 1, playing: false, position: 0, info: false, editing: true,
     edit: { turns: 1, cropped: false, look: "Original", start: 0, end: 0 },
     preview: { showing: false, revision: 2, shown: 2 }, unavailable: false, refusal: "NoRefusal", replace: false,
     save: { id: 4, outcome: "Sent" }, attempts: 4, lookup: { status: "Idle", ticket: 0 }, found: false, restored: false,
-  }));
+  };
+  const state = prior === "legacy" ? earlier : {
+    ...initialViewer, ...earlier, origin: prior, edit: { ...initialViewer.edit, ...earlier.edit },
+  };
+  localStorage.setItem(kept, JSON.stringify(state));
   localStorage.setItem(kept + ".epoch", "earlier-viewer");
   localStorage.setItem("alpha/photos/edit/4", operationId);
 
