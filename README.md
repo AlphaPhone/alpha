@@ -168,6 +168,12 @@ With signed Core from `4c6f601994`, Ask Alpha used **Searchable PDF**,
 Each returned **Done.** The final readback was the same Photos activity
 with the scan closed and gallery access still denied.
 
+With signed Core and Photos from `df46b01ee1` on Android 35, the owner
+opened a synthetic library clip in **Edit video**. Two **Press Crop
+video** requests displayed the crop at 130% and returned to 100% on the
+same player. The original file kept the same digest. The lab removed
+the fixture and restored the original media permissions.
+
 On the same Android 35 lab, signed standalone Assistant from `9088330536`
 paired with signed Core from `6559db8f02`. Ask Alpha opened and closed
 **Threads** and **Runtime status** on the same Assistant activity and
@@ -388,7 +394,9 @@ Agent** opened **Local AI** and **Back** returned to the same Settings hub.
 Ask Alpha also opened the **Recording Mode** preview in **Phone Use**.
 After the owner scrolled the panel into view, Ask Alpha named **Cancel**
 and pressed it. Do Not Disturb, screen timeout, and the local profile
-preferences stayed at baseline.
+preferences stayed at baseline. With the paired signed build from
+`df46b01ee1`, opening the preview brought its full panel into view.
+Ask Alpha described and pressed **Cancel** without another scroll.
 
 With signed Core and native Settings from `c174bb45c9` on Android 35, Ask
 Alpha described the visible choices after the owner scrolled **Themes &
