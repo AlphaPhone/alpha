@@ -781,6 +781,20 @@ same Run history. The standalone app's first-page Back left the task.
 Reopening it showed the same finished run and output.
 Linked Inbox, Slack and Telegram composers have mounted integration
 journeys. Their installed signed-in journeys require linked test accounts.
+Signed Core from `ca3984e02a` on Android 35 first described and changed the
+Reminders sort menu, then restored the original sort. In that same
+conversation, **Describe the screen** over signed-out Inbox, **Look at my
+screen** over unlinked Slack, and **What do you see?** over signed-out
+Telegram each got the phone's unavailable answer. Dismissing Ask Alpha
+left each companion in the same activity. The earlier Core from
+`da28b9f844` had answered those screens using the Reminders exchange.
+
+The same Core and the signed native Settings APK from `0acac0f296` accepted
+**Press Cancel** on the owner-opened **Cellular download confirmation**.
+Settings returned to the same Local AI page with the prompt closed. The
+owner had not authorized a download, and the lab restored the original
+network policy. The model's separate screen-description answer was not
+confirmed in that run.
 
 With signed Core and Messages from `d3fadf1b8a`, **Press New message**
 opened the standalone draft while SMS read, SMS send and Contacts read

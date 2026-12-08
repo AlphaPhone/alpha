@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"; spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/voice/index.md, "Story: Go where the conversation takes me"; spec/app/voice/index.md, "A spoken reply says a written date, clock time, range and percentage in words"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"; spec/app/voice/dictation.md, "Story: Dictate instead of typing"
+import { readTurnContext } from "@elizaos/agent";
 import { type Context, Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -2186,6 +2187,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
     const typed = world.ask.metadata.at(-1);
     expect(typed).toMatchObject({ observation: { view: "home", sensitive: false, location: { latitude: 43.73, longitude: 7.42 } }, viewDelivery: "completed-action" });
+    const typedScreen = readTurnContext({ content: { metadata: typed } }).screen;
+    if (typeof typed !== "object" || typed === null || typedScreen === undefined) throw new Error("Expected the mounted Home screen");
 
     // spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"
     await drawnUntil(alpha, area, Shell.Machine, (s) => s.assistant === "Sheet");
@@ -2215,7 +2218,9 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     speakUtterance(world, "And now?");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.phase === "Listening");
     expect(seenInterim()).toBeUndefined();
-    expect([world.ask.said.at(-1), world.ask.metadata.length, world.ask.metadata.at(-1)]).toEqual(["And now?", 3, typed]);
+    expect([world.ask.said.at(-1), world.ask.metadata.length, world.ask.metadata.at(-1)]).toEqual([
+      "And now?", 3, { ...typed, screen: { ...typedScreen, controls: typedScreen.controls.map((control) => ({ ...control, disabled: true })) } },
+    ]);
     // spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
     expect(world.ask.opened).toBe(1);
     expect(world.ask.kept.get("c1")?.messages.slice(-2).map(({ role, text }) => ({ role, text }))).toEqual([
